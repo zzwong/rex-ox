@@ -114,6 +114,12 @@ fn paint_ring(window: &mut Window, bounds: Bounds<Pixels>, placement: RingPlacem
     }
 }
 
+#[derive(Clone, Copy)]
+enum RevealScope {
+    Detail,
+    Theme,
+}
+
 pub(super) struct TabReveal {
     target: FocusHandle,
     bounds: Cell<Option<Bounds<Pixels>>>,
@@ -126,6 +132,11 @@ impl TabReveal {
 
     pub(super) fn begin_frame(&self) {
         self.bounds.set(None);
+    }
+
+    #[cfg(test)]
+    pub(super) fn measured_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
     }
 }
 
@@ -204,7 +215,15 @@ fn tab_offset(control: Bounds<Pixels>, viewport: Bounds<Pixels>, offset: Pixels,
 
 impl SettingsWindow {
     pub(super) fn detail_focus(&self, handle: FocusHandle) -> DetailFocus {
-        let reveal = self.detail_tab_reveal.as_ref().filter(|reveal| reveal.target == handle).cloned();
+        self.control_detail_focus(handle, self.detail_tab_reveal.as_ref())
+    }
+
+    pub(super) fn theme_detail_focus(&self, handle: FocusHandle) -> DetailFocus {
+        self.control_detail_focus(handle, self.theme_editor.as_ref().and_then(|editor| editor.tab_reveal.as_ref()))
+    }
+
+    fn control_detail_focus(&self, handle: FocusHandle, pending: Option<&Rc<TabReveal>>) -> DetailFocus {
+        let reveal = pending.filter(|reveal| reveal.target == handle).cloned();
         let colors = if self.data.tint_with_theme {
             FocusColors::new(self.displayed_theme())
         } else {
@@ -239,40 +258,58 @@ impl SettingsWindow {
     }
 
     pub(super) fn reveal_detail_tab(&self, scroll: ScrollHandle, cx: &Context<Self>) -> Option<AnyElement> {
-        let reveal = self.detail_tab_reveal.clone()?;
+        Some(Self::render_tab_reveal(self.detail_tab_reveal.clone()?, scroll, RevealScope::Detail, cx))
+    }
+
+    pub(super) fn reveal_theme_tab(&self, scroll: ScrollHandle, cx: &Context<Self>) -> Option<AnyElement> {
+        let reveal = self.theme_editor.as_ref()?.tab_reveal.clone()?;
+        Some(Self::render_tab_reveal(reveal, scroll, RevealScope::Theme, cx))
+    }
+
+    fn render_tab_reveal(
+        reveal: Rc<TabReveal>,
+        scroll: ScrollHandle,
+        scope: RevealScope,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let entity = cx.weak_entity();
-        Some(
-            canvas(
-                move |bounds, window, cx| {
-                    let control = reveal.bounds.get();
-                    let viewport = bounds.intersect(&scroll.bounds()).intersect(&window.content_mask().bounds);
-                    window.defer(cx, move |window, cx| {
-                        let _ = entity.update(cx, |sw, cx| {
-                            if !sw.detail_tab_reveal.as_ref().is_some_and(|pending| Rc::ptr_eq(pending, &reveal)) {
-                                return;
+        canvas(
+            move |bounds, window, cx| {
+                let control = reveal.bounds.get();
+                let viewport = bounds.intersect(&scroll.bounds()).intersect(&window.content_mask().bounds);
+                window.defer(cx, move |window, cx| {
+                    let _ = entity.update(cx, |sw, cx| {
+                        let pending = match scope {
+                            RevealScope::Detail => &mut sw.detail_tab_reveal,
+                            RevealScope::Theme => {
+                                let Some(editor) = sw.theme_editor.as_mut() else { return };
+                                &mut editor.tab_reveal
                             }
-                            sw.detail_tab_reveal = None;
-                            if let Some(control) = control
-                                && !viewport.is_empty()
-                                && window.is_window_active()
-                                && reveal.target.is_focused(window)
-                            {
-                                let offset = scroll.offset();
-                                let y = tab_offset(control, viewport, offset.y, scroll.max_offset().y);
-                                if y != offset.y {
-                                    scroll.set_offset(point(offset.x, y));
-                                    cx.notify();
-                                }
+                        };
+                        if !pending.as_ref().is_some_and(|current| Rc::ptr_eq(current, &reveal)) {
+                            return;
+                        }
+                        *pending = None;
+                        if let Some(control) = control
+                            && !viewport.is_empty()
+                            && window.is_window_active()
+                            && reveal.target.is_focused(window)
+                        {
+                            let offset = scroll.offset();
+                            let y = tab_offset(control, viewport, offset.y, scroll.max_offset().y);
+                            if y != offset.y {
+                                scroll.set_offset(point(offset.x, y));
+                                cx.notify();
                             }
-                        });
+                        }
                     });
-                },
-                |_, (), _, _| (),
-            )
-            .absolute()
-            .inset_0()
-            .into_any_element(),
+                });
+            },
+            |_, (), _, _| (),
         )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 }
 

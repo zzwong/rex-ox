@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use super::{
     SettingsWindow,
+    detail_focus::TabReveal,
     kit::{self, text_field_box},
     make_input,
     model::{Modal, Section, format_ghostty_theme},
@@ -199,6 +200,8 @@ pub(super) struct ThemeEditor {
     source: ThemeSource,
     show_extended: bool,
     picker: Option<ColorPicker>,
+    scroll: ScrollHandle,
+    pub(super) tab_reveal: Option<Rc<TabReveal>>,
     _name_subscription: Subscription,
 }
 
@@ -289,6 +292,8 @@ impl SettingsWindow {
             source,
             show_extended: false,
             picker: None,
+            scroll: ScrollHandle::new(),
+            tab_reveal: None,
             _name_subscription: sub,
         });
         name.update(cx, |state, cx| {
@@ -629,6 +634,23 @@ impl SettingsWindow {
             )))
     }
 
+    pub(super) fn reveal_theme_reset_tab(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.theme_editor else { return };
+        let target = if editor.picker.is_none() && !self.discard_theme_confirm && self.pending_theme_write.is_none() {
+            IconKey::ALL
+                .into_iter()
+                .filter(|&key| editor.draft.edited.icons.get(key).is_some())
+                .map(|key| self.control_focus(("theme-editor-icon-reset", key as usize), cx))
+                .find(|handle| handle.is_focused(window))
+        } else {
+            None
+        };
+        if let Some(editor) = &mut self.theme_editor {
+            editor.tab_reveal = target.map(TabReveal::new);
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_theme_editor(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.theme_editor.as_ref()?;
         // A draft can temporarily have no contrast. Keep the editing controls
@@ -725,10 +747,14 @@ impl SettingsWindow {
                 })),
             )
         };
+        if let Some(reveal) = &editor.tab_reveal {
+            reveal.begin_frame();
+        }
         let body = div()
             .id("theme-editor-scroll")
             .max_h((frame_viewport(window).height - px(122.0)).max(px(150.0)))
             .overflow_y_scroll()
+            .track_scroll(&editor.scroll)
             .px(px(18.0))
             .py(px(10.0))
             .flex()
@@ -822,7 +848,7 @@ impl SettingsWindow {
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(header)
                         .child(div().w_full().h(px(1.0)).bg(foil))
-                        .child(body)
+                        .child(div().relative().child(body).children(self.reveal_theme_tab(editor.scroll.clone(), cx)))
                         .child(div().w_full().h(px(1.0)).bg(foil))
                         .child(footer)
                         .children(
@@ -864,7 +890,7 @@ impl SettingsWindow {
                 Some(_) => {
                     let id = ("theme-editor-icon-reset", key as usize);
                     let focus = self.control_focus(id, cx);
-                    let ring = self.detail_focus(focus.clone()).keyboard_only();
+                    let ring = self.theme_detail_focus(focus.clone()).keyboard_only();
                     ring.track(
                         slot()
                             .id(id)
@@ -1002,6 +1028,127 @@ pub(super) fn error_text(err: &str, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{Draft, Swatch, TerminalColor, Theme, shuffled_name};
+
+    #[::core::prelude::v1::test]
+    fn theme_reset_tab_reveals_the_ring_in_only_the_modal_viewport() {
+        use super::{IconKey, Section, SettingsWindow};
+        use crate::{settings::Settings, settings_window::model::Page};
+        use gpui_kit::{AppContext, Bounds, Focusable, Keystroke, WindowBounds, WindowOptions, point, px, size};
+
+        crate::workspace::tests::with_test_clipboard_workspace(
+            module_path!(),
+            stringify!(theme_reset_tab_reveals_the_ring_in_only_the_modal_viewport),
+            |_, app| {
+                let settings = app.update(|cx| {
+                    let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
+                    let local = format!("unix://{}", socket.display());
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                None,
+                                size(px(760.0), px(420.0)),
+                                cx,
+                            ))),
+                            ..Default::default()
+                        },
+                        |window, cx| {
+                            cx.new(|cx| {
+                                SettingsWindow::new(
+                                    Page::Section(Section::Themes),
+                                    false,
+                                    Settings::default(),
+                                    None,
+                                    local.clone(),
+                                    Default::default(),
+                                    crate::diagnostics::local(&local, false, true),
+                                    None,
+                                    window,
+                                    cx,
+                                )
+                            })
+                        },
+                    )
+                    .unwrap()
+                });
+                app.update(|cx| {
+                    settings
+                        .update(cx, |sw, window, cx| {
+                            window.activate_window();
+                            sw.open_new_theme(false, window, cx);
+                            sw.set_theme_icon(IconKey::Gradient, Some(80), cx);
+                        })
+                        .unwrap();
+                });
+                for direction in ["tab", "shift-tab"] {
+                    let (target, pending, inner, outer, outer_before) = app.update(|cx| {
+                        settings
+                            .update(cx, |sw, window, cx| {
+                                let editor = sw.theme_editor.as_ref().unwrap();
+                                editor.scroll.set_offset(point(px(0.0), px(0.0)));
+                                editor.name.read(cx).focus_handle(cx).focus(window, cx);
+                                cx.notify();
+                            })
+                            .unwrap();
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                        let target = settings
+                            .update(cx, |sw, _, cx| {
+                                sw.control_focus(("theme-editor-icon-reset", IconKey::Gradient as usize), cx)
+                            })
+                            .unwrap();
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let tab = Keystroke::parse(direction).unwrap();
+                            for _ in 0..16 {
+                                window.dispatch_keystroke(tab.clone(), cx);
+                                if target.is_focused(window) {
+                                    return;
+                                }
+                            }
+                            panic!("reset is not in the modal Tab cycle");
+                        })
+                        .unwrap();
+                        let (pending, inner, outer) = settings
+                            .update(cx, |sw, _, _| {
+                                let editor = sw.theme_editor.as_ref().unwrap();
+                                let pending = editor.tab_reveal.clone().unwrap();
+                                let inner = editor.scroll.clone();
+                                let outer =
+                                    sw.detail_scroll(super::super::ScrollId::Page(Page::Section(Section::Themes)));
+                                (pending, inner, outer)
+                            })
+                            .unwrap();
+                        let outer_before = outer.offset();
+                        assert_eq!(inner.offset().y, px(0.0));
+                        (target, pending, inner, outer, outer_before)
+                    });
+                    app.update(|cx| {
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                    });
+                    app.update(|cx| {
+                        let ring = pending.measured_bounds().expect("the focused reset reports its full ring");
+                        let viewport = inner.bounds();
+                        assert!(ring.bottom() > viewport.bottom(), "compact modal must clip the reset initially");
+                        let expected = (viewport.bottom() - ring.bottom()).clamp(-inner.max_offset().y, px(0.0));
+                        assert_eq!(inner.offset().y, expected, "{direction} uses the nearest offset");
+                        assert!(ring.top() + expected >= viewport.top());
+                        assert!(ring.bottom() + expected <= viewport.bottom());
+                        assert_eq!(outer.offset(), outer_before);
+                        settings
+                            .update(cx, |sw, window, _| {
+                                assert!(target.is_focused(window));
+                                assert!(sw.theme_editor.as_ref().unwrap().tab_reveal.is_none());
+                            })
+                            .unwrap();
+                    });
+                }
+            },
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn theme_icon_reset_buttons_are_keyboard_reachable_and_return_focus() {

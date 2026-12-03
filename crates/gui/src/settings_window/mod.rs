@@ -757,6 +757,8 @@ impl SettingsWindow {
         {
             if matches!(self.modal, Some(Modal::Host { editing: None })) {
                 self.reveal_host_tab(window, cx);
+            } else if matches!(self.modal, Some(Modal::ThemeEditor)) {
+                self.reveal_theme_reset_tab(window, cx);
             }
             return;
         }
