@@ -43,7 +43,7 @@ pub use appearance::{is_dark, sync_component_theme};
 pub(crate) mod attach_failure;
 mod badge_sources;
 mod clipboard;
-pub(crate) use clipboard::write_explicit_clipboard;
+pub(crate) use clipboard::{mark_explicit_clipboard_write, write_explicit_clipboard};
 mod command_dispatch;
 pub use command_dispatch::Command;
 use command_dispatch::NO_SIDEBAR;

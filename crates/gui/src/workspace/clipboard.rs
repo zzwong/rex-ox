@@ -63,10 +63,14 @@ impl ClipboardState {
     }
 }
 
-pub(crate) fn write_explicit_clipboard(text: String, cx: &mut App) {
+pub(crate) fn mark_explicit_clipboard_write(cx: &mut App) {
     // Copy actions in any window supersede terminal reads already in flight.
     let state = cx.default_global::<ClipboardState>();
     state.last_written = state.reserve_copy();
+}
+
+pub(crate) fn write_explicit_clipboard(text: String, cx: &mut App) {
+    mark_explicit_clipboard_write(cx);
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
@@ -923,6 +927,85 @@ pub(super) mod tests {
             assert_eq!(cx.active_window(), Some(other.into()));
             copy_version_info(other, cx)
         });
+    }
+
+    fn palette_clipboard_action(
+        name: &str,
+        action: impl Fn() -> Box<dyn Action> + 'static,
+        selected: bool,
+        masked: bool,
+        cut: bool,
+    ) {
+        with_pending_clipboard_read(module_path!(), name, move |handle, cx| {
+            const TEXT: &str = "fixture palette query";
+            let input = handle
+                .update(cx, |ws, window, cx| {
+                    ws.open_palette(Mode::Commands, window, cx);
+                    let input = ws.palette.as_ref().unwrap().input.clone();
+                    input.update(cx, |input, cx| {
+                        input.set_value(TEXT, window, cx);
+                        input.set_masked(masked, window, cx);
+                        input.set_selected_range(if selected { 0..TEXT.len() } else { 0..0 }, cx);
+                    });
+                    input
+                })
+                .unwrap();
+            let copied = selected && !masked;
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let focus = input.focus_handle(cx);
+                assert!(focus.is_focused(window));
+                focus.dispatch_action(action().as_ref(), window, cx);
+            })
+            .unwrap();
+            assert_eq!(input.read(cx).unmask_value().as_ref(), if cut && copied { "" } else { TEXT });
+            handle.update(cx, |ws, window, cx| ws.close_palette(window, cx)).unwrap();
+            copied.then(|| TEXT.into())
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_palette_copy_wins_over_a_pending_read() {
+        palette_clipboard_action(
+            "clipboard_palette_copy_wins_over_a_pending_read",
+            || Box::new(gpui_kit::component::input::Copy),
+            true,
+            false,
+            false,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_palette_cut_wins_over_a_pending_read() {
+        palette_clipboard_action(
+            "clipboard_palette_cut_wins_over_a_pending_read",
+            || Box::new(gpui_kit::component::input::Cut),
+            true,
+            false,
+            true,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_empty_palette_selection_leaves_a_pending_read_alone() {
+        palette_clipboard_action(
+            "clipboard_empty_palette_selection_leaves_a_pending_read_alone",
+            || Box::new(gpui_kit::component::input::Copy),
+            false,
+            false,
+            false,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_masked_palette_selection_leaves_a_pending_read_alone() {
+        palette_clipboard_action(
+            "clipboard_masked_palette_selection_leaves_a_pending_read_alone",
+            || Box::new(gpui_kit::component::input::Cut),
+            true,
+            true,
+            true,
+        );
     }
 
     #[::core::prelude::v1::test]

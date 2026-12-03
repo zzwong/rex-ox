@@ -1,12 +1,16 @@
 //! Paint focus on the visible field, without changing the editor's focus or layout.
 
-use std::panic::Location;
+use std::{any::TypeId, panic::Location};
 
-use gpui_kit::{component::input::AnyInputState, *};
+use gpui_kit::{
+    component::input::{AnyInputState, Copy as CopyText, Cut},
+    *,
+};
 
 use crate::{
     theme::{Theme, alpha},
     themes::{contrast_ratio, luminance, mix},
+    workspace::mark_explicit_clipboard_write,
 };
 
 pub(crate) const RING_WIDTH: Pixels = px(3.0);
@@ -122,6 +126,38 @@ impl FieldFrame {
         self.shadowed = true;
         self
     }
+
+    fn fence_clipboard_actions(&self, window: &mut Window) {
+        // The field's action path includes the edit menu as well as keys. Let the
+        // input handle the action; only fence operations its selection permits.
+        for (action, cut) in [(TypeId::of::<CopyText>(), false), (TypeId::of::<Cut>(), true)] {
+            let editor = self.editor.clone();
+            window.on_action(action, move |_, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    cx.propagate();
+                    return;
+                }
+                let (copyable, editable, focused) = match &editor {
+                    AnyInputState::Input(state) => {
+                        let state = state.read(cx);
+                        (state.is_copyable(), state.is_editable(), state.has_selection_focus(window, cx))
+                    }
+                    AnyInputState::Textarea(state) => {
+                        let state = state.read(cx);
+                        (state.is_copyable(), state.is_editable(), state.has_selection_focus(window, cx))
+                    }
+                    AnyInputState::Editor(state) => {
+                        let state = state.read(cx);
+                        (state.is_copyable(), state.is_editable(), state.has_selection_focus(window, cx))
+                    }
+                    AnyInputState::Otp(_) => return,
+                };
+                if focused && copyable && (!cut || editable) {
+                    mark_explicit_clipboard_write(cx);
+                }
+            });
+        }
+    }
 }
 
 impl Element for FieldFrame {
@@ -199,6 +235,7 @@ impl Element for FieldFrame {
                 BorderStyle::Solid,
             ));
         }
+        self.fence_clipboard_actions(window);
         self.frame.paint(window, cx);
     }
 }
