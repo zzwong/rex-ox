@@ -91,6 +91,7 @@ standalone `Cargo.lock`. The patch series is:
 
 26. `gpui-pre-linux-0.3.14-bounded-text-pane-clipboard.patch` (#1116): bind text-only pane pastes to the original selection without requesting images. On X11, cap text before reading property data and after Latin-1 conversion. Wayland keeps its bounded pipe read. Ordinary clipboard and PRIMARY reads are unchanged. Run the `pane_clipboard` tests and the private Xvfb tests described in entry 18.
 27. `gpui-pre-linux-0.3.14-x11-primary-text.patch` (#1217): request only text targets for X11 PRIMARY, retaining UTF-8 and Latin-1 `STRING` decoding. CLIPBOARD keeps its image priority. Apply after Linux entries 1–26. With the private Xvfb environment from entry 18, run `cargo test --locked -p gpui-pre-linux --lib x11_primary_requests_only_text -- --ignored`. Remove this patch when the locked GPUI can read PRIMARY text without requesting images and passes the same checks.
+28. `gpui-pre-linux-0.3.14-remove-kde-blur.patch` (#1265): remove the legacy KDE Blur fallback so the release does not link bindings generated from the LGPL protocol XML. Keep Wayland's `ext-background-effect` support and leave opacity unchanged. Check both Linux release dependency graphs with `python3 -I -B scripts/test-linux-notices.py` and check the release GUI ELFs for `org_kde_kwin_blur` with `strings`. Apply after Linux entries 1–27. Drop when the locked GPUI no longer binds KDE Blur.
 
 ## Renderer
 

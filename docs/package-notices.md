@@ -49,18 +49,22 @@ its Corresponding Source.
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
 | Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. For `MIT OR Apache-2.0`, the package uses the standard Apache-2.0 text and preserves source attributions; the published crate does not include a root licence file. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
-| KDE Blur protocol | `wayland-protocols-plasma` 0.3.12: the protocol XML notice, LGPL-2.1-or-later text and exact source archive URL ship. **Blocked:** whether the statically generated client bindings need a relinking mechanism or other steps remains unresolved. |
+
+Current packages omit the KDE Blur fallback and its generated bindings
+(#1265). The normal Linux release graphs no longer include
+`wayland-protocols-plasma`. This does not change the terms for older binaries
+that contain the bindings.
 
 The RPM's `License:` tag combines the documented payload terms with `AND`.
 It uses MIT or Apache-2.0 where an upstream component offers a choice (for
 example, Apache-2.0 for Highway, `ryu` and `self_cell`). It includes the
-AppStream metadata's CC0-1.0 and KDE Blur's LGPL-2.1-or-later without changing AppStream's MIT
-project designation. HarfBuzz code ported in HarfRust carries
-MIT-Modern-Variant; the X.Org colour data carries MIT-open-group and MIT.
-System libraries such as FreeType do not ship in the RPM. A static FreeType
-build would need another licence review. The tag does not assign a licence
-to undocumented artwork or resolve the Blur blocker. The Arch recipe still
-repacks v0.1.11; do not carry its app-only tag forward without review.
+AppStream metadata's CC0-1.0 without changing AppStream's MIT project
+designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
+the X.Org colour data carries MIT-open-group and MIT. System libraries such
+as FreeType do not ship in the RPM. A static FreeType build would need
+another licence review. The tag does not assign a licence to undocumented
+artwork. The Arch recipe still repacks v0.1.11; do not carry its app-only tag
+forward without review.
 
 ## Cargo license policy
 
@@ -139,12 +143,6 @@ into candidate copies under the [release checklist](releasing.md#candidate-priva
 
 ## Other blockers and follow-ups
 
-- The Apache-2.0 GPUI platform code calls the generated KDE Blur Wayland
-  bindings. The XML declares LGPL-2.1-or-later; the Rust carrier crate declares
-  MIT. Both published GUI ELFs retain the blur interface identifier. The
-  package supplies the protocol notice, licence and source URL, but that does
-  not resolve whether the generated, statically linked bindings require other
-  LGPL steps (including a relinking mechanism).
 - The separate anonymous build, history/privacy, and public repository review
   in #743 are outside this package audit.
 

@@ -28,6 +28,13 @@ class NoticeTests(unittest.TestCase):
     def test_reviewed_file_sets(self):
         GENERATOR["verify_file_sets"](self.groups, self.review["file_set_sha256"])
 
+    def test_release_graphs_do_not_include_kde_blur(self):
+        for target in GENERATOR["TARGETS"]:
+            with self.subTest(target=target):
+                packages = (self.packages if target == "x86_64-unknown-linux-gnu"
+                            else GENERATOR["release_crates"](target))
+                self.assertNotIn("wayland-protocols-plasma", {p["name"] for p in packages.values()})
+
     def test_changed_bytes_and_missing_inputs_fail_review(self):
         real_read_bytes = Path.read_bytes
         for name, (parent, paths) in self.groups.items():

@@ -27,6 +27,7 @@ gpui-pre-linux-0.3.14-keyboard-preview.patch
 gpui-pre-linux-0.3.14-x11-finger-scroll.patch
 gpui-pre-linux-0.3.14-bounded-text-pane-clipboard.patch
 gpui-pre-linux-0.3.14-x11-primary-text.patch
+gpui-pre-linux-0.3.14-remove-kde-blur.patch
 
 gpui-pre-wgpu-0.3.14-atlas-stats.patch
 gpui-pre-wgpu-0.3.14-glyph-paint-cache.patch

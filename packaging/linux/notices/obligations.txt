@@ -32,13 +32,7 @@ statically, this software is based in part on the work of the FreeType Team.
 Portions are copyright © 1996–2002, 2006 The FreeType Project (www.freetype.org).
 All rights reserved.
 
-The Wayland protocol notices follow with the crates. In particular, the KDE
-Blur protocol XML used by gpui-pre-linux declares LGPL-2.1-or-later, separately
-from the Rust wrapper's MIT declaration. Source XML is in the unmodified
-wayland-protocols-plasma 0.3.12 archive:
-https://static.crates.io/crates/wayland-protocols-plasma/wayland-protocols-plasma-0.3.12.crate
-Including the XML notices is not a determination of the terms for the retained
-scanner-generated client bindings.
+The Wayland protocol notices follow with the crates.
 
 v0.1.11 Linux tarballs and RPM did not carry this inventory or the third-party
 licence texts shown here. They carried rex-ox's own MIT licence. A distribution

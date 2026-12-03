@@ -176,8 +176,7 @@ def crate_texts(package, review, rust_docs):
         re.match(r"licen[cs]e|copying|unlicense", name, re.I) for name in texts
     ):
         raise ValueError(f"{key}: no licence text; review the exact version and update review.toml")
-    if package["name"] in ("wayland-backend", "wayland-client", "wayland-protocols", "wayland-protocols-plasma",
-                           "wayland-protocols-wlr"):
+    if package["name"] in ("wayland-backend", "wayland-client", "wayland-protocols", "wayland-protocols-wlr"):
         for path in sorted(directory.rglob("*.xml")):
             notice = ET.parse(path).getroot().findtext("copyright")
             if notice and notice.strip():
