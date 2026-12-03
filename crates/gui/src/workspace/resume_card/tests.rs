@@ -320,6 +320,82 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
 }
 
 #[test]
+fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
+    use std::time::Duration;
+
+    use futures::StreamExt;
+    use gpui_kit::{AppContext, KeyDownEvent, Keystroke, Point};
+    use serde_json::{Value, json};
+
+    use crate::{
+        contextmenu::Entry,
+        tab_menu::Place,
+        workspace::tests::{install_test_terminal_peer, with_test_workspace},
+    };
+
+    let key =
+        |key| KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
+    with_test_workspace(
+        module_path!(),
+        "tab_menu_gets_first_escape_while_resume_focus_is_pending",
+        move |workspace, cx| {
+            let (rt, mut peer) = workspace
+                .update(cx, |ws, window, cx| {
+                    let peer = install_test_terminal_peer(ws);
+                    ws.window_active = true;
+                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                        "block_id": "b2", "flavor": "com.superlogical.terminal.shell",
+                    }));
+                    ws.open_context_menu(
+                        vec![Entry::item(super::LABEL, Command::ShowProgramResume)],
+                        Some("b2".into()),
+                        Point::default(),
+                        cx,
+                    );
+                    assert!(ws.context_menu_key(&key("down"), window, cx));
+                    assert!(ws.context_menu_key(&key("enter"), window, cx));
+                    peer
+                })
+                .unwrap();
+            rt.block_on(async {
+                let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+                let request: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+                assert_eq!(request["method"], "session.focus_block");
+                assert_eq!(request["payload"]["block_id"], "b2");
+                // Keep the focus reply held for the whole test.
+            });
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let mut view = ws.view.clone();
+                    view["session_id"] = json!("fixture");
+                    view["revision"] = json!(ws.revision + 1);
+                    view["windows"][0]["focused_block_id"] = json!("b2");
+                    let tab = view["windows"][0]["window_id"].as_str().unwrap().to_owned();
+                    ws.on_view(view);
+                    assert_eq!(ws.focused_block().as_deref(), Some("b2"));
+                    assert!(ws.pending_resume_focus.is_some());
+
+                    ws.open_tab_menu(&tab, Place::Toolbar, Point::default(), window, cx);
+                    assert!(ws.tab_menu_has_keys());
+                })
+                .unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| {
+                assert!(window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx));
+            })
+            .unwrap();
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(!ws.tab_menu_has_keys(), "the first Escape must close the tab menu");
+                    assert!(ws.pending_resume_focus.is_some(), "the pending read did not consume Escape");
+                    assert!(!ws.resume_card_for("b2"), "the reply is still held");
+                    ws.cancel_resume_focus();
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
 fn cannot_accept_after_switch_disconnect_or_supersession() {
     let request = ticket();
     assert!(request.matches(&request, Some(&request.target), Some(1)));
