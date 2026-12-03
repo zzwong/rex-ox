@@ -18,7 +18,7 @@ use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
 };
-use zbus::Variant;
+use zbus::{OwnedGuid, Variant, connection::Builder, names::UniqueName};
 
 use crate::{
     activity::State,
@@ -460,7 +460,7 @@ impl Notifier {
         let (tx, rx) = mpsc::unbounded_channel();
         let (activated_tx, mut activated_rx) = mpsc::unbounded_channel();
         let (tailscale_preferences, prefs) = watch::channel(tailscale::Preferences::from(settings));
-        rt.spawn(run_notifier(rx, activated_tx, connect_dbus));
+        rt.spawn(run_notifier(rx, activated_tx, || connect_dbus(notification_connection(Builder::session()))));
         // A single stream elects one sender, without handoffs or comparing
         // per-connection sequence numbers across workspace windows.
         rt.spawn(tailscale::watch_local(local_server, prefs, tx.clone()));
@@ -527,14 +527,19 @@ struct DbusSession {
     capabilities: Option<(String, Vec<String>)>,
 }
 
-async fn connect_dbus() -> Option<DbusSession> {
-    let conn = tokio::time::timeout(DBUS_TIMEOUT, zbus::Connection::session()).await.ok()?.ok()?;
+async fn notification_connection(builder: Builder<'_>) -> zbus::Result<zbus::Connection> {
+    // zbus starts this timer after sending the method call.
+    builder.method_timeout(DBUS_TIMEOUT).build().await
+}
+
+async fn connect_dbus(connection: impl Future<Output = zbus::Result<zbus::Connection>>) -> Option<DbusSession> {
+    let conn = tokio::time::timeout(DBUS_TIMEOUT, connection).await.ok()?.ok()?;
     setup_dbus(&conn).await
 }
 
 async fn setup_dbus(conn: &zbus::Connection) -> Option<DbusSession> {
     let proxy = zbus::Proxy::new(conn, DBUS_DEST, DBUS_PATH, DBUS_IFACE).await.ok()?;
-    Some(DbusSession { proxy, signals: None, capabilities: None })
+    (!conn.is_closed()).then_some(DbusSession { proxy, signals: None, capabilities: None })
 }
 
 fn escape_markup_text(text: &str) -> Cow<'_, str> {
@@ -553,7 +558,13 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
-async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) -> Result<Option<u32>, ()> {
+enum NotifyOutcome {
+    Confirmed(Option<(u32, UniqueName<'static>)>),
+    Unanswered,
+    ResetConnection,
+}
+
+async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) -> NotifyOutcome {
     let lookup = async {
         let reply = session.proxy.call_method("GetCapabilities", &()).await.ok()?;
         let owner = reply.header().sender()?.to_string();
@@ -594,9 +605,19 @@ async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) 
     };
     let payload = ("Rex", 0u32, "utilities-terminal", req.summary.as_str(), body.as_ref(), actions, hints, -1i32);
     let call = session.proxy.connection().call_method(Some(dest), DBUS_PATH, Some(DBUS_IFACE), "Notify", &payload);
-    let reply = tokio::time::timeout(DBUS_TIMEOUT, call).await.map_err(|_| ())?.map_err(|_| ())?;
-    let id: u32 = reply.body().deserialize().map_err(|_| ())?;
-    Ok((id != 0 && has_action).then_some(id))
+    // Also bound a stuck write; cancelling during a write can leave a partial message on the socket.
+    match tokio::time::timeout(DBUS_TIMEOUT * 2, call).await {
+        Ok(Ok(reply)) => match (reply.body().deserialize(), reply.header().sender()) {
+            (Ok(id), Some(sender)) => {
+                NotifyOutcome::Confirmed((id != 0 && has_action).then(|| (id, sender.to_owned())))
+            }
+            _ => NotifyOutcome::ResetConnection,
+        },
+        Ok(Err(zbus::Error::InputOutput(error))) if error.kind() == std::io::ErrorKind::TimedOut => {
+            NotifyOutcome::Unanswered
+        }
+        _ => NotifyOutcome::ResetConnection,
+    }
 }
 
 async fn run_notifier(
@@ -606,38 +627,25 @@ async fn run_notifier(
 ) {
     let mut session: Option<DbusSession> = None;
     let mut pending = PendingMap::new();
+    let mut pending_owner: Option<(OwnedGuid, UniqueName<'static>)> = None;
 
     loop {
-        if let Some(s) = session.as_mut() {
+        let req = if let Some(s) = session.as_mut() {
             tokio::select! {
-                req = rx.recv() => {
-                    let Some(req) = req else { break };
-                    match send_dbus_notify(s, &req).await {
-                        Ok(action_id) => {
-                            if let (Some(id), Some(target)) = (action_id, req.target) {
-                                pending.insert(id, target);
-                            }
-                        }
-                        Err(()) => {
-                            session = None;
-                            // A Tailscale alert is sent once even if the daemon's reply is lost.
-                            if req.target.is_some() && let Some(mut fresh) = connect().await {
-                                if let Ok(Some(id)) = send_dbus_notify(&mut fresh, &req).await
-                                    && let Some(target) = req.target
-                                {
-                                    pending.insert(id, target);
-                                }
-                                session = Some(fresh);
-                            }
-                        }
-                    }
-                }
+                req = rx.recv() => req,
                 msg = async { s.signals.as_mut()?.next().await }, if s.signals.is_some() => {
                     let Some(sig) = msg else {
-                        s.signals = None;
+                        session = None;
                         continue;
                     };
-                    match sig.header().member().map(|member| member.as_str()) {
+                    let header = sig.header();
+                    // Another daemon can reuse an ID while an older target is still pending.
+                    if !pending_owner.as_ref().is_some_and(|(bus, daemon)| {
+                        bus == s.proxy.connection().server_guid() && header.sender() == Some(daemon)
+                    }) {
+                        continue;
+                    }
+                    match header.member().map(|member| member.as_str()) {
                         Some("ActivationToken") => {
                             if let Ok((id, token)) = sig.body().deserialize::<(u32, String)>() {
                                 pending.set_token(id, token);
@@ -658,21 +666,44 @@ async fn run_notifier(
                         }
                         _ => {}
                     }
+                    continue;
                 }
             }
         } else {
-            let Some(req) = rx.recv().await else { break };
-            if let Some(mut fresh) = connect().await {
-                if let Ok(Some(id)) = send_dbus_notify(&mut fresh, &req).await
-                    && let Some(target) = req.target
-                {
-                    pending.insert(id, target);
-                }
-                session = Some(fresh);
+            rx.recv().await
+        };
+        let Some(req) = req else { break };
+        // A known disconnect can be replaced before any attempt to deliver this alert.
+        if session.as_ref().is_some_and(|s| s.proxy.connection().is_closed()) {
+            session = None;
+        }
+        if session.is_none() {
+            session = connect().await;
+        }
+        let Some(s) = session.as_mut() else { continue };
+        let action = match send_dbus_notify(s, &req).await {
+            NotifyOutcome::Confirmed(action) => action,
+            // GNOME ties grouped notifications to this sender. A late reply must
+            // not close their connection, register a target, or resend the alert.
+            NotifyOutcome::Unanswered => continue,
+            NotifyOutcome::ResetConnection => {
+                session = None;
+                continue;
             }
+        };
+        if let (Some((id, daemon)), Some(target)) = (action, req.target) {
+            let owner = (s.proxy.connection().server_guid().clone(), daemon);
+            if pending_owner.as_ref() != Some(&owner) {
+                pending = PendingMap::new();
+                pending_owner = Some(owner);
+            }
+            pending.insert(id, target);
         }
     }
 }
+
+#[cfg(test)]
+mod tests_bus;
 
 #[cfg(test)]
 mod tests {
