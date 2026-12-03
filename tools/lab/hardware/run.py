@@ -23,14 +23,14 @@ from cancel import answer, checkpoint, install, pause  # noqa: E402
 from core import Lab, is_installed_rex, prepare_private_directory, reap_owned_group  # noqa: E402
 from desktop import Desktop, command, wait_for  # noqa: E402
 from lab import ROLES_IN_STOP_ORDER, endpoint, relay_start, rex_command, server_start  # noqa: E402
+from paths import CHECK_PREFIX, DEFAULT_SCRATCH, LAB_NAME, require_socket_room  # noqa: E402
 from results import (CHECKS, Results, complete_lines, horizontal_reports, ime_events, monitor_move,  # noqa: E402
                      pty_bytes, sample_path, scale_events, sidebar_events)
 from swipe import Capture, FULL_SWIPE_PX, drain, now_ms, saw_scroll, scroll_trace, wayland_capture, xi2_capture  # noqa: E402
 from theme import Source, changes, same_source  # noqa: E402
 
 SESSION = "hardware-fixture"
-SCRATCH = HERE / "scratch"
-PREVIEW = "0.1.0-preview.25"
+SCRATCH = HERE / DEFAULT_SCRATCH
 CONTROLS = {"toolbar_layout": "left", "sidebar_swipe": "swipe", "trackpad_gestures": True}
 ERRORS = (OSError, RuntimeError, SystemExit, ValueError, KeyError, subprocess.SubprocessError)
 
@@ -41,7 +41,7 @@ class Skip(Exception):
 
 class OwnedLab(Lab):
     def __init__(self):
-        super().__init__("hw")
+        super().__init__(LAB_NAME)
         self.children = {}
 
     @staticmethod
@@ -639,14 +639,11 @@ class Check:
         self.preflight()
         if not self.dry:
             self.ask(f"Press Enter to start {self.name} with a new, private Rex fixture.")
-        # Short leaf names keep AF_UNIX paths under the 108 byte limit.
-        tmp = Path(tempfile.mkdtemp(prefix="q-", dir=self.desktop.scratch))
+        tmp = Path(tempfile.mkdtemp(prefix=CHECK_PREFIX, dir=self.desktop.scratch))
         old_tmp = os.environ.get("TMPDIR")
         os.environ["TMPDIR"] = str(tmp)
         self.lab = lab = OwnedLab()
         try:
-            if len(os.fsencode(lab.sock)) >= 108:
-                raise ValueError("lab socket path is too long; choose a shorter kit directory or --scratch subdirectory")
             prepare_private_directory(lab.dir)
             lab.make()
             if self.dry and self.name == "theme":
@@ -744,7 +741,7 @@ def kit_directories(root, out, scratch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gui", type=Path, default=HERE / "bin/rex-gui")
-    parser.add_argument("--rex", type=Path, default=HERE / f"servers/{PREVIEW}/rex")
+    parser.add_argument("--rex", type=Path, required=True, help="path to a dedicated lab server, not the installed Rex")
     parser.add_argument("--revision", type=int, choices=range(20, 28), metavar="20..27")
     parser.add_argument("--out", type=Path, default=HERE / "results", help="private results directory; reuse it to resume")
     parser.add_argument("--scratch", type=Path, default=SCRATCH, help="private scratch subdirectory of the kit")
@@ -756,6 +753,7 @@ def main():
     checkpoint()
     if not args.dry_run and not sys.stdin.isatty():
         raise ValueError("run the hardware kit from a terminal on the desktop being tested")
+    require_socket_room(args.scratch.expanduser().resolve())
     args.gui, args.rex = executable(args.gui), executable(args.rex)
     if is_installed_rex(args.rex):
         raise ValueError("use a dedicated lab fixture, never the installed Rex executable")

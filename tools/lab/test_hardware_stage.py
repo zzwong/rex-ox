@@ -1,70 +1,216 @@
+import json
 import os
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-STAGE = Path(__file__).resolve().parent / "hardware/stage-rex.sh"
-EXISTING = b"session:00000000-0000-0000-0000-000000000001"
-CREATED = b"session:00000000-0000-0000-0000-000000000002"
+HARDWARE = Path(__file__).resolve().parent / "hardware"
+TARGET = "tester@fixture.invalid"
 
 
-class RexStageTests(unittest.TestCase):
-    def stage(self, response, *, create_status=0, copy_status=0):
+class HardwareStageTests(unittest.TestCase):
+    def stage(self, *args, ssh_status=0, noisy=False, interrupted=False, fixture="dedicated",
+              symlink_share=False, collision=False, clients=True, long_tmpdir=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp")))
-        (root / "reply").write_bytes(response)
-        script = r'''
-set -eu
-. "$1"
-work=$2
-create_status=$3
-copy_status=$4
-session_name=rex-ox-stage-test
-session_id=
-check_destination=true
-server=unused
-bundle=unused
-remote_home=unused
-checkpoint() { :; }
-rex_remote() {
-    case "$3" in
-        new) cat "$work/reply"; return "$create_status";;
-        capture) printf 'capture %s\n' "$6" >&2; printf 'kit destination ready\n';;
-        kill) printf 'kill %s\n' "$4" >&2;;
-        *) exit 2;;
-    esac
-}
-timeout() {
-    for arg in "$@"; do last=$arg; done
-    printf 'copy %s\n' "$last" >&2
-    return "$copy_status"
-}
-trap 'rex_stage_cleanup "$session_id" "$session_name"' EXIT
-rex_stage "$session_name" "$check_destination" "$work" "$server" "$bundle" "$remote_home"
-'''
-        result = subprocess.run(["sh", "-c", script, "stage-test", str(STAGE), str(root),
-                                 str(create_status), str(copy_status)], capture_output=True, timeout=10)
-        actions = [line for line in result.stderr.splitlines() if line.startswith((b"capture ", b"copy ", b"kill "))]
-        return result, actions
+        release = root / "target/release"
+        release.mkdir(parents=True)
+        if clients:
+            for name in ("rex-gui", "rex-tui"):
+                path = release / name
+                path.write_bytes(name.encode())
+                path.chmod(0o700)
+        tmp = root / ("é" * 24) if long_tmpdir else root
+        tmp.mkdir(exist_ok=True)
+        remote = root / "remote"
+        sftp_start = root / "sftp"
+        (sftp_start / ".local/share").mkdir(parents=True)
+        (remote / ".local/bin").mkdir(parents=True)
+        installed = remote / ".local/bin/rex"
+        fake_rex = '#!/bin/sh\nprintf \'["rex"]\\n\' >> "$CALLS"\nexit 99\n'
+        installed.write_text(fake_rex)
+        installed.chmod(0o700)
+        if symlink_share:
+            (remote / ".local/share").symlink_to(release, target_is_directory=True)
+        else:
+            (remote / ".local/share").mkdir()
+        rex = remote / "fixture's rex"
+        if fixture == "dedicated":
+            rex.write_text(fake_rex)
+            rex.chmod(0o700)
+        elif fixture == "installed":
+            rex.symlink_to(installed)
+        stubs = root / "stubs"
+        stubs.mkdir()
+        dispatcher = stubs / "dispatch"
+        dispatcher.write_text(f"#!{sys.executable}\n" + r'''
+import json, os, shutil, subprocess, sys
+from pathlib import Path
 
-    def test_ambiguous_or_non_id_reply_never_touches_a_session(self):
-        for response in (EXISTING + b"\n" + CREATED + b"\n", CREATED + b"\n\n", CREATED + b"\nwarning\n",
-                         CREATED + b"\x00", b"warning\n" + CREATED, b"", b"session:"):
-            with self.subTest(response=response):
-                result, actions = self.stage(response)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(b"rex-ox-stage-test; no copy or deletion attempted", result.stderr)
-                self.assertEqual(actions, [])
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+if name == "cc":
+    sys.exit(1)
+if name == "timeout":
+    if args[1] in {"ssh", "scp"}:
+        os.execvp(args[1], args[1:])
+with open(os.environ["CALLS"], "a") as log:
+    print(json.dumps([name, *args]), file=log)
+if name == "ssh":
+    if status := int(os.environ["SSH_STATUS"]):
+        sys.exit(status)
+    payload = sys.stdin.buffer.read()
+    kit = payload.split(b"\n", 2)[1].decode()
+    other = Path(os.environ["SFTP_START"])
+    (other / kit).mkdir()
+    if os.environ["COLLISION"] == "1":
+        existing = Path(os.environ["REMOTE"]) / ".local/share" / kit
+        existing.mkdir()
+        (existing / "prior").write_text("leave this alone")
+    interrupted = os.environ["INTERRUPTED"] == "1"
+    home = os.environ["REMOTE"]
+    result = subprocess.run(["sh", "-c", args[-1]], input=payload[:2048] if interrupted else payload,
+                            env=os.environ | {"HOME": home, "CDPATH": str(other)}, cwd=home)
+    if os.environ["NOISY"] == "1":
+        print("extra output")
+    sys.exit(124 if interrupted else result.returncode)
+if name == "scp":
+    source = Path(args[-2])
+    destination = Path(os.environ["SFTP_START"]) / args[-1].split(":", 1)[1]
+    shutil.copytree(source, destination / source.name)
+    sys.exit(0)
+sys.exit(97)
+''')
+        dispatcher.chmod(0o700)
+        for name in ("ssh", "scp", "timeout", "cc", "rex", "cargo", "curl", "wget", "getent"):
+            (stubs / name).symlink_to(dispatcher)
+        log = root / "calls"
+        result = subprocess.run([str(HARDWARE / "stage.sh"), *(str(rex) if a is None else a for a in args)],
+                                capture_output=True, text=True, timeout=10,
+                                env=os.environ | {"HOME": str(root), "TMPDIR": str(tmp), "CALLS": str(log),
+                                                  "PATH": f"{stubs}:{os.environ['PATH']}", "REMOTE": str(remote),
+                                                  "SFTP_START": str(sftp_start),
+                                                  "SSH_STATUS": str(ssh_status), "NOISY": str(int(noisy)),
+                                                  "INTERRUPTED": str(int(interrupted)), "COLLISION": str(int(collision)),
+                                                  "CARGO_TARGET_DIR": str(release.parent)})
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, calls, list((tmp / "rex-hw").glob("rex-ox-kit-*"))
 
-    def test_timed_out_create_does_not_trust_even_a_complete_id(self):
-        result, actions = self.stage(CREATED + b"\n", create_status=124)
+    def test_default_stages_without_contacting_any_target(self):
+        for args in ((), ("--local-only",)):
+            with self.subTest(args=args):
+                result, calls, kits = self.stage(*args)
+                self.assertEqual(calls, [], "local staging attempted a network probe or dependency build")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Nothing copied", result.stdout)
+                self.assertEqual(len(kits), 1)
+                kit = kits[0]
+                self.assertEqual(stat.S_IMODE(kit.stat().st_mode), 0o700)
+                self.assertEqual(set(p.name for p in (kit / "bin").iterdir()), {"rex-gui", "rex-tui"})
+                self.assertFalse((kit / "servers").exists())
+                subprocess.run(["sha256sum", "--status", "-c", "SHA256SUMS"], cwd=kit, check=True)
+
+    def test_incomplete_or_invalid_copy_arguments_never_contact_any_target(self):
+        for args in (("--copy-to",), ("--copy-to", TARGET), ("--remote-rex", "/fixture"),
+                     ("--copy-to", "-oProxyCommand=false", "--remote-rex", "/fixture"),
+                     ("--copy-to", TARGET, "--remote-rex", "relative"),
+                     ("--copy-to", TARGET, "--remote-rex", "/one\n/two"), ("--local-only", TARGET)):
+            with self.subTest(args=args):
+                result, calls, kits = self.stage(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("Usage:", result.stderr)
+                self.assertEqual((calls, kits), ([], []))
+
+    def test_missing_release_clients_never_contact_any_target(self):
+        result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, clients=False)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(b"rex-ox-stage-test; no copy or deletion attempted", result.stderr)
-        self.assertEqual(actions, [])
+        self.assertIn("Build rex-gui and rex-tui in release mode", result.stderr)
+        self.assertEqual((calls, kits), ([], []))
 
-    def test_single_id_is_used_for_capture_copy_and_cleanup_even_on_copy_timeout(self):
-        for response, status in ((CREATED + b"\n", 0), (CREATED, 124)):
+    def test_explicit_copy_uses_checked_home_even_if_sftp_starts_elsewhere(self):
+        result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["ssh"])
+        self.assertEqual(calls[0][-2], TARGET)
+        for option in ("StrictHostKeyChecking=yes", "BatchMode=yes", "ForwardAgent=no"):
+            self.assertIn(option, calls[0])
+        self.assertIn(f"Kit copied to ~/.local/share/{kits[0].name}", result.stdout)
+        root = kits[0].parent.parent
+        destination = root / "remote/.local/share" / kits[0].name
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o700)
+        self.assertEqual((destination / "SHA256SUMS").read_bytes(), (kits[0] / "SHA256SUMS").read_bytes())
+        subprocess.run(["sha256sum", "--status", "-c", "SHA256SUMS"], cwd=destination, check=True)
+        self.assertFalse(list((root / "sftp/.local/share").iterdir()))
+        self.assertFalse(list((root / "sftp" / kits[0].name).iterdir()))
+
+    def test_unavailable_target_does_not_fall_back_or_copy(self):
+        for status in (124, 255):
             with self.subTest(status=status):
-                result, actions = self.stage(response, copy_status=status)
-                self.assertEqual(result.returncode, status, result.stderr)
-                self.assertEqual(actions, [verb + b" " + CREATED for verb in (b"capture", b"copy", b"kill")])
+                result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, ssh_status=status)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Check the SSH target and its known host key", result.stderr)
+                self.assertEqual([call[0] for call in calls], ["ssh"])
+                self.assertEqual(len(kits), 1)
+                self.assertFalse(list((kits[0].parent.parent / "remote/.local/share").iterdir()))
+
+    def test_missing_or_installed_fixture_refuses_copy(self):
+        for fixture in ("missing", "installed"):
+            with self.subTest(fixture=fixture):
+                result, calls, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, fixture=fixture)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("No dedicated lab server", result.stderr)
+                self.assertEqual([call[0] for call in calls], ["ssh"])
+
+    def test_symlinked_destination_refuses_copy(self):
+        result, calls, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, symlink_share=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No fresh kit directory", result.stderr)
+        self.assertEqual([call[0] for call in calls], ["ssh"])
+
+    def test_existing_destination_is_never_merged_with_or_removed(self):
+        result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, collision=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("No fresh kit directory", result.stderr)
+        self.assertEqual([call[0] for call in calls], ["ssh"])
+        destination = kits[0].parent.parent / "remote/.local/share" / kits[0].name
+        self.assertEqual([entry.name for entry in destination.iterdir()], ["prior"])
+        self.assertEqual((destination / "prior").read_text(), "leave this alone")
+
+    def test_unconfirmed_copy_names_the_partial_kit_without_retrying_or_deleting(self):
+        for fault in ({"interrupted": True}, {"noisy": True}):
+            with self.subTest(fault=fault):
+                result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, **fault)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("Kit copied", result.stdout)
+                self.assertIn("Copy not confirmed", result.stderr)
+                self.assertIn(f"Check for a partial {kits[0].name}", result.stderr)
+                self.assertEqual([call[0] for call in calls], ["ssh"])
+                destination = kits[0].parent.parent / "remote/.local/share" / kits[0].name
+                self.assertTrue(destination.is_dir())
+
+    def test_staging_reports_an_overlong_tmpdir_before_copying(self):
+        result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, long_tmpdir=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Set TMPDIR to a shorter directory", result.stderr)
+        self.assertEqual((calls, kits), ([], []))
+
+    def test_runner_rejects_scratch_that_fits_the_main_socket_but_not_login(self):
+        result, _, kits = self.stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kit = kits[0].resolve()
+        suffix = "/q-00000000/rex-lab/hw/rex-run/server.sock"
+        scratch = kit / ("s" * (104 - len(os.fsencode(kit)) - 1 - len(suffix)))
+        self.assertEqual(len(os.fsencode(str(scratch) + suffix)), 104)
+        self.assertEqual(len(os.fsencode(str(scratch) + suffix.replace("server.sock", "login-server.sock"))), 110)
+        run = subprocess.run([kit / "run.sh", "--dry-run", "--rex", str(kit / "unused"), "--scratch", str(scratch)],
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("Move the kit to a shorter path or use a shorter --scratch path", run.stderr)
+        self.assertFalse(scratch.exists())
+
+    def test_kit_requires_an_explicit_server(self):
+        result = subprocess.run([str(HARDWARE / "run.sh"), "--dry-run"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("required: --rex", result.stderr)
