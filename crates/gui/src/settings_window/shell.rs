@@ -8,7 +8,8 @@ use gpui_kit::{component::input::Input, prelude::*, *};
 
 use super::{
     ScrollId, SettingsWindow, kit,
-    model::{NavHistory, Page, Section},
+    model::{Page, Section},
+    page_list::{PageOption, navigation_focus_style},
     pages_core::strip_offset,
     search,
 };
@@ -221,7 +222,7 @@ impl SettingsWindow {
                     .flex()
                     .flex_col()
                     .relative()
-                    .child(render_header(&self.nav, heading, &interface, decorations, header_action, window, cx))
+                    .child(render_header(self, heading, &interface, decorations, header_action, window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -311,8 +312,29 @@ impl SettingsWindow {
         let icons = self.icons(theme);
         let searching = self.searching();
         let counts = searching.then(|| search::page_counts(&self.search_query, &self.data.shortcuts));
-        let active_section = if searching { self.search_filter } else { Some(self.nav.current().parent_section()) };
+        let selected_page = self.nav.current().parent_section();
+        let selected = if searching {
+            self.search_filter.map_or(PageOption::All, PageOption::Section)
+        } else {
+            PageOption::Section(selected_page)
+        };
+        let tab_stop = self.page_list.tab_stop(selected, counts.as_ref(), window);
         let neutral_dark = theme.untinted && theme.dark;
+        let list = || {
+            div()
+                .id("settings-sidebar-scroll")
+                .role(Role::ListBox)
+                .aria_label("Settings pages")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.page_list.scroll)
+                .px(px(8.0))
+                .pb(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+        };
         let list_el = if let Some(counts) = counts {
             // The results page's pages, which double as its filter: a page
             // with no result is dimmed, and choosing the page showing narrows
@@ -321,14 +343,15 @@ impl SettingsWindow {
             let sel_bg = if neutral_dark { kit::card_bg(theme) } else { kit::control_hover(theme) };
             let none = self.search_filter.is_none();
             let total: usize = counts.values().sum();
-            let mut col = div().flex().flex_col().gap(px(2.0));
-            col = col.child(
+            let mut col = list().child(
                 div()
                     .id("settings-search-all")
                     .role(Role::ListBoxOption)
                     .aria_label("All Settings")
                     .aria_selected(none)
+                    .map(|row| self.page_list.track(row, PageOption::All, tab_stop, theme))
                     .h(px(32.0))
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .rounded(px(7.0))
                     .flex()
@@ -337,13 +360,11 @@ impl SettingsWindow {
                     .cursor_pointer()
                     .when(none, |d| d.bg(sel_bg))
                     .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(|sw, _, window, cx| {
-                        sw.search_filter = None;
-                        sw.search_selected = 0;
-                        sw.detail_scroll(ScrollId::Search).set_offset(point(px(0.0), px(0.0)));
-                        // The field keeps the keys after a click on the filter.
-                        sw.search_input.update(cx, |s, cx| s.focus(window, cx));
-                        cx.notify();
+                    .on_click(cx.listener(|sw, ev: &ClickEvent, window, cx| {
+                        sw.choose_page_scope(None, cx);
+                        if !ev.is_keyboard() {
+                            sw.search_input.update(cx, |s, cx| s.focus(window, cx));
+                        }
                     }))
                     .child(search_tile(theme))
                     .child(
@@ -367,10 +388,8 @@ impl SettingsWindow {
             );
             let mut last_group = 0u8;
             for section in Section::ALL {
-                if section.group() != last_group {
-                    col = col.child(div().h(px(10.0)));
-                    last_group = section.group();
-                }
+                let new_group = section.group() != last_group;
+                last_group = section.group();
                 let count = counts.get(&section).copied().unwrap_or(0);
                 let selected = self.search_filter == Some(section);
                 let mut row = div()
@@ -378,7 +397,9 @@ impl SettingsWindow {
                     .role(Role::ListBoxOption)
                     .aria_label(section.label())
                     .aria_selected(selected)
+                    .when(new_group, |d| d.mt(px(12.0)))
                     .h(px(32.0))
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .rounded(px(7.0))
                     .flex()
@@ -407,23 +428,22 @@ impl SettingsWindow {
                             })),
                     );
                 row = if count > 0 {
-                    row.cursor_pointer().hover(move |s| s.bg(hover_bg)).on_click(cx.listener(
-                        move |sw, _, window, cx| {
-                            // Choosing the page already narrowing the results
-                            // widens them again.
-                            sw.search_filter = if sw.search_filter == Some(section) { None } else { Some(section) };
-                            sw.search_selected = 0;
-                            sw.detail_scroll(ScrollId::Search).set_offset(point(px(0.0), px(0.0)));
-                            sw.search_input.update(cx, |s, cx| s.focus(window, cx));
-                            cx.notify();
-                        },
-                    ))
+                    self.page_list
+                        .track(row, PageOption::Section(section), tab_stop, theme)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |sw, ev: &ClickEvent, window, cx| {
+                            sw.choose_page_scope(Some(section), cx);
+                            if !ev.is_keyboard() {
+                                sw.search_input.update(cx, |s, cx| s.focus(window, cx));
+                            }
+                        }))
                 } else {
                     row.opacity(0.4)
                 };
                 col = col.child(Control::new(row, count > 0));
             }
-            col.into_any_element()
+            col
         } else {
             let hover_bg = kit::control_bg(theme);
             let sel_bg = if neutral_dark {
@@ -433,14 +453,12 @@ impl SettingsWindow {
             } else {
                 alpha(0x000000, 0.08)
             };
-            let mut col = div().flex().flex_col().gap(px(2.0));
+            let mut col = list();
             let mut last_group = 0u8;
             for section in Section::ALL {
-                if section.group() != last_group {
-                    col = col.child(div().h(px(10.0)));
-                    last_group = section.group();
-                }
-                let selected = active_section == Some(section);
+                let new_group = section.group() != last_group;
+                last_group = section.group();
+                let selected = selected_page == section;
                 let subtitle = (section == Section::Server).then(|| self.server_state.load.label());
                 let row_h = if subtitle.is_some() { 40.0 } else { 32.0 };
                 col = col.child(
@@ -449,8 +467,11 @@ impl SettingsWindow {
                         .role(Role::ListBoxOption)
                         .aria_label(section.label())
                         .aria_selected(selected)
+                        .map(|row| self.page_list.track(row, PageOption::Section(section), tab_stop, theme))
                         .when_some(subtitle, |d, subtitle| d.aria_description(subtitle))
+                        .when(new_group, |d| d.mt(px(12.0)))
                         .h(px(row_h))
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .rounded(px(7.0))
                         .flex()
@@ -484,10 +505,9 @@ impl SettingsWindow {
                         ),
                 );
             }
-            col.into_any_element()
+            col
         };
 
-        let _ = window;
         div()
             .w(px(SIDEBAR_W))
             .h_full()
@@ -581,18 +601,7 @@ impl SettingsWindow {
                         }),
                 ),
             )
-            .child(
-                div()
-                    .id("settings-sidebar-scroll")
-                    .role(Role::ListBox)
-                    .aria_label("Settings pages")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(8.0))
-                    .pb(px(12.0))
-                    .child(list_el),
-            )
+            .child(list_el)
     }
 
     /// The results page: the count, then one row per result, each with its
@@ -759,7 +768,7 @@ fn search_tile(theme: &Theme) -> Div {
 }
 
 fn render_header(
-    nav: &NavHistory,
+    settings: &SettingsWindow,
     heading: Stateful<Div>,
     theme: &Theme,
     decorations: Decorations,
@@ -769,9 +778,9 @@ fn render_header(
 ) -> impl IntoElement {
     let client_side = matches!(decorations, Decorations::Client { .. });
     let hover = kit::control_hover(theme);
-    let can_back = nav.can_back();
-    let can_fwd = nav.can_forward();
-    let nav_btn = |id: &'static str, label: &'static str, glyph: IconName, enabled: bool| {
+    let can_back = settings.nav.can_back();
+    let can_fwd = settings.nav.can_forward();
+    let nav_btn = |id: &'static str, label: &'static str, glyph: IconName, enabled: bool, focus: &FocusHandle| {
         div()
             .id(id)
             .role(Role::Button)
@@ -784,7 +793,13 @@ fn render_header(
             .justify_center()
             .text_size(px(13.0))
             .text_color(color(if enabled { theme.text } else { theme.faint }))
-            .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
+            .when(enabled, |d| {
+                navigation_focus_style(d.track_focus(focus), theme)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    // Pointer clicks still navigate, but should not interrupt typing in Search Settings.
+                    .when(settings.searching(), |d| d.capture_any_mouse_down(|_, window, _| window.prevent_default()))
+            })
             .child(icon(glyph))
     };
     div()
@@ -816,24 +831,40 @@ fn render_header(
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Control::new(
-                    nav_btn("settings-nav-back", "Back", IconName::ChevronLeft, can_back).when(can_back, |d| {
-                        d.on_click(cx.listener(|sw, _, window, cx| {
-                            if !sw.searching() {
-                                sw.focus.focus(window, cx);
-                            }
-                            sw.nav_back(cx);
-                        }))
-                    }),
+                    nav_btn("settings-nav-back", "Back", IconName::ChevronLeft, can_back, &settings.back_focus).when(
+                        can_back,
+                        |d| {
+                            d.on_click(cx.listener(|sw, ev: &ClickEvent, window, cx| {
+                                if !ev.is_keyboard() && !sw.searching() {
+                                    sw.focus.focus(window, cx);
+                                }
+                                sw.nav_back(cx);
+                                if sw.back_focus.is_focused(window) && !sw.nav.can_back() {
+                                    sw.forward_focus.focus(window, cx);
+                                }
+                            }))
+                        },
+                    ),
                     can_back,
                 ))
                 .child(div().w(px(1.0)).h(px(14.0)).bg(kit::hairline(theme)))
                 .child(Control::new(
-                    nav_btn("settings-nav-forward", "Forward", IconName::ChevronRight, can_fwd).when(can_fwd, |d| {
-                        d.on_click(cx.listener(|sw, _, window, cx| {
-                            if !sw.searching() {
+                    nav_btn(
+                        "settings-nav-forward",
+                        "Forward",
+                        IconName::ChevronRight,
+                        can_fwd,
+                        &settings.forward_focus,
+                    )
+                    .when(can_fwd, |d| {
+                        d.on_click(cx.listener(|sw, ev: &ClickEvent, window, cx| {
+                            if !ev.is_keyboard() && !sw.searching() {
                                 sw.focus.focus(window, cx);
                             }
                             sw.nav_forward(cx);
+                            if sw.forward_focus.is_focused(window) && !sw.nav.can_forward() {
+                                sw.back_focus.focus(window, cx);
+                            }
                         }))
                     }),
                     can_fwd,

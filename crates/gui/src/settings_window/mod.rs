@@ -14,6 +14,7 @@ pub mod kit;
 mod listeners;
 pub mod model;
 mod option_menu;
+mod page_list;
 pub(crate) mod pages_core;
 mod pages_extra;
 mod pages_more;
@@ -47,6 +48,7 @@ pub use self::host_menu::HostMenu;
 use self::host_trust::{KeyReview, ssh_target};
 pub use self::model::Section;
 use self::model::{Modal, NavHistory, Page, ServerSnapshot};
+use self::page_list::PageList;
 use self::search_marks::{ScrollId, SearchLanding};
 use self::ssh_agent::SshAgentCheck;
 use crate::{
@@ -85,6 +87,9 @@ pub struct SettingsWindow {
     pub theme: Theme,
     pub system_dark: bool,
     pub nav: NavHistory,
+    page_list: PageList,
+    back_focus: FocusHandle,
+    forward_focus: FocusHandle,
     pub modal: Option<Modal>,
     modal_focus: FocusHandle,
     modal_prior_focus: Option<FocusHandle>,
@@ -529,6 +534,9 @@ impl SettingsWindow {
             theme,
             system_dark,
             nav: NavHistory::new(initial),
+            page_list: PageList::new(cx),
+            back_focus: cx.focus_handle().tab_stop(true),
+            forward_focus: cx.focus_handle().tab_stop(true),
             modal: None,
             modal_focus: cx.focus_handle(),
             modal_prior_focus: None,
@@ -818,6 +826,9 @@ impl SettingsWindow {
             && !mods.shift
             && key.eq_ignore_ascii_case("f")
         {
+            if self.open_menu.take().is_some() {
+                cx.notify();
+            }
             self.search_input.update(cx, |s, cx| s.focus(window, cx));
             cx.stop_propagation();
             return;
@@ -835,16 +846,42 @@ impl SettingsWindow {
                 window.focus_next(cx);
             }
             let next = window.focused(cx);
-            if !self.searching() && next != previous {
-                self.detail_tab_reveal = next.map(detail_focus::TabReveal::new);
-                cx.notify();
+            if next != previous {
+                let page_option = self.page_list.focused(window);
+                if (page_option.is_some() || self.search_input.read(cx).focus_handle(cx).is_focused(window))
+                    && self.open_menu.take().is_some()
+                {
+                    cx.notify();
+                }
+                if let Some(option) = page_option {
+                    self.page_list.reveal(option, self.searching());
+                    cx.notify();
+                } else if !self.searching() {
+                    self.detail_tab_reveal = next.map(detail_focus::TabReveal::new);
+                    cx.notify();
+                }
             }
             window.prevent_default();
             cx.stop_propagation();
             return;
         }
 
-        if self.modal.is_none() && self.pending_theme_write.is_none() && self.open_menu.is_none() && self.searching() {
+        let navigation_available =
+            self.modal.is_none() && self.pending_theme_write.is_none() && self.open_menu.is_none();
+        if navigation_available && let Some(option) = self.page_list.focused(window) {
+            if mods == Modifiers::default() && self.move_page_focus(option, key, window, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            // Enter and Space click the focused option, not a search result.
+            return;
+        }
+
+        if navigation_available
+            && self.searching()
+            && !self.back_focus.is_focused(window)
+            && !self.forward_focus.is_focused(window)
+        {
             let count = self.search_hits().len();
             if count > 0 {
                 if key == "down" {
