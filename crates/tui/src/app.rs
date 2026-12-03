@@ -1875,7 +1875,7 @@ impl App {
         }
         self.picker_request += 1;
         let mut picker = SessionPicker::new(self.picker_request, connection);
-        picker.load(self.ctl.clone());
+        picker.load(self.ctl.clone(), self.server.clone());
         self.overlay = Some(Overlay::Sessions(Box::new(picker)));
         self.dirty = true;
     }
@@ -1883,7 +1883,7 @@ impl App {
     fn poll_session_picker(&mut self) {
         if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
             let view = (self.view_connection == Some(picker.connection)).then(|| SessionView::of(&self.view));
-            self.dirty |= picker.poll(&self.server, &self.session_id, view, &self.announced);
+            self.dirty |= picker.poll(&self.session_id, view, &self.announced);
         }
     }
 

@@ -575,6 +575,11 @@ impl Control {
         Self::connect_with_role(server, "rex-tui-activity", None, Role::Observer, false).await
     }
 
+    /// The session picker reads inventory and views, not Program Resume observations.
+    pub async fn connect_session_picker_observer(server: &str) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        Self::connect_with_role(server, "rex-tui-picker", None, Role::Observer, false).await
+    }
+
     async fn connect_with_role(
         server: &str,
         name: &str,

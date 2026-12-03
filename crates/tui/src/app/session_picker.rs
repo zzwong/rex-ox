@@ -11,7 +11,7 @@ use crossterm::{event::KeyCode, style::Color};
 use rex_core::{
     control::{Control, Event},
     program::Process,
-    session::{self, SessionEntry},
+    session::{self, SessionEntry, SessionList},
     view::{Announced, SessionView},
 };
 use serde_json::{Value, json};
@@ -249,13 +249,71 @@ impl Catalog {
     }
 }
 
-type ListReply = oneshot::Receiver<Result<(Vec<SessionEntry>, u64)>>;
+type ListReply = oneshot::Receiver<Result<(Vec<SessionEntry>, Option<Observed>)>>;
+
+struct Observed {
+    reader: Arc<Reader>,
+    inventory: Inventory,
+}
+
+enum InventoryStatus {
+    Unchanged,
+    Updated(Vec<SessionEntry>),
+    Disconnected,
+}
+
+struct Inventory {
+    connection: u64,
+    events: mpsc::UnboundedReceiver<Event>,
+    list: SessionList,
+    searchable: HashSet<String>,
+    announced: Announced,
+}
+
+impl Inventory {
+    fn new(connection: u64, events: mpsc::UnboundedReceiver<Event>, sessions: Vec<SessionEntry>, seq: u64) -> Self {
+        let searchable = sessions.iter().map(|entry| entry.id.clone()).collect();
+        let mut list = SessionList::default();
+        list.load(sessions, seq, list.epoch());
+        Self { connection, events, list, searchable, announced: Announced::default() }
+    }
+
+    fn poll(&mut self) -> InventoryStatus {
+        let mut changed = false;
+        loop {
+            let (connection, seq, event) = match self.events.try_recv() {
+                Ok(Event::Server { connection, seq, event, .. }) => (connection, seq, event),
+                Ok(Event::Lost(_) | Event::Back { .. } | Event::Gone(_))
+                | Err(mpsc::error::TryRecvError::Disconnected) => return InventoryStatus::Disconnected,
+                Err(mpsc::error::TryRecvError::Empty) => break,
+            };
+            if connection != self.connection {
+                continue;
+            }
+            let payload = &event["payload"];
+            match event["type"].as_str() {
+                Some("session_created" | "session_destroyed") => changed |= self.list.apply(seq, &event),
+                Some("session_event") if payload["event"]["type"] == "session_view_changed" => {
+                    if let Some(id) = payload["session_id"].as_str()
+                        && let Some(revision) = payload["event"]["payload"]["revision"].as_u64()
+                    {
+                        self.announced.note(id, revision);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed { InventoryStatus::Updated(self.list.entries.clone()) } else { InventoryStatus::Unchanged }
+    }
+}
 
 pub(super) struct Picker {
     pub id: u64,
     pub connection: u64,
     list_reply: Option<ListReply>,
+    observed: Option<Observed>,
     list_failed: bool,
+    inventory_disconnected: bool,
     sessions: Vec<SessionEntry>,
     session_rows: Vec<Row>,
     deleted: HashSet<String>,
@@ -272,7 +330,9 @@ impl Picker {
             id,
             connection,
             list_reply: None,
+            observed: None,
             list_failed: false,
+            inventory_disconnected: false,
             sessions: Vec::new(),
             session_rows: Vec::new(),
             deleted: HashSet::new(),
@@ -284,13 +344,29 @@ impl Picker {
         }
     }
 
-    pub fn load(&mut self, ctl: Control) {
+    pub fn load(&mut self, ctl: Control, server: String) {
         let (mut tx, rx) = oneshot::channel();
         let connection = self.connection;
         tokio::spawn(async move {
+            let list = async {
+                let open = tokio::time::timeout(READ_WITHIN, async {
+                    let (ctl, events) = Control::connect_session_picker_observer(&server).await?;
+                    let reader = Arc::new(Reader { connection: ctl.connection(), ctl });
+                    let (sessions, seq) = session::bootstrap_on_connection(&reader.ctl, reader.connection).await?;
+                    let inventory = Inventory::new(reader.connection, events, sessions.clone(), seq);
+                    let observed = Observed { reader, inventory };
+                    Ok::<_, anyhow::Error>((sessions, Some(observed)))
+                })
+                .await;
+                if let Ok(Ok(observed)) = open {
+                    return Ok(observed);
+                }
+                let (sessions, _) = session::list_sessions_on_connection(&ctl, connection).await?;
+                Ok((sessions, None))
+            };
             tokio::select! {
                 _ = tx.closed() => {},
-                list = session::list_sessions_on_connection(&ctl, connection) => { let _ = tx.send(list); }
+                list = list => { let _ = tx.send(list); }
             }
         });
         self.list_reply = Some(rx);
@@ -298,9 +374,12 @@ impl Picker {
 
     pub fn set_sessions(&mut self, mut sessions: Vec<SessionEntry>, current: &str) {
         sessions.retain(|entry| !self.deleted.contains(&entry.id));
+        if let Some(search) = &mut self.search {
+            search.catalogs.retain(|id, _| sessions.iter().any(|entry| &entry.id == id));
+        }
         self.session_rows = sessions.iter().map(Row::session).collect();
         self.sessions = sessions;
-        if self.search.is_none() {
+        if self.search.is_none() && self.selected.is_none() {
             self.selected = self
                 .session_rows
                 .iter()
@@ -384,7 +463,11 @@ impl Picker {
         let target = self.painted.as_ref()?;
         self.rows().into_iter().find(|row| row.target == *target)?;
         let revision = self.search.as_ref().and_then(|s| s.catalogs.get(&target.session)).map_or(0, |v| v.revision);
-        let reader = self.search.as_ref().and_then(|s| s.reader.clone());
+        let reader = self
+            .observed
+            .as_ref()
+            .filter(|_| target.location != Location::Session)
+            .map(|observed| observed.reader.clone());
         Some(Choice { target: target.clone(), revision, reader })
     }
 
@@ -395,11 +478,11 @@ impl Picker {
     }
 
     pub fn numbered(&self, index: usize) -> Option<String> {
-        self.visible.then(|| self.sessions.get(index).map(|entry| entry.id.clone())).flatten()
+        self.visible().then(|| self.sessions.get(index).map(|entry| entry.id.clone())).flatten()
     }
 
     pub fn visible(&self) -> bool {
-        self.visible
+        self.visible && !self.inventory_disconnected
     }
 
     fn rows(&self) -> Vec<&Row> {
@@ -416,12 +499,13 @@ impl Picker {
             .collect()
     }
 
-    pub fn poll(&mut self, server: &str, current: &str, view: Option<SessionView<'_>>, announced: &Announced) -> bool {
+    pub fn poll(&mut self, current: &str, view: Option<SessionView<'_>>, announced: &Announced) -> bool {
         let mut changed = false;
         if let Some(reply) = &mut self.list_reply {
             match reply.try_recv() {
-                Ok(Ok((sessions, _))) => {
+                Ok(Ok((sessions, observed))) => {
                     self.list_reply = None;
+                    self.observed = observed;
                     self.set_sessions(sessions, current);
                     changed = true;
                 }
@@ -433,15 +517,49 @@ impl Picker {
                 }
             }
         }
-        if let Some(search) = &mut self.search {
-            for id in search.read_events() {
-                changed |= self.remove_session(&id);
-            }
+        if let Some(observed) = &mut self.observed {
+            let status = observed.inventory.poll();
+            let reader = &observed.reader;
+            let status = if !reader.ctl.is_up() || reader.ctl.connection() != reader.connection {
+                InventoryStatus::Disconnected
+            } else {
+                status
+            };
+            changed |= self.accept_inventory(status, current);
         }
-        if let Some(search) = &mut self.search {
-            changed |= search.poll(server, &self.sessions, current, view, announced);
+        if !self.inventory_disconnected
+            && let Some(search) = &mut self.search
+        {
+            changed |= search.poll(&self.sessions, current, view, announced, self.observed.as_ref());
         }
         changed
+    }
+
+    fn accept_inventory(&mut self, status: InventoryStatus, current: &str) -> bool {
+        if self.inventory_disconnected {
+            return false;
+        }
+        match status {
+            InventoryStatus::Unchanged => false,
+            InventoryStatus::Updated(sessions) => {
+                self.set_sessions(sessions, current);
+                true
+            }
+            InventoryStatus::Disconnected => {
+                self.inventory_disconnected = true;
+                self.observed = None;
+                self.sessions.clear();
+                self.session_rows.clear();
+                self.selected = None;
+                if let Some(search) = &mut self.search {
+                    search.worker.abort_all();
+                    search.updates = None;
+                    search.catalogs.clear();
+                }
+                self.unpaint();
+                true
+            }
+        }
     }
 
     pub fn draw(&mut self, f: &mut Frame, area: Rect, active: SessionView<'_>, attached: &str) {
@@ -480,6 +598,7 @@ impl Picker {
         }
         if !compact {
             let hint = match search {
+                _ if self.inventory_disconnected => " esc back ",
                 None if self.list_reply.is_some() => " esc close ",
                 None => " enter switch · / search · n new · g hosts · tab activity · esc close ",
                 Some(search) if search.updates.is_some() => " Searching… · ↑↓ select · enter open · esc back ",
@@ -493,7 +612,9 @@ impl Picker {
         let start = selected.map_or(0, |i| (i + 1).saturating_sub(visible));
         let first_row = r.y + 1 + u16::from(search.is_some());
         if rows.is_empty() {
-            let hint = if self.list_reply.is_some() {
+            let hint = if self.inventory_disconnected {
+                " Session list disconnected; reopen picker"
+            } else if self.list_reply.is_some() {
                 " Reading sessions…"
             } else if self.list_failed {
                 " Could not list sessions"
@@ -565,55 +686,35 @@ struct Search {
     worker: JoinSet<()>,
     started: bool,
     partial: bool,
-    reader: Option<Arc<Reader>>,
-    events: Option<mpsc::UnboundedReceiver<Event>>,
-    announced: Announced,
 }
 
 enum Update {
-    Observer(Arc<Reader>, mpsc::UnboundedReceiver<Event>),
     View(String, Catalog),
     Programs(String, u64, HashMap<String, Vec<String>>),
     Partial,
 }
 
 impl Search {
-    fn read_events(&mut self) -> Vec<String> {
-        let mut destroyed = Vec::new();
-        let Some(events) = &mut self.events else { return destroyed };
-        while let Ok(Event::Server { event, .. }) = events.try_recv() {
-            let payload = &event["payload"];
-            let Some(id) = payload["session_id"].as_str() else { continue };
-            if event["type"] == "session_destroyed" {
-                destroyed.push(id.to_owned());
-            } else if event["type"] == "session_event"
-                && payload["event"]["type"] == "session_view_changed"
-                && let Some(revision) = payload["event"]["payload"]["revision"].as_u64()
-            {
-                self.announced.note(id, revision);
-            }
-        }
-        destroyed
-    }
-
     fn poll(
         &mut self,
-        server: &str,
         sessions: &[SessionEntry],
         current: &str,
         view: Option<SessionView<'_>>,
         announced: &Announced,
+        observed: Option<&Observed>,
     ) -> bool {
         let before = self.catalogs.len();
         self.catalogs.retain(|id, catalog| {
-            !announced.newer_than(id, catalog.revision) && !self.announced.newer_than(id, catalog.revision)
+            !announced.newer_than(id, catalog.revision)
+                && !observed.is_some_and(|o| o.inventory.announced.newer_than(id, catalog.revision))
         });
         let mut changed = self.catalogs.len() != before;
         if changed && self.started {
             self.partial = true;
         }
         if let Some(view) = view.filter(|view| {
-            !announced.newer_than(current, view.revision()) && !self.announced.newer_than(current, view.revision())
+            !announced.newer_than(current, view.revision())
+                && !observed.is_some_and(|o| o.inventory.announced.newer_than(current, view.revision()))
         }) && let Some(entry) = sessions.iter().find(|s| s.id == current)
             && !self.catalogs.get(current).is_some_and(|catalog| catalog.revision >= view.revision())
         {
@@ -621,22 +722,29 @@ impl Search {
             changed = true;
         }
         if !self.started && !self.query.trim().is_empty() && !sessions.is_empty() {
-            let (tx, rx) = mpsc::unbounded_channel();
-            let sessions = sessions
-                .iter()
-                .map(|s| {
-                    let known = self.catalogs.get(&s.id).map(|c| (c.revision, c.terminals.clone()));
-                    ScanSession { entry: s.clone(), known }
-                })
-                .collect();
-            self.worker.spawn(scan(server.to_owned(), sessions, tx));
-            self.updates = Some(rx);
+            if let Some(observed) = observed {
+                let (tx, rx) = mpsc::unbounded_channel();
+                // Sessions discovered after opening are listed as metadata only.
+                let sessions = sessions
+                    .iter()
+                    .filter(|s| observed.inventory.searchable.contains(&s.id))
+                    .map(|s| {
+                        let known = self.catalogs.get(&s.id).map(|c| (c.revision, c.terminals.clone()));
+                        ScanSession { entry: s.clone(), known }
+                    })
+                    .collect();
+                self.worker.spawn(scan(observed.reader.clone(), sessions, tx));
+                self.updates = Some(rx);
+            } else {
+                self.partial = true;
+            }
             self.started = true;
             changed = true;
         }
+        let observer_announced = observed.map(|o| &o.inventory.announced);
         while let Some(updates) = &mut self.updates {
             match updates.try_recv() {
-                Ok(update) => changed |= self.apply(update, sessions, announced),
+                Ok(update) => changed |= self.apply(update, sessions, announced, observer_announced),
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     self.updates = None;
@@ -647,16 +755,18 @@ impl Search {
         changed
     }
 
-    fn apply(&mut self, update: Update, sessions: &[SessionEntry], announced: &Announced) -> bool {
+    fn apply(
+        &mut self,
+        update: Update,
+        sessions: &[SessionEntry],
+        announced: &Announced,
+        observer_announced: Option<&Announced>,
+    ) -> bool {
         match update {
-            Update::Observer(reader, events) => {
-                self.reader = Some(reader);
-                self.events = Some(events);
-            }
             Update::View(id, catalog) => {
                 if !sessions.iter().any(|s| s.id == id)
                     || announced.newer_than(&id, catalog.revision)
-                    || self.announced.newer_than(&id, catalog.revision)
+                    || observer_announced.is_some_and(|a| a.newer_than(&id, catalog.revision))
                     || self.catalogs.get(&id).is_some_and(|known| known.revision >= catalog.revision)
                 {
                     return false;
@@ -678,21 +788,7 @@ struct ScanSession {
     known: Option<(u64, Vec<String>)>,
 }
 
-async fn scan(server: String, sessions: Vec<ScanSession>, tx: mpsc::UnboundedSender<Update>) {
-    let open = tokio::time::timeout(READ_WITHIN, async {
-        let (ctl, events) = Control::connect_observer(&server, "rex-tui-picker").await?;
-        let reader = Arc::new(Reader { connection: ctl.connection(), ctl });
-        session::bootstrap_on_connection(&reader.ctl, reader.connection).await?;
-        Ok::<_, anyhow::Error>((reader, events))
-    })
-    .await;
-    let Ok(Ok((reader, events))) = open else {
-        let _ = tx.send(Update::Partial);
-        return;
-    };
-    if tx.send(Update::Observer(reader.clone(), events)).is_err() {
-        return;
-    }
+async fn scan(reader: Arc<Reader>, sessions: Vec<ScanSession>, tx: mpsc::UnboundedSender<Update>) {
     let (ctl, connection) = (&reader.ctl, reader.connection);
     for ScanSession { entry, known } in sessions {
         if !ctl.is_up() {
@@ -864,6 +960,7 @@ mod tests {
                 Update::View(entry.id.clone(), Catalog::new(entry, SessionView::of(&view(&entry.id, 8)))),
                 &picker.sessions,
                 &announced,
+                None,
             ));
         }
         draw(&mut picker);
@@ -880,17 +977,108 @@ mod tests {
             Update::View(a.id.clone(), Catalog::new(&a, SessionView::of(&view(&a.id, 8)))),
             &picker.sessions,
             &announced,
+            None,
         ));
         assert!(!search.apply(
             Update::View(b.id.clone(), Catalog::new(&b, SessionView::of(&view(&b.id, 7)))),
             &picker.sessions,
             &announced,
+            None,
         ));
         draw(&mut picker);
         assert!(picker.chosen().is_none(), "a matching replacement must never take the old highlight");
         picker.move_selection(KeyCode::Down);
         draw(&mut picker);
         assert_eq!(picker.chosen().unwrap().target.session, b.id);
+    }
+
+    #[test]
+    fn picker_updates_peer_session_rows_on_the_observer_watermark() {
+        let a = session("session-01", "Duplicate");
+        let b = session("session-02", "Duplicate");
+        let (tx, rx) = mpsc::unbounded_channel();
+        let created = |entry: &SessionEntry| json!({"type":"session_created", "payload":{"session":{"session_id":entry.id,"label":entry.label}}});
+        let send = |connection, seq, event| {
+            tx.send(Event::Server { connection, seq, event, received_at: std::time::Instant::now() }).unwrap();
+        };
+        send(4, 9, created(&b)); // Queued before the snapshot, already superseded.
+        send(3, 20, created(&b)); // Not part of this observer generation.
+        let mut inventory = Inventory::new(4, rx, vec![a.clone()], 10);
+        let mut picker = Picker::new(1, 1);
+        picker.set_sessions(inventory.list.entries.clone(), &a.id);
+        assert!(!picker.accept_inventory(inventory.poll(), &a.id));
+        picker.start_search();
+        picker.paste("duplicate");
+        draw(&mut picker);
+        assert_eq!(picker.chosen().unwrap().target.session, a.id);
+
+        send(4, 11, created(&b));
+        assert!(picker.accept_inventory(inventory.poll(), &a.id));
+        assert!(picker.chosen().is_none(), "a changed inventory must be painted first");
+        assert!(!inventory.searchable.contains(&b.id), "a live row must not trigger a pane or program scan");
+        draw(&mut picker);
+        assert_eq!(picker.chosen().unwrap().target.session, a.id);
+        picker.move_selection(KeyCode::Down);
+        draw(&mut picker);
+        assert_eq!(picker.chosen().unwrap().target.session, b.id);
+
+        send(4, 12, json!({"type":"session_destroyed", "payload":{"session_id":b.id}}));
+        send(4, 11, created(&b));
+        assert!(picker.accept_inventory(inventory.poll(), &a.id));
+        assert_eq!(picker.sessions, vec![a.clone()]);
+        draw(&mut picker);
+        assert!(picker.chosen().is_none(), "a matching row cannot inherit a destroyed row's highlight");
+        picker.move_selection(KeyCode::Home);
+        draw(&mut picker);
+        assert_eq!(picker.chosen().unwrap().target.session, a.id);
+    }
+
+    #[test]
+    fn picker_disconnect_retires_painted_rows_and_ignores_late_updates() {
+        let current = session("session-01", "First");
+        let live = session("session-02", "Peer");
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut inventory = Inventory::new(4, rx, vec![current.clone()], 10);
+        let mut picker = Picker::new(1, 1);
+        picker.set_sessions(inventory.list.entries.clone(), &current.id);
+        picker.start_search();
+        picker.paste("peer");
+        let send_created = |seq: u64, entry: &SessionEntry| {
+            let event = json!({"type":"session_created", "payload":{
+                "session":{"session_id":entry.id,"label":entry.label}
+            }});
+            tx.send(Event::Server { connection: 4, seq, event, received_at: std::time::Instant::now() }).unwrap();
+        };
+        send_created(11, &live);
+        assert!(picker.accept_inventory(inventory.poll(), &current.id));
+        draw(&mut picker);
+        assert_eq!(picker.chosen().unwrap().target.session, live.id);
+        let old_paint = picker.paint;
+
+        send_created(12, &session("session-03", "Peer too"));
+        tx.send(Event::Lost("fixture".into())).unwrap();
+        tx.send(Event::Back { resumed: false, connection: 5 }).unwrap();
+        let disconnected = inventory.poll();
+        assert!(matches!(disconnected, InventoryStatus::Disconnected));
+        assert!(picker.accept_inventory(disconnected, &current.id));
+        assert!(!picker.accept_inventory(inventory.poll(), &current.id));
+        assert!(!picker.accept_inventory(InventoryStatus::Updated(vec![live]), &current.id));
+        assert_ne!(picker.paint, old_paint);
+        let grid = frame_text(&draw(&mut picker));
+        assert!(grid.contains("Session list disconnected; reopen picker"));
+        assert!(!grid.contains("[ssion-02]"));
+        assert_eq!(picker.search.as_ref().unwrap().query, "peer");
+        assert!(!picker.visible());
+        assert!(picker.chosen().is_none());
+        assert!(picker.numbered(0).is_none());
+    }
+
+    #[test]
+    fn picker_inventory_without_a_live_sender_is_disconnected() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut inventory = Inventory::new(4, rx, vec![session("session-01", "First")], 10);
+        drop(tx);
+        assert!(matches!(inventory.poll(), InventoryStatus::Disconnected));
     }
 
     #[test]
