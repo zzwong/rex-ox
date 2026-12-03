@@ -1,0 +1,288 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index f57d0971..e539276a 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -1374,6 +1374,69 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
+     state
+ }
+ 
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(super) fn feed_xkb_compose(
++    compose: &mut xkb::compose::State,
++    keysym: xkb::Keysym,
++    pre_edit: &mut Option<String>,
++    accepts_text: impl FnOnce() -> bool,
++) -> xkb::Status {
++    compose.feed(keysym);
++    let status = compose.status();
++    if status != xkb::Status::Nothing && !accepts_text() {
++        // Even a prefix with no visible mark must not reach the next handler.
++        compose.reset();
++        pre_edit.take();
++        return xkb::Status::Nothing;
++    }
++    status
++}
++
++#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
++#[test]
++fn compose_requires_a_focused_accepting_handler() {
++    use xkb::{Keysym, Status, compose};
++
++    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
++    let table = compose::Table::new_from_buffer(
++        &context,
++        "<Multi_key> <apostrophe> <e> : \"é\" eacute\n<dead_acute> <e> : \"é\" eacute\n".as_bytes(),
++        "C.UTF-8",
++        compose::FORMAT_TEXT_V1,
++        compose::COMPILE_NO_FLAGS,
++    )
++    .unwrap();
++    let mut state = compose::State::new(&table, compose::STATE_NO_FLAGS);
++    let mut mark = None;
++    for key in [Keysym::Multi_key, Keysym::apostrophe, Keysym::e] {
++        let status = feed_xkb_compose(&mut state, key, &mut mark, || {
++            assert_ne!(key, Keysym::e, "ordinary input must not query the handler");
++            false
++        });
++        assert_eq!(status, Status::Nothing);
++        assert_eq!(state.status(), Status::Nothing);
++        assert_eq!(state.utf8(), None);
++        assert_eq!(mark, None);
++    }
++
++    for key in [Keysym::Multi_key, Keysym::apostrophe] {
++        assert_eq!(feed_xkb_compose(&mut state, key, &mut mark, || true), Status::Composing);
++    }
++    assert_eq!(feed_xkb_compose(&mut state, Keysym::e, &mut mark, || true), Status::Composed);
++    assert_eq!(state.keysym(), Some(Keysym::eacute));
++    assert_eq!(state.utf8().as_deref(), Some("é"));
++
++    for accepts in [true, false] {
++        state.reset();
++        assert_eq!(feed_xkb_compose(&mut state, Keysym::dead_acute, &mut mark, || true), Status::Composing);
++        mark = Some("´".into());
++        let status = feed_xkb_compose(&mut state, Keysym::dead_acute, &mut mark, || accepts);
++        assert_eq!(status, if accepts { Status::Cancelled } else { Status::Nothing });
++        assert_eq!(mark.is_some(), accepts, "only a text handler can receive the fallback commit");
++    }
++    assert_eq!(feed_xkb_compose(&mut state, Keysym::e, &mut mark, || panic!("prefix was refed")), Status::Nothing);
++}
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
+ 
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index b1b06310..770b8889 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -90,7 +90,7 @@ use super::{
+ use crate::linux::{
+     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT,
+     altgr_from_xkb, capslock_from_xkb, clear_last_key_down, cursor_style_to_icon_names,
+-    get_xkb_compose_state, is_within_click_distance,
++    feed_xkb_compose, get_xkb_compose_state, is_within_click_distance,
+     keyboard_preview::{clear_keyboard_preview, update_keyboard_preview},
+     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+     platform::RevealResultSender, read_fd_with_timeout, record_key_down, reveal_path_internal,
+@@ -2241,8 +2241,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                             keystroke_from_xkb(keymap_state, modifiers, keycode);
+                         let unshifted = unshifted_utf32_from_xkb(keymap_state, keycode);
+                         if let Some(mut compose) = state.compose_state.take() {
+-                            compose.feed(keysym);
+-                            match compose.status() {
++                            let mut pre_edit = state.pre_edit_text.take();
++                            drop(state);
++                            let status = feed_xkb_compose(&mut compose, keysym, &mut pre_edit, || {
++                                focused_window.accepts_focused_text_input()
++                            });
++                            state = client.borrow_mut();
++                            state.pre_edit_text = pre_edit;
++                            match status {
+                                 xkb::Status::Composing => {
+                                     keystroke.key_char = None;
+                                     state.pre_edit_text =
+@@ -2276,7 +2282,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                                     compose.feed(keysym);
+                                     state = client.borrow_mut();
+                                 }
+-                                _ => {}
++                                xkb::Status::Nothing => {}
+                             }
+                             state.compose_state = Some(compose);
+                         }
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/window.rs b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+index 0931030a..35f9e911 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -1510,6 +1510,15 @@ impl WaylandWindowStatePtr {
+         }
+     }
+ 
++    pub(super) fn accepts_focused_text_input(&self) -> bool {
++        let Some(mut handler) = self.state.borrow_mut().input_handler.take() else {
++            return false;
++        };
++        let accepts = handler.query_accepts_focused_text_input();
++        self.state.borrow_mut().input_handler = Some(handler);
++        accepts
++    }
++
+     pub fn handle_ime(&self, ime: ImeInput) {
+         if self.is_blocked() {
+             return;
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 5a0f134f..4ff4ac03 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -52,7 +52,7 @@ use super::{
+ 
+ use crate::linux::{
+     DEFAULT_CURSOR_ICON_NAME, altgr_from_xkb, capslock_from_xkb, cursor_style_to_icon_names,
+-    get_xkb_compose_state, is_within_click_distance,
++    feed_xkb_compose, get_xkb_compose_state, is_within_click_distance,
+     keyboard_preview::{clear_keyboard_preview, update_keyboard_preview},
+     keystroke_from_xkb, keystroke_underlying_dead_key,
+     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
+@@ -241,6 +241,7 @@ pub struct X11ClientState {
+     pub(crate) composing: bool,
+     pub(crate) pre_key_char_down: Option<Keystroke>,
+     pub(crate) pressed_keys: HashSet<u8>,
++    compose_rejected_keys: HashSet<u8>,
+     pub(crate) cursor_handle: cursor::Handle,
+     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
+     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
+@@ -607,6 +608,7 @@ impl X11Connection {
+                 pre_key_char_down: None,
+                 composing: false,
+                 pressed_keys: HashSet::default(),
++                compose_rejected_keys: HashSet::default(),
+ 
+                 cursor_handle,
+                 cursor_styles: HashMap::default(),
+@@ -1326,6 +1328,15 @@ impl X11Client {
+                 // Focus can return while the chord is still down, without a state notification.
+                 self.refresh_keyboard_modifiers(true);
+             }
++            Event::KeymapNotify(event) => {
++                let mut state = self.0.borrow_mut();
++                if state.keyboard_focused_window.is_some() {
++                    // The server sends this snapshot with FocusIn before later key events.
++                    // Forget releases we missed, not presses that still own repeats.
++                    state.pressed_keys.retain(|&code| keymap_key_is_down(&event.keys, code));
++                    state.compose_rejected_keys.retain(|&code| keymap_key_is_down(&event.keys, code));
++                }
++            }
+             Event::FocusOut(event) => {
+                 let window = self.get_window(event.event)?;
+                 clear_keyboard_preview();
+@@ -1335,7 +1346,6 @@ impl X11Client {
+                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
+                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
+                 state.keyboard_focused_window = None;
+-                state.pressed_keys.clear();
+                 if let Some(compose_state) = state.compose_state.as_mut() {
+                     compose_state.reset();
+                 }
+@@ -1406,9 +1416,23 @@ impl X11Client {
+                     let unshifted = unshifted_utf32_from_xkb(&key_event_state, code);
+                     let is_held = !state.pressed_keys.insert(event.detail);
+ 
+-                    if let Some(mut compose_state) = state.compose_state.take() {
+-                        compose_state.feed(keysym);
+-                        match compose_state.status() {
++                    // A repeat belongs to the original press even if app focus moved.
++                    if !state.compose_rejected_keys.contains(&event.detail)
++                        && let Some(mut compose_state) = state.compose_state.take()
++                    {
++                        let mut pre_edit = state.pre_edit_text.take();
++                        let mut rejected = false;
++                        drop(state);
++                        let status = feed_xkb_compose(&mut compose_state, keysym, &mut pre_edit, || {
++                            rejected = !window.accepts_focused_text_input();
++                            !rejected
++                        });
++                        state = self.0.borrow_mut();
++                        if rejected {
++                            state.compose_rejected_keys.insert(event.detail);
++                        }
++                        state.pre_edit_text = pre_edit;
++                        match status {
+                             xkbc::Status::Composed => {
+                                 state.pre_edit_text.take();
+                                 keystroke.key_char = compose_state.utf8();
+@@ -1439,7 +1463,7 @@ impl X11Client {
+                                 state = self.0.borrow_mut();
+                                 compose_state.feed(keysym);
+                             }
+-                            _ => {}
++                            xkbc::Status::Nothing => {}
+                         }
+                         state.compose_state = Some(compose_state);
+                     }
+@@ -1458,6 +1482,7 @@ impl X11Client {
+                 let window = self.get_window(event.event)?;
+                 let mut state = self.0.borrow_mut();
+                 state.pressed_keys.remove(&event.detail);
++                state.compose_rejected_keys.remove(&event.detail);
+ 
+                 let modifiers = modifiers_from_state(event.state);
+                 state.modifiers = modifiers;
+@@ -3359,6 +3384,11 @@ fn valid_scale_factor(scale_factor: f32) -> bool {
+     scale_factor.is_sign_positive() && scale_factor.is_normal()
+ }
+ 
++fn keymap_key_is_down(keys: &[u8; 31], code: u8) -> bool {
++    // KeymapNotify omits byte zero: the first bit describes keycode 8.
++    code >= 8 && keys[usize::from(code / 8 - 1)] & (1 << (code % 8)) != 0
++}
++
+ #[inline]
+ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -> xkbc::State {
+     let keymap = xkb.get_keymap();
+@@ -3396,6 +3426,17 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn keymap_notify_reports_held_physical_keys() {
++        let mut keys = [0; 31];
++        keys[0] = 1;
++        keys[3] = 1 << 4; // Return on a US XKB layout.
++        keys[30] = 1 << 7;
++        let mut tracked = HashSet::from([7, 8, 36, 135, 255]);
++        tracked.retain(|&code| keymap_key_is_down(&keys, code));
++        assert_eq!(tracked, HashSet::from([8, 36, 255]));
++    }
++
+     const TEST_POSITION: Point<Pixels> = point(px(10.0), px(20.0));
+ 
+     fn fp(integral: i32) -> xinput::Fp3232 {
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index a25cd736..f46575e6 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -528,6 +528,7 @@ impl X11WindowState {
+                 xproto::EventMask::EXPOSURE
+                     | xproto::EventMask::STRUCTURE_NOTIFY
+                     | xproto::EventMask::FOCUS_CHANGE
++                    | xproto::EventMask::KEYMAP_STATE
+                     | xproto::EventMask::KEY_PRESS
+                     | xproto::EventMask::KEY_RELEASE
+                     | xproto::EventMask::PROPERTY_CHANGE
+@@ -1333,6 +1334,15 @@ impl X11WindowStatePtr {
+         }
+     }
+ 
++    pub(super) fn accepts_focused_text_input(&self) -> bool {
++        let Some(mut handler) = self.state.borrow_mut().input_handler.take() else {
++            return false;
++        };
++        let accepts = handler.query_accepts_focused_text_input();
++        self.state.borrow_mut().input_handler = Some(handler);
++        accepts
++    }
++
+     pub fn handle_ime_commit(&self, text: String) {
+         if self.is_blocked() {
+             return;

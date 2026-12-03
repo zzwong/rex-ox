@@ -1502,6 +1502,15 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    pub(super) fn accepts_focused_text_input(&self) -> bool {
+        let Some(mut handler) = self.state.borrow_mut().input_handler.take() else {
+            return false;
+        };
+        let accepts = handler.query_accepts_focused_text_input();
+        self.state.borrow_mut().input_handler = Some(handler);
+        accepts
+    }
+
     pub fn handle_ime(&self, ime: ImeInput) {
         if self.is_blocked() {
             return;

@@ -452,7 +452,7 @@ pub struct Workspace {
     /// A shown session missing from the list, being checked with the server.
     probing: Option<String>,
     /// A destroyed session loses its direct attachment even if Undo brings its ID back.
-    shown_destroyed: bool,
+    pub(crate) shown_destroyed: bool,
     pending_create_notices: Vec<String>,
     /// Sessions this window is closing, which leave without a warning and
     /// without first showing that they have no tabs.
@@ -1973,6 +1973,7 @@ impl Workspace {
                     if gone && session == self.session_id && !self.is_switching() {
                         if !self.shown_destroyed {
                             self.shown_destroyed = true;
+                            self.retire_tab_menu();
                             self.cancel_navigation_step();
                         }
                         self.shown_session_closed();
@@ -2320,6 +2321,7 @@ impl Workspace {
                 // The shown one is still ending until the window has moved on.
                 if id == self.session_id {
                     self.shown_destroyed = true;
+                    self.retire_tab_menu();
                     self.recover_switch_input(false, cx);
                     if self.switches.restore != RestoreAttach::Idle {
                         self.switches.restore = RestoreAttach::Destroyed;
@@ -2997,7 +2999,7 @@ impl Workspace {
         }
         self.palette_closed = None;
         self.palette_snapshot = None;
-        self.tab_menu = None;
+        self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
         self.leader = None;
         self.pane_motion.clear();
         self.tiled_drop_presentation = tiled_drag::Presentation::default();

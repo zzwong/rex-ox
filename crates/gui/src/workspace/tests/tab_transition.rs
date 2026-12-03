@@ -1,6 +1,8 @@
+use super::script_question_keys::dispatch_key;
 use super::{TestPeer, test_control_peer, with_test_clipboard_workspace, with_test_workspace};
 use crate::{settings::Settings, workspace::*};
 use futures::{SinkExt, StreamExt};
+use gpui_kit::EntityInputHandler;
 use tokio::runtime::{Builder, Runtime};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -31,6 +33,95 @@ fn draw(handle: WindowHandle<Workspace>, app: &mut App) {
         window.draw(cx).clear(cx);
     })
     .unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn tab_menu_keeps_keys_through_shown_session_destruction() {
+    with_test_workspace(module_path!(), "tab_menu_keeps_keys_through_shown_session_destruction", |handle, app| {
+        let blink = handle
+            .update(app, |ws, window, cx| {
+                ws.session_id = "source".into();
+                ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                ws.focus_sidebar_filter(window, cx);
+                assert!(ws.sidebar_filter_focused(window, cx));
+                ws.open_session_menu("source", point(px(50.), px(55.)), window, cx);
+                assert!(!ws.accepts_text_input(window, cx));
+                ws.cursor_blink_gen
+            })
+            .unwrap();
+        dispatch_key(handle, app, Keystroke::parse("down").unwrap());
+        handle
+            .update(app, |ws, window, cx| {
+                ws.assert_tab_menu_state(Some(crate::tab_menu::Item::NewTab), true, true);
+                let destroyed = json!({"type":"session_destroyed", "payload":{"session_id":"source"}});
+                ws.on_server_event(1, &destroyed, (ws.control_connection, Instant::now(), window), cx);
+                ws.assert_tab_menu_state(None, false, false);
+                let mut shell = super::focused_pane_view("com.superlogical.terminal.shell");
+                shell["session_id"] = json!("destination");
+                assert!(ws.install_switched_view("destination".into(), shell, cx).1);
+                assert!(ws.tab_menu_has_keys() && !ws.accepts_text_input(window, cx));
+            })
+            .unwrap();
+        draw(handle, app);
+        handle.read(app).unwrap().assert_tab_menu_state(None, false, false);
+        for key in ["down", "x", "enter"] {
+            dispatch_key(handle, app, Keystroke::parse(key).unwrap());
+        }
+        handle
+            .update(app, |ws, window, cx| {
+                assert_eq!(ws.cursor_blink_gen, blink, "no key reached the pane");
+                assert!(ws.palette.is_none() && !ws.is_switching());
+                assert!(ws.focus.is_focused(window) && !ws.sidebar_filter_focused(window, cx));
+                assert!(!ws.tab_menu_has_keys() && ws.accepts_text_input(window, cx));
+            })
+            .unwrap();
+        dispatch_key(handle, app, Keystroke::parse("enter").unwrap());
+        assert_ne!(handle.read(app).unwrap().cursor_blink_gen, blink, "the next press reaches the pane");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn tab_menu_probe_retires_even_a_live_other_tab() {
+    with_test_workspace(module_path!(), "tab_menu_probe_retires_even_a_live_other_tab", |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, window, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                let pos = point(px(50.), px(55.));
+                ws.open_session_menu("source", pos, window, cx);
+                let open = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                    ws.open_session_tab_menu("destination", "target", crate::tab_menu::Place::Sidebar, pos, window, cx);
+                };
+                ws.install_switched_view("destination".into(), destination(), cx);
+                assert!(ws.tab_menu.is_none(), "an ordinary switch clears a live menu");
+                ws.install_switched_view("source".into(), source("right", 2), cx);
+                open(ws, window, cx);
+                let shown = ws.sessions.entries.remove(0);
+                ws.check_shown();
+                ws.assert_tab_menu_state(None, true, false);
+                ws.probing = Some("source".into());
+                ws.on_msg(Msg::Probed { connection: ctl.connection(), session: "source".into(), gone: true }, cx);
+                ws.assert_tab_menu_state(None, false, false);
+                ws.sessions.entries.insert(0, shown);
+                ws.check_shown();
+                ws.assert_tab_menu_state(None, false, false);
+                open(ws, window, cx);
+                ws.assert_tab_menu_state(None, false, false);
+                ws.install_switched_view("destination".into(), destination(), cx);
+            })
+            .unwrap();
+        draw(handle, app);
+        handle.read(app).unwrap().assert_tab_menu_state(None, false, false);
+        dispatch_key(handle, app, Keystroke::parse("escape").unwrap());
+        handle
+            .update(app, |ws, _, cx| {
+                ws.install_switched_view("source".into(), source("left", 1), cx);
+                assert!(ws.tab_menu.is_none(), "install must not resurrect a closing menu");
+            })
+            .unwrap();
+        ctl.close();
+    });
 }
 
 fn motion(ws: &Workspace) -> (f32, f32) {

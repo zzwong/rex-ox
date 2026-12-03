@@ -89,7 +89,7 @@ use super::{
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT,
     altgr_from_xkb, capslock_from_xkb, clear_last_key_down, cursor_style_to_icon_names,
-    get_xkb_compose_state, is_within_click_distance,
+    feed_xkb_compose, get_xkb_compose_state, is_within_click_distance,
     keyboard_preview::{clear_keyboard_preview, update_keyboard_preview},
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     platform::RevealResultSender, read_fd_with_timeout, record_key_down, reveal_path_internal,
@@ -2236,8 +2236,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             keystroke_from_xkb(keymap_state, modifiers, keycode);
                         let unshifted = unshifted_utf32_from_xkb(keymap_state, keycode);
                         if let Some(mut compose) = state.compose_state.take() {
-                            compose.feed(keysym);
-                            match compose.status() {
+                            let mut pre_edit = state.pre_edit_text.take();
+                            drop(state);
+                            let status = feed_xkb_compose(&mut compose, keysym, &mut pre_edit, || {
+                                focused_window.accepts_focused_text_input()
+                            });
+                            state = client.borrow_mut();
+                            state.pre_edit_text = pre_edit;
+                            match status {
                                 xkb::Status::Composing => {
                                     keystroke.key_char = None;
                                     state.pre_edit_text =
@@ -2271,7 +2277,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                     compose.feed(keysym);
                                     state = client.borrow_mut();
                                 }
-                                _ => {}
+                                xkb::Status::Nothing => {}
                             }
                             state.compose_state = Some(compose);
                         }

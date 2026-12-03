@@ -1375,6 +1375,69 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn feed_xkb_compose(
+    compose: &mut xkb::compose::State,
+    keysym: xkb::Keysym,
+    pre_edit: &mut Option<String>,
+    accepts_text: impl FnOnce() -> bool,
+) -> xkb::Status {
+    compose.feed(keysym);
+    let status = compose.status();
+    if status != xkb::Status::Nothing && !accepts_text() {
+        // Even a prefix with no visible mark must not reach the next handler.
+        compose.reset();
+        pre_edit.take();
+        return xkb::Status::Nothing;
+    }
+    status
+}
+
+#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
+#[test]
+fn compose_requires_a_focused_accepting_handler() {
+    use xkb::{Keysym, Status, compose};
+
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let table = compose::Table::new_from_buffer(
+        &context,
+        "<Multi_key> <apostrophe> <e> : \"é\" eacute\n<dead_acute> <e> : \"é\" eacute\n".as_bytes(),
+        "C.UTF-8",
+        compose::FORMAT_TEXT_V1,
+        compose::COMPILE_NO_FLAGS,
+    )
+    .unwrap();
+    let mut state = compose::State::new(&table, compose::STATE_NO_FLAGS);
+    let mut mark = None;
+    for key in [Keysym::Multi_key, Keysym::apostrophe, Keysym::e] {
+        let status = feed_xkb_compose(&mut state, key, &mut mark, || {
+            assert_ne!(key, Keysym::e, "ordinary input must not query the handler");
+            false
+        });
+        assert_eq!(status, Status::Nothing);
+        assert_eq!(state.status(), Status::Nothing);
+        assert_eq!(state.utf8(), None);
+        assert_eq!(mark, None);
+    }
+
+    for key in [Keysym::Multi_key, Keysym::apostrophe] {
+        assert_eq!(feed_xkb_compose(&mut state, key, &mut mark, || true), Status::Composing);
+    }
+    assert_eq!(feed_xkb_compose(&mut state, Keysym::e, &mut mark, || true), Status::Composed);
+    assert_eq!(state.keysym(), Some(Keysym::eacute));
+    assert_eq!(state.utf8().as_deref(), Some("é"));
+
+    for accepts in [true, false] {
+        state.reset();
+        assert_eq!(feed_xkb_compose(&mut state, Keysym::dead_acute, &mut mark, || true), Status::Composing);
+        mark = Some("´".into());
+        let status = feed_xkb_compose(&mut state, Keysym::dead_acute, &mut mark, || accepts);
+        assert_eq!(status, if accepts { Status::Cancelled } else { Status::Nothing });
+        assert_eq!(mark.is_some(), accepts, "only a text handler can receive the fallback commit");
+    }
+    assert_eq!(feed_xkb_compose(&mut state, Keysym::e, &mut mark, || panic!("prefix was refed")), Status::Nothing);
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]

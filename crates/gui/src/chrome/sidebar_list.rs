@@ -630,7 +630,9 @@ impl Workspace {
                             let other_host = (!host.is_current).then(|| host.clone());
                             let menu_open = host.is_current
                                 && self.tab_menu.as_ref().is_some_and(|m| {
-                                    m.session == sid && m.window.as_ref() == Some(&go_wid) && !m.reveal.closing
+                                    m.session.as_deref() == Some(sid.as_str())
+                                        && m.window.as_ref() == Some(&go_wid)
+                                        && !m.reveal.closing
                                 });
                             // No tab of a session off screen is in front, so
                             // none takes the active tab's icon.

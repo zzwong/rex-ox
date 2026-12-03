@@ -528,6 +528,7 @@ impl X11WindowState {
                 xproto::EventMask::EXPOSURE
                     | xproto::EventMask::STRUCTURE_NOTIFY
                     | xproto::EventMask::FOCUS_CHANGE
+                    | xproto::EventMask::KEYMAP_STATE
                     | xproto::EventMask::KEY_PRESS
                     | xproto::EventMask::KEY_RELEASE
                     | xproto::EventMask::PROPERTY_CHANGE
@@ -1331,6 +1332,15 @@ impl X11WindowStatePtr {
                 }
             }
         }
+    }
+
+    pub(super) fn accepts_focused_text_input(&self) -> bool {
+        let Some(mut handler) = self.state.borrow_mut().input_handler.take() else {
+            return false;
+        };
+        let accepts = handler.query_accepts_focused_text_input();
+        self.state.borrow_mut().input_handler = Some(handler);
+        accepts
     }
 
     pub fn handle_ime_commit(&self, text: String) {

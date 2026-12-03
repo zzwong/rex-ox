@@ -54,7 +54,8 @@ impl Place {
 }
 
 pub struct TabMenu {
-    pub session: String,
+    /// The original explicit target; none leaves the card dismissal-only.
+    pub session: Option<String>,
     /// The tab it is for, or none for the session's own row.
     pub window: Option<String>,
     /// The host whose session row opened it, when the window shows another
@@ -485,7 +486,7 @@ impl Workspace {
         let insets = crate::chrome::client_frame_insets(window.window_decorations());
         let at = point(position.x - insets.left, position.y - insets.top);
         self.tab_menu = Some(TabMenu {
-            session: session.to_owned(),
+            session: Some(session.to_owned()),
             window: window_id.map(str::to_owned),
             host,
             place,
@@ -497,7 +498,19 @@ impl Workspace {
             prior_focus,
             width: None,
         });
+        if self.shown_destroyed {
+            self.retire_tab_menu();
+        }
         cx.notify();
+    }
+
+    pub(crate) fn retire_tab_menu(&mut self) {
+        if let Some(menu) = self.tab_menu.as_mut().filter(|m| !m.reveal.closing) {
+            menu.session.take();
+            menu.prior_focus.take();
+            menu.selected = None;
+            menu.confirming = false;
+        }
     }
 
     pub(crate) fn tab_menu_has_keys(&self) -> bool {
@@ -574,7 +587,7 @@ impl Workspace {
             return;
         }
         let Some(m) = self.tab_menu.as_ref() else { return };
-        let session = m.session.clone();
+        let Some(session) = m.session.clone() else { return };
         let Some(id) = m.window.clone() else {
             self.run_session_item(&session, item, window, cx);
             return;
@@ -763,14 +776,24 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn assert_tab_menu_state(&self, selected: Option<Item>, actionable: bool, saved_focus: bool) {
+        let menu = self.tab_menu.as_ref().unwrap();
+        assert_eq!(menu.selected, selected);
+        assert_eq!(menu.prior_focus.is_some(), saved_focus);
+        assert_eq!(self.tab_menu_rows().is_some(), actionable);
+        assert!(!menu.confirming);
+    }
+
     fn tab_menu_rows(&self) -> Option<MenuRows> {
         let m = self.tab_menu.as_ref()?;
-        let Some(id) = m.window.as_deref() else { return self.session_menu_rows(m) };
-        let marked = self.tab_marked(&m.session, id);
-        let muted = self.attention_tab(&m.session, id).muted;
-        let other = m.session != self.session_id;
+        let session = m.session.as_deref()?;
+        let Some(id) = m.window.as_deref() else { return self.session_menu_rows(m, session) };
+        let marked = self.tab_marked(session, id);
+        let muted = self.attention_tab(session, id).muted;
+        let other = session != self.session_id;
         if other {
-            let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(&m.session)? else {
+            let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(session)? else {
                 return None;
             };
             let others = tabs.len().saturating_sub(1);
@@ -791,18 +814,17 @@ impl Workspace {
         })
     }
 
-    fn session_menu_rows(&self, m: &TabMenu) -> Option<MenuRows> {
-        let session = &m.session;
+    fn session_menu_rows(&self, m: &TabMenu, session: &str) -> Option<MenuRows> {
         // Another host is listed by a read-only observer.
         let (movable, index, count) = if let Some(host) = m.host.as_ref().filter(|h| !h.is_current) {
-            if self.host_sidebar_sessions(&host.canonical).is_some_and(|all| !all.contains(session)) {
+            if self.host_sidebar_sessions(&host.canonical).is_some_and(|all| !all.iter().any(|id| id == session)) {
                 return None;
             }
             let ids = self.host_session_ids(host);
-            (false, ids.iter().position(|id| id == session), ids.len())
+            (false, ids.iter().position(|id| id.as_str() == session), ids.len())
         } else {
             let index = self.sessions.position(session);
-            if *session != self.session_id && index.is_none() {
+            if session != self.session_id && index.is_none() {
                 return None;
             }
             (true, index, self.sessions.entries.len())
@@ -901,7 +923,9 @@ fn unavailable_card(
     open: f32,
     viewport: Size<Pixels>,
 ) -> AnyElement {
-    let label = if menu.window.is_some() {
+    let label = if menu.session.is_none() {
+        "This menu is no longer available. Press Enter or Esc to dismiss."
+    } else if menu.window.is_some() {
         "This tab is no longer available. Press Enter or Esc to dismiss."
     } else {
         "This session is no longer available. Press Enter or Esc to dismiss."
