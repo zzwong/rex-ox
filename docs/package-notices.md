@@ -41,11 +41,11 @@ its Corresponding Source.
 
 ## Dispositions for current packages
 
-| Input | Text shipped in `THIRD-PARTY-NOTICES.txt` or blocker |
+| Input | Current disposition and text shipped in `THIRD-PARTY-NOTICES.txt` |
 | --- | --- |
-| Program marks from `crates/gui/assets/marks/` | The MIT terms and attributions for `copilot.svg` (Primer Octicons) and `amp.svg`, `antigravity.svg`, and `codex.svg` (LobeHub) ship with their sources. The Aider placeholder is covered by the app's `LICENSE`. **Blocked:** Simple Icons' CC0-1.0 collection terms do not establish a grant for `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, or `qwen-code.svg`. |
-| Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings remain blocked below. |
-| `packaging/linux/icons/hicolor/` | **Blocked:** A grant for the launcher illustration was not recorded in #652. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
+| Program marks from `crates/gui/assets/marks/` | The MIT terms and attributions for `copilot.svg` (Primer Octicons) and `amp.svg`, `antigravity.svg`, and `codex.svg` (LobeHub) ship with their sources. The Aider placeholder is covered by the app's `LICENSE`. Retained by project decision: Simple Icons' CC0-1.0 collection terms do not establish a grant for `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, or `qwen-code.svg`. |
+| Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
+| `packaging/linux/icons/hicolor/` | Retained by project decision: a grant for the launcher illustration was not recorded in #652. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
 | Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. For `MIT OR Apache-2.0`, the package uses the standard Apache-2.0 text and preserves source attributions; the published crate does not include a root licence file. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
@@ -100,54 +100,42 @@ artwork, third-party XML or native inputs built with Zig. The package notices
 still need the applicable texts, attributions and source instructions. The
 notice generator's licence vocabulary is not the Cargo allowlist.
 
-## Artwork and mark permissions review
+## Retained artwork and mark use
 
-This part of #743 covers the Linux package artwork bound by the asset
-digests in [`review.toml`](../packaging/linux/notices/review.toml). The
-evidence comes from the repository's source records and introducing changes
-and the cached `gpui-kit-assets` 0.11.0 crate at source revision
-`e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`). The
-existing notices cover the recorded terms for Lucide, Feather, Fluent UI,
-Primer Octicons and Lobe Icons. Thirteen drawings across 20 asset inputs
-remain on hold because the reviewed records lack asset-level grants.
+The project retains the current launcher illustration, eleven program marks
+and GPUI Kit defaults in source and packages. This decision does not establish
+asset-level grants or blanket permission. The evidence below comes from the
+repository's source records and introducing changes and the cached
+`gpui-kit-assets` 0.11.0 crate at source revision
+`e97fe438129c5e4ccab504f2e6fafd9a4e396bba` (`.cargo_vcs_info.json`). Asset
+digests are bound in the reviewed [`review.toml`](../packaging/linux/notices/review.toml).
+Existing notices cover the recorded terms for Lucide, Feather, Fluent UI,
+Primer Octicons and Lobe Icons.
 
-| Artwork held | Evidence and distribution | Decision needed |
-| --- | --- | --- |
-| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | #652 identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. | Record the original work, its rights holder and terms covering redistribution of the illustration and resized copies in source and packages. Alternatively, replace the illustration with documented artwork and verify every copy. |
-| `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, `qwen-code.svg` | [Program mark sources](../crates/gui/assets/marks/SOURCES.md) trace each path to the pinned Simple Icons collection and explain the conversion to a monochrome mask. The collection disclaimer leaves the six drawings' terms open. `marks.rs` embeds them in rex-gui. | For each drawing, document terms covering the exact source, conversion, tinting and redistribution, or use a generic glyph and remove the old drawing from the candidate source and embedded mark table. |
-| `github.svg` from GPUI Kit | The pinned crate lists it in `default-icons.txt`. The crate's `README.md` describes Apache-2.0 for code and `LICENSE-LUCIDE` records ISC and Feather MIT for Lucide artwork. The retained GitHub drawing has no asset-specific grant in those records. | Establish both the drawing's terms and acceptable trademark use, or omit the drawing from the embedded fallback set. |
-| `resize-corner.svg`, `window-close.svg`, `window-maximize.svg`, `window-minimize.svg`, `window-restore.svg` from GPUI Kit | All five appear in the same default list. The crate distinguishes retained artwork from Lucide and supplies no per-drawing provenance for these files. GPUI Component's title bar requests the four window-control paths. | Trace the exact drawings to terms that cover their distribution, or replace or omit them at the fallback source. Preserve working window controls if replacing the fallback set. |
+| Retained artwork | Evidence and distribution |
+| --- | --- |
+| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. #652 identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes of the same illustration. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. |
+| Eleven program marks under `crates/gui/assets/marks/` | Retained by project decision. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) record each source, conversion to a monochrome mask and tinting. Simple Icons' collection disclaimer leaves the terms of six drawings open: `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg` and `qwen-code.svg`. The MIT notices for `copilot.svg`, `amp.svg`, `antigravity.svg` and `codex.svg` record their artwork terms. `aider.svg` is an original placeholder covered by the app's `LICENSE`. `marks.rs` embeds all eleven. |
+| `github.svg` from GPUI Kit | Retained by project decision. The pinned crate lists it in `default-icons.txt`. Its `README.md` describes Apache-2.0 for code and `LICENSE-LUCIDE` records ISC and Feather MIT for Lucide artwork. The GitHub drawing has no asset-specific grant in those records. |
+| `resize-corner.svg`, `window-close.svg`, `window-maximize.svg`, `window-minimize.svg`, `window-restore.svg` from GPUI Kit | Retained by project decision. All five appear in the same default list. The crate distinguishes retained artwork from Lucide and supplies no per-drawing provenance for these files. GPUI Component's title bar requests the four window-control paths. |
+
+The program names and marks are used for nominative identification of
+third-party programs in pane headers and tabs, the Settings preview and
+onboarding. This use does not imply endorsement, and neither nominative use
+nor a collection licence is a new copyright grant for a drawing.
 
 `AppIcons` composes `RexIcons` with GPUI Kit's default assets. Removing an
-entry from `RexIcons` alone leaves the default copy embedded. For any
-replacement or omission, review the actual selected and default lists,
-update their notice dispositions and digests, and check the rebuilt
-packages and GUI payload for the old drawing. Also test the affected GUI
-surfaces on X11 and Wayland.
+entry from `RexIcons` alone leaves the default copy embedded. Review the
+selected and default lists, notice dispositions and digests if artwork changes,
+and check the rebuilt packages and GUI payload. Test affected GUI surfaces on
+X11 and Wayland.
 
-Brand use remains open for the ten program logo drawings, the GitHub
-fallback mark if retained, and the third-party program names. The program
-marks identify detected programs in pane headers and tabs and also appear
-in the Settings preview. The MIT notice for Copilot, Amp, Antigravity and
-Codex records artwork terms. The Aider placeholder uses original artwork
-and a third-party program name. For each use, record the applicable brand
-policy or permission, the surfaces and any limits on modification, tinting
-or use next to the app's identity.
-
-Review use of Rex in two contexts. The README names Rex as the compatible
-server and credits Superlogical with an explicit non-affiliation statement.
-The desktop entry and RPM AppStream metadata also display `Rex` as the app
-name, and the GUI uses `About Rex`. Decide whether those app-identity uses
-are supported by the available terms, or use a distinct display name and
-keep Rex in compatibility text. Record the decision for the intended source
-and binary distributions. The app's MIT grant covers repository-owned work.
-Keep the existing credits and non-affiliation statement in that review.
-
-For each hold, record the rights holder, the exact source revision or asset
-digest, and the grant and notice requirements for the intended distribution.
-If the record remains incomplete, exclude or replace the affected artwork
-or mark before redistribution. Apply those decisions when reviewing candidate
-copies under the [release checklist](releasing.md#candidate-privacy-checklist).
+The README names Rex as the compatible server, credits Superlogical and keeps
+an explicit non-affiliation statement. The desktop entry and RPM AppStream
+metadata display `Rex` as the app name, and the GUI uses `About Rex`; the
+display name remains for now. The app's MIT grant covers repository-owned
+work, not undocumented third-party artwork. Carry these decisions and caveats
+into candidate copies under the [release checklist](releasing.md#candidate-privacy-checklist).
 
 ## Other blockers and follow-ups
 
