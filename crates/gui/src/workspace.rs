@@ -529,7 +529,7 @@ pub struct Workspace {
     pub header_reveal: Option<(String, Instant)>,
     pub menu: Option<crate::contextmenu::ContextMenu>,
     resume_card: Option<resume_card::Card>,
-    pending_resume_focus: Option<(String, Task<()>)>,
+    pending_resume_focus: Option<resume_card::PendingResumeFocus>,
     resume_request_id: u64,
     /// The filter menu replaced the sidebar's filter button with its field.
     pub host_filter_menu: bool,
@@ -2737,6 +2737,7 @@ impl Workspace {
             self.sidebar_swipe.reset();
         }
         self.view = v;
+        self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
         let tab = SessionView::of(&self.view).active_window().and_then(|window| {
             let tab =

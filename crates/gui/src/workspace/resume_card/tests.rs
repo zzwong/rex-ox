@@ -246,9 +246,14 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
     let key =
         |key| KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
     with_test_workspace(module_path!(), "only_a_current_menu_resume_wait_consumes_escape", move |workspace, cx| {
-        for (focus_changes, local_return) in
-            [(&["b2"][..], false), (&["b2", "b1"], false), (&[], false), (&["b2"], true)]
-        {
+        for (focus_changes, local_return, consumes_escape) in [
+            (&["b2"][..], false, true),
+            (&["b2", "b1"], false, false),
+            (&["b1", "b2"], false, true),
+            (&["b2", "b1", "b2"], false, false),
+            (&[], false, false),
+            (&["b2"], true, false),
+        ] {
             let (rt, mut peer) = workspace
                 .update(cx, |ws, window, cx| {
                     let peer = install_test_terminal_peer(ws);
@@ -276,6 +281,8 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
             });
             workspace
                 .update(cx, |ws, window, cx| {
+                    let mut reached = false;
+                    let mut retired = false;
                     for &block in focus_changes {
                         let mut view = ws.view.clone();
                         view["session_id"] = json!("fixture");
@@ -283,13 +290,24 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
                         view["windows"][0]["focused_block_id"] = json!(block);
                         ws.on_view(view);
                         assert_eq!(ws.focused_block().as_deref(), Some(block));
+                        if block == "b2" {
+                            reached = true;
+                        } else if reached {
+                            retired = true;
+                        }
+                        assert_eq!(
+                            ws.pending_resume_focus.is_none(),
+                            retired,
+                            "the held request must retire on the first departure from b2, not before",
+                        );
+                        assert!(!ws.resume_card_for("b2"), "the focus reply is still held");
                     }
                     if local_return {
                         ws.focus_pane("b1", cx);
                     }
                     assert_eq!(
                         ws.context_menu_key(&key("escape"), window, cx),
-                        !local_return && focus_changes.last() == Some(&"b2"),
+                        consumes_escape,
                         "only the focused target owns Escape after server views {focus_changes:?}, local return: {local_return}",
                     );
                     assert!(ws.pending_resume_focus.is_none());

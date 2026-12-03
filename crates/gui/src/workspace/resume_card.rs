@@ -28,6 +28,12 @@ struct Target {
     block: String,
 }
 
+pub(super) struct PendingResumeFocus {
+    target: Target,
+    reached: bool,
+    _task: Task<()>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Ticket {
     target: Target,
@@ -322,11 +328,12 @@ impl Workspace {
             self.open_resume_card(window, cx);
             return;
         }
+        let reached = self.resume_target().as_ref() == Some(&target);
+        let pending_target = target.clone();
         self.focus_pane(block, cx);
         let Some(focus) = self.pending_pane_focus().filter(|f| f.block.as_deref() == Some(block)) else { return };
         let (focus, view) = (focus.revision.clone(), self.paste_view.subscribe());
         let (navigation, incarnation) = (self.navigation, self.control_incarnation);
-        let block = target.block.clone();
         // Don't request records until both the focus reply and the shown view agree.
         let task = cx.spawn_in(window, async move |this, cx| {
             let deadline = cx.background_executor().timer(Duration::from_secs(20));
@@ -347,7 +354,22 @@ impl Workspace {
                 }
             });
         });
-        self.pending_resume_focus = Some((block, task));
+        self.pending_resume_focus = Some(PendingResumeFocus { target: pending_target, reached, _task: task });
+    }
+
+    pub(super) fn note_pending_resume_view(&mut self) {
+        if self.pending_resume_focus.is_none() {
+            return;
+        }
+        let target = self.resume_target();
+        if let Some(pending) = &mut self.pending_resume_focus {
+            if target.as_ref() == Some(&pending.target) {
+                pending.reached = true;
+            } else if pending.reached {
+                // Do not revive an old menu choice if a later view returns to this pane.
+                self.cancel_resume_focus();
+            }
+        }
     }
 
     pub(crate) fn cancel_resume_focus(&mut self) {
@@ -355,7 +377,9 @@ impl Workspace {
     }
 
     pub(crate) fn resume_focus_escape(&mut self) -> bool {
-        self.pending_resume_focus.take().is_some_and(|(block, _)| self.focused_block().as_deref() == Some(&block))
+        self.pending_resume_focus
+            .take()
+            .is_some_and(|pending| self.focused_block().as_deref() == Some(&pending.target.block))
     }
 
     pub(super) fn open_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
