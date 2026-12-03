@@ -350,6 +350,7 @@ impl Workspace {
     ) {
         // A replaced tab or session menu must stop taking keys before this one opens.
         self.close_tab_menu(cx);
+        self.cancel_resume_focus();
         self.menu = Some(ContextMenu::new(entries, target, at));
         self.host_filter_menu = false;
         cx.notify();
@@ -372,6 +373,7 @@ impl Workspace {
         let target = self.menu.as_ref().and_then(|m| m.target.clone());
         self.close_context_menu(cx);
         match target {
+            Some(block) if cmd == Command::ShowProgramResume => self.open_resume_from_menu(&block, window, cx),
             Some(block) => self.command_on(&block, cmd, window, cx),
             // A menu without a pane names the session in the palette's step,
             // as the tab menu does, rather than opening the sidebar's field.
@@ -386,8 +388,10 @@ impl Workspace {
 
     /// Gives an open menu first say over a key. True when the menu took it.
     pub fn context_menu_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(m) = self.menu.as_mut().filter(|m| !m.closing) else { return false };
         let k = &ev.keystroke;
+        let Some(m) = self.menu.as_mut().filter(|m| !m.closing) else {
+            return k.key == "escape" && self.resume_focus_escape();
+        };
         let mods = &k.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
         let outcome = if plain { m.key(&k.key) } else { MenuKey::Pass };

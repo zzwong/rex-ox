@@ -309,9 +309,14 @@ fn landing(raw: &Value, target: &Location) -> anyhow::Result<Landing> {
 }
 
 impl Workspace {
-    pub(super) fn reset_navigation(&mut self) {
+    fn supersede_navigation(&mut self) {
         self.cancel_tiled_navigation();
+        self.cancel_resume_focus();
         self.navigation += 1;
+    }
+
+    pub(super) fn reset_navigation(&mut self) {
+        self.supersede_navigation();
         self.cancel_navigation_step();
         self.focus_navigation.walk = FocusWalk::default();
     }
@@ -396,8 +401,7 @@ impl Workspace {
                     hover_return = self.tiled_hover_return();
                 }
                 // A queued direction becomes a place choice when its turn starts.
-                self.cancel_tiled_navigation();
-                self.navigation += 1;
+                self.supersede_navigation();
             }
             let step = if hover_return.is_some() {
                 Some(Step::Reverse(None))

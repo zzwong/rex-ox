@@ -1,17 +1,18 @@
-use std::future::pending;
+use std::{future::pending, pin::pin, time::Duration};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{
     program_resume::{Arguments, CommandKind, Details, Inspection, Record, Refusal, Source, State},
     view::SessionView,
 };
+use tokio::sync::watch;
 
 use crate::{
     theme::{Theme, alpha, color},
     tooltip,
 };
 
-use super::Workspace;
+use super::{FocusView, Workspace};
 
 pub(crate) const LABEL: &str = "Show Program Resume";
 const CAPTION: &str = "The server decides whether to restart a program. Rex only shows what it reported.";
@@ -273,8 +274,20 @@ fn group_label(details: &Details, args: &Arguments) -> String {
     }
 }
 
+async fn wait_for_resume_focus(mut focus: watch::Receiver<Option<FocusView>>, mut view: watch::Receiver<u64>) -> bool {
+    if focus.borrow().is_none() {
+        let _ = focus.changed().await;
+    }
+    let Some(FocusView::Confirmed(revision)) = *focus.borrow() else { return false };
+    view.wait_for(|&seen| seen >= revision).await.is_ok()
+}
+
 impl Workspace {
     fn resume_target(&self) -> Option<Target> {
+        self.resume_target_for(&self.focused_block()?)
+    }
+
+    fn resume_target_for(&self, block: &str) -> Option<Target> {
         let generation = self.control_connection;
         if !self.window_active
             || !self.current_control(generation)
@@ -284,18 +297,65 @@ impl Workspace {
         {
             return None;
         }
-        let block = self.focused_block().filter(|b| !self.closed.contains(b) && self.is_terminal_block(b))?;
+        let tab = SessionView::of(&self.view).active_window()?;
+        if self.closed.contains(block)
+            || !tab.blocks().any(|b| b.id() == Some(block) && rex_core::session::is_terminal(b.raw()))
+        {
+            return None;
+        }
         Some(Target {
             host: self.server.clone(),
             generation,
             session: self.session_id.clone(),
-            tab: SessionView::of(&self.view).active_window_id()?.to_owned(),
-            block,
+            tab: tab.id()?.to_owned(),
+            block: block.to_owned(),
         })
     }
 
     pub(crate) fn resume_menu_ready(&self, block: &str) -> bool {
-        self.resume_target().is_some_and(|target| target.block == block)
+        self.resume_target_for(block).is_some()
+    }
+
+    pub(crate) fn open_resume_from_menu(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.resume_target_for(block) else { return };
+        if self.focused_block().as_deref() == Some(block) && !self.should_focus_pane(block) {
+            self.open_resume_card(window, cx);
+            return;
+        }
+        self.focus_pane(block, cx);
+        let Some(focus) = self.pending_pane_focus().filter(|f| f.block.as_deref() == Some(block)) else { return };
+        let (focus, view) = (focus.revision.clone(), self.paste_view.subscribe());
+        let (navigation, incarnation) = (self.navigation, self.control_incarnation);
+        let block = target.block.clone();
+        // Don't request records until both the focus reply and the shown view agree.
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let deadline = cx.background_executor().timer(Duration::from_secs(20));
+            let confirmed = matches!(
+                futures::future::select(pin!(wait_for_resume_focus(focus, view)), pin!(deadline)).await,
+                futures::future::Either::Left((true, _))
+            );
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.cancel_resume_focus();
+                if confirmed
+                    && ws.current_navigation(navigation, target.generation)
+                    && ws.control_incarnation == incarnation
+                    && ws.focus.is_focused(window)
+                    && ws.resume_target().as_ref() == Some(&target)
+                    && !ws.view_revisions.newer_than(&target.session, ws.revision)
+                {
+                    ws.open_resume_card(window, cx);
+                }
+            });
+        });
+        self.pending_resume_focus = Some((block, task));
+    }
+
+    pub(crate) fn cancel_resume_focus(&mut self) {
+        self.pending_resume_focus = None;
+    }
+
+    pub(crate) fn resume_focus_escape(&mut self) -> bool {
+        self.pending_resume_focus.take().is_some_and(|(block, _)| self.focused_block().as_deref() == Some(&block))
     }
 
     pub(super) fn open_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,6 +456,7 @@ impl Workspace {
     }
 
     pub(crate) fn close_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_resume_focus();
         if let Some(card) = self.resume_card.take() {
             if card.focus.is_focused(window) || card.reveal_focus.is_focused(window) {
                 card.prior_focus.as_ref().unwrap_or(&self.focus).focus(window, cx);

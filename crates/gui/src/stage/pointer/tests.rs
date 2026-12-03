@@ -1606,6 +1606,97 @@ fn an_xi_valuator_scroll_event_can_move_less_than_one_row() {
     assert_eq!((reversed.top, reversed.fraction()), (live, 0.0));
 }
 
+#[test]
+fn pane_body_menu_preserves_the_other_panes_selection() {
+    use crate::workspace::tests::install_test_terminal_peer;
+    use futures::StreamExt;
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent};
+    use std::time::Duration;
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "pane_body_menu_preserves_the_other_panes_selection",
+        |workspace, cx| {
+            for (output, button, shift, menu, report) in [
+                (&b"left"[..], MouseButton::Right, false, true, false),
+                (&b"\x1b[?1000h\x1b[?1006h"[..], MouseButton::Right, false, true, false),
+                (&b"\x1b[?1000h\x1b[?1006h"[..], MouseButton::Right, true, false, true),
+                (&b"left"[..], MouseButton::Left, false, false, false),
+            ] {
+                let (rt, mut peer) = workspace
+                    .update(cx, |ws, window, cx| {
+                        let control = install_test_terminal_peer(ws);
+                        ws.drag = None;
+                        ws.settings.right_click_menu = true;
+                        ws.settings.focus_follows_mouse = false;
+                        let metrics = preview_workspace(ws, output);
+                        let tab = &mut ws.view["windows"][0];
+                        tab["focused_block_id"] = serde_json::json!("b2");
+                        let blocks = tab["layers"][0]["blocks"].as_array_mut().unwrap();
+                        let mut second = blocks[0].clone();
+                        second["block_id"] = serde_json::json!("b2");
+                        blocks.push(second);
+                        let mut right = mouse_term(b"right selection");
+                        assert!(right.pane.select_all());
+                        let selection = right.pane.selection_text().unwrap();
+                        ws.terms.insert("b2".into(), right);
+                        ws.painted = vec![
+                            ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
+                            ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
+                        ];
+                        ws.update_painted_grids(&metrics, box_at(0.0, 0.0, 440.0, 140.0), 1.0, Instant::now());
+                        let grid = ws.painted_grids["b1"];
+                        let position = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 1.5);
+                        ws.mouse_down(
+                            &MouseDownEvent {
+                                button,
+                                position,
+                                modifiers: Modifiers { shift, ..Modifiers::default() },
+                                click_count: 1,
+                                first_mouse: false,
+                            },
+                            window,
+                            cx,
+                        );
+                        assert_eq!(ws.menu.take().and_then(|m| m.target).as_deref(), menu.then_some("b1"));
+                        assert_eq!(
+                            ws.terms["b2"].pane.selection_text().as_deref(),
+                            menu.then_some(selection.as_str()),
+                            "{button:?} shift={shift} must only clear the other pane's selection when not opening a menu",
+                        );
+                        assert_eq!(matches!(ws.drag, Some(super::Drag::Report { .. })), report);
+                        assert_eq!(matches!(ws.drag, Some(super::Drag::Select(_))), button == MouseButton::Left);
+                        control
+                    })
+                    .unwrap();
+                rt.block_on(async {
+                    let mut next = async || loop {
+                        let frame = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                        let request: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                        if request["method"] != "block_creator.list" {
+                            break request;
+                        }
+                    };
+                    if !menu {
+                        let request = tokio::time::timeout(Duration::from_secs(2), next()).await.unwrap();
+                        assert_eq!(request["method"], "session.focus_block");
+                        assert_eq!(request["payload"], serde_json::json!({"session_id": "fixture", "block_id": "b1"}));
+                    }
+                    if report {
+                        let request = tokio::time::timeout(Duration::from_secs(2), next()).await.unwrap();
+                        assert_eq!(request["method"], "block.method");
+                        assert_eq!(request["payload"], serde_json::json!({
+                            "session_id": "fixture", "block_id": "b1", "method": "write", "args": {"data": "\x1b[<2;3;2M"},
+                        }));
+                    }
+                    let extra = tokio::time::timeout(Duration::from_millis(100), next()).await;
+                    assert!(extra.is_err(), "unexpected request for {button:?} shift={shift}: {extra:?}");
+                });
+            }
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn right_click_over_a_tracking_program_follows_the_setting() {
     use gpui_kit::MouseButton::{Left, Middle, Right};

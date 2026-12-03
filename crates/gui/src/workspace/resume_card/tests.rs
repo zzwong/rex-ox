@@ -189,6 +189,118 @@ fn pending() -> Claim {
     Claim { ticket: ticket(), lookup: Lookup::Pending, revealed: false, retired: false }
 }
 
+#[tokio::test]
+async fn menu_resume_waits_for_both_the_reply_and_its_view() {
+    use futures::FutureExt;
+    use tokio::sync::watch;
+
+    use super::{FocusView, wait_for_resume_focus};
+
+    for view_first in [false, true] {
+        let (focus, reply) = watch::channel(None);
+        let (shown, view) = watch::channel(1);
+        let mut ready = std::pin::pin!(wait_for_resume_focus(reply, view));
+        assert!(ready.as_mut().now_or_never().is_none());
+        if view_first {
+            shown.send_replace(2);
+        } else {
+            focus.send_replace(Some(FocusView::Confirmed(2)));
+        }
+        assert!(ready.as_mut().now_or_never().is_none());
+        if view_first {
+            focus.send_replace(Some(FocusView::Confirmed(2)));
+        } else {
+            shown.send_replace(2);
+        }
+        assert!(ready.await);
+    }
+}
+
+#[tokio::test]
+async fn menu_resume_does_not_accept_an_unanswered_or_refused_focus() {
+    use tokio::sync::watch;
+
+    use super::{FocusView, wait_for_resume_focus};
+
+    for result in [Some(FocusView::Unanswered(2)), None] {
+        let (focus, reply) = watch::channel(result);
+        let (_shown, view) = watch::channel(2);
+        drop(focus);
+        assert!(!wait_for_resume_focus(reply, view).await);
+    }
+}
+
+#[test]
+fn only_a_current_menu_resume_wait_consumes_escape() {
+    use std::time::Duration;
+
+    use futures::StreamExt;
+    use gpui_kit::{KeyDownEvent, Keystroke, Point};
+    use serde_json::{Value, json};
+
+    use crate::{
+        contextmenu::Entry,
+        workspace::tests::{install_test_terminal_peer, with_test_workspace},
+    };
+
+    let key =
+        |key| KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
+    with_test_workspace(module_path!(), "only_a_current_menu_resume_wait_consumes_escape", move |workspace, cx| {
+        for (focus_changes, local_return) in
+            [(&["b2"][..], false), (&["b2", "b1"], false), (&[], false), (&["b2"], true)]
+        {
+            let (rt, mut peer) = workspace
+                .update(cx, |ws, window, cx| {
+                    let peer = install_test_terminal_peer(ws);
+                    ws.window_active = true;
+                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                        "block_id": "b2", "flavor": "com.superlogical.terminal.shell",
+                    }));
+                    ws.open_context_menu(
+                        vec![Entry::item(super::LABEL, Command::ShowProgramResume)],
+                        Some("b2".into()),
+                        Point::default(),
+                        cx,
+                    );
+                    assert!(ws.context_menu_key(&key("down"), window, cx));
+                    assert!(ws.context_menu_key(&key("enter"), window, cx));
+                    peer
+                })
+                .unwrap();
+            rt.block_on(async {
+                let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+                let request: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+                assert_eq!(request["method"], "session.focus_block");
+                assert_eq!(request["payload"]["block_id"], "b2");
+                // Keep the reply outstanding until after the Escape checks.
+            });
+            workspace
+                .update(cx, |ws, window, cx| {
+                    for &block in focus_changes {
+                        let mut view = ws.view.clone();
+                        view["session_id"] = json!("fixture");
+                        view["revision"] = json!(ws.revision + 1);
+                        view["windows"][0]["focused_block_id"] = json!(block);
+                        ws.on_view(view);
+                        assert_eq!(ws.focused_block().as_deref(), Some(block));
+                    }
+                    if local_return {
+                        ws.focus_pane("b1", cx);
+                    }
+                    assert_eq!(
+                        ws.context_menu_key(&key("escape"), window, cx),
+                        !local_return && focus_changes.last() == Some(&"b2"),
+                        "only the focused target owns Escape after server views {focus_changes:?}, local return: {local_return}",
+                    );
+                    assert!(ws.pending_resume_focus.is_none());
+                    assert!(!ws.context_menu_key(&key("escape"), window, cx));
+                    assert!(!ws.resume_card_for("b2"));
+                })
+                .unwrap();
+        }
+    });
+}
+
 #[test]
 fn cannot_accept_after_switch_disconnect_or_supersession() {
     let request = ticket();

@@ -784,6 +784,22 @@ impl Workspace {
             return;
         }
         let Some(block) = self.pane_at(ev.position) else { return };
+        let grid = self.painted_grids.get(&block).copied();
+        let press = self.terms.get(&block).map(|t| {
+            press_action(
+                ev.button,
+                ev.modifiers.shift,
+                grid.is_some() && t.pane.mouse_tracking(),
+                self.settings.right_click_menu,
+            )
+        });
+        // The menu has its own target. Inspecting it need not select that pane.
+        if on_header.is_none() && press == Some(Press::Menu) {
+            if !grid.is_some_and(|g| g.projected) {
+                self.open_terminal_menu(&block, ev.position, cx);
+            }
+            return;
+        }
         let selecting = self.drag.as_ref().and_then(Drag::selection);
         for (b, t) in self.terms.iter_mut() {
             if *b != block && !selecting.is_some_and(|s| s.block == *b) {
@@ -804,18 +820,11 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some(grid) = self.painted_grids.get(&block).copied() else {
-            if self.terms.contains_key(&block)
-                && press_action(ev.button, ev.modifiers.shift, false, self.settings.right_click_menu) == Press::Menu
-            {
-                self.open_terminal_menu(&block, ev.position, cx);
-            }
+        let Some(grid) = grid else {
             cx.notify();
             return;
         };
-        let Some(t) = self.terms.get(&block) else { return };
-        let press =
-            press_action(ev.button, ev.modifiers.shift, t.pane.mouse_tracking(), self.settings.right_click_menu);
+        let Some(press) = press else { return };
         if grid.projected {
             if matches!(press, Press::Select | Press::Report { .. }) {
                 self.cancel_resize_preview(&block, cx);
@@ -828,7 +837,7 @@ impl Workspace {
         // link hit must not suppress the fallback program report.
         let link_at = (ev.button == MouseButton::Left
             && links::opens_on_press(self.settings.link_handling, ev.modifiers.control))
-        .then(|| grid.link_hit_cell(t, ev.position))
+        .then(|| grid.link_hit_cell(self.terms.get(&block)?, ev.position))
         .flatten();
         if let Some(link_at) = link_at
             && self.activate_terminal_link(
@@ -869,7 +878,6 @@ impl Workspace {
                     }
                 }
             }
-            Press::Menu => self.open_terminal_menu(&block, ev.position, cx),
             Press::Select => {
                 if self.drag.is_some() {
                     return;
@@ -903,7 +911,7 @@ impl Workspace {
                     self.paste_into(&block, text, cx);
                 }
             }
-            Press::Nothing => {}
+            Press::Menu | Press::Nothing => {}
         }
         cx.notify();
     }

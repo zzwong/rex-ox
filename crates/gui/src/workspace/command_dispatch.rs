@@ -283,7 +283,15 @@ impl Workspace {
             return;
         }
         match cmd {
-            Command::Paste if image_paste::use_image_paste(intent, self.copy.is_some(), self.find.is_some()) => {
+            Command::Paste
+                if image_paste::use_image_paste(
+                    intent,
+                    self.copy
+                        .as_ref()
+                        .is_some_and(|copy| self.target.as_ref().is_none_or(|block| block == &copy.block)),
+                    self.find.is_some(),
+                ) =>
+            {
                 self.queue_pane_clipboard(true, cx);
             }
             Command::OpenPalette if self.blocks_palette_toggle(window) => {}

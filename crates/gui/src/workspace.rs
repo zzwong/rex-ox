@@ -526,6 +526,7 @@ pub struct Workspace {
     pub header_reveal: Option<(String, Instant)>,
     pub menu: Option<crate::contextmenu::ContextMenu>,
     resume_card: Option<resume_card::Card>,
+    pending_resume_focus: Option<(String, Task<()>)>,
     resume_request_id: u64,
     /// The filter menu replaced the sidebar's filter button with its field.
     pub host_filter_menu: bool,
@@ -1271,6 +1272,7 @@ impl Workspace {
             header_reveal: None,
             menu: None,
             resume_card: None,
+            pending_resume_focus: None,
             resume_request_id: 0,
             host_filter_menu: false,
             target: None,
