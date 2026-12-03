@@ -139,22 +139,27 @@ impl SettingsWindow {
         self.host_discovery.load = Some(load);
         cx.spawn_in(window, async move |this, cx| {
             let Some(list) = cx.background_executor().spawn(async move { read() }).await else { return };
-            let _ = this.update_in(cx, |sw, window, cx| {
-                if !matches!(sw.modal, Some(Modal::Host { editing: None })) || !sw.host_discovery.complete(form, list) {
-                    return;
-                }
-                if sw.host_discovery.focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
-                    if let Some(index) = sw.host_discovery.cursor {
-                        sw.host_discovery.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
-                    } else {
-                        sw.host_discovery.fields_scroll.scroll_to_item(ADDRESS_FIELD);
-                        sw.host_address_input.update(cx, |s, cx| s.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |sw, window, cx| sw.complete_host_discovery(form, list, window, cx));
         })
         .detach();
+    }
+
+    fn complete_host_discovery(&mut self, form: u64, list: TailnetList, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.modal, Some(Modal::Host { editing: None })) || !self.host_discovery.complete(form, list) {
+            return;
+        }
+        if self.host_discovery.focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+            if let Some(index) = self.host_discovery.cursor {
+                self.host_discovery.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            } else {
+                self.host_discovery.fields_scroll.scroll_to_item(ADDRESS_FIELD);
+                self.host_address_input.update(cx, |s, cx| s.focus(window, cx));
+            }
+        } else if self.control_focus(HOST_ICON_ID, cx).is_focused(window) {
+            // The peer list changes this row's position. Reveal it using the next layout.
+            self.host_discovery.fields_scroll.scroll_to_item(ICON_ROW);
+        }
+        cx.notify();
     }
 
     pub(super) fn clear_host_test(&mut self) {
@@ -412,6 +417,96 @@ pub(super) mod tests {
         assert_eq!(sw.host_address_input.read(cx).value().as_ref(), address);
         assert!(matches!(sw.host_test, HostTest::Idle));
         assert!(!sw.host_saving);
+    }
+
+    #[::core::prelude::v1::test]
+    fn discovery_keeps_the_focused_host_icon_visible_in_both_arrival_orders() {
+        with_test_workspace_then(
+            module_path!(),
+            "discovery_keeps_the_focused_host_icon_visible_in_both_arrival_orders",
+            true,
+            |_, cx| {
+                cx.set_global(NoHostOperations);
+                let local = Settings::settings_path().unwrap().with_file_name("local.sock");
+                let local = local.to_str().unwrap().to_owned();
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(760.), px(400.)), cx))),
+                    ..Default::default()
+                };
+                let settings = cx
+                    .open_window(options, |window, cx| {
+                        cx.new(|cx| {
+                            SettingsWindow::new(
+                                super::super::Page::Section(super::super::Section::General),
+                                false,
+                                Settings::default(),
+                                None,
+                                local.clone(),
+                                Default::default(),
+                                crate::diagnostics::local(&local, false, true),
+                                None,
+                                window,
+                                cx,
+                            )
+                        })
+                    })
+                    .unwrap();
+                move |cx| {
+                    let draw = |cx: &mut App| {
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                    };
+                    for peers_first in [true, false] {
+                        let complete = |sw: &mut SettingsWindow, window: &mut Window, cx: &mut Context<_>| {
+                            let form = sw.host_discovery.form;
+                            sw.complete_host_discovery(form, fixture(), window, cx);
+                        };
+                        settings
+                            .update(cx, |sw, window, cx| {
+                                window.activate_window();
+                                sw.modal = Some(Modal::Host { editing: None });
+                                sw.host_discovery.reset();
+                                sw.host_discovery.focus = Some(cx.focus_handle().tab_stop(true));
+                                sw.host_discovery.set_list(TailnetList::Loading);
+                                if peers_first {
+                                    complete(sw, window, cx);
+                                }
+                                cx.notify();
+                            })
+                            .unwrap();
+                        draw(cx);
+                        settings
+                            .update(cx, |sw, window, cx| {
+                                sw.control_focus(HOST_ICON_ID, cx).focus(window, cx);
+                                sw.reveal_host_tab(window, cx);
+                            })
+                            .unwrap();
+                        draw(cx);
+                        if !peers_first {
+                            settings.update(cx, complete).unwrap();
+                            draw(cx);
+                        }
+                        settings
+                            .update(cx, |sw, window, cx| {
+                                assert!(sw.control_focus(HOST_ICON_ID, cx).is_focused(window));
+                                let scroll = &sw.host_discovery.fields_scroll;
+                                let row = scroll.bounds_for_item(ICON_ROW).unwrap();
+                                let viewport = scroll.bounds();
+                                let offset = scroll.offset().y;
+                                assert!(offset < px(0.), "fixture must require vertical scrolling");
+                                assert!(
+                                    row.top() + offset >= viewport.top() - px(1.)
+                                        && row.bottom() + offset <= viewport.bottom() + px(1.),
+                                    "focused icon row outside Add Host scroll viewport (peers_first={peers_first})",
+                                );
+                            })
+                            .unwrap();
+                    }
+                }
+            },
+        );
     }
 
     #[::core::prelude::v1::test]
