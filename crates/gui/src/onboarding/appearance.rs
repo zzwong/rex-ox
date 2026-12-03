@@ -6,11 +6,11 @@ use std::{
 use gpui_kit::{prelude::*, *};
 use serde_json::json;
 
-use super::{CARD_PADDING, control_label, secondary};
+use super::{CARD_PADDING, card_button, section_label};
 use crate::{
     settings::Settings,
     settings_window::{
-        kit,
+        kit::{self, ButtonStyle},
         model::{custom_theme_names, load_all_themes},
         pages_core::{STRIP_GROUP_GAP, STRIP_HAIRLINE_W, STRIP_TILE_GAP, strip_groups, strip_offset_by},
     },
@@ -19,7 +19,7 @@ use crate::{
 };
 
 // Reserve the kit thumbnail's preview and label height plus the group label and gap.
-const STRIP_HEIGHT: f32 = 139.0;
+const STRIP_HEIGHT: f32 = 141.0;
 
 #[derive(Default)]
 pub(crate) struct ThemeStrip(CatalogState);
@@ -189,7 +189,7 @@ impl Workspace {
                         .flex_col()
                         .gap(px(6.0))
                         .flex_shrink_0()
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(group.label))
+                        .child(section_label(theme, group.label))
                         .child(div().flex().items_start().gap(px(STRIP_TILE_GAP)).children(tiles)),
                 );
             }
@@ -202,24 +202,24 @@ impl Workspace {
                 .child("Loading themes…")
                 .into_any_element()
         };
-        let choose = secondary(
+        let choose = kit::button(
             "onboarding-choose-theme",
-            "Choose Theme",
+            "Choose Theme…",
+            ButtonStyle::Neutral,
+            true,
             theme,
             cx.listener(|ws, _, window, cx| ws.command_in(Command::ChooseTheme, window, cx)),
         );
+        // The strip runs to the card's edges, which clip it, and keeps the
+        // insets at the ends of its scroll range.
         div()
             .w_full()
+            .py(px(CARD_PADDING))
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .child(control_label(theme, "Theme"))
-            // Clip at the card edges while keeping the insets at the ends of the scroll range.
-            .child(crate::bounds::watching(
-                div().mx(px(-CARD_PADDING)).min_w_0().h(px(STRIP_HEIGHT)).child(strip),
-                "onboarding-theme-strip",
-            ))
-            .child(crate::bounds::watching(div().self_start().child(choose), "onboarding-choose-theme"))
+            .gap(px(4.0))
+            .child(crate::bounds::watching(div().min_w_0().h(px(STRIP_HEIGHT)).child(strip), "onboarding-theme-strip"))
+            .child(div().px(px(CARD_PADDING)).flex().child(card_button(choose, "onboarding-choose-theme")))
             .into_any_element()
     }
 }

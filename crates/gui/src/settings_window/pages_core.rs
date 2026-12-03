@@ -132,7 +132,7 @@ pub(crate) fn strip_offset_by(list: &[Theme], selected: &str, is_custom: impl Fn
 
 /// The Toolbar layout segments, in the Mac's order, each with the icon of
 /// where the tabs go.
-const TOOLBAR_LAYOUT_SEGMENTS: [(&str, IconName, ToolbarLayout); 4] = [
+pub(crate) const TOOLBAR_LAYOUT_SEGMENTS: [(&str, IconName, ToolbarLayout); 4] = [
     ("Above", IconName::PanelTop, ToolbarLayout::Above),
     ("Left", IconName::PanelLeft, ToolbarLayout::Left),
     ("Right", IconName::PanelRight, ToolbarLayout::Right),
@@ -2425,7 +2425,7 @@ pub(crate) fn detail_kv(k: &str, v: &str, theme: &Theme) -> Div {
         .child(div().text_color(color(theme.text)).child(v.to_owned()))
 }
 
-fn appearance_tile(
+pub(crate) fn appearance_tile(
     id: impl Into<ElementId>,
     label: &str,
     selected: bool,
@@ -2433,9 +2433,9 @@ fn appearance_tile(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let ring = if selected { color(theme.accent) } else { alpha(theme.chrome, 0.0) };
     div()
         .id(id)
+        .group(kit::TILE_GROUP)
         .flex()
         .flex_col()
         .items_center()
@@ -2445,7 +2445,7 @@ fn appearance_tile(
         .role(Role::RadioButton)
         .aria_label(label.to_owned())
         .aria_toggled(if selected { Toggled::True } else { Toggled::False })
-        .child(div().p(px(2.5)).rounded(px(12.0)).border_2().border_color(ring).child(thumb))
+        .child(kit::picture_ring(selected, theme).child(thumb))
         .child(
             div()
                 .text_size(px(11.5))
@@ -2455,7 +2455,7 @@ fn appearance_tile(
         )
 }
 
-fn scheme_mini_preview(scheme: ColorScheme, theme: &Theme) -> AnyElement {
+pub(crate) fn scheme_mini_preview(scheme: ColorScheme, theme: &Theme) -> AnyElement {
     let bg = match scheme {
         ColorScheme::Light => color(0xf6f5f0),
         ColorScheme::Dark => color(0x13161b),

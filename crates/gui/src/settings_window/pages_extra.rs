@@ -176,7 +176,7 @@ fn volume_slider(sw: &SettingsWindow, volume: u8, theme: &Theme, cx: &mut Contex
         .child(compact(IconName::Volume2).text_color(color(theme.muted)))
 }
 
-fn status_pill(label: &str, tone: RollupTone, theme: &Theme) -> Div {
+pub(crate) fn status_pill(label: &str, tone: RollupTone, theme: &Theme) -> Div {
     let (bg, border, fg) = match tone {
         RollupTone::Ok => (alpha(theme.ok, 0.14), alpha(theme.ok, 0.35), color(theme.ok)),
         RollupTone::Warn => (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), color(theme.accent)),
@@ -204,7 +204,7 @@ const AGENT_MARK: f32 = 16.0;
 /// An agent's mark in the tile the sidebar's tab icon uses: the card's ground,
 /// a hairline, and the mark tinted against it. An agent `marks` has no
 /// artwork for keeps the neutral letter tile.
-fn agent_tile(id: &str, theme: &Theme, icons: &kit::IconFinish) -> AnyElement {
+pub(crate) fn agent_tile(id: &str, theme: &Theme, icons: &kit::IconFinish) -> AnyElement {
     match agent_program(id) {
         Some(program) => div()
             .size(px(AGENT_TILE))

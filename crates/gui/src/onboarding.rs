@@ -26,12 +26,18 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use crate::icons::{IconName, icon, sized};
+use crate::icons::{APP_LOGO, IconName, compact, sized};
 
 use crate::{
-    agents::{MIGRATION_AGENTS, SkillStatus, agent_program},
-    settings::{ColorScheme, Settings, ToolbarLayout},
-    settings_window::kit,
+    a11y::Control,
+    agents::{HarnessStatus, INTEGRATION_AGENTS, MIGRATION_AGENTS, RollupTone, SkillStatus, agent_program},
+    settings::{ColorScheme, Settings},
+    settings_window::{
+        kit::{self, ButtonStyle, TileSize},
+        model::Section,
+        pages_core::{TOOLBAR_LAYOUT_SEGMENTS, appearance_tile, scheme_mini_preview},
+        pages_extra::{agent_tile, status_pill},
+    },
     theme::{Theme, alpha, color},
     themes::mix,
     workspace::{Command, Msg, Workspace, allows_startup_argv, shell_creation_error, write_explicit_clipboard},
@@ -285,36 +291,64 @@ async fn launch_migration(
     Ok(MigrationLaunch::Started(view))
 }
 
-const LAYOUT_CHOICES: &[(&str, &str, ToolbarLayout)] = &[
-    ("onboarding-layout-above", "Above", ToolbarLayout::Above),
-    ("onboarding-layout-below", "Below", ToolbarLayout::Below),
-    ("onboarding-layout-left", "Left Side", ToolbarLayout::Left),
-    ("onboarding-layout-right", "Right Side", ToolbarLayout::Right),
-];
-
 /// A handler for a button or link.
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// A 64px tile with the step's mark in it.
-fn hero(theme: &Theme, glyph: IconName) -> AnyElement {
+/// Below this pane height the step tiles go and the app icon shrinks, so the
+/// card and the Back and Continue row fit at 900x620.
+const SHORT_PANE: f32 = 700.0;
+
+/// The widest a step's card gets. The other steps' cards are narrower.
+const PAGE_WIDTH: f32 = 640.0;
+const APPEARANCE_WIDTH: f32 = 560.0;
+const AGENTS_WIDTH: f32 = 400.0;
+const FINISH_WIDTH: f32 = 420.0;
+
+/// What a step draws over the walkthrough's pane: a picture, a title and a
+/// line under it, an optional card, and the actions that stay in view
+/// below the scrolling part.
+struct Page {
+    hero: Option<AnyElement>,
+    title: &'static str,
+    subtitle: &'static str,
+    card: Option<AnyElement>,
+    footer: AnyElement,
+}
+
+/// The app icon, with a check on the finish page, as the Mac app ends.
+fn app_hero(theme: &Theme, side: f32, done: bool) -> AnyElement {
+    let badge = side * 0.3;
     div()
-        .w(px(64.0))
-        .h(px(64.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(16.0))
-        .bg(color(theme.accent))
-        .text_color(theme.on_accent())
-        .child(sized(glyph, 32.0))
+        .relative()
+        .size(px(side))
+        .flex_none()
+        .child(img(APP_LOGO).size(px(side)))
+        .when(done, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .right(px(-badge * 0.1))
+                    .bottom(px(-badge * 0.1))
+                    .size(px(badge))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(color(theme.bg))
+                    .bg(color(theme.ok))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(color(0xffffff))
+                    .child(sized(IconName::Check, badge * 0.6)),
+            )
+        })
         .into_any_element()
 }
 
 fn heading(theme: &Theme, text: &str) -> AnyElement {
     div()
-        .text_size(px(26.0))
-        // The UI font has no bold face here; semibold is the heaviest it draws.
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(30.0))
+        .line_height(relative(1.15))
+        .font_weight(FontWeight::BOLD)
         .text_color(color(theme.text))
         .text_center()
         .child(text.to_owned())
@@ -323,57 +357,101 @@ fn heading(theme: &Theme, text: &str) -> AnyElement {
 
 fn subtitle(theme: &Theme, text: &str) -> AnyElement {
     div()
-        .text_size(px(15.0))
+        .mt(px(8.0))
+        .text_size(px(14.0))
         .text_color(color(theme.muted))
         .text_center()
-        .max_w(px(460.0))
+        .max_w(px(420.0))
         .child(text.to_owned())
         .into_any_element()
 }
 
-const CARD_PADDING: f32 = 18.0;
-
-fn card(theme: &Theme, children: Vec<AnyElement>) -> AnyElement {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .p(px(CARD_PADDING))
-        .rounded(px(12.0))
-        .bg(color(theme.raised))
-        .children(children)
-        .into_any_element()
+/// A card as Settings draws one: hairline edge, inset hairlines between
+/// sections, and no wider than `width`.
+fn card(theme: &Theme, width: f32, sections: Vec<AnyElement>) -> AnyElement {
+    kit::card(theme, sections).w_full().max_w(px(width)).into_any_element()
 }
 
-/// A pill button. Without a click it's the disabled form: dimmed and inert.
-fn pill(id: &'static str, label: String, theme: &Theme, accent: bool, on_click: Option<Click>) -> AnyElement {
-    let (bg, ink) = if accent { (theme.accent, theme.on_accent()) } else { (theme.chrome, color(theme.text)) };
+const CARD_PADDING: f32 = 16.0;
+
+fn section(children: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().p(px(CARD_PADDING)).flex().flex_col().gap(px(8.0)).children(children)
+}
+
+fn section_label(theme: &Theme, label: &str) -> Div {
+    div().text_size(px(12.0)).text_color(color(theme.muted)).child(label.to_owned())
+}
+
+/// The page's main action: a solid accent pill, with an arrow when it moves
+/// to the next step. Without a click it's the disabled form, tinted as the
+/// Mac app tints it.
+fn primary(id: &'static str, label: &str, arrow: bool, theme: &Theme, on_click: Option<Click>) -> AnyElement {
+    let enabled = on_click.is_some();
+    let (bg, ink) = if enabled {
+        (color(theme.accent), theme.on_accent())
+    } else {
+        (alpha(theme.accent, 0.16), alpha(theme.accent, 0.7))
+    };
+    let hover = alpha(theme.accent, 0.88);
     let button = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.to_owned())
         .h(px(34.0))
         .px(px(18.0))
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(6.0))
         .rounded(px(17.0))
-        .bg(color(bg))
+        .bg(bg)
         .text_color(ink)
         .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(label);
+        .child(label.to_owned())
+        .when(arrow, |d| d.child(sized(IconName::ArrowRight, 16.0)));
     let button = match on_click {
-        Some(on_click) => button.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(on_click),
-        None => button.opacity(0.55),
+        Some(on_click) => button.cursor_pointer().hover(move |s| s.bg(hover)).on_click(on_click),
+        None => button,
     };
-    crate::bounds::watching(button, id).into_any_element()
+    Control::new(crate::bounds::watching(button, id), enabled).into_any_element()
 }
 
+/// A text action in the accent colour, which tints under the pointer.
+fn link(id: &'static str, back: bool, label: &'static str, theme: &Theme, on_click: Click) -> AnyElement {
+    let hover = alpha(theme.accent, 0.12);
+    let link = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(26.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .rounded(px(7.0))
+        .cursor_pointer()
+        .text_size(px(13.0))
+        .text_color(color(theme.accent))
+        .hover(move |s| s.bg(hover))
+        .on_click(on_click)
+        .when(back, |d| d.child(sized(IconName::ArrowLeft, 14.0)))
+        .child(label);
+    crate::bounds::watching(link, id).into_any_element()
+}
+
+/// A Settings button inside a card, reported under `id` for the lab.
+fn card_button(button: Control, id: &'static str) -> AnyElement {
+    button.map_element(|d| crate::bounds::watching(d, id)).into_any_element()
+}
+
+/// The migrate step's tile: an arrow on the Mac tile's warm pink.
+const MIGRATE_TILE: u32 = 0xf2545b;
+
 /// Five agents, a divider and Skip fit on one row of the migration card at
-/// these sizes, with the card at `MIGRATE_WIDTH`.
+/// these sizes, with the card at `PAGE_WIDTH`.
 const MIGRATION_TILE: f32 = 88.0;
 const MIGRATION_GAP: f32 = 10.0;
-const MIGRATE_WIDTH: f32 = 640.0;
 
 /// A migration choice's face inside a hairline: `ground` lit from the top,
 /// or no ground at all.
@@ -417,16 +495,22 @@ fn migration_tile(
     theme: &Theme,
     on_click: Option<Click>,
 ) -> AnyElement {
+    let hover_ring = kit::control_hover(theme);
     let ring = div()
         .w_full()
         .rounded(px(17.0))
         .border_2()
-        .border_color(color(if selected { theme.accent } else { theme.raised }))
+        .border_color(if selected { color(theme.accent) } else { alpha(theme.accent, 0.0) })
+        .when(!selected && on_click.is_some(), |d| d.group_hover(kit::TILE_GROUP, move |s| s.border_color(hover_ring)))
         .p(px(3.0))
         .child(face);
     let id = id.into();
     let tile = div()
         .id(id.clone())
+        .group(kit::TILE_GROUP)
+        .role(Role::RadioButton)
+        .aria_label(label)
+        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
         .w(px(MIGRATION_TILE))
         .flex_none()
         .flex()
@@ -440,60 +524,36 @@ fn migration_tile(
         .child(div().font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label))
         .children(note.map(|note| div().text_size(px(11.0)).child(note)));
     let tile = match on_click {
-        Some(on_click) => tile.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(on_click),
+        Some(on_click) => tile.cursor_pointer().on_click(on_click),
         None => tile,
     };
     crate::bounds::watching(tile, id).into_any_element()
 }
 
-fn primary(
-    id: &'static str,
-    label: impl Into<String>,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    pill(id, label.into(), theme, true, Some(Box::new(on_click)))
+/// The skill's state as the agents card's badge shows it.
+fn skill_badge(status: Option<&Result<SkillStatus, String>>) -> (RollupTone, &'static str) {
+    match status {
+        None => (RollupTone::Muted, "Checking…"),
+        Some(Err(_)) => (RollupTone::Error, "Could not check"),
+        Some(Ok(status)) if status.harnesses.iter().any(HarnessStatus::has_conflict) => {
+            (RollupTone::Error, "Needs attention")
+        }
+        Some(Ok(status)) if status.harnesses.iter().any(HarnessStatus::needs_update) => {
+            (RollupTone::Warn, "Update available")
+        }
+        Some(Ok(status)) if status.has_installed() => (RollupTone::Ok, "Installed"),
+        Some(Ok(_)) => (RollupTone::Muted, "Recommended"),
+    }
 }
 
-fn secondary(
-    id: &'static str,
-    label: impl Into<String>,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    pill(id, label.into(), theme, false, Some(Box::new(on_click)))
-}
-
-fn link(
-    id: &'static str,
-    label: &'static str,
-    theme: &Theme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let link = div()
-        .id(id)
-        .cursor_pointer()
-        .text_size(px(13.0))
-        .text_color(color(theme.accent))
-        .hover(|s| s.opacity(0.9))
-        .on_click(on_click)
-        .child(label);
-    crate::bounds::watching(link, id).into_any_element()
-}
-
-fn control_label(theme: &Theme, label: &str) -> Div {
-    div().text_size(px(12.0)).text_color(color(theme.muted)).child(label.to_owned())
-}
-
-/// A labelled row of controls in a card.
-fn control_row(theme: &Theme, label: &str, controls: Vec<AnyElement>) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(control_label(theme, label))
-        .child(div().flex().flex_row().flex_wrap().items_center().gap(px(8.0)).children(controls))
-        .into_any_element()
+/// One agent's state in the agents card, from the status report, or
+/// none for an agent the report leaves out.
+fn agent_state(id: &str, status: Option<&Result<SkillStatus, String>>) -> Option<(RollupTone, &'static str)> {
+    match status {
+        None => Some((RollupTone::Muted, "Checking…")),
+        Some(Err(_)) => None,
+        Some(Ok(status)) => status.harnesses.iter().find(|h| h.id == id).map(HarnessStatus::rollup),
+    }
 }
 
 /// The keycaps a hint splits into, read the way `Chord::parse` reads a
@@ -512,14 +572,17 @@ fn keycaps(theme: &Theme, hint: &str) -> AnyElement {
         row = row.child(
             div()
                 .min_w(px(24.0))
-                .h(px(23.0))
+                .h(px(22.0))
                 .px(px(6.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(5.0))
-                .bg(color(theme.chrome))
+                .bg(kit::control_bg(theme))
+                .border_1()
+                .border_color(kit::hairline(theme))
                 .text_size(px(12.0))
+                .text_color(color(theme.muted))
                 .child(part.to_owned()),
         );
     }
@@ -626,7 +689,26 @@ impl Workspace {
             origin: point(pane.origin.x - frame_origin.x, pane.origin.y - frame_origin.y + px(inset)),
             size: size(pane.size.width, (pane.size.height - px(inset)).max(px(0.0))),
         };
-        let page = self.onboarding_page(&block, theme, cx);
+        let short = rect.size.height < px(SHORT_PANE);
+        let page = self.onboarding_page(&block, short, theme, cx);
+        let head = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(page.hero.map(|hero| div().mb(px(20.0)).child(hero)))
+            .child(heading(theme, page.title))
+            .child(subtitle(theme, page.subtitle))
+            .children(page.card.map(|card| div().w_full().mt(px(20.0)).flex().justify_center().child(card)));
+        // The content scrolls on its own and the actions stay below it, so a
+        // short pane never pushes Back and Continue out of view.
+        let content = div()
+            .id("onboarding-scroll")
+            .w_full()
+            .flex_shrink(1.0)
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().child(head));
         Some(
             div()
                 .absolute()
@@ -635,151 +717,202 @@ impl Workspace {
                 .w(rect.size.width)
                 .h(rect.size.height)
                 .occlude()
-                .id("onboarding-scroll")
-                .overflow_y_scroll()
                 .bg(color(theme.bg))
-                .child(div().w_full().min_h_full().p(px(12.0)).flex().items_center().justify_center().child(page))
+                .p(px(24.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(content)
+                .child(div().flex_none().mt(px(20.0)).child(page.footer))
                 .into_any_element(),
         )
     }
 
-    fn onboarding_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn onboarding_page(&mut self, block: &str, short: bool, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let step = self.onboarding_steps.get(block).cloned().unwrap_or_default();
-        let width = if step == "migrate" { MIGRATE_WIDTH } else { 560.0 };
-        let mut column = div().flex().flex_col().flex_shrink_0().w_full().max_w(px(width)).gap(px(14.0)).items_center();
+        let icons = kit::IconFinish::new(self.settings.icon_style, theme);
+        let tile = |tile: Div| (!short).then(|| tile.into_any_element());
         match step.as_str() {
-            "appearance" => {
-                column = column.children(self.appearance_page(block, theme, cx));
-            }
-            "agents" => {
-                column = column.children(self.agents_page(block, theme, cx));
-            }
-            "migrate" => {
-                column = column.children(self.migrate_page(block, theme, cx));
-            }
-            "finish" => {
-                column = column.children(self.finish_page(theme, cx));
-            }
-            _ => {
-                column = column.children(self.welcome_page(theme, cx));
-            }
+            "appearance" => Page {
+                hero: tile(kit::section_tile_sized(Section::Themes, TileSize::Hero, &icons)),
+                ..self.appearance_page(block, theme, cx)
+            },
+            "agents" => Page {
+                hero: tile(kit::section_tile_sized(Section::Integrations, TileSize::Hero, &icons)),
+                ..self.agents_page(block, theme, cx)
+            },
+            "migrate" => Page {
+                hero: tile(kit::icon_tile(MIGRATE_TILE, IconName::ArrowRight, TileSize::Hero, &icons)),
+                ..self.migrate_page(block, theme, cx)
+            },
+            "finish" => Page {
+                hero: Some(app_hero(theme, if short { 64.0 } else { 96.0 }, true)),
+                ..self.finish_page(theme, cx)
+            },
+            _ => Page {
+                hero: Some(app_hero(theme, if short { 80.0 } else { 128.0 }, false)),
+                ..self.welcome_page(theme, cx)
+            },
         }
-        column.into_any_element()
     }
 
-    fn welcome_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn welcome_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let block = self.here_onboarding_block();
-        vec![
-            hero(theme, IconName::Play),
-            heading(theme, "Get Started with Rex"),
-            subtitle(
-                theme,
-                "Pick how Rex looks, set up your coding agents, and bring over your existing terminal \
-                 config if you want to.",
-            ),
-            primary(
+        let footer = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .child(primary(
                 "onboarding-welcome-continue",
-                "Continue →",
+                "Continue",
+                true,
                 theme,
-                cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "appearance", cx)),
-            ),
-            link(
+                Some(Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "appearance", cx)))),
+            ))
+            .child(link(
                 "onboarding-welcome-skip",
+                false,
                 "Skip for now",
                 theme,
-                cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx)),
-            ),
-        ]
+                Box::new(cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx))),
+            ));
+        Page {
+            hero: None,
+            title: "Get Started with Rex",
+            subtitle: "Pick how Rex looks, set up your coding agents, and bring over your existing terminal config if \
+                       you want to.",
+            card: None,
+            footer: footer.into_any_element(),
+        }
     }
 
-    fn appearance_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut schemes: Vec<AnyElement> = Vec::new();
-        let mut layouts: Vec<AnyElement> = Vec::new();
-        let current_scheme = self.settings.color_scheme;
-        let current_layout = self.settings.toolbar_layout;
-        for (id, label, scheme) in [
-            ("onboarding-scheme-auto", "Auto", ColorScheme::Auto),
-            ("onboarding-scheme-light", "Light", ColorScheme::Light),
-            ("onboarding-scheme-dark", "Dark", ColorScheme::Dark),
-        ] {
+    fn appearance_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+        let mut schemes =
+            div().id("onboarding-schemes").role(Role::RadioGroup).aria_label("Color scheme").flex().gap(px(10.0));
+        for scheme in ColorScheme::ALL.iter().copied() {
             let cmd = Command::Appearance(scheme.as_appearance());
-            let on_click = cx.listener(move |ws, _, window, cx| ws.command_in(cmd.clone(), window, cx));
-            schemes.push(if scheme == current_scheme {
-                primary(id, label, theme, on_click)
-            } else {
-                secondary(id, label, theme, on_click)
-            });
-        }
-        for &(id, label, layout) in LAYOUT_CHOICES {
-            let cmd = Command::Setting("client.setting.interface.toolbar.layout", Some(json!(layout.key())));
-            let on_click = cx.listener(move |ws, _, window, cx| ws.command_in(cmd.clone(), window, cx));
-            layouts.push(if layout == current_layout {
-                primary(id, label, theme, on_click)
-            } else {
-                secondary(id, label, theme, on_click)
-            });
-        }
-        let themes = self.appearance_themes(theme, cx);
-        vec![
-            hero(theme, IconName::Type),
-            heading(theme, "Customize the look and feel of Rex"),
-            subtitle(theme, "Choose a color scheme, toolbar layout and theme."),
-            card(
+            let id = SharedString::from(format!("onboarding-scheme-{}", scheme.key()));
+            let tile = appearance_tile(
+                id.clone(),
+                scheme.label(),
+                scheme == self.settings.color_scheme,
+                scheme_mini_preview(scheme, theme),
                 theme,
-                vec![
-                    control_row(theme, "Color scheme", schemes),
-                    control_row(theme, "Toolbar layout", layouts),
-                    themes,
-                ],
-            ),
-            self.footer(block, theme, cx),
-        ]
+                cx.listener(move |ws, _, window, cx| ws.command_in(cmd.clone(), window, cx)),
+            );
+            schemes = schemes.child(crate::bounds::watching(tile, id));
+        }
+        let current = self.settings.toolbar_layout;
+        let layouts = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|&(label, icon, layout)| {
+            let item = div().flex().items_center().gap(px(5.0)).child(compact(icon)).child(label);
+            (label, item, layout == current)
+        });
+        let layouts = kit::segments(
+            "onboarding-layout",
+            "Toolbar layout",
+            layouts,
+            theme,
+            None,
+            cx.listener(|ws, &idx: &usize, window, cx| {
+                let layout = TOOLBAR_LAYOUT_SEGMENTS[idx].2;
+                let cmd = Command::Setting("client.setting.interface.toolbar.layout", Some(json!(layout.key())));
+                ws.command_in(cmd, window, cx);
+            }),
+        );
+        let card = card(
+            theme,
+            APPEARANCE_WIDTH,
+            vec![
+                section([section_label(theme, "Color scheme").into_any_element(), schemes.into_any_element()])
+                    .into_any_element(),
+                section([])
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(section_label(theme, "Toolbar layout"))
+                    .child(crate::bounds::watching(layouts, "onboarding-layout"))
+                    .into_any_element(),
+                self.appearance_themes(theme, cx),
+            ],
+        );
+        Page {
+            hero: None,
+            title: "Customize the look and feel of Rex",
+            subtitle: "Choose a color scheme, toolbar layout and theme.",
+            card: Some(card),
+            footer: self.footer(block, theme, cx),
+        }
     }
 
-    fn agents_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (status, ink) = match &self.onboarding_agents {
-            None => ("Checking…".to_owned(), color(theme.muted)),
-            Some(Ok(status)) => (status.summary_lines().0, color(theme.text)),
-            Some(Err(e)) => (e.clone(), color(theme.danger)),
-        };
-        let checking = self.onboarding_agents.is_none();
-        let installed = matches!(&self.onboarding_agents, Some(Ok(status)) if status.has_installed());
-        let installing = self.onboarding_agents_installing;
-        let label = if installing {
-            "Installing…".to_owned()
-        } else if installed {
-            "Reinstall".to_owned()
-        } else {
-            "Install".to_owned()
-        };
-        let button = if checking || installing {
-            pill("onboarding-agents-install", label, theme, !installed, None)
-        } else if installed {
-            secondary("onboarding-agents-install", label, theme, cx.listener(|ws, _, _, cx| ws.start_agents_setup(cx)))
-        } else {
-            primary("onboarding-agents-install", label, theme, cx.listener(|ws, _, _, cx| ws.start_agents_setup(cx)))
-        };
+    fn agents_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+        let loaded = self.onboarding_agents.clone();
+        let status = loaded.as_ref();
+        let checking = status.is_none();
         if checking && !self.onboarding_agents_probing {
             self.start_agents_probe(cx);
         }
-        vec![
-            hero(theme, IconName::Sparkles),
-            heading(theme, "Let your agents drive Rex"),
-            subtitle(theme, "Install the Rex skill so Claude Code, Codex, OpenCode and Pi know how to use Rex."),
-            card(
-                theme,
-                vec![
+        let installed = matches!(status, Some(Ok(status)) if status.has_installed());
+        let (tone, badge) = skill_badge(status);
+        let install = |ws: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| ws.start_agents_setup(cx);
+        let action = if self.onboarding_agents_installing || checking {
+            let label = if checking { "Install" } else { "Installing…" };
+            card_button(
+                kit::button("onboarding-agents-install", label, ButtonStyle::Accent, false, theme, |_, _, _| {}),
+                "onboarding-agents-install",
+            )
+        } else if installed && tone == RollupTone::Ok {
+            link("onboarding-agents-install", false, "Reinstall", theme, Box::new(cx.listener(install)))
+        } else {
+            let label = if installed { "Update" } else { "Install" };
+            card_button(
+                kit::button("onboarding-agents-install", label, ButtonStyle::Accent, true, theme, cx.listener(install)),
+                "onboarding-agents-install",
+            )
+        };
+        let (detail, detail_ink) = match status {
+            Some(Err(e)) => (e.clone(), theme.danger),
+            _ => ("Lets agents open panes, run commands and read output.".to_owned(), theme.muted),
+        };
+        let header = section([
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .child(div().flex_1().text_size(px(13.0)).text_color(ink).child(status))
-                        .into_any_element(),
-                    div().flex().flex_row().items_center().child(button).into_any_element(),
-                ],
-            ),
-            self.footer(block, theme, cx),
-        ]
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(theme.text))
+                        .child("Rex Agent Skill"),
+                )
+                .child(status_pill(badge, tone, theme))
+                .into_any_element(),
+            div().text_size(px(12.0)).text_center().text_color(color(detail_ink)).child(detail).into_any_element(),
+            div().mt(px(4.0)).child(action).into_any_element(),
+        ])
+        .items_center();
+        let mut rows = vec![header.into_any_element()];
+        for id in INTEGRATION_AGENTS {
+            let Some((tone, label)) = agent_state(id, status) else { continue };
+            let leading = div().when(label == "Not detected", |d| d.opacity(0.5)).child(agent_tile(
+                id,
+                theme,
+                &kit::IconFinish::new(self.settings.icon_style, theme),
+            ));
+            rows.push(
+                kit::row_with_leading(leading, agent_name(id), None, status_pill(label, tone, theme), theme)
+                    .into_any_element(),
+            );
+        }
+        Page {
+            hero: None,
+            title: "Let your agents drive Rex",
+            subtitle: "Install the Rex skill so Claude Code, Codex, OpenCode and Pi know how to use Rex.",
+            card: Some(card(theme, AGENTS_WIDTH, rows)),
+            footer: self.footer(block, theme, cx),
+        }
     }
 
     fn migration_page_state(&self) -> MigrationPage<'_> {
@@ -802,7 +935,7 @@ impl Workspace {
         }))
     }
 
-    fn migrate_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn migrate_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let local = self.migration_page_state().local;
         if local
             && (self.onboarding_agents.is_none() || self.onboarding_agy.is_none())
@@ -844,9 +977,12 @@ impl Workspace {
             (!launching).then(|| self.migration_choice_click(block, MigrationChoice::Skip, cx)),
         );
         let beside_block = block.to_owned();
-        let copy = secondary(
+        let copy = kit::icon_button(
             "onboarding-migrate-copy",
+            IconName::Copy,
             "Copy Prompt",
+            ButtonStyle::Neutral,
+            true,
             theme,
             cx.listener(|ws, _, _, cx| {
                 write_explicit_clipboard(MIGRATE_PROMPT.to_owned(), cx);
@@ -854,9 +990,12 @@ impl Workspace {
                 cx.notify();
             }),
         );
-        let beside = secondary(
+        let beside = kit::icon_button(
             "onboarding-migrate-terminal",
+            IconName::Columns2,
             "Open a Terminal to the Right",
+            ButtonStyle::Neutral,
+            true,
             theme,
             cx.listener(move |ws, _, window, cx| ws.command_on(&beside_block, Command::SplitRight, window, cx)),
         );
@@ -873,7 +1012,7 @@ impl Workspace {
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .child(div().mt(px(15.0)).w(px(1.0)).h(px(44.0)).bg(color(theme.muted)).opacity(0.45))
+                    .child(div().mt(px(15.0)).w(px(1.0)).h(px(44.0)).bg(kit::hairline(theme)))
                     .child(skip),
             );
         let buttons = div()
@@ -882,8 +1021,10 @@ impl Workspace {
             .justify_center()
             .items_center()
             .gap(px(8.0))
-            .child(copy)
-            .children((choice == Some(MigrationChoice::Skip)).then_some(beside));
+            .child(card_button(copy, "onboarding-migrate-copy"))
+            .children(
+                (choice == Some(MigrationChoice::Skip)).then(|| card_button(beside, "onboarding-migrate-terminal")),
+            );
         let caption = page.caption(choice);
         let caption_text =
             StyledText::new(caption).with_highlights(caption.starts_with(SKIP_MIGRATION_LEAD).then(|| {
@@ -911,13 +1052,16 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(notice.text())
             }));
-        vec![
-            hero(theme, IconName::ArrowRight),
-            heading(theme, "Migrate your config to Rex"),
-            subtitle(theme, "Choose your agent to find and migrate your config to Rex."),
-            card(theme, vec![choices.into_any_element(), captions.into_any_element(), buttons.into_any_element()]),
-            self.footer(block, theme, cx),
-        ]
+        let body = section([choices.into_any_element(), captions.into_any_element(), buttons.into_any_element()])
+            .items_center()
+            .gap(px(14.0));
+        Page {
+            hero: None,
+            title: "Migrate your config to Rex",
+            subtitle: "Choose your agent to find and migrate your config to Rex.",
+            card: Some(card(theme, PAGE_WIDTH, vec![body.into_any_element()])),
+            footer: self.footer(block, theme, cx),
+        }
     }
 
     fn continue_migration(&mut self, block: &str, cx: &mut Context<Self>) {
@@ -1018,7 +1162,7 @@ impl Workspace {
         .detach();
     }
 
-    fn finish_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn finish_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Page {
         let rows = [
             ("Command palette", Command::OpenPalette),
             ("Switch session", Command::OpenSessions),
@@ -1026,52 +1170,42 @@ impl Workspace {
         ];
         let mut listed: Vec<AnyElement> = Vec::new();
         for (label, command) in rows {
-            let hint = self.keys.hint(&command);
-            let keys = match &hint {
-                Some(hint) => keycaps(theme, hint),
+            let keys = match self.keys.hint(&command) {
+                Some(hint) => keycaps(theme, &hint),
                 None => div().text_size(px(12.0)).text_color(color(theme.muted)).child("Unassigned").into_any_element(),
             };
-            listed.push(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color(theme.text))
-                            .child(label),
-                    )
-                    .child(keys)
-                    .into_any_element(),
-            );
+            listed.push(kit::row(label, None, keys, theme).min_h(px(44.0)).into_any_element());
         }
         let block = self.here_onboarding_block();
-        vec![
-            hero(theme, IconName::Check),
-            heading(theme, "You're all set"),
-            subtitle(theme, "A few keys worth knowing, from your keymap."),
-            card(theme, listed),
-            primary(
+        let footer = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .child(primary(
                 "onboarding-finish-start",
                 "Start Using Rex",
+                false,
                 theme,
-                cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx)),
-            ),
-            link(
+                Some(Box::new(cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx)))),
+            ))
+            .child(link(
                 "onboarding-finish-back",
-                "← Return to Migration",
+                true,
+                "Return to Migration",
                 theme,
-                cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "migrate", cx)),
-            ),
-        ]
+                Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "migrate", cx))),
+            ));
+        Page {
+            hero: None,
+            title: "You're all set",
+            subtitle: "A few keys worth knowing, from your keymap.",
+            card: Some(card(theme, FINISH_WIDTH, listed)),
+            footer: footer.into_any_element(),
+        }
     }
 
-    /// The Previous and Continue row under every step but the first.
+    /// The Back and Continue row under every step between the first and the last.
     fn footer(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let step = self.onboarding_steps.get(block).cloned().unwrap_or_default();
         let back_to = prev(&step);
@@ -1080,46 +1214,42 @@ impl Workspace {
         let ahead = block.to_owned();
         let migration = (step == "migrate").then(|| self.onboarding_migration.get(block)).flatten();
         let launching = migration.is_some_and(|m| m.launching);
+        let hover = alpha(theme.accent, 0.24);
         let previous = div()
             .id("onboarding-previous")
-            .w(px(34.0))
-            .h(px(34.0))
+            .role(Role::Button)
+            .aria_label("Back")
+            .size(px(34.0))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(17.0))
-            .bg(color(theme.chrome))
-            .text_color(color(theme.text))
-            .text_size(px(14.0))
-            .child(icon(IconName::ArrowLeft));
+            .rounded_full()
+            .bg(alpha(theme.accent, 0.16))
+            .text_color(color(theme.accent))
+            .child(sized(IconName::ArrowLeft, 16.0));
         let previous = if launching {
             previous.opacity(0.55)
         } else {
             previous
                 .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
+                .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&back, back_to, cx)))
         };
         let forward = if step == "migrate" {
             let enabled = !launching && self.migration_page_state().can_continue(migration.and_then(|m| m.choice));
-            let label = if launching { "Starting…" } else { "Continue →" };
             let click = enabled
                 .then(|| -> Click { Box::new(cx.listener(move |ws, _, _, cx| ws.continue_migration(&ahead, cx))) });
-            pill("onboarding-continue", label.to_owned(), theme, true, click)
+            primary("onboarding-continue", if launching { "Starting…" } else { "Continue" }, !launching, theme, click)
         } else {
-            primary(
-                "onboarding-continue",
-                "Continue →",
-                theme,
-                cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&ahead, next_to, cx)),
-            )
+            let click: Click = Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&ahead, next_to, cx)));
+            primary("onboarding-continue", "Continue", true, theme, Some(click))
         };
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
-            .child(crate::bounds::watching(previous, "onboarding-previous"))
+            .child(Control::new(crate::bounds::watching(previous, "onboarding-previous"), !launching))
             .child(forward)
             .into_any_element()
     }
@@ -1195,7 +1325,42 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn walkthrough_offers_every_toolbar_layout() {
-        assert_eq!(LAYOUT_CHOICES.iter().map(|c| c.2).collect::<Vec<_>>(), ToolbarLayout::ALL);
+        let mut offered: Vec<_> = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|c| c.2.key()).collect();
+        let mut all: Vec<_> = crate::settings::ToolbarLayout::ALL.iter().map(|l| l.key()).collect();
+        offered.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[::core::prelude::v1::test]
+    fn agents_card_badges_the_skill_and_each_agent() {
+        assert_eq!(skill_badge(None), (RollupTone::Muted, "Checking…"));
+        assert_eq!(agent_state("pi", None), Some((RollupTone::Muted, "Checking…")));
+        let failed: Result<SkillStatus, String> = Err("rex skill status failed".into());
+        assert_eq!(skill_badge(Some(&failed)), (RollupTone::Error, "Could not check"));
+        assert_eq!(agent_state("pi", Some(&failed)), None);
+        let fresh = crate::agents::parse_status_json(
+            r#"{"harnesses":[
+                {"id":"claude","detected":true,"items":[{"kind":"skill","state":"missing"}]},
+                {"id":"codex","detected":false,"items":[{"kind":"skill","state":"missing"}]}
+            ]}"#,
+        );
+        assert_eq!(skill_badge(Some(&fresh)), (RollupTone::Muted, "Recommended"));
+        assert_eq!(agent_state("claude", Some(&fresh)), Some((RollupTone::Muted, "Not installed")));
+        assert_eq!(agent_state("codex", Some(&fresh)), Some((RollupTone::Muted, "Not detected")));
+        assert_eq!(agent_state("pi", Some(&fresh)), None);
+        let installed = crate::agents::parse_status_json(
+            r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"current"}]}]}"#,
+        );
+        assert_eq!(skill_badge(Some(&installed)), (RollupTone::Ok, "Installed"));
+        let outdated = crate::agents::parse_status_json(
+            r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"outdated"}]}]}"#,
+        );
+        assert_eq!(skill_badge(Some(&outdated)), (RollupTone::Warn, "Update available"));
+        let foreign = crate::agents::parse_status_json(
+            r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"foreign"}]}]}"#,
+        );
+        assert_eq!(skill_badge(Some(&foreign)), (RollupTone::Error, "Needs attention"));
     }
 
     #[::core::prelude::v1::test]

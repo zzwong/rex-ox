@@ -140,7 +140,7 @@ impl TabReveal {
     }
 }
 
-pub(super) struct DetailFocus {
+pub(crate) struct DetailFocus {
     handle: FocusHandle,
     reveal: Option<Rc<TabReveal>>,
     colors: FocusColors,

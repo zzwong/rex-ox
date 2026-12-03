@@ -7,7 +7,10 @@ mod glass;
 use glass::{Finish, tile};
 pub use glass::{IconFinish, style_value};
 use gpui_kit::{
-    component::input::{Input, InputState},
+    component::{
+        Icon, Sizable,
+        input::{Input, InputState},
+    },
     prelude::*,
     *,
 };
@@ -29,6 +32,8 @@ pub enum ButtonStyle {
     Neutral,
     Primary,
     Danger,
+    /// The accent as a tint: a recommended action that isn't the page's main one.
+    Accent,
 }
 
 pub fn content_bg(theme: &Theme) -> Hsla {
@@ -323,7 +328,7 @@ pub(super) fn segmented(
     )
 }
 
-pub(super) fn segments<L: Into<SharedString>, E: IntoElement>(
+pub(crate) fn segments<L: Into<SharedString>, E: IntoElement>(
     id_prefix: &'static str,
     label: &str,
     options: impl IntoIterator<Item = (L, E, bool)>,
@@ -400,7 +405,20 @@ pub fn button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Control {
-    button_inner(id, label, style, enabled, false, theme, on_click)
+    button_inner(id, None, label, style, enabled, false, theme, on_click)
+}
+
+/// A button with an icon before its label.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &str,
+    style: ButtonStyle,
+    enabled: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Control {
+    button_inner(id, Some(icon), label, style, enabled, false, theme, on_click)
 }
 
 pub fn dialog_button(
@@ -411,11 +429,13 @@ pub fn dialog_button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Control {
-    button_inner(id, label, style, enabled, true, theme, on_click)
+    button_inner(id, None, label, style, enabled, true, theme, on_click)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn button_inner(
     id: impl Into<ElementId>,
+    icon: Option<IconName>,
     label: &str,
     style: ButtonStyle,
     enabled: bool,
@@ -435,6 +455,9 @@ fn button_inner(
             ButtonStyle::Danger => {
                 (alpha(theme.danger, 0.16), color(theme.danger), alpha(theme.danger, 0.35), alpha(theme.danger, 0.24))
             }
+            ButtonStyle::Accent => {
+                (alpha(theme.accent, 0.16), color(theme.accent), alpha(theme.accent, 0.35), alpha(theme.accent, 0.24))
+            }
         }
     };
     let button = div()
@@ -450,12 +473,14 @@ fn button_inner(
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(5.0))
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .when(enabled && in_dialog, |d| d.focusable().tab_stop(true))
         .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(on_click))
         .when(!enabled, |d| d.opacity(0.6))
+        .children(icon.map(compact))
         .child(label.to_owned());
     Control::new(button, enabled)
 }
@@ -906,18 +931,29 @@ pub enum TileSize {
     Small,
     /// 30 px, leading a card, a host's row or a sheet.
     Large,
+    /// 60 px, over a page of the walkthrough, with the 20 px glyph drawn at
+    /// twice its size.
+    Hero,
 }
 
 impl TileSize {
     pub const fn grid(self) -> Grid {
         match self {
             Self::Small => Grid::Px16,
-            Self::Large => Grid::Px20,
+            Self::Large | Self::Hero => Grid::Px20,
+        }
+    }
+
+    /// The side the glyph is drawn at.
+    pub const fn mark(self) -> f32 {
+        match self {
+            Self::Hero => self.grid().side() * 2.0,
+            _ => self.grid().side(),
         }
     }
 
     pub const fn side(self) -> f32 {
-        self.grid().side() * 1.5
+        self.mark() * 1.5
     }
 }
 
@@ -931,18 +967,30 @@ pub fn letter_tile(bg: u32, letter: &str, icons: &IconFinish) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+fn glyph_mark(glyph: Glyph, size: TileSize) -> Icon {
+    glyphs::icon(glyph, size.grid()).with_size(px(size.mark()))
+}
+
 pub fn symbol_tile(bg: u32, glyph: Glyph, size: TileSize, icons: &IconFinish) -> Div {
-    tile(bg, size, Finish::Tint, icons, || glyphs::icon(glyph, size.grid()))
+    tile(bg, size, Finish::Tint, icons, || glyph_mark(glyph, size))
+}
+
+/// A tile with a Lucide icon for a mark, for a picture no glyph covers.
+pub fn icon_tile(bg: u32, icon: IconName, size: TileSize, icons: &IconFinish) -> Div {
+    tile(bg, size, Finish::Tint, icons, || crate::icons::sized(icon, size.mark()))
 }
 
 pub fn section_tile(section: Section, icons: &IconFinish) -> Div {
-    let size = TileSize::Small;
+    section_tile_sized(section, TileSize::Small, icons)
+}
+
+pub fn section_tile_sized(section: Section, size: TileSize, icons: &IconFinish) -> Div {
     let finish = match section {
         Section::Terminal => Finish::Prompt,
         Section::Themes => Finish::Spectrum,
         _ => Finish::Tint,
     };
-    tile(section.icon_bg(), size, finish, icons, || glyphs::icon(section.glyph(), size.grid()))
+    tile(section.icon_bg(), size, finish, icons, || glyph_mark(section.glyph(), size))
 }
 
 /// The icon style the workspace windows use, for windows that keep no
@@ -1201,6 +1249,21 @@ pub(super) fn slider(
         .child(div().text_size(px(12.0)).text_color(color(theme.muted)).child(value.to_owned()))
 }
 
+/// The hover group of a picture tile, whose ring lights under the pointer.
+pub(crate) const TILE_GROUP: &str = "kit-picture-tile";
+
+/// The ring round a picture tile: the accent when it's chosen, else a
+/// hairline that shows under the pointer.
+pub(crate) fn picture_ring(selected: bool, theme: &Theme) -> Div {
+    let hover = control_hover(theme);
+    div()
+        .p(px(2.5))
+        .rounded(px(12.0))
+        .border_2()
+        .border_color(if selected { color(theme.accent) } else { alpha(theme.chrome, 0.0) })
+        .when(!selected, |d| d.group_hover(TILE_GROUP, move |s| s.border_color(hover)))
+}
+
 /// Rex Beta miniature theme preview card (`112 × 88px` card + label underneath).
 /// Width of a theme tile, which the strips' scroll offsets depend on.
 pub const THEME_TILE_W: f32 = 118.0;
@@ -1214,6 +1277,7 @@ pub fn theme_thumbnail(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     theme_thumbnail_inner(id, preview, label, selected, ui_theme)
+        .group(TILE_GROUP)
         .role(Role::RadioButton)
         .aria_toggled(if selected { Toggled::True } else { Toggled::False })
         .cursor_pointer()
@@ -1236,7 +1300,6 @@ fn theme_thumbnail_inner(
     selected: bool,
     ui_theme: &Theme,
 ) -> Stateful<Div> {
-    let ring = if selected { color(ui_theme.accent) } else { alpha(ui_theme.chrome, 0.0) };
     let card_border = if preview.dark { alpha(0xffffff, 0.12) } else { alpha(0x000000, 0.14) };
     let inner_panel = mix(preview.bg, preview.fg, 0.07);
     let mut dots = div().flex().items_center().justify_center().pt(px(6.0));
@@ -1261,7 +1324,7 @@ fn theme_thumbnail_inner(
         .items_center()
         .gap(px(5.0))
         .child(
-            div().p(px(2.5)).rounded(px(12.0)).border_2().border_color(ring).child(
+            picture_ring(selected, ui_theme).child(
                 div()
                     .w(px(110.0))
                     .h(px(84.0))
@@ -1454,8 +1517,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn every_tile_centres_its_glyph_on_whole_pixels() {
-        for size in [TileSize::Small, TileSize::Large] {
-            let margin = size.side() - size.grid().side();
+        for size in [TileSize::Small, TileSize::Large, TileSize::Hero] {
+            let margin = size.side() - size.mark();
             assert_eq!(size.side().fract(), 0.0, "{size:?}");
             assert_eq!(margin % 2.0, 0.0, "{size:?} leaves a margin of {margin}");
         }

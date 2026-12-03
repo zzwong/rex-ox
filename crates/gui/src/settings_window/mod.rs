@@ -16,7 +16,7 @@ pub mod model;
 mod option_menu;
 mod page_list;
 pub(crate) mod pages_core;
-mod pages_extra;
+pub(crate) mod pages_extra;
 mod pages_more;
 mod remote_control;
 mod search;
