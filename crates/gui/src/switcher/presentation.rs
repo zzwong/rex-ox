@@ -5,7 +5,7 @@ use gpui_kit::{component::input::Input, prelude::*, *};
 mod accessibility;
 
 use accessibility::picker_option;
-pub(crate) use accessibility::picker_status;
+pub(crate) use accessibility::{PickerLabels, PickerSpeech};
 
 use crate::{
     icons::{COMPACT, IconName, compact, icon, sized},
@@ -118,18 +118,20 @@ fn interactive_row(
     entry: &Entry,
     ink: Hsla,
     lit: bool,
+    label: Option<&str>,
     surface: Option<PickerSurface>,
     cx: &mut Context<Workspace>,
     build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
 ) -> AnyElement {
     let row = div().relative().h(px(ROW_H)).mx(px(PAD)).px(px(8.0)).flex().items_center().gap(px(6.0)).text_color(ink);
-    interactive_target(row, entry, lit, surface, cx, build)
+    interactive_target(row, entry, lit, label, surface, cx, build)
 }
 
 fn interactive_target(
     row: Div,
     entry: &Entry,
     lit: bool,
+    label: Option<&str>,
     surface: Option<PickerSurface>,
     cx: &mut Context<Workspace>,
     build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
@@ -139,7 +141,7 @@ fn interactive_target(
     let row = build(row.id(format!("switcher-{key:?}")));
     let Some(surface) = surface else { return row.into_any_element() };
     if matches!(entry, Entry::Session { offline: true, .. }) {
-        return picker_option(row, entry, lit).into_any_element();
+        return picker_option(row, entry, lit, label).into_any_element();
     }
     let hover_key = key.clone();
     let workspace = cx.weak_entity();
@@ -170,7 +172,7 @@ fn interactive_target(
         .on_click(move |_, window, cx| activate(window, cx))
         // A clipped row has no safe pointer position for a synthesized click.
         .on_a11y_action(AccessibleAction::Click, move |_, window, cx| accessible_activate(window, cx));
-    picker_option(row, entry, lit).into_any_element()
+    picker_option(row, entry, lit, label).into_any_element()
 }
 
 impl Switcher {
@@ -218,6 +220,10 @@ impl Workspace {
 
         seed_selection(&entries, &query, &mut s.selected_key);
         let selected = s.selection_index(&entries);
+        let labels = PickerLabels::new(&entries);
+        if !s.reveal.closing {
+            s.speech.observe(labels.selected(&entries, selected), PickerSurface::Popover, s.input.entity_id(), cx);
+        }
         let (tops, content_h) = row_layout(&entries);
         let max_list_h =
             (viewport.height.as_f32() - bar_h - PAD - FIELD_H - FIELD_GAP - PAD - 16.0).clamp(ROW_H * 3.0, MAX_LIST_H);
@@ -248,15 +254,17 @@ impl Workspace {
             !bindings.iter().zip(SESSION_KEYS).any(|(key, digit)| key.is_some() && *k == session_shortcut_hint(digit))
         });
         let surface = (!s.reveal.closing).then_some(PickerSurface::Popover);
-        let list: Vec<_> = entries
-            .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let number_hint = numbered.next_if(|(row, _)| *row == i).map(|(_, digit)| session_shortcut_hint(digit));
-                PickerRow { theme, lit: selected == Some(i), surface, number_hint, new_keys, mark: activity[i] }
-                    .render(entry, cx)
-            })
-            .collect();
+        let list: Vec<_> =
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| {
+                    let number_hint =
+                        numbered.next_if(|(row, _)| *row == i).map(|(_, digit)| session_shortcut_hint(digit));
+                    PickerRow { theme, lit: selected == Some(i), surface, number_hint, new_keys, mark: activity[i] }
+                        .render(entry, labels.get(i), cx)
+                })
+                .collect();
 
         s.shortcuts.note_drawn(bindings);
         let thumb = thumb_geometry(content_h, scroll_y, view_h);
@@ -356,7 +364,7 @@ impl Workspace {
                                         .bg(alpha(theme.muted, 0.7))
                                 })),
                         )
-                        .children(surface.map(|_| picker_status(&entries, selected))),
+                        .children(surface.map(|_| s.speech.status())),
                 )
                 .into_any_element(),
         )
@@ -374,7 +382,7 @@ pub(crate) struct PickerRow<'a> {
 }
 
 impl PickerRow<'_> {
-    pub(crate) fn render(self, entry: &Entry, cx: &mut Context<Workspace>) -> AnyElement {
+    pub(crate) fn render(self, entry: &Entry, label: Option<&str>, cx: &mut Context<Workspace>) -> AnyElement {
         let Self { theme, lit, surface, number_hint, new_keys, mark } = self;
         let on_accent = theme.on_accent();
         let accent_c = color(theme.accent);
@@ -393,7 +401,7 @@ impl PickerRow<'_> {
                     .rounded(px(5.0))
                     .child(compact(IconName::Plus).text_color(if *online { ink } else { ink.opacity(0.4) }));
                 let action = if *online {
-                    interactive_target(button, entry, lit, surface, cx, |button| {
+                    interactive_target(button, entry, lit, label, surface, cx, |button| {
                         button
                             .hover(|d| d.bg(if lit { on_accent.opacity(0.18) } else { alpha(theme.text, 0.1) }))
                             .tooltip(crate::settings_window::kit::text_tooltip(
@@ -444,7 +452,7 @@ impl PickerRow<'_> {
                     .children(status.map(|st| div().flex_shrink_0().text_size(px(10.5)).child(st)))
                     .child(action);
                 if *reconnect {
-                    interactive_target(row, entry, lit, surface, cx, |row| {
+                    interactive_target(row, entry, lit, label, surface, cx, |row| {
                         row.hover(|d| d.bg(if lit { on_accent.opacity(0.18) } else { alpha(theme.text, 0.1) }))
                     })
                 } else {
@@ -463,7 +471,7 @@ impl PickerRow<'_> {
                 .id(format!("switcher-notice-{text}"))
                 .when(surface.is_some(), |row| row.role(Role::Label).aria_label(text.clone()))
                 .into_any_element(),
-            Entry::Session { offline, label, current, label_matches, is_current_host, id, .. } => {
+            Entry::Session { offline, label: name, current, label_matches, is_current_host, id, .. } => {
                 let ink = if lit { on_accent } else { color(theme.text) };
                 let hit = if lit { on_accent } else { accent_c };
                 let hint_ink = if lit { on_accent.opacity(0.8) } else { color(theme.muted) };
@@ -476,7 +484,7 @@ impl PickerRow<'_> {
                         ws.open_session_menu(&id, ev.position, window, cx);
                     })
                 });
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.when(*offline, |row| row.opacity(0.45))
                         .when_some(menu, |row, open| row.on_mouse_down(MouseButton::Right, open))
                         .child(if *current {
@@ -495,7 +503,7 @@ impl PickerRow<'_> {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(highlighted_runs(label, label_matches, ink, hit, FontWeight::MEDIUM))
+                                .child(highlighted_runs(name, label_matches, ink, hit, FontWeight::MEDIUM))
                                 .children(mark.map(|mark| crate::tab_status::summary_dot(mark, theme))),
                         )
                         .children(number_hint.map(|hint| shortcut_label(hint, hint_ink)))
@@ -505,7 +513,7 @@ impl PickerRow<'_> {
                 let ink = if lit { on_accent } else { color(theme.muted) };
                 let hint = if lit { on_accent.opacity(0.9) } else { color(theme.accent) };
                 let text = if *show_host { format!("{host_name}: {reason}") } else { (*reason).to_owned() };
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::CircleAlert).text_color(if lit {
                         on_accent
                     } else {
@@ -526,7 +534,7 @@ impl PickerRow<'_> {
                 let ink = if lit { on_accent } else { color(theme.muted) };
                 let hint = if lit { on_accent.opacity(0.9) } else { color(theme.accent) };
                 let text = if *show_host { format!("{host_name}: Paused") } else { "Paused".to_owned() };
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Play).text_color(if lit { on_accent } else { color(theme.muted) }))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).child(text))
                         .child(
@@ -546,7 +554,7 @@ impl PickerRow<'_> {
                 } else {
                     format!("Create “{typed}”")
                 };
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Plus))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
                 })
@@ -560,7 +568,7 @@ impl PickerRow<'_> {
                     (false, _) => format!("New Session on {host_name}"),
                 };
                 let keys = new_keys.filter(|_| *is_current_host);
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Plus))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(text))
                         .children(keys.map(|k| {
@@ -580,7 +588,7 @@ impl PickerRow<'_> {
             }
             Entry::AddRemoteHost => {
                 let ink = if lit { on_accent } else { color(theme.text) };
-                interactive_row(entry, ink, lit, surface, cx, |row| {
+                interactive_row(entry, ink, lit, label, surface, cx, |row| {
                     row.child(compact(IconName::Globe))
                         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child("Add Remote Host…"))
                 })

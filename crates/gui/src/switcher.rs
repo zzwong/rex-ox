@@ -41,7 +41,7 @@ pub(crate) use presentation::LAID_OUT_NEW_SESSION_HINT;
 #[allow(unused_imports, reason = "keep the switcher::row_layout path")]
 pub use presentation::row_layout;
 use presentation::{HEADER_H, MAX_LIST_H, ROW_H};
-pub(crate) use presentation::{PickerRow, picker_status};
+pub(crate) use presentation::{PickerLabels, PickerRow, PickerSpeech};
 #[cfg(test)]
 use shortcuts::session_shortcuts;
 use shortcuts::{NumberedKey, SessionShortcuts};
@@ -67,6 +67,7 @@ pub struct Switcher {
     pub input: Entity<InputState>,
     pub reveal: Reveal,
     selected_key: Option<SelectionKey>,
+    speech: PickerSpeech,
     shortcuts: SessionShortcuts,
     scroll_y: f32,
     view_h: f32,
@@ -134,6 +135,7 @@ impl Workspace {
             input,
             reveal: Reveal::opening(),
             selected_key: None,
+            speech: PickerSpeech::default(),
             shortcuts: SessionShortcuts::default(),
             scroll_y: 0.0,
             view_h: MAX_LIST_H,
@@ -152,6 +154,7 @@ impl Workspace {
     pub fn close_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.switcher.as_mut().filter(|s| !s.reveal.closing) else { return };
         self.host_sessions.cancel_in_flight();
+        s.speech.cancel(None);
         s.reveal.close();
         self.focus.focus(window, cx);
         cx.notify();
@@ -343,6 +346,18 @@ impl Workspace {
         build_entries(&snapshots, query)
     }
 
+    fn settle_switcher_picker_speech(&mut self, input: EntityId, generation: u64, cx: &App) -> bool {
+        let active = |s: &Switcher| !s.reveal.closing && s.input.entity_id() == input;
+        if !self.switcher.as_ref().is_some_and(active) {
+            return false;
+        }
+        let entries = self.switcher_entries(cx);
+        let Some(s) = self.switcher.as_mut() else { return false };
+        let selected = s.selection_index(&entries);
+        let current = PickerLabels::new(&entries).selected(&entries, selected);
+        s.speech.settle(generation, &current)
+    }
+
     fn switcher_refilter(&mut self, window: &Window, cx: &mut Context<Self>) {
         let entries = self.switcher_entries(cx);
         let query = self.switcher_query(cx);
@@ -389,6 +404,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Stop pending speech, not selection or dispatch. Some host actions leave the picker open.
+        match surface {
+            PickerSurface::Popover => {
+                let entries = self.switcher_entries(cx);
+                if let Some(s) = self.switcher.as_mut() {
+                    let selected = s.selection_index(&entries);
+                    s.speech.cancel(Some(PickerLabels::new(&entries).selected(&entries, selected)));
+                }
+            }
+            PickerSurface::Palette => self.cancel_palette_picker_speech(),
+        }
+        cx.notify();
         match entry {
             Entry::RetryHost { host_address, host_name, .. } => {
                 if !self.is_configured_target(&host_address) {

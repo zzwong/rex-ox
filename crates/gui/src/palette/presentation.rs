@@ -27,7 +27,7 @@ use crate::{
     fuzzy::Match,
     icons::{IconName, compact, icon},
     motion::ease_out_cubic,
-    switcher::{Entry as PickerEntry, PickerRow, PickerSurface, picker_status},
+    switcher::{Entry as PickerEntry, PickerLabels, PickerRow, PickerSurface},
     theme::{Theme, alpha, color},
     workspace::{Command, Workspace, file_transfer::Page},
 };
@@ -92,6 +92,7 @@ impl Workspace {
                             selected,
                             None,
                             snapshot.new_session_keys.as_deref(),
+                            None,
                             theme,
                             cx,
                         );
@@ -196,6 +197,12 @@ impl Workspace {
 
         let commands = p.mode == Mode::Commands;
         let sessions = p.mode == Mode::Sessions;
+        let session_labels = sessions.then(|| PickerLabels::new(&p.sessions.entries));
+        if let Some(labels) = &session_labels {
+            let selected = p.shown.get(p.selected).map(|(i, _)| *i);
+            let target = labels.selected(&p.sessions.entries, selected);
+            p.session_speech.observe(target, PickerSurface::Palette, p.input.entity_id(), cx);
+        }
         let transfer_browser = matches!(p.mode, Mode::Dirs(purpose) if purpose.transfers());
         let transfer_choices =
             matches!(p.mode, Mode::Transfer(Page::Source { .. } | Page::Confirm(_) | Page::Leave { .. }));
@@ -228,6 +235,7 @@ impl Workspace {
                             p.picker_row_index(*i) == Some(p.selected),
                             Some(PickerSurface::Palette),
                             new_session_keys.as_deref(),
+                            session_labels.as_ref().and_then(|labels| labels.get(*i)),
                             theme,
                             cx,
                         );
@@ -484,7 +492,7 @@ impl Workspace {
                 )
             })
             .child(list)
-            .children(sessions.then(|| picker_status(&p.sessions.entries, p.shown.get(p.selected).map(|(i, _)| *i))))
+            .children(sessions.then(|| p.session_speech.status()))
             .when(empty && message.is_none(), |d| {
                 let row = empty_row(empty_text, theme);
                 if transfer_browser || transfer_choices {
@@ -584,10 +592,11 @@ fn palette_picker_row(
     lit: bool,
     surface: Option<PickerSurface>,
     new_keys: Option<&str>,
+    label: Option<&str>,
     theme: &Theme,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let row = PickerRow { theme, lit, surface, number_hint: None, new_keys, mark: None }.render(entry, cx);
+    let row = PickerRow { theme, lit, surface, number_hint: None, new_keys, mark: None }.render(entry, label, cx);
     div()
         .relative()
         .h(px(entry.height()))

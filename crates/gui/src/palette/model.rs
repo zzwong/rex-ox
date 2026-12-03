@@ -591,6 +591,10 @@ pub(super) struct SessionStep {
 }
 
 impl SessionStep {
+    pub(super) fn same_results(&self, other: &Self) -> bool {
+        self.query == other.query && self.entries == other.entries
+    }
+
     pub(super) fn rows(mut entries: Vec<PickerEntry>, query: &str) -> Self {
         // The popover has its own entry point for adding a host. The palette
         // keeps that action at the root, not mixed in with session choices.

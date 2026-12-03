@@ -25,7 +25,7 @@ use crate::{
     motion::{Feel, Spring},
     rename::{RestoreBinding, SessionName, Target},
     settings::{ActivityKind, ActivityRule, Settings, SoundChoice, ToolbarLayout},
-    switcher::{Entry as PickerEntry, PickerSurface, SelectionKey},
+    switcher::{Entry as PickerEntry, PickerLabels, PickerSpeech, PickerSurface, SelectionKey},
     tab_menu::TabMoveUnavailable,
     workspace::{Command, Workspace},
 };
@@ -300,6 +300,7 @@ pub struct Palette {
     pub prompt: Option<Asking>,
     prior_focus: Option<FocusHandle>,
     sessions: SessionStep,
+    session_speech: PickerSpeech,
     host_save: HostSave,
     tailnet: crate::tailnet::TailnetList,
     tailnet_request: u64,
@@ -400,6 +401,7 @@ impl Palette {
             prompt: None,
             prior_focus,
             sessions: SessionStep::default(),
+            session_speech: PickerSpeech::default(),
             host_save: HostSave::default(),
             tailnet: crate::tailnet::TailnetList::Loading,
             tailnet_request: 0,
@@ -792,9 +794,35 @@ impl Workspace {
     }
 
     pub(crate) fn leave_palette_sessions(&mut self) {
-        if self.palette.as_ref().is_some_and(|p| p.mode == Mode::Sessions) {
+        if let Some(p) = self.palette.as_mut().filter(|p| p.mode == Mode::Sessions) {
+            p.session_speech.cancel(None);
             self.host_sessions.cancel_in_flight();
         }
+    }
+
+    pub(crate) fn cancel_palette_picker_speech(&mut self) {
+        if let Some(p) = self.palette.as_mut().filter(|p| p.mode == Mode::Sessions) {
+            let entries = &p.sessions.entries;
+            let selected = p.shown.get(p.selected).map(|(i, _)| *i);
+            p.session_speech.cancel(Some(PickerLabels::new(entries).selected(entries, selected)));
+        }
+    }
+
+    pub(crate) fn settle_palette_picker_speech(&mut self, input: EntityId, generation: u64, cx: &App) -> bool {
+        let Some(p) = self.palette.as_ref().filter(|p| p.mode == Mode::Sessions && p.input.entity_id() == input) else {
+            return false;
+        };
+        let query = p.query(cx);
+        let rows = SessionStep::rows(self.picker_entries(&query), &query);
+        if !p.sessions.same_results(&rows) {
+            // Ask the ordinary render to refresh the rows; speech does not change selection.
+            return true;
+        }
+        let Some(p) = self.palette.as_mut() else { return false };
+        let entries = &p.sessions.entries;
+        let selected = p.shown.get(p.selected).map(|(i, _)| *i);
+        let current = PickerLabels::new(entries).selected(entries, selected);
+        p.session_speech.settle(generation, &current)
     }
 
     /// Goes back to the list underneath. False when there is none.
