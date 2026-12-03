@@ -27,7 +27,7 @@ use crate::{
     fuzzy::Match,
     icons::{IconName, compact, icon},
     motion::ease_out_cubic,
-    switcher::{Entry as PickerEntry, PickerRow, PickerSurface},
+    switcher::{Entry as PickerEntry, PickerRow, PickerSurface, picker_status},
     theme::{Theme, alpha, color},
     workspace::{Command, Workspace, file_transfer::Page},
 };
@@ -195,6 +195,7 @@ impl Workspace {
         *animating |= enter < 1.0 || !p.slide.settled() || flash.is_some_and(|f| f < 0.2);
 
         let commands = p.mode == Mode::Commands;
+        let sessions = p.mode == Mode::Sessions;
         let transfer_browser = matches!(p.mode, Mode::Dirs(purpose) if purpose.transfers());
         let transfer_choices =
             matches!(p.mode, Mode::Transfer(Page::Source { .. } | Page::Confirm(_) | Page::Leave { .. }));
@@ -213,7 +214,7 @@ impl Workspace {
         let mut transfer_announcement = None;
         let question_picks = p.prompt.as_ref().is_some_and(|a| a.prompt.kind != prompt::Kind::Input);
         let glyphs = p.mode != Mode::Sessions && p.shown.iter().any(|(i, _)| p.items[*i].glyph != Glyph::None);
-        let new_session_keys = (p.mode == Mode::Sessions).then(|| self.keys.hint(&Command::NewSession)).flatten();
+        let new_session_keys = sessions.then(|| self.keys.hint(&Command::NewSession)).flatten();
         let mut status_moving = false;
         let query = p.input.read(cx).value();
         let visible_lines = p.lines.iter().skip(first).take(visible);
@@ -410,6 +411,7 @@ impl Workspace {
         let list = div()
             .id("palette-list")
             .when(commands, |d| d.role(AccessibleRole::ListBox).aria_label("Command results"))
+            .when(sessions, |d| d.role(AccessibleRole::List).aria_label("Session results"))
             .when(question_picks, |d| d.role(AccessibleRole::ListBox))
             .when(transfer_browser, |d| d.role(AccessibleRole::ListBox).aria_label("Transfer results"))
             .when(transfer_choices, |d| d.role(AccessibleRole::Group))
@@ -482,6 +484,7 @@ impl Workspace {
                 )
             })
             .child(list)
+            .children(sessions.then(|| picker_status(&p.sessions.entries, p.shown.get(p.selected).map(|(i, _)| *i))))
             .when(empty && message.is_none(), |d| {
                 let row = empty_row(empty_text, theme);
                 if transfer_browser || transfer_choices {
