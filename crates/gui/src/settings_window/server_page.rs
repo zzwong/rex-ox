@@ -505,25 +505,28 @@ impl SettingsWindow {
         let live = self.server_state.ready_info();
         let server_running = live.is_some();
 
-        let refresh_btn = kit::button(
-            "srv-refresh",
-            "Refresh",
-            ButtonStyle::Neutral,
-            idle,
-            theme,
-            cx.listener(|sw, _, _, cx| sw.refresh_server_status(cx)),
-        )
-        .into_any_element();
+        let refresh_btn = self
+            .secondary_button(
+                "srv-refresh",
+                "Refresh",
+                ButtonStyle::Neutral,
+                idle,
+                theme,
+                cx,
+                cx.listener(|sw, _, _, cx| sw.refresh_server_status(cx)),
+            )
+            .into_any_element();
 
         let start_unavailable = local && matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. });
         let stop_btn = if server_running {
             Some(
-                kit::button(
+                self.secondary_button(
                     "srv-stop-btn",
                     "Stop Server",
                     ButtonStyle::Danger,
                     local && idle,
                     theme,
+                    cx,
                     cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::Stop, w, cx)),
                 )
                 .into_any_element(),
@@ -739,12 +742,13 @@ impl SettingsWindow {
         let addr = srv.remote_address.as_deref();
         let copy_button = addr.map(|addr| {
             let addr = addr.to_owned();
-            kit::button(
+            self.secondary_button(
                 "srv-copy-addr",
                 "Copy",
                 ButtonStyle::Neutral,
                 true,
                 theme,
+                cx,
                 cx.listener(move |sw, _, _, cx| {
                     write_explicit_clipboard(addr.clone(), cx);
                     sw.toast("Copied address", cx);
@@ -843,12 +847,13 @@ impl SettingsWindow {
                                 }
                             }),
                         ))
-                        .child(kit::button(
+                        .child(self.secondary_button(
                             "srv-ts-copy-auth",
                             "Copy Link",
                             ButtonStyle::Neutral,
                             idle,
                             theme,
+                            cx,
                             cx.listener(move |sw, _, _, cx| {
                                 write_explicit_clipboard(copy_url.clone(), cx);
                                 sw.toast("Copied sign-in link", cx);
@@ -890,18 +895,19 @@ impl SettingsWindow {
                 "Tailscale"
             };
             let status_control = if t.state == TailscaleState::NeedsLogin && local {
-                status_control
+                self.secondary_control(status_control, cx)
             } else {
                 self.primary_control(mark, status_control, cx)
             };
             ts_header_actions = ts_header_actions.child(status_control);
             if t.state == TailscaleState::NeedsMachineApproval {
-                ts_header_actions = ts_header_actions.child(kit::button(
+                ts_header_actions = ts_header_actions.child(self.secondary_button(
                     "srv-ts-logout",
                     "Sign Out",
                     ButtonStyle::Danger,
                     ts_controls_active,
                     theme,
+                    cx,
                     cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleLogout, w, cx)),
                 ));
             }

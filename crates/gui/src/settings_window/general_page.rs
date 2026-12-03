@@ -18,31 +18,30 @@ impl SettingsWindow {
         let mut col = div().flex().flex_col();
 
         self.search_summary("Version", &format!("rex-gui {}", self.report.version_only()));
+        let whats_new = div()
+            .id("general-whats-new")
+            .role(Role::Link)
+            .aria_label("What's new")
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(12.5))
+            .text_color(color(theme.accent))
+            .cursor_pointer()
+            .hover(|d| d.text_color(color(theme.text)))
+            .on_click(cx.listener(|sw, _, _, cx| {
+                if !links::open(about::WHATS_NEW, cx) {
+                    sw.toast("Couldn't open the release notes.", cx);
+                }
+            }))
+            .child("What's new")
+            .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)));
         let version_control = div()
             .flex()
             .items_center()
             .gap(px(12.0))
             .child(div().text_color(color(theme.muted)).child(format!("rex-gui {}", self.report.version_only())))
-            .child(
-                div()
-                    .id("general-whats-new")
-                    .role(Role::Link)
-                    .aria_label("What's new")
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_size(px(12.5))
-                    .text_color(color(theme.accent))
-                    .cursor_pointer()
-                    .hover(|d| d.text_color(color(theme.text)))
-                    .on_click(cx.listener(|sw, _, _, cx| {
-                        if !links::open(about::WHATS_NEW, cx) {
-                            sw.toast("Couldn't open the release notes.", cx);
-                        }
-                    }))
-                    .child("What's new")
-                    .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent))),
-            );
+            .child(self.secondary_element(whats_new, cx));
         col = col.child(kit::section_heading("App Version", false, theme)).child(kit::card(
             theme,
             vec![
@@ -81,12 +80,13 @@ impl SettingsWindow {
                             ),
                         ),
                     )
-                    .child(kit::button(
+                    .child(self.secondary_button(
                         "general-client-label-save",
                         "Save",
                         ButtonStyle::Primary,
                         true,
                         theme,
+                        cx,
                         cx.listener(|sw, _, w, cx| sw.commit_client_label(w, cx)),
                     )),
             )

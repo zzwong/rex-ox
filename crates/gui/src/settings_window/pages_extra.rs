@@ -2,10 +2,14 @@
 //! Remote Hosts, and Developer. Unwired controls render dimmed with a "Not on
 //! Linux yet" note while preserving read-only Rex inspection cards.
 
+use std::collections::HashMap;
+
 use gpui_kit::{prelude::*, *};
 
 use super::{
     HostTest, KeyReview, SettingsWindow,
+    detail_focus::TabReveal,
+    host_discovery::HOST_ICON_ID,
     kit::{self, ButtonStyle, TileSize, text_field_box},
     model::{self, ActivityKind, DEFAULT_ORIGIN, NotificationPosition, Page, SoundChoice},
     pages_core::enum_dropdown,
@@ -259,6 +263,10 @@ fn render_agent_row(harness: &HarnessStatus, home: Option<&str>, theme: &Theme, 
         .into_any_element()
 }
 
+fn shortcut_record_id(id: &str) -> SharedString {
+    SharedString::from(format!("sc-{id}"))
+}
+
 impl SettingsWindow {
     /// What the Shortcuts page's "…" menu offers, in order.
     pub const SHORTCUTS_MENU: &'static [&'static str] =
@@ -384,14 +392,7 @@ impl SettingsWindow {
                 .data
                 .shortcuts
                 .iter()
-                .filter(|e| {
-                    e.group == group
-                        && (query.is_empty()
-                            || e.label().to_ascii_lowercase().contains(&query)
-                            || e.group.to_ascii_lowercase().contains(&query)
-                            || e.effective_keys().iter().any(|k| k.to_ascii_lowercase().contains(&query))
-                            || self.shortcut_value_ids(&e.id).iter().any(|id| id.contains(&query)))
-                })
+                .filter(|e| e.group == group && self.shortcut_matches_text(e, &query))
                 .collect();
             if entries.is_empty() {
                 continue;
@@ -512,6 +513,32 @@ impl SettingsWindow {
         col
     }
 
+    fn shortcut_matches_text(&self, entry: &crate::settings::ShortcutEntry, query: &str) -> bool {
+        query.is_empty()
+            || entry.label().to_ascii_lowercase().contains(query)
+            || entry.group.to_ascii_lowercase().contains(query)
+            || entry.effective_keys().iter().any(|k| k.to_ascii_lowercase().contains(query))
+            || self.shortcut_value_ids(&entry.id).iter().any(|id| id.contains(query))
+    }
+
+    fn focus_after_shortcut_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let still_visible = self.data.shortcuts.iter().find(|entry| entry.id == id).is_some_and(|entry| {
+            if let Some(chord) = crate::keybind::parse_filter_chord(&self.shortcut_filter) {
+                crate::keybind::effective_chords(entry).contains(&chord)
+            } else {
+                self.shortcut_matches_text(entry, &self.shortcut_filter.trim().to_ascii_lowercase())
+            }
+        });
+        let target = if still_visible {
+            self.control_focus(shortcut_record_id(id), cx)
+        } else {
+            self.shortcut_filter_input.read(cx).focus_handle(cx)
+        };
+        target.focus(window, cx);
+        self.detail_tab_reveal = Some(TabReveal::new(target));
+        cx.notify();
+    }
+
     /// The IDs of the rows that name one of `id`'s argument values.
     fn shortcut_value_ids(&self, id: &str) -> Vec<String> {
         if id.contains('=') {
@@ -594,18 +621,20 @@ impl SettingsWindow {
         if entry.custom_keys.is_some() {
             let id = entry.id.clone();
             right = right.child(
-                kit::button(
+                self.secondary_button(
                     SharedString::from(format!("sc-reset-{}", entry.id)),
                     "Reset",
                     ButtonStyle::Neutral,
                     true,
                     theme,
-                    cx.listener(move |sw, _, _, cx| {
+                    cx,
+                    cx.listener(move |sw, _, window, cx| {
                         if let Some(e) = sw.data.shortcuts.iter_mut().find(|e| e.id == id) {
                             e.custom_keys = None;
                         }
                         sw.recording_shortcut = None;
                         sw.save_and_notify(cx);
+                        sw.focus_after_shortcut_edit(&id, window, cx);
                     }),
                 )
                 .description(entry.label().to_owned()),
@@ -674,9 +703,11 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut right = div().flex().items_center().gap(px(4.0));
+        let record_id = shortcut_record_id(&entry.id);
+        let record_focus = self.primary_focus(&super::search::shortcut_mark(entry), record_id.clone(), cx);
         if self.recording_shortcut.as_deref() == Some(entry.id.as_str()) {
             let record = kit::button(
-                SharedString::from(format!("sc-{}", entry.id)),
+                record_id,
                 "Press keys",
                 ButtonStyle::Primary,
                 true,
@@ -687,34 +718,38 @@ impl SettingsWindow {
                 }),
             )
             .description(entry.label().to_owned());
-            return right.child(self.primary_control(&super::search::shortcut_mark(entry), record, cx));
+            return right.child(record.map_element(|d| record_focus.track(d)));
         }
-        // One button per key: pressing it takes that key away, and the
-        // others stay.
-        for (i, keys) in entry.effective_keys().into_iter().enumerate() {
+        // Duplicate spellings in saved settings do not share an element ID.
+        let mut occurrences = HashMap::new();
+        for keys in entry.effective_keys() {
+            let ordinal = occurrences.entry(keys).and_modify(|n| *n += 1).or_insert(0);
             let id = entry.id.clone();
             let key = keys.to_owned();
             let label = crate::keybind::Chord::parse(keys).map_or_else(|| keys.to_owned(), |chord| chord.to_string());
             right = right.child(
-                kit::button(
-                    SharedString::from(format!("sc-key-{}-{i}", entry.id)),
+                self.secondary_button(
+                    (SharedString::from(format!("sc-key-{}:{keys}", entry.id)), *ordinal),
                     &label,
                     ButtonStyle::Neutral,
                     true,
                     theme,
-                    cx.listener(move |sw, _, _, cx| {
+                    cx,
+                    cx.listener(move |sw, _, window, cx| {
                         crate::keybind::remove_key(&mut sw.data.shortcuts, &id, &key);
                         sw.recording_shortcut = None;
                         sw.save_and_notify(cx);
+                        sw.focus_after_shortcut_edit(&id, window, cx);
                     }),
                 )
+                .map_element(|d| d.aria_label(format!("Remove {label}")))
                 .description(entry.label().to_owned()),
             );
         }
         let id = entry.id.clone();
         let label = if entry.effective_keys().is_empty() { "Record Shortcut" } else { "Add Key" };
         let record = kit::button(
-            SharedString::from(format!("sc-{}", entry.id)),
+            record_id,
             label,
             ButtonStyle::Neutral,
             true,
@@ -725,7 +760,7 @@ impl SettingsWindow {
             }),
         )
         .description(entry.label().to_owned());
-        right.child(self.primary_control(&super::search::shortcut_mark(entry), record, cx))
+        right.child(record.map_element(|d| record_focus.track(d)))
     }
 
     pub fn maybe_refresh_agent_status(&mut self, cx: &mut Context<Self>) {
@@ -905,12 +940,13 @@ impl SettingsWindow {
             .into_any_element(),
         );
         if self.agents_details_open {
-            let refresh_btn = kit::button(
+            let refresh_btn = self.secondary_button(
                 "agents-refresh",
                 "Refresh",
                 ButtonStyle::Neutral,
                 idle,
                 theme,
+                cx,
                 cx.listener(|sw, _, _, cx| sw.refresh_agent_status(cx)),
             );
             card_rows.push(
@@ -1006,18 +1042,20 @@ impl SettingsWindow {
         let badge = action.status_badge();
         let tone = if action.succeeded { RollupTone::Ok } else { RollupTone::Error };
         let copy_text = action.output.clone();
-        let copy_btn = kit::button(
-            "agents-copy-output",
-            "Copy Output",
-            ButtonStyle::Neutral,
-            !copy_text.is_empty(),
-            theme,
-            cx.listener(move |sw, _, _, cx| {
-                write_explicit_clipboard(copy_text.clone(), cx);
-                sw.toast("Copied command output", cx);
-            }),
-        )
-        .into_any_element();
+        let copy_btn = self
+            .secondary_button(
+                "agents-copy-output",
+                "Copy Output",
+                ButtonStyle::Neutral,
+                !copy_text.is_empty(),
+                theme,
+                cx,
+                cx.listener(move |sw, _, _, cx| {
+                    write_explicit_clipboard(copy_text.clone(), cx);
+                    sw.toast("Copied command output", cx);
+                }),
+            )
+            .into_any_element();
 
         let header = div()
             .px(px(14.0))
@@ -1489,14 +1527,18 @@ impl SettingsWindow {
                             ),
                             sound_menu,
                         ))
-                        .child(kit::button(
-                            "notif-event-sound-preview",
-                            "▶",
-                            ButtonStyle::Neutral,
-                            sound_volume > 0,
-                            theme,
-                            move |_, _, _| crate::notify::preview_sound(kind, sound_choice, sound_volume),
-                        )),
+                        .child(
+                            self.secondary_button(
+                                "notif-event-sound-preview",
+                                "▶",
+                                ButtonStyle::Neutral,
+                                sound_volume > 0,
+                                theme,
+                                cx,
+                                move |_, _, _| crate::notify::preview_sound(kind, sound_choice, sound_volume),
+                            )
+                            .map_element(|d| d.aria_label("Preview sound")),
+                        ),
                     theme,
                 )
                 .into_any_element(),
@@ -1747,12 +1789,13 @@ impl SettingsWindow {
         };
         let inline = model::host_inline_action(is_paused, &status).map(|action| {
             let id = host.id.clone();
-            kit::button(
-                SharedString::from(format!("rh-inline-{idx}")),
+            self.secondary_button(
+                SharedString::from(format!("rh-inline-{}", host.id)),
                 action.label(),
                 ButtonStyle::Neutral,
                 true,
                 theme,
+                cx,
                 cx.listener(move |sw, _, window, cx| sw.run_host_action(&id, action, window, cx)),
             )
         });
@@ -1779,7 +1822,7 @@ impl SettingsWindow {
             None => (None, None),
         };
         let more = kit::more_button(
-            SharedString::from(format!("rh-more-{idx}")),
+            SharedString::from(format!("rh-more-{}", host.id)),
             &host.name,
             button_menu.is_some(),
             theme,
@@ -1792,7 +1835,11 @@ impl SettingsWindow {
         // The buttons are taller than the lines they sit on. Negative margins
         // stop them spacing those lines out, so a row with Retry is as tall
         // as one without.
-        let more = div().flex_shrink_0().my(px(-5.0)).child(kit::pull_down(more, 26.0, button_menu));
+        let more = div().flex_shrink_0().my(px(-5.0)).child(kit::pull_down(
+            self.secondary_element(more, cx),
+            26.0,
+            button_menu,
+        ));
         let inline = inline.map(|b| div().flex_shrink_0().ml_auto().my(px(-4.0)).child(b));
         // A drag carries a copy of the row; the row it would land on shows a
         // line above it.
@@ -1984,12 +2031,13 @@ impl SettingsWindow {
                                 ),
                             ),
                         )
-                        .child(kit::button(
+                        .child(self.secondary_button(
                             "ssh-agent-use",
                             "Use",
                             ButtonStyle::Neutral,
                             !self.ssh_agent_input.read(cx).value().trim().is_empty(),
                             theme,
+                            cx,
                             cx.listener(|sw, _, _, cx| {
                                 let path = sw.ssh_agent_input.read(cx).value().trim().to_owned();
                                 if path.is_empty() {
@@ -2055,11 +2103,11 @@ impl SettingsWindow {
             .iter()
             .map(|&kind| (kind.label(), compact(kind.icon()), kind == self.host_icon));
         let icon_picker = kit::segments(
-            "host-icon",
+            HOST_ICON_ID,
             "Icon",
             options,
             theme,
-            None,
+            Some(&self.detail_focus(self.control_focus(HOST_ICON_ID, cx)).keyboard_only()),
             cx.listener(|sw, &idx, _, cx| {
                 if let Some(icon) = crate::settings::HostIcon::ALL.get(idx) {
                     sw.host_icon = *icon;
@@ -2107,12 +2155,14 @@ impl SettingsWindow {
         let insets = crate::chrome::client_frame_insets(window.window_decorations());
         // Reserve room for the sheet header and buttons even at Settings' minimum height.
         let body_height = window.viewport_size().height - insets.top - insets.bottom - px(202.0);
+        let adding = editing.is_none();
+        let hint = |text: &str| div().text_size(px(11.0)).text_color(color(theme.muted)).child(text.to_owned());
         let body = div()
             .id("host-sheet-fields")
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .when(editing.is_none(), |d| {
+            .when(adding, |d| {
                 // Use the sheet's existing padding as clearance inside the scroll clip.
                 let ring = crate::text_field_chrome::RING_WIDTH;
                 d.m(-ring)
@@ -2123,17 +2173,19 @@ impl SettingsWindow {
             })
             .child(labeled_field("Address", "host-address-box", 240.0, &self.host_address_input, theme))
             .child(labeled_field("Name", "host-name-box", 240.0, &self.host_name_input, theme))
-            .children(editing.is_none().then(|| self.render_tailnet(theme, cx)).flatten())
-            .children(
-                editing
-                    .is_none()
-                    .then_some(
-                        "Type the address, ssh:// login, or socket path. A name left empty comes from the address.",
-                    )
-                    .into_iter()
-                    .chain(inline_hint)
-                    .map(|hint| div().text_size(px(11.0)).text_color(color(theme.muted)).child(hint)),
-            )
+            .when(adding, |d| {
+                d.child(self.render_tailnet(theme, cx).unwrap_or_else(|| div().into_any_element())).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(hint(
+                            "Type the address, ssh:// login, or socket path. A name left empty comes from the address.",
+                        ))
+                        .children(inline_hint.map(hint)),
+                )
+            })
+            .when(!adding, |d| d.children(inline_hint.map(hint)))
             .child(
                 div()
                     .flex()

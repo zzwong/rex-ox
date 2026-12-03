@@ -658,7 +658,8 @@ impl SettingsWindow {
                     .cursor_pointer()
                     .on_click(cx.listener(|sw, _, window, cx| sw.shuffle_theme_name(window, cx)))
                     .tooltip(kit::text_tooltip("Shuffle theme name".into(), interface))
-                    .child(compact(IconName::Sparkles)),
+                    .child(compact(IconName::Sparkles))
+                    .map(|button| self.secondary_element(button, cx)),
             )
             .child(div().flex_1())
             .child(

@@ -4,6 +4,7 @@ use gpui_kit::{prelude::*, *};
 
 use super::{SettingsWindow, kit, search_marks::MAX_ROW_TINT};
 use crate::{
+    a11y::Control,
     theme::{Theme, color},
     themes::{contrast_ratio, mix},
 };
@@ -132,9 +133,15 @@ pub(super) struct DetailFocus {
     handle: FocusHandle,
     reveal: Option<Rc<TabReveal>>,
     colors: FocusColors,
+    keyboard_only: bool,
 }
 
 impl DetailFocus {
+    pub(super) fn keyboard_only(mut self) -> Self {
+        self.keyboard_only = true;
+        self
+    }
+
     pub(super) fn track(&self, control: Stateful<Div>) -> Stateful<Div> {
         self.track_with_ring(control, RingPlacement::Outside)
     }
@@ -146,8 +153,9 @@ impl DetailFocus {
     fn track_with_ring(&self, control: Stateful<Div>, placement: RingPlacement) -> Stateful<Div> {
         let focus = self.handle.clone();
         let colors = self.colors;
+        let keyboard_only = self.keyboard_only;
         let reveal = self.reveal.clone();
-        control.track_focus(&focus).child(
+        control.track_focus(&focus).when(keyboard_only, |d| d.relative()).child(
             canvas(
                 move |bounds, _, _| {
                     if let Some(reveal) = &reveal {
@@ -156,7 +164,10 @@ impl DetailFocus {
                 },
                 move |bounds, (), window, _| {
                     // Use exact focus, not focus within, selection, or the appearance of a hovered control.
-                    if window.is_window_active() && focus.is_focused(window) {
+                    if window.is_window_active()
+                        && focus.is_focused(window)
+                        && (!keyboard_only || window.last_input_was_keyboard())
+                    {
                         paint_ring(window, bounds, placement, colors);
                     }
                 },
@@ -199,7 +210,32 @@ impl SettingsWindow {
         } else {
             NEUTRAL_FOCUS[usize::from(self.data.effective_dark(self.system_dark))]
         };
-        DetailFocus { handle, reveal, colors }
+        DetailFocus { handle, reveal, colors, keyboard_only: false }
+    }
+
+    pub(super) fn secondary_element(&self, element: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        let handle = self.control_focus(Element::id(&element).expect("Settings control id"), cx);
+        self.detail_focus(handle).keyboard_only().track(element)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn secondary_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        style: kit::ButtonStyle,
+        enabled: bool,
+        theme: &Theme,
+        cx: &App,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Control {
+        self.secondary_control(kit::button(id, label, style, enabled, theme, on_click), cx)
+    }
+
+    pub(super) fn secondary_control(&self, control: Control, cx: &App) -> Control {
+        // A running action can disable its button without moving focus. It still leaves the Tab order.
+        let handle = self.control_focus(control.id().expect("Settings control id"), cx).tab_stop(control.enabled());
+        control.map_element(|d| self.detail_focus(handle).keyboard_only().track(d))
     }
 
     pub(super) fn reveal_detail_tab(&self, scroll: ScrollHandle, cx: &Context<Self>) -> Option<AnyElement> {

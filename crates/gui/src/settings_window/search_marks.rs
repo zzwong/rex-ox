@@ -471,7 +471,9 @@ impl SettingsWindow {
     }
 
     pub(super) fn primary_focus(&self, mark: &str, id: impl Into<ElementId>, cx: &App) -> DetailFocus {
-        self.detail_focus(self.search_primary(mark, self.control_focus(id, cx)))
+        // A button can move here from a secondary slot where it was disabled.
+        let handle = self.control_focus(id, cx).tab_stop(true);
+        self.detail_focus(self.search_primary(mark, handle))
     }
 
     pub(super) fn primary_element(&self, mark: &str, control: Stateful<Div>, cx: &App) -> Stateful<Div> {

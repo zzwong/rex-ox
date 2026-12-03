@@ -50,7 +50,7 @@ impl SettingsWindow {
         let reset = if current == SidebarTextSize::System {
             reset.into_any_element()
         } else {
-            reset
+            let reset = reset
                 .id("if-sidebar-text-reset")
                 .role(Role::Button)
                 .aria_label(RESET)
@@ -62,9 +62,8 @@ impl SettingsWindow {
                 .hover(|s| s.bg(kit::control_hover(theme)))
                 .tooltip(kit::text_tooltip(RESET.into(), theme))
                 .on_click(cx.listener(|sw, _, _, cx| sw.set_sidebar_text_size(SidebarTextSize::System, cx)))
-                .map(|d| crate::bounds::watching(d, "if-sidebar-text-reset"))
-                .child(compact(IconName::RotateCcw))
-                .into_any_element()
+                .child(compact(IconName::RotateCcw));
+            crate::bounds::watching(self.secondary_element(reset, cx), "if-sidebar-text-reset").into_any_element()
         };
         div().flex().items_center().gap(px(8.0)).child(reset).child(
             kit::slider(
@@ -2290,12 +2289,13 @@ impl SettingsWindow {
                 self.row(
                     fb,
                     None,
-                    kit::button(
+                    self.secondary_button(
                         SharedString::from(format!("adv-fb-del-{idx}")),
                         "Remove",
                         ButtonStyle::Danger,
                         true,
                         theme,
+                        cx,
                         cx.listener(move |sw, _, _, cx| {
                             if idx < sw.data.font_fallbacks.len() {
                                 sw.data.font_fallbacks.remove(idx);

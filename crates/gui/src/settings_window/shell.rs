@@ -292,12 +292,15 @@ impl SettingsWindow {
                 });
                 Some(
                     kit::dropdown(
-                        kit::more_button(
-                            "sc-more-btn",
-                            Section::Shortcuts.label(),
-                            open,
-                            theme,
-                            cx.listener(|sw, _, _, cx| sw.toggle_menu("sc-more", cx)),
+                        self.secondary_element(
+                            kit::more_button(
+                                "sc-more-btn",
+                                "Shortcuts menu",
+                                open,
+                                theme,
+                                cx.listener(|sw, _, _, cx| sw.toggle_menu("sc-more", cx)),
+                            ),
+                            cx,
                         ),
                         menu,
                     )

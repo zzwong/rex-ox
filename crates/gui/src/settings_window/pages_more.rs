@@ -468,12 +468,13 @@ impl SettingsWindow {
                             .text_color(color(theme.text))
                             .child(uri.as_str().to_owned()),
                     )
-                    .child(kit::button(
+                    .child(self.secondary_button(
                         ("trusted-link-remove", i),
                         "Remove",
                         ButtonStyle::Neutral,
                         true,
                         theme,
+                        cx,
                         cx.listener(move |sw, _, _, cx| sw.remove_trusted_link(&remove, cx)),
                     ))
                     .into_any_element()

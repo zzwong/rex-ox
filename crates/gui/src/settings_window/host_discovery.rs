@@ -16,6 +16,9 @@ const PEER_ROW_HEIGHT: f32 = 35.0;
 const ADDRESS_FIELD: usize = 0;
 const NAME_FIELD: usize = 1;
 const PEER_LIST: usize = 2;
+// The add sheet keeps the peer slot and groups its hints before this row.
+const ICON_ROW: usize = 4;
+pub(super) const HOST_ICON_ID: &str = "host-icon";
 
 pub(crate) fn peer_markers(peer: &TailnetPeer, hosts: &[RemoteHost]) -> Option<String> {
     match (!peer.online, hosts.iter().any(|host| peer.matches_host(&host.address))) {
@@ -116,7 +119,7 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.host_discovery.focus = Some(cx.focus_handle());
+        self.host_discovery.focus = Some(cx.focus_handle().tab_stop(true));
         if let Some((list, id)) = chosen {
             self.host_discovery.set_list(list);
             self.select_tailnet_peer(id, window, cx);
@@ -175,31 +178,24 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn tailnet_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.host_address_input.read(cx).focus_handle(cx);
-        let name = self.host_name_input.read(cx).focus_handle(cx);
-        let list = self.host_discovery.focus.as_ref().filter(|_| self.host_discovery.cursor.is_some());
-        let next = if address.is_focused(window) {
-            if back { list.unwrap_or(&name) } else { &name }
-        } else if name.is_focused(window) && !back {
-            list.unwrap_or(&address)
-        } else if list.is_some_and(|list| list.is_focused(window)) && back {
-            &name
-        } else {
-            &address
-        };
-        let field = if next == &address {
-            ADDRESS_FIELD
-        } else if next == &name {
-            NAME_FIELD
-        } else {
+    pub(super) fn reveal_host_tab(&self, window: &Window, cx: &mut Context<Self>) {
+        let field = if self.host_address_input.read(cx).focus_handle(cx).is_focused(window) {
+            Some(ADDRESS_FIELD)
+        } else if self.host_name_input.read(cx).focus_handle(cx).is_focused(window) {
+            Some(NAME_FIELD)
+        } else if self.host_discovery.focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
             if let Some(index) = self.host_discovery.cursor {
                 self.host_discovery.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
             }
-            PEER_LIST
+            Some(PEER_LIST)
+        } else if self.control_focus(HOST_ICON_ID, cx).is_focused(window) {
+            Some(ICON_ROW)
+        } else {
+            None
         };
-        self.host_discovery.fields_scroll.scroll_to_item(field);
-        next.focus(window, cx);
+        if let Some(field) = field {
+            self.host_discovery.fields_scroll.scroll_to_item(field);
+        }
         cx.notify();
     }
 
@@ -256,7 +252,7 @@ impl SettingsWindow {
                     .role(Role::ListBox)
                     .aria_label("Tailnet Machines")
                     .w_full()
-                    .track_focus(focus)
+                    .when(self.host_discovery.cursor.is_some(), |list| list.track_focus(focus))
                     .on_key_down(cx.listener(Self::tailnet_key))
                     .child(rows),
             );

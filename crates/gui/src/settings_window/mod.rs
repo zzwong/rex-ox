@@ -21,6 +21,8 @@ mod pages_more;
 mod remote_control;
 mod search;
 mod search_marks;
+#[cfg(test)]
+mod secondary_focus_tests;
 mod server_binary;
 mod server_page;
 mod shell;
@@ -750,18 +752,12 @@ impl SettingsWindow {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
 
-        if key == "tab"
-            && (mods == Modifiers::default() || mods == Modifiers { shift: true, ..Modifiers::default() })
-            && matches!(self.modal, Some(Modal::Host { editing: None }))
-            && self.host_discovery.cursor.is_some()
-        {
-            self.tailnet_tab(mods.shift, window, cx);
-            cx.stop_propagation();
-            return;
-        }
         if (self.modal.is_some() || self.pending_theme_write.is_some())
             && crate::a11y::dialog_tab(ev, &self.modal_focus, window, cx)
         {
+            if matches!(self.modal, Some(Modal::Host { editing: None })) {
+                self.reveal_host_tab(window, cx);
+            }
             return;
         }
 
