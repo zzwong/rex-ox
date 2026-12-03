@@ -1,0 +1,274 @@
+//! The panes of the active tab, drawn as one scene so the focus ring, the
+//! dimming and panes opening or closing can move between them.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{prelude::*, *};
+
+use crate::{
+    header,
+    motion::{BoundsSpring, Spring},
+    term::CursorShape,
+    workspace::Workspace,
+};
+
+mod geometry;
+mod hitboxes;
+mod paint;
+mod pinch;
+mod pointer;
+mod sidebar_swipe;
+#[cfg(feature = "terminal-a11y-lab")]
+pub(crate) mod terminal_a11y;
+#[cfg(feature = "terminal-a11y-viewport-lab")]
+mod terminal_viewport_fixture;
+
+pub(crate) use crate::float_resize::float_drawn_bounds;
+pub use geometry::{GAP, GAP_COMPACT, GridView, Metrics, cursor_bounds, text_origin, usable_family};
+pub(crate) use geometry::{pane_area_insets, paper_mask};
+use hitboxes::StageCursor;
+pub use paint::Trail;
+pub(crate) use paint::{PaneFade, Paper, program_header_bg, ready_terminal_frame, set_span};
+pub(crate) use pinch::PinchZoom;
+pub(crate) use pointer::LinkHoverCell;
+pub use pointer::{HeldReports, ScrollRoute, ScrollRows, SelectionClick, terminal_entries};
+pub(crate) use sidebar_swipe::SidebarSwipe;
+
+pub const RADIUS: f32 = 10.0;
+
+pub const FONT_FAMILY: &str = "JetBrains Mono";
+pub const FONT_SIZE: f32 = 14.0;
+
+/// The cursor's drawn shape. A program's request (vim's insert-mode bar)
+/// wins unless the style is forced. libghostty reports a block both by
+/// default and when a program asks for one, so a block stands for "no
+/// request" and takes the configured style.
+pub const fn cursor_shape(
+    style: crate::settings::TerminalCursorStyle,
+    requested: CursorShape,
+    force: bool,
+) -> CursorShape {
+    if !force && !matches!(requested, CursorShape::Block) {
+        return requested;
+    }
+    match style {
+        crate::settings::TerminalCursorStyle::Block => CursorShape::Block,
+        crate::settings::TerminalCursorStyle::Bar => CursorShape::Bar,
+        crate::settings::TerminalCursorStyle::Underline => CursorShape::Underline,
+    }
+}
+
+/// Returns `(visible, next_flip_delay)` for the focused cursor after `elapsed` since last reset.
+pub fn cursor_blink_state(
+    half: Option<Duration>,
+    elapsed: Duration,
+    motion: crate::motion::Style,
+) -> (bool, Option<Duration>) {
+    if motion == crate::motion::Style::Off {
+        return (true, None);
+    }
+    let Some(half) = half else {
+        return (true, None);
+    };
+    let half_ms = half.as_millis().max(1);
+    let elapsed_ms = elapsed.as_millis();
+    let visible = (elapsed_ms / half_ms).is_multiple_of(2);
+    let rem_ms = (half_ms - (elapsed_ms % half_ms)).max(1) as u64;
+    (visible, Some(Duration::from_millis(rem_ms)))
+}
+
+/// A closed pane's card, folding away where it was.
+pub struct Ghost {
+    motion: BoundsSpring,
+    fade: Spring,
+    bg: u32,
+}
+
+pub struct StageHits {
+    stage: Hitbox,
+    cursors: Vec<(Hitbox, StageCursor)>,
+    drawn: Vec<(String, Bounds<Pixels>)>,
+    shift: Point<Pixels>,
+    layout_moving: bool,
+}
+
+struct Stage {
+    ws: Entity<Workspace>,
+    stage_bounds_moving: bool,
+}
+
+struct StageFrame {
+    hits: StageHits,
+    now: Instant,
+    moving: bool,
+    pointer: Option<Point<Pixels>>,
+    nodes: Vec<header::HeaderNode>,
+    actions: Vec<(accesskit::NodeId, header::HeaderAction)>,
+    #[cfg(feature = "terminal-a11y-viewport-lab")]
+    viewport_fixture: Option<AnyElement>,
+}
+
+pub fn stage(ws: Entity<Workspace>, stage_bounds_moving: bool) -> impl IntoElement {
+    Stage { ws, stage_bounds_moving }
+}
+
+impl Element for Stage {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<StageFrame>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("terminal-stage".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(Role::Group)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        node.set_label("Panes");
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = gpui_kit::Style { size: size(relative(1.0).into(), relative(1.0).into()), ..Default::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        Some(self.ws.update(cx, |ws, cx| {
+            let hits = ws.layout_stage(bounds, self.stage_bounds_moving, window, cx);
+            ws.prepare_stage(hits, window, cx)
+        }))
+    }
+
+    fn a11y_synthetic_children(&mut self, frame: &mut Self::PrepaintState, builder: &mut A11ySubtreeBuilder) {
+        let frame = frame.as_mut().unwrap();
+        for header in frame.nodes.drain(..) {
+            let id = builder.synthetic_node_id(&header.key);
+            if builder.push_child(id, header.node)
+                && let Some(action) = header.action
+            {
+                frame.actions.push((id, action));
+            }
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        frame: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut frame = frame.take().unwrap();
+        #[cfg(feature = "terminal-a11y-viewport-lab")]
+        if let Some(mut viewport) = frame.viewport_fixture.take() {
+            viewport.paint(window, cx);
+        }
+        for (id, action) in frame.actions.drain(..) {
+            let ws = self.ws.downgrade();
+            window.on_a11y_action(id, AccessibleAction::Click, move |_, window, cx| {
+                let _ = ws.update(cx, |ws, cx| ws.activate_header_action(&action, window, cx));
+            });
+        }
+        self.ws.update(cx, |ws, cx| ws.paint_stage(bounds, frame, window, cx));
+    }
+}
+
+impl Workspace {
+    fn prepare_stage(&mut self, hits: StageHits, window: &mut Window, cx: &mut Context<Self>) -> StageFrame {
+        let now = Instant::now();
+        self.tiled_drop_presentation.settle_finished(&self.pane_motion);
+        // The onboarding overlay is laid out before the stage supplies its bounds.
+        let mut moving = hits.drawn.iter().any(|(block, bounds)| {
+            !self.painted.iter().any(|(b, r)| b == block && r == bounds)
+                && self.block_presentation(block).view == rex_core::block_view::View::Onboarding
+        });
+        // Clicks go to where panes are drawn, which differs from where
+        // they're headed while they move.
+        self.painted = hits
+            .drawn
+            .iter()
+            .filter(|(b, _)| self.placement.float_of(b).is_none_or(|f| !self.float_shelf.animating(&f.layer)))
+            .cloned()
+            .collect();
+        let over_shelf = self.float_shelf.occludes_point(window.mouse_position());
+        if over_shelf {
+            self.hover_focus.cancel();
+            // The silhouette can cover a hovered or pressed button without any pointer motion.
+            moving |= self.update_hovered_button(None, cx);
+        }
+        let pointer = self.pointer.filter(|_| !over_shelf);
+        if self.drag.is_none() {
+            moving |= self.refresh_header_hover(pointer);
+        }
+        for (block, _) in &hits.drawn {
+            if self.placement.float_of(block).is_none() {
+                moving |= self.sample_tiled_header(block, now);
+            }
+        }
+        #[cfg(feature = "terminal-a11y-lab")]
+        terminal_a11y::observe_stage(self, &hits, window);
+        #[cfg(feature = "terminal-a11y-viewport-lab")]
+        let viewport_fixture = terminal_viewport_fixture::prepaint(self, &hits, window, cx);
+        let nodes = if window.is_a11y_active() {
+            self.pane_header_nodes(&hits.drawn, hits.shift, pointer, window)
+        } else {
+            Vec::new()
+        };
+        StageFrame {
+            hits,
+            now,
+            moving,
+            pointer,
+            nodes,
+            actions: Vec::new(),
+            #[cfg(feature = "terminal-a11y-viewport-lab")]
+            viewport_fixture,
+        }
+    }
+
+    /// Paints again at `due`, when a resize preview ends or its copy may be
+    /// taken again, unless a paint is already due earlier.
+    fn redraw_preview_at(&mut self, due: Instant, cx: &mut Context<Self>) {
+        if self.resize_preview_due.is_some_and(|d| d <= due && d > Instant::now()) {
+            return;
+        }
+        self.resize_preview_due = Some(due);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
+            let _ = this.update(cx, |ws, cx| {
+                if ws.resize_preview_due == Some(due) {
+                    ws.resize_preview_due = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+pub(crate) use paint::selection_paper_fill;
+#[cfg(test)]
+mod tests;

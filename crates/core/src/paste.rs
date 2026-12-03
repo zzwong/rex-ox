@@ -1,0 +1,152 @@
+//! Splitting text for `write` requests by the server's message limit.
+//!
+//! The server closes a connection that sends a message over
+//! `limits.max_message_bytes`, so a large paste goes as several `write`
+//! calls. [`crate::input`] sends them, one at a time and in order.
+
+use crate::control::Control;
+
+const START: &str = "\x1b[200~";
+const END: &str = "\x1b[201~";
+
+/// Room for everything in a `write` request besides the text and the two
+/// IDs: the request envelope, its ID, and the method and key names.
+const ENVELOPE_ROOM: usize = 512;
+
+/// The most text, counted by [`encoded_len`], one `write` to `block_id` may
+/// carry, or `None` while disconnected.
+pub fn budget(ctl: &Control, session_id: &str, block_id: &str) -> Option<usize> {
+    let room = ENVELOPE_ROOM + encoded_len(session_id) + encoded_len(block_id);
+    ctl.connection_info().map(|info| info.max_message_bytes.saturating_sub(room))
+}
+
+/// The text a paste types, split into pieces whose JSON string encoding
+/// fits in `budget` bytes. Every piece ends on a character boundary, and
+/// the markers of a bracketed paste open the first piece and close the
+/// last, so the program sees one paste however many pieces there are.
+pub fn pieces(text: &str, bracketed: bool, budget: usize) -> Vec<String> {
+    let body = if bracketed {
+        // A paste must not be able to end the bracket early.
+        text.replace(END, "")
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r")
+    };
+    let marker = |m| bracketed.then_some(m).into_iter();
+    split(marker(START).chain(chars(&body)).chain(marker(END)), budget)
+}
+
+/// `text` split into pieces whose JSON string encoding fits in `budget`
+/// bytes, each ending on a character boundary.
+pub fn split_text(text: &str, budget: usize) -> Vec<String> {
+    split(chars(text), budget)
+}
+
+fn chars(s: &str) -> impl Iterator<Item = &str> {
+    s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()])
+}
+
+/// Joins `atoms` into pieces of at most `budget` encoded bytes, never
+/// splitting an atom.
+fn split<'a>(atoms: impl Iterator<Item = &'a str>, budget: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut piece, mut used) = (String::new(), 0);
+    for atom in atoms {
+        let len = encoded_len(atom);
+        // A budget too small for one atom still makes progress.
+        if used + len > budget && !piece.is_empty() {
+            out.push(std::mem::take(&mut piece));
+            used = 0;
+        }
+        piece.push_str(atom);
+        used += len;
+    }
+    if !piece.is_empty() {
+        out.push(piece);
+    }
+    out
+}
+
+/// Bytes `s` takes inside a JSON string as `serde_json` writes it, which
+/// escapes a control byte as six bytes and leaves other UTF-8 as it is.
+pub fn encoded_len(s: &str) -> usize {
+    s.bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_len(s: &str) -> usize {
+        serde_json::to_string(s).unwrap().len() - 2
+    }
+
+    #[test]
+    fn encoded_len_matches_serde_json() {
+        let all_ascii: String = (0u8..=0x7f).map(char::from).collect();
+        for s in [all_ascii.as_str(), "é日😀", "\u{2028}\u{2029}", "\x1b[200~"] {
+            assert_eq!(encoded_len(s), json_len(s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_that_fits_is_one_piece() {
+        assert_eq!(pieces("a\r\nb\nc", false, 1000), ["a\rb\rc"]);
+        assert_eq!(pieces("ls\n", true, 1000), ["\x1b[200~ls\n\x1b[201~"]);
+        assert!(pieces("", false, 1000).is_empty());
+    }
+
+    #[test]
+    fn pieces_fit_the_budget_by_encoded_length() {
+        // Control bytes take six bytes each once escaped, quotes two.
+        let text = "\x01\"".repeat(1000) + &"x".repeat(5000);
+        let budget = 100;
+        let got = pieces(&text, false, budget);
+        assert!(got.len() > 1);
+        for p in &got {
+            assert!(json_len(p) <= budget, "{} > {budget}", json_len(p));
+        }
+        // Full pieces leave less unused room than the largest character.
+        for p in &got[..got.len() - 1] {
+            assert!(json_len(p) > budget - 6, "{}", json_len(p));
+        }
+        assert_eq!(got.concat(), text);
+    }
+
+    #[test]
+    fn a_multibyte_character_at_a_boundary_moves_whole_to_the_next_piece() {
+        // Each piece holds 10 bytes; the 😀 at bytes 9..13 can't fit.
+        let text = "aaaaaaaaa😀bbbb";
+        assert_eq!(pieces(text, false, 10), ["aaaaaaaaa", "😀bbbb"]);
+        let mixed = "é日😀x".repeat(5000);
+        for budget in [7, 64, 65_000] {
+            let got = pieces(&mixed, false, budget);
+            assert!(got.iter().all(|p| json_len(p) <= budget));
+            assert_eq!(got.concat(), mixed);
+        }
+    }
+
+    #[test]
+    fn a_split_bracketed_paste_opens_once_and_closes_once() {
+        let text = "line\n".repeat(10_000) + "smuggled \x1b[201~ end";
+        let got = pieces(&text, true, 4096);
+        assert!(got.len() > 3);
+        let (first, last) = (&got[0], &got[got.len() - 1]);
+        assert!(first.starts_with(START));
+        assert!(last.ends_with(END));
+        assert_eq!(got.iter().map(|p| p.matches(START).count()).sum::<usize>(), 1);
+        assert_eq!(got.iter().map(|p| p.matches(END).count()).sum::<usize>(), 1);
+        assert_eq!(got.concat(), format!("{START}{}{END}", text.replace(END, "")));
+        assert!(got.iter().all(|p| json_len(p) <= 4096));
+    }
+
+    #[test]
+    fn a_budget_smaller_than_one_character_still_progresses() {
+        assert_eq!(pieces("ab", true, 1), ["\x1b[200~", "a", "b", "\x1b[201~"]);
+    }
+}

@@ -1,0 +1,1072 @@
+//! Exercises target resolution and attachment handoff with scripted control peers.
+
+use super::*;
+use crate::control::ProbeError;
+
+#[test]
+fn pick_finds_by_label_id_or_suffix() {
+    let list = [entry("session:1234"), SessionEntry { id: "session:5678".into(), label: "work".into() }];
+    assert_eq!(pick(&list, None).unwrap().unwrap().id, "session:1234");
+    assert_eq!(pick(&list, Some("work")).unwrap().unwrap().id, "session:5678");
+    assert_eq!(pick(&list, Some("34")).unwrap().unwrap().id, "session:1234");
+    assert!(pick(&list, Some("nope")).is_err());
+    assert!(pick(&[], None).unwrap().is_none());
+}
+
+#[test]
+fn desktop_targets_keep_literal_precedence_in_either_order() {
+    use LaunchTarget::{Ambiguous, Missing, Session};
+
+    let a = "session:11-cc123";
+    let b = "session:22-dd123";
+    let c = "session:33-aa456";
+    let d = "session:44-bb789";
+    let e = "session:55-ee00f";
+    let f = "session:66-ffdef";
+    let mut rows = [(a, "work"), (b, "work"), (c, "cc123"), (d, a), (e, "Work"), (f, "block:badge")]
+        .map(|(id, label)| SessionEntry { id: id.into(), label: label.into() });
+    for _ in 0..2 {
+        for (query, expected) in [
+            ("work", Ambiguous),
+            ("123", Ambiguous),
+            ("cc123", Session(c)),
+            (a, Session(a)),
+            ("f-absent", Missing),
+            ("Work", Session(e)),
+            ("WORK", Missing),
+            (" Work ", Missing),
+            ("0f", Session(e)),
+            ("f", Ambiguous),
+            ("-ffdef", Session(f)),
+            ("block:badge", Session(f)),
+            ("block:unrelated", Missing),
+            ("", Missing),
+            ("  ", Missing),
+        ] {
+            assert_eq!(pick_launch_target(&rows, query), expected, "query {query:?}");
+        }
+        rows.reverse();
+    }
+}
+
+struct TempSockDir(std::path::PathBuf);
+
+impl TempSockDir {
+    fn new(name: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::path::PathBuf::from(format!("/var/tmp/rex-session-test-{}-{name}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn sock(&self) -> String {
+        self.0.join("secret-remote.sock").to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempSockDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+enum MockOwnership {
+    #[default]
+    Success,
+    Rejected,
+    Unanswered,
+    DestroySession,
+    LostReply,
+}
+
+#[derive(Clone, Copy, Default)]
+enum MockCreation {
+    #[default]
+    Success,
+    Refused,
+    Forbidden,
+    Malformed,
+    Unanswered,
+    LostReply,
+}
+
+#[derive(Default)]
+struct MockScript {
+    bootstrap_sessions: Vec<(&'static str, &'static str)>,
+    after_list_sessions: Option<Vec<(&'static str, &'static str)>>,
+    windows: Vec<&'static str>,
+    pane_window: Option<&'static str>,
+    terminal_cwd: Option<&'static str>,
+    focus_error: Option<&'static str>,
+    close_focused_during_ownership: bool,
+    attach_not_found: Option<&'static str>,
+    hold_attach: bool,
+    drop_attach_reply: bool,
+    view_not_found: Option<&'static str>,
+    ownership: MockOwnership,
+    creation: MockCreation,
+    drop_list_reply: bool,
+    created_id: &'static str,
+    created_label: Option<&'static str>,
+}
+
+struct MockLog {
+    saw_close: bool,
+    calls: Vec<(String, Value)>,
+}
+
+impl MockLog {
+    fn assert_closed_after(&self, methods: &[&str]) {
+        assert!(self.saw_close);
+        assert_eq!(self.calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), methods);
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> tokio::task::JoinHandle<MockLog> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+        },
+    };
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = accept_hdr_async(stream, |req: &Request, mut resp: Response| {
+            let proto = req.headers().get("Sec-WebSocket-Protocol").unwrap().clone();
+            resp.headers_mut().insert("Sec-WebSocket-Protocol", proto);
+            Ok(resp)
+        })
+        .await
+        .unwrap();
+
+        let _hello = ws.next().await.unwrap().unwrap();
+        ws.send(Message::text(
+            json!({
+                "type": "welcome",
+                "protocol": control::CONTROL_SUBPROTOCOL,
+                "api_revision": control::API_REVISION,
+                "api_server_revision": control::API_REVISION,
+                "client": {"id": "c-mock"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+        let mut log = MockLog { saw_close: false, calls: Vec::new() };
+        let mut current_sessions: Vec<(String, String)> =
+            script.bootstrap_sessions.iter().map(|(id, lbl)| ((*id).to_owned(), (*lbl).to_owned())).collect();
+        let after_list: Option<Vec<(String, String)>> = script
+            .after_list_sessions
+            .as_ref()
+            .map(|list| list.iter().map(|(id, lbl)| ((*id).to_owned(), (*lbl).to_owned())).collect());
+
+        let mut windows = script.windows;
+        let mut active_window = windows.first().copied();
+        let mut revision = 1;
+        let mut attached_session = None;
+        let mut destroyed_session = None;
+        while let Some(msg) = ws.next().await {
+            match msg {
+                Ok(Message::Text(t)) => {
+                    let req: Value = serde_json::from_str(t.as_str()).unwrap();
+                    let method = req["method"].as_str().unwrap_or_default().to_owned();
+                    let payload = req["payload"].clone();
+                    let id = req["id"].clone();
+                    log.calls.push((method.clone(), payload.clone()));
+
+                    if method == "session.attach" {
+                        if script.hold_attach {
+                            continue;
+                        }
+                        if script.drop_attach_reply {
+                            break;
+                        }
+                    }
+
+                    let sessions_json = |list: &[(String, String)]| -> Vec<Value> {
+                        list.iter().map(|(sid, lbl)| json!({"session_id": sid, "label": lbl})).collect()
+                    };
+
+                    if matches!(method.as_str(), "session.create" | "session.new_window") {
+                        match script.creation {
+                            MockCreation::Refused | MockCreation::Forbidden => {
+                                let code = if matches!(script.creation, MockCreation::Forbidden) {
+                                    "forbidden"
+                                } else {
+                                    "refused"
+                                };
+                                let refusal = json!({"type": "response", "id": id, "seq": 11,
+                                    "error": {"code": code, "message": "private argv"}});
+                                ws.send(Message::text(refusal.to_string())).await.unwrap();
+                                continue;
+                            }
+                            MockCreation::Malformed => {
+                                let reply = json!({"type": "response", "id": id, "seq": 11, "payload": {}});
+                                ws.send(Message::text(reply.to_string())).await.unwrap();
+                                continue;
+                            }
+                            MockCreation::Unanswered => continue,
+                            MockCreation::LostReply => break,
+                            MockCreation::Success => {}
+                        }
+                    }
+                    let reply = match method.as_str() {
+                        "session.bootstrap" => json!({
+                            "type": "response",
+                            "id": id,
+                            "seq": 10,
+                            "payload": {"attach_all": {"sessions": sessions_json(&current_sessions)}}
+                        }),
+                        "session.list" if script.drop_list_reply => break,
+                        "session.list" => {
+                            let list = after_list.as_ref().unwrap_or(&current_sessions);
+                            json!({
+                                "type": "response",
+                                "id": id,
+                                "seq": 11,
+                                "payload": {"sessions": sessions_json(list)}
+                            })
+                        }
+                        "session.create" => {
+                            let lbl = payload["label"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .or_else(|| script.created_label.map(str::to_owned))
+                                .unwrap_or_else(|| "calm-harbor".to_owned());
+                            current_sessions.push((script.created_id.to_owned(), lbl));
+                            json!({
+                                "type": "response",
+                                "id": id,
+                                "seq": 11,
+                                "payload": {"session_id": script.created_id}
+                            })
+                        }
+                        "session.new_window" => {
+                            assert_eq!(attached_session.as_deref(), payload["session_id"].as_str());
+                            windows.push("created");
+                            active_window = Some("created");
+                            revision += 1;
+                            json!({"type": "response", "id": id, "seq": 11, "payload": {"window_id": "created"}})
+                        }
+                        "com.superlogical.terminal.process" => {
+                            assert_eq!(attached_session.as_deref(), payload["session_id"].as_str());
+                            assert_eq!(payload["block_id"], "dest-terminal");
+                            json!({"type": "response", "id": id, "seq": 11, "payload": {
+                                "child": {"name": "sh", "cwd": script.terminal_cwd.unwrap()}
+                            }})
+                        }
+                        "session.focus_window" | "session.focus_block" => {
+                            let window = windows.iter().copied().find(|w| {
+                                if method == "session.focus_block" {
+                                    Some(*w) == script.pane_window && payload["block_id"] == "dest-terminal"
+                                } else {
+                                    payload["window_id"] == *w
+                                }
+                            });
+                            let error = if attached_session.as_deref() != payload["session_id"].as_str() {
+                                Some("conflict")
+                            } else {
+                                script.focus_error.or_else(|| window.is_none().then_some("not_found"))
+                            };
+                            if let Some(code) = error {
+                                json!({
+                                    "type": "response", "id": id, "seq": 11,
+                                    "error": {"code": code, "message": "tab or session gone at secret-remote.sock"}
+                                })
+                            } else {
+                                if active_window != window {
+                                    active_window = window;
+                                    revision += 1;
+                                }
+                                json!({"type": "response", "id": id, "seq": 11, "payload": {"revision": revision}})
+                            }
+                        }
+                        "session.attach" | "session.view" => {
+                            let req_sid = payload["session_id"].as_str().unwrap_or_default();
+                            let attaching = method == "session.attach";
+                            if (attaching && script.attach_not_found == Some(req_sid))
+                                || (!attaching
+                                    && (script.view_not_found == Some(req_sid)
+                                        || destroyed_session.as_deref() == Some(req_sid)))
+                            {
+                                json!({
+                                    "type": "response",
+                                    "id": id,
+                                    "seq": 12,
+                                    "error": {"code": "not_found", "message": "gone"}
+                                })
+                            } else {
+                                if attaching {
+                                    attached_session = Some(req_sid.to_owned());
+                                }
+                                let windows: Vec<_> = windows.iter().map(|w| {
+                                    if Some(*w) == script.pane_window
+                                        || (script.terminal_cwd.is_some() && Some(*w) == active_window)
+                                    {
+                                        json!({"window_id": w, "focused_block_id": "dest-terminal", "layers": [{"blocks": [
+                                            {"block_id": "dest-terminal", "flavor": SHELL_FLAVOR}
+                                        ]}]})
+                                    } else {
+                                        json!({"window_id": w, "layers": []})
+                                    }
+                                }).collect();
+                                let view = json!({
+                                    "session_id": req_sid, "revision": revision,
+                                    "active_window_id": active_window, "windows": windows
+                                });
+                                let payload =
+                                    if attaching { json!({"client_id": "c-mock", "view": view}) } else { view };
+                                json!({"type": "response", "id": id, "seq": 12, "payload": payload})
+                            }
+                        }
+                        "session.own_block" => match script.ownership {
+                            MockOwnership::Success => {
+                                if script.close_focused_during_ownership {
+                                    windows.retain(|w| Some(*w) != active_window);
+                                    active_window = windows.first().copied();
+                                    revision += 1;
+                                }
+                                json!({"type": "response", "id": id, "seq": 13, "payload": {"blocks": []}})
+                            }
+                            MockOwnership::Rejected => json!({
+                                "type": "response", "id": id, "seq": 13,
+                                "error": {"code": "bad_request", "message": "cannot claim blocks"}
+                            }),
+                            MockOwnership::Unanswered => continue,
+                            MockOwnership::DestroySession => {
+                                destroyed_session = attached_session.take();
+                                current_sessions.retain(|(id, _)| Some(id) != destroyed_session.as_ref());
+                                json!({"type": "response", "id": id, "seq": 13,
+                                    "error": {"code": "session_not_found", "message": "gone"}})
+                            }
+                            MockOwnership::LostReply => break,
+                        },
+                        "session.detach" => json!({"type":"response", "id":id, "seq":14, "payload":{}}),
+                        _ => panic!("unexpected mock request: {method}"),
+                    };
+                    if ws.send(Message::text(reply.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Message::Close(_)) => {
+                    log.saw_close = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        log
+    })
+}
+
+#[tokio::test]
+async fn connect_host_target_exact_session_attaches_requested_id_not_first() {
+    assert_exact_session_target(MockOwnership::Success).await;
+}
+
+#[tokio::test]
+async fn connect_host_target_exact_session_ignores_rejected_ownership_and_attaches_requested_id() {
+    assert_exact_session_target(MockOwnership::Rejected).await;
+}
+
+async fn assert_exact_session_target(ownership: MockOwnership) {
+    let tmp = TempSockDir::new("exact");
+    let sock = tmp.sock();
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let srv = spawn_mock_server(
+        listener,
+        MockScript { bootstrap_sessions: vec![("s1", "api"), ("s2", "frontend")], ownership, ..Default::default() },
+    );
+
+    let mut outcome = None;
+    let attached = connect_host_target_observed(
+        &sock,
+        "rex-gui",
+        None,
+        HostTarget::ExactSession { id: "s2".into(), label: "frontend".into() },
+        std::time::Duration::from_secs(2),
+        Some(&shell_argv()),
+        &mut outcome,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, Some(AttachOutcome::Replied));
+    assert_eq!(attached.session_id, "s2");
+    assert_eq!(
+        attached.sessions,
+        vec![
+            SessionEntry { id: "s1".into(), label: "api".into() },
+            SessionEntry { id: "s2".into(), label: "frontend".into() },
+        ]
+    );
+    attached.ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&["session.bootstrap", "session.attach", "session.own_block", "session.view"]);
+    assert_eq!(log.calls[1].1, json!({"session_id": "s2"}));
+    assert_eq!(log.calls[2].1, json!({"session_id": "s2", "mode": "take"}));
+    assert_eq!(log.calls[3].1, json!({"session_id": "s2"}));
+}
+
+#[tokio::test]
+async fn connect_host_target_exact_session_refuses_if_the_claim_outlives_it() {
+    for (ownership, expected, refreshes) in [
+        (
+            MockOwnership::DestroySession,
+            HostSwitchError::SessionGone { label: "logs".into(), refreshed_sessions: Some(vec![]) },
+            true,
+        ),
+        (MockOwnership::LostReply, HostSwitchError::AttachFailed, false),
+    ] {
+        let tmp = TempSockDir::new("exact-session-claim");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript { bootstrap_sessions: vec![("s2", "logs")], ownership, ..Default::default() },
+        );
+        let target = HostTarget::ExactSession { id: "s2".into(), label: "logs".into() };
+        let mut outcome = None;
+        let result = connect_host_target_observed(
+            &sock,
+            "rex-gui",
+            None,
+            target,
+            std::time::Duration::from_secs(2),
+            None,
+            &mut outcome,
+        )
+        .await;
+        assert_eq!(result.err(), Some(expected));
+        assert_eq!(outcome, Some(AttachOutcome::Replied));
+        let log = srv.await.unwrap();
+        if refreshes {
+            log.assert_closed_after(&[
+                "session.bootstrap",
+                "session.attach",
+                "session.own_block",
+                "session.view",
+                "session.list",
+            ]);
+        } else {
+            assert_eq!(
+                log.calls.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+                ["session.bootstrap", "session.attach", "session.own_block"]
+            );
+        }
+    }
+}
+
+async fn preflight_exact_tab(sock: &str) -> std::result::Result<AttachedHost, HostSwitchError> {
+    let target = HostTarget::ExactTab { id: "s2".into(), label: "logs".into(), window: "w2".into() };
+    connect_host_target(sock, "rex-gui", None, target, std::time::Duration::from_secs(2)).await
+}
+
+#[tokio::test]
+async fn exact_pane_preflight_never_hands_off_a_fallback_tab() {
+    for (pane_window, closes_during_claim) in [(Some("pane-tab"), false), (None, false), (Some("pane-tab"), true)] {
+        let tmp = TempSockDir::new("exact-pane");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript {
+                bootstrap_sessions: vec![("s1", "build"), ("s2", "logs")],
+                windows: vec!["other-tab", "pane-tab"],
+                pane_window,
+                close_focused_during_ownership: closes_during_claim,
+                ..Default::default()
+            },
+        );
+        let result = connect_host_target(
+            &sock,
+            "rex-gui",
+            None,
+            HostTarget::ExactPane { id: "s2".into(), label: "logs".into(), block: "dest-terminal".into() },
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+        if pane_window.is_some() && !closes_during_claim {
+            let host = result.unwrap();
+            assert_eq!(host.session_id, "s2");
+            let tab = SessionView::of(&host.view).active_window().unwrap();
+            assert_eq!(tab.id(), Some("pane-tab"));
+            assert_eq!(tab.focused_block_id(), Some("dest-terminal"));
+            host.ctl.close();
+        } else {
+            assert_eq!(result.err(), Some(HostSwitchError::FocusFailed));
+        }
+        let log = srv.await.unwrap();
+        if pane_window.is_none() {
+            log.assert_closed_after(&["session.bootstrap", "session.attach"]);
+        } else {
+            log.assert_closed_after(&[
+                "session.bootstrap",
+                "session.attach",
+                "session.focus_block",
+                "session.own_block",
+                "session.view",
+            ]);
+            assert_eq!(log.calls[2].1, json!({"session_id": "s2", "block_id": "dest-terminal"}));
+        }
+    }
+}
+
+#[tokio::test]
+async fn new_tab_preflight_hands_off_only_the_created_tab() {
+    let tmp = TempSockDir::new("new-tab");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s", "Work")],
+            windows: vec!["unread"],
+            terminal_cwd: Some("/dest/child"),
+            ..Default::default()
+        },
+    );
+    let target = HostTarget::NewTabIn { id: "s".into(), label: "Work".into() };
+    let host = connect_host_target_with_command(
+        &sock,
+        "rex-gui",
+        None,
+        target,
+        std::time::Duration::from_secs(2),
+        Some(&shell_argv()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(SessionView::of(&host.view).active_window_id(), Some("created"));
+    host.ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "com.superlogical.terminal.process",
+        "session.new_window",
+        "session.own_block",
+        "session.view",
+    ]);
+    assert_eq!(log.calls[3].1["layout"]["block"]["options"], json!({"cwd": "/dest/child", "command": shell_argv()}));
+}
+
+#[tokio::test]
+async fn host_preflight_distinguishes_refusal_and_unknown_creation_without_retrying() {
+    use HostSwitchError::{CreateFailed, CreateUnconfirmed, NewTabFailed, NewTabUnconfirmed};
+    use MockCreation::{LostReply, Malformed, Refused, Unanswered};
+    for (target, method, failed, unknown) in [
+        (HostTarget::CreateSession(None), "session.create", CreateFailed, CreateUnconfirmed),
+        (
+            HostTarget::NewTabIn { id: "s".into(), label: "Work".into() },
+            "session.new_window",
+            NewTabFailed,
+            NewTabUnconfirmed,
+        ),
+    ] {
+        for creation in [Refused, Malformed, Unanswered, LostReply] {
+            let tmp = TempSockDir::new("creation-failure");
+            let sock = tmp.sock();
+            let srv = spawn_mock_server(
+                tokio::net::UnixListener::bind(&sock).unwrap(),
+                MockScript { bootstrap_sessions: vec![("s", "Work")], creation, ..Default::default() },
+            );
+            let result = connect_host_target_with_command(
+                &sock,
+                "rex-gui",
+                None,
+                target.clone(),
+                std::time::Duration::from_secs(1),
+                Some(&shell_argv()),
+            )
+            .await;
+            let Err(error) = result else { panic!("creation should not have been confirmed") };
+            assert_eq!(&error, if matches!(creation, Refused) { &failed } else { &unknown });
+            let log = tokio::time::timeout(std::time::Duration::from_secs(2), srv).await.unwrap().unwrap();
+            assert_eq!(log.calls.iter().filter(|(called, _)| called == method).count(), 1);
+            let after_create = log
+                .calls
+                .iter()
+                .skip_while(|(called, _)| called != method)
+                .skip(1)
+                .map(|(called, _)| called.as_str())
+                .collect::<Vec<_>>();
+            let reconcile = match &target {
+                HostTarget::CreateSession(_) => "session.list",
+                _ => "session.view",
+            };
+            if matches!(creation, Malformed | Unanswered) {
+                assert_eq!(after_create, [reconcile]);
+            } else {
+                assert!(after_create.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn host_preflight_classifies_a_forbidden_create_as_auth_required() {
+    let tmp = TempSockDir::new("create-forbidden");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript { creation: MockCreation::Forbidden, ..Default::default() },
+    );
+    let result =
+        connect_host_target(&sock, "rex-gui", None, HostTarget::CreateSession(None), std::time::Duration::from_secs(2))
+            .await;
+    assert!(matches!(result, Err(HostSwitchError::Connect(ProbeError::AuthRequired))), "got {:?}", result.err());
+    srv.await.unwrap().assert_closed_after(&["session.bootstrap", "session.create"]);
+}
+
+#[tokio::test]
+async fn failed_refresh_after_session_creation_keeps_the_confirmed_outcome() {
+    let tmp = TempSockDir::new("created-refresh-failed");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript { created_id: "created", drop_list_reply: true, ..Default::default() },
+    );
+    let result =
+        connect_host_target(&sock, "rex-gui", None, HostTarget::Default, std::time::Duration::from_secs(2)).await;
+    assert!(matches!(result, Err(HostSwitchError::OpenCreatedSessionFailed)));
+    let log = srv.await.unwrap();
+    assert_eq!(
+        log.calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(),
+        ["session.bootstrap", "session.create", "session.list"]
+    );
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_reads_view_after_focusing_and_claiming_ownership() {
+    let tmp = TempSockDir::new("exact-tab");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s1", "build"), ("s2", "logs")],
+            windows: vec!["w1", "w2"],
+            ..Default::default()
+        },
+    );
+    let host = preflight_exact_tab(&sock).await.unwrap();
+    assert_eq!(host.session_id, "s2");
+    let view = SessionView::of(&host.view);
+    assert_eq!(view.active_window_id(), Some("w2"));
+    assert_eq!(view.revision(), 2);
+    host.ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "session.focus_window",
+        "session.own_block",
+        "session.view",
+    ]);
+    assert_eq!(log.calls[1].1, json!({"session_id": "s2"}));
+    assert_eq!(log.calls[2].1, json!({"session_id": "s2", "window_id": "w2"}));
+    assert_eq!(log.calls[3].1, json!({"session_id": "s2", "mode": "take"}));
+    assert_eq!(log.calls[4].1, json!({"session_id": "s2"}));
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_does_not_focus_when_attach_fails() {
+    let tmp = TempSockDir::new("exact-tab-attach-failed");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s2", "logs")],
+            after_list_sessions: Some(vec![]),
+            attach_not_found: Some("s2"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        preflight_exact_tab(&sock).await.err(),
+        Some(HostSwitchError::SessionGone { label: "logs".into(), refreshed_sessions: Some(vec![]) })
+    );
+    srv.await.unwrap().assert_closed_after(&["session.bootstrap", "session.attach", "session.list"]);
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_fails_when_ownership_is_rejected_without_retrying_or_reading_view() {
+    let tmp = TempSockDir::new("exact-tab-claim-rejected");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s2", "logs")],
+            windows: vec!["w1", "w2"],
+            ownership: MockOwnership::Rejected,
+            ..Default::default()
+        },
+    );
+    assert_eq!(preflight_exact_tab(&sock).await.err(), Some(HostSwitchError::AttachFailed));
+    srv.await.unwrap().assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "session.focus_window",
+        "session.own_block",
+    ]);
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_rejects_tab_closed_during_ownership() {
+    let tmp = TempSockDir::new("exact-tab-closed-during-claim");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s2", "logs")],
+            windows: vec!["w1", "w2"],
+            close_focused_during_ownership: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(preflight_exact_tab(&sock).await.err(), Some(HostSwitchError::TabGone { revision: 3 }));
+    srv.await.unwrap().assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "session.focus_window",
+        "session.own_block",
+        "session.view",
+    ]);
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_reports_missing_tab_when_session_remains() {
+    let tmp = TempSockDir::new("exact-tab-missing");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript { bootstrap_sessions: vec![("s2", "logs")], windows: vec!["w1"], ..Default::default() },
+    );
+    assert_eq!(preflight_exact_tab(&sock).await.err(), Some(HostSwitchError::TabGone { revision: 1 }));
+    srv.await.unwrap().assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "session.focus_window",
+        "session.view",
+    ]);
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_does_not_report_a_refused_but_present_tab_as_gone() {
+    let tmp = TempSockDir::new("exact-tab-present");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            bootstrap_sessions: vec![("s2", "logs")],
+            windows: vec!["w1", "w2"],
+            focus_error: Some("not_found"),
+            ..Default::default()
+        },
+    );
+    assert_eq!(preflight_exact_tab(&sock).await.err(), Some(HostSwitchError::FocusFailed));
+    srv.await.unwrap().assert_closed_after(&[
+        "session.bootstrap",
+        "session.attach",
+        "session.focus_window",
+        "session.view",
+    ]);
+}
+
+#[tokio::test]
+async fn exact_tab_preflight_refreshes_sessions_when_focus_reports_target_missing() {
+    for code in ["not_found", "session_not_found"] {
+        let tmp = TempSockDir::new("exact-tab-stale-session");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript {
+                bootstrap_sessions: vec![("s1", "build"), ("s2", "logs")],
+                after_list_sessions: Some(vec![("s1", "build")]),
+                view_not_found: Some("s2"),
+                focus_error: Some(code),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            preflight_exact_tab(&sock).await.err(),
+            Some(HostSwitchError::SessionGone {
+                label: "logs".into(),
+                refreshed_sessions: Some(vec![SessionEntry { id: "s1".into(), label: "build".into() }]),
+            })
+        );
+        srv.await.unwrap().assert_closed_after(&[
+            "session.bootstrap",
+            "session.attach",
+            "session.focus_window",
+            "session.view",
+            "session.list",
+        ]);
+    }
+}
+
+#[tokio::test]
+async fn switch_returns_the_view_and_detaches_old_session_despite_unanswered_ownership() {
+    let tmp = TempSockDir::new("ownership-unanswered");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript { windows: vec!["w1"], ownership: MockOwnership::Unanswered, ..Default::default() },
+    );
+    let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
+    ctl.answer_within = std::time::Duration::from_millis(250);
+    let view = switch(&ctl, "s2", "s1").await.unwrap();
+    assert_eq!(SessionView::of(&view).session_id(), Some("s2"));
+    ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&["session.attach", "session.own_block", "session.detach"]);
+    assert_eq!(log.calls[2].1["session_id"], "s1");
+}
+
+#[tokio::test]
+async fn a_stale_attach_neither_attaches_nor_claims_ownership_on_the_live_socket() {
+    let tmp = TempSockDir::new("stale-attach");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(tokio::net::UnixListener::bind(&sock).unwrap(), MockScript::default());
+    let (ctl, _events) = Control::connect(&sock).await.unwrap();
+    assert!(attach_on_connection(&ctl, ctl.connection() - 1, "s2").await.is_err());
+    ctl.close();
+    srv.await.unwrap().assert_closed_after(&[]);
+}
+
+#[tokio::test]
+async fn attach_keeps_the_view_when_ownership_is_rejected_or_unanswered() {
+    for ownership in [MockOwnership::Rejected, MockOwnership::Unanswered] {
+        let tmp = TempSockDir::new("ownership-failed");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript { windows: vec!["w1"], ownership, ..Default::default() },
+        );
+        let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
+        ctl.answer_within = std::time::Duration::from_millis(250);
+        let view = attach(&ctl, "s2").await.unwrap();
+        assert_eq!(SessionView::of(&view).active_window_id(), Some("w1"));
+        ctl.close();
+        srv.await.unwrap().assert_closed_after(&["session.attach", "session.own_block"]);
+    }
+}
+
+#[tokio::test]
+async fn connect_host_target_stale_exact_session_returns_gone_and_closes() {
+    let tmp = TempSockDir::new("stale");
+    let sock = tmp.sock();
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let srv = spawn_mock_server(listener, MockScript { bootstrap_sessions: vec![("s1", "api")], ..Default::default() });
+
+    let mut outcome = None;
+    let err = match connect_host_target_observed(
+        &sock,
+        "rex-gui",
+        None,
+        HostTarget::ExactSession { id: "s2".into(), label: "frontend".into() },
+        std::time::Duration::from_secs(2),
+        None,
+        &mut outcome,
+    )
+    .await
+    {
+        Ok(_) => panic!("expected SessionGone"),
+        Err(err) => err,
+    };
+    assert_eq!(outcome, None);
+    assert_eq!(
+        err,
+        HostSwitchError::SessionGone {
+            label: "frontend".into(),
+            refreshed_sessions: Some(vec![SessionEntry { id: "s1".into(), label: "api".into() }]),
+        }
+    );
+    let log = srv.await.unwrap();
+    assert!(log.saw_close);
+    assert!(!log.calls.iter().any(|(m, _)| m == "session.attach" || m == "session.create"));
+}
+
+#[tokio::test]
+async fn connect_host_target_attach_not_found_returns_gone_and_closes() {
+    let tmp = TempSockDir::new("notfound");
+    let sock = tmp.sock();
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let srv = spawn_mock_server(
+        listener,
+        MockScript {
+            bootstrap_sessions: vec![("s1", "api"), ("s2", "ephemeral")],
+            after_list_sessions: Some(vec![("s1", "api")]),
+            attach_not_found: Some("s2"),
+            ..Default::default()
+        },
+    );
+
+    let mut outcome = None;
+    let err = match connect_host_target_observed(
+        &sock,
+        "rex-gui",
+        None,
+        HostTarget::ExactSession { id: "s2".into(), label: "ephemeral".into() },
+        std::time::Duration::from_secs(2),
+        None,
+        &mut outcome,
+    )
+    .await
+    {
+        Ok(_) => panic!("expected SessionGone"),
+        Err(err) => err,
+    };
+    assert_eq!(outcome, Some(AttachOutcome::Refused));
+    assert_eq!(
+        err,
+        HostSwitchError::SessionGone {
+            label: "ephemeral".into(),
+            refreshed_sessions: Some(vec![SessionEntry { id: "s1".into(), label: "api".into() }]),
+        }
+    );
+    let log = srv.await.unwrap();
+    assert!(log.saw_close);
+    assert!(log.calls.iter().any(|(m, _)| m == "session.list"));
+}
+
+#[tokio::test]
+async fn host_preflight_preserves_a_missing_attach_reply_without_retrying() {
+    for (hold_attach, drop_attach_reply, expected) in
+        [(true, false, AttachOutcome::Deadline), (false, true, AttachOutcome::ConnectionLost)]
+    {
+        let tmp = TempSockDir::new("attach-unanswered");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript {
+                bootstrap_sessions: vec![("s", "fixture")],
+                hold_attach,
+                drop_attach_reply,
+                ..Default::default()
+            },
+        );
+        let mut outcome = None;
+        let result = connect_host_target_observed(
+            &sock,
+            "rex-gui",
+            None,
+            HostTarget::Default,
+            std::time::Duration::from_millis(450),
+            None,
+            &mut outcome,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(outcome, Some(expected));
+        let log = tokio::time::timeout(std::time::Duration::from_secs(2), srv).await.unwrap().unwrap();
+        assert_eq!(
+            log.calls.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
+            ["session.bootstrap", "session.attach"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn connect_host_target_create_session_named_and_unnamed() {
+    let tmp = TempSockDir::new("create-named");
+    let sock = tmp.sock();
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let srv = spawn_mock_server(
+        listener,
+        MockScript { bootstrap_sessions: vec![("s1", "api")], created_id: "s-new", ..Default::default() },
+    );
+
+    let attached = connect_host_target_with_command(
+        &sock,
+        "rex-gui",
+        None,
+        HostTarget::CreateSession(Some("deploy".into())),
+        std::time::Duration::from_secs(2),
+        Some(&shell_argv()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.session_id, "s-new");
+    assert!(attached.sessions.iter().any(|s| s.id == "s-new" && s.label == "deploy"));
+    attached.ctl.close();
+    let log = srv.await.unwrap();
+    let create = &log.calls.iter().find(|(m, _)| m == "session.create").unwrap().1;
+    assert_eq!(create["label"], "deploy");
+    assert_eq!(create["initial_windows"][0]["layout"]["block"]["options"], json!({"command": shell_argv()}));
+    assert!(log.calls.iter().any(|(m, p)| m == "session.attach" && p["session_id"] == "s-new"));
+
+    let tmp2 = TempSockDir::new("create-unnamed");
+    let sock2 = tmp2.sock();
+    let listener2 = tokio::net::UnixListener::bind(&sock2).unwrap();
+    let srv2 = spawn_mock_server(
+        listener2,
+        MockScript {
+            bootstrap_sessions: vec![],
+            created_id: "s-auto",
+            created_label: Some("crisp-brook"),
+            ..Default::default()
+        },
+    );
+    let attached2 = connect_host_target(
+        &sock2,
+        "rex-gui",
+        None,
+        HostTarget::CreateSession(None),
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached2.session_id, "s-auto");
+    assert!(attached2.sessions.iter().any(|s| s.id == "s-auto" && s.label == "crisp-brook"));
+    attached2.ctl.close();
+    let log2 = srv2.await.unwrap();
+    assert!(log2.calls.iter().any(|(m, p)| m == "session.create" && p.get("label").is_none()));
+}
+
+#[tokio::test]
+async fn connect_host_target_default_picks_first_or_creates_main() {
+    let tmp = TempSockDir::new("default-empty");
+    let sock = tmp.sock();
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let srv = spawn_mock_server(
+        listener,
+        MockScript { bootstrap_sessions: vec![], created_id: "s-main", ..Default::default() },
+    );
+
+    let attached = connect_host_target_with_command(
+        &sock,
+        "rex-gui",
+        None,
+        HostTarget::Default,
+        std::time::Duration::from_secs(2),
+        Some(&shell_argv()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.session_id, "s-main");
+    assert_eq!(attached.sessions, vec![SessionEntry { id: "s-main".into(), label: "main".into() }]);
+    attached.ctl.close();
+    let log = srv.await.unwrap();
+    let create = &log.calls.iter().find(|(m, _)| m == "session.create").unwrap().1;
+    assert_eq!(create["label"], "main");
+    assert_eq!(create["initial_windows"][0]["layout"]["block"]["options"], json!({"command": shell_argv()}));
+}
+
+#[tokio::test]
+async fn connect_host_target_unreachable_returns_sanitized_connect_error() {
+    let tmp = TempSockDir::new("missing");
+    let sock = tmp.sock();
+    let err = match connect_host_target(&sock, "rex-gui", None, HostTarget::Default, std::time::Duration::from_secs(2))
+        .await
+    {
+        Ok(_) => panic!("expected Connect error"),
+        Err(err) => err,
+    };
+    assert_eq!(err, HostSwitchError::Connect(ProbeError::ConnectionRefused));
+}

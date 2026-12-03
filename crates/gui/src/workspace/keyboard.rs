@@ -1,0 +1,857 @@
+use std::{
+    collections::HashSet,
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{prelude::*, *};
+use rex_core::input::PhysicalKey;
+use serde_json::Value;
+
+use super::{ActionOrigin, Command, Msg, SwitchIntent, Workspace, terminal_keys};
+use crate::{
+    find::FindDirection,
+    keybind::{KeyPress, Keymap, PressBinding},
+    keys::{self, Physical, Route},
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum EmptyPreedit {
+    #[default]
+    Idle,
+    AfterVisibleCommit,
+    ClearedVisible,
+    ComposingKey,
+    NextKey,
+}
+
+pub const LEADER_WAIT: Duration = Duration::from_secs(4);
+/// How soon after its key press text still counts as typed by that key.
+const TYPED_BY_WINDOW: Duration = Duration::from_millis(250);
+
+impl Workspace {
+    pub(super) fn intercept_tab_menu_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+        let id = window.window_handle().window_id();
+        let this = cx.entity().downgrade();
+        let mut held_by_menu = HashSet::new();
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != id {
+                return;
+            }
+            let _ = this.update(cx, |ws, cx| {
+                let open = ws.tab_menu_has_keys();
+                let held = gpui_linux::last_key_held();
+                if let Some(code) = terminal_keys::down_code().filter(|_| !is_modifier(&ev.keystroke.key)) {
+                    if !held {
+                        held_by_menu.remove(&code);
+                        if open {
+                            // Don't pair the menu press with a stale terminal press of this key.
+                            ws.forget_held_terminal_key();
+                        }
+                    }
+                    if open {
+                        held_by_menu.insert(code);
+                    } else if !held || !held_by_menu.contains(&code) {
+                        return;
+                    }
+                } else if !open {
+                    return;
+                }
+                // Repeats stay out of the field or pane revealed on dismissal. Key-up can
+                // still pair with a terminal press from before the menu opened, if any.
+                // GPUI dispatches field bindings such as Enter and Tab before raw keys.
+                window.prevent_default();
+                cx.stop_propagation();
+                if open {
+                    ws.tab_menu_key(&ev.keystroke, held, window, cx);
+                }
+            });
+        })
+    }
+
+    pub(crate) fn prepare_tab_menu_keys(&mut self) {
+        self.typed_by = None;
+        self.marked_text = None;
+        self.empty_preedit = EmptyPreedit::Idle;
+        self.clear_key_repeat();
+    }
+
+    /// Asks the server for this client's keymap: the built-in shortcuts and
+    /// the Settings ones, layered with `init.lua`.
+    pub fn fetch_keymap(&self) {
+        let (Some(ctl), Some(revision)) = (self.ctl.clone(), self.current_control_revision()) else { return };
+        let epoch = self.control_connection;
+        let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
+        if revision < rex_core::open_request::MIN_REVISION
+            && let Some(actions) = req["actions"].as_array_mut()
+        {
+            actions.retain(|action| action["name"] != rex_core::open_request::ACTION);
+        }
+        let tx = self.msg_tx.clone();
+        self.rt.spawn(async move {
+            // A server without client.keymap leaves the built-in shortcuts
+            // in charge.
+            if let Ok(value) = ctl.call_on_connection(epoch, "client.keymap", req).await {
+                let _ = tx.send(Msg::Keymap { client: ctl.client_id.clone(), connection: epoch, value });
+            }
+        });
+    }
+
+    pub(super) fn take_keymap(&mut self, v: &Value) {
+        let map = crate::server_keymap::ServerKeymap::parse(v);
+        let new_problems = self.server_keymap.as_ref().is_none_or(|m| m.problems != map.problems);
+        if new_problems && let Some(first) = map.problems.first() {
+            let more = map.problems.len() - 1;
+            let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
+            self.toast(text, true);
+        }
+        self.keys = crate::keybind::Keymap::from_server(&map, &self.actions);
+        self.key_state.reload(&map);
+        self.key_repeat = None;
+        self.server_keymap = Some(map);
+    }
+
+    /// Lets the server's keymap decide what a key does before app shortcuts.
+    fn server_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        press: Option<&KeyPress>,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ServerKey {
+        use crate::server_keymap::{Outcome, ServerKeymap};
+        let empty;
+        let map = match &self.server_keymap {
+            Some(map) => map,
+            None if self.key_state.modes.is_empty() => return ServerKey::Unbound,
+            // A remote action can enter a mode before the keymap arrives.
+            None => {
+                empty = ServerKeymap::default();
+                &empty
+            }
+        };
+        let actions = &self.actions;
+        let outcome = if ev.is_held {
+            map.held(&self.key_state, |name| actions.repeats(name))
+        } else if let Some(press) = press {
+            map.resolve(&mut self.key_state, press, |name| actions.performs(name))
+        } else {
+            return ServerKey::Unbound;
+        };
+        match outcome {
+            Outcome::Pass => ServerKey::Unbound,
+            Outcome::Blocked => ServerKey::Terminal,
+            Outcome::Wait { .. } | Outcome::Swallow => ServerKey::Taken,
+            Outcome::Run { action, args, mode } => {
+                self.run_action(&action, args, ActionOrigin::Key(press), ev.is_held, window, cx);
+                self.key_state.finish_binding(mode);
+                ServerKey::Taken
+            }
+            Outcome::Forward { prefix, key, .. } => ServerKey::forward(ev, physical, &key, &prefix, composing),
+        }
+    }
+
+    pub(super) fn apply_current_keymap(&mut self, value: Value, cx: &mut Context<Self>) {
+        self.take_keymap(&value);
+        if let Some(palette) = &mut self.palette {
+            palette.refresh_key_hints(&self.keys);
+        }
+        self.refresh_mode_step(cx);
+        if let Some(handle) = self.settings_window {
+            let keys = self.keys.clone();
+            let _ = handle.update(cx, |sw, _, cx| {
+                sw.effective_shortcuts = Some(keys);
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn on_keymap_changed(&self, ev: &Value) {
+        let hash = ev["payload"]["hash"].as_str();
+        if self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash) {
+            self.fetch_keymap();
+        }
+    }
+
+    pub(crate) fn clear_key_repeat(&mut self) {
+        self.key_repeat = None;
+        self.key_state.clear_repeat();
+    }
+
+    pub(super) fn remember_key(&mut self, k: &Keystroke, physical: Option<Physical>, repeat: KeyRepeat) {
+        self.key_repeat = Some((RepeatKey::new(k, physical), repeat));
+    }
+
+    pub(super) fn repeat_for(&self, logical: &str, physical: Option<Physical>) -> Option<&KeyRepeat> {
+        let (key, repeat) = self.key_repeat.as_ref()?;
+        key.matches(logical, physical).then_some(repeat)
+    }
+
+    /// GPUI actions dispatch before raw key-down listeners have a chance to claim the key.
+    pub(crate) fn overlay_action_takes_key(&mut self, logical: &str) -> bool {
+        if gpui_linux::last_key_held() {
+            self.repeat_for(logical, keys::current_physical()).is_none()
+        } else {
+            self.clear_key_repeat();
+            true
+        }
+    }
+
+    pub(crate) fn remember_shortcut(&mut self, k: &Keystroke, physical: Option<Physical>, cmd: &Command) {
+        self.remember_key(k, physical, KeyRepeat::Shortcut(cmd.clone()));
+    }
+
+    pub(crate) fn overlay_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.palette.is_some()
+            || self.rename.is_some()
+            || self.find.is_some()
+            || self.popover_has_keys()
+            || self.sidebar_filter_focused(window, cx)
+            || self.sidebar_filter_button.is_focused(window)
+            || self.ssh_ask.is_some()
+    }
+
+    pub(crate) fn key_repeat_precedes_overlay(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.overlay_has_keys(window, cx) {
+            return false;
+        }
+        let Some(repeat) = self.repeat_for(&ev.keystroke.key, keys::current_physical()) else { return false };
+        if self.find.is_some() {
+            use crate::server_keymap::Outcome;
+
+            // Find Next and Previous can open the field themselves on the first press.
+            let cmd = match repeat {
+                KeyRepeat::Shortcut(Command::FindNext(next)) => Some(Command::FindNext(*next)),
+                KeyRepeat::Server => self.server_keymap.as_ref().and_then(|map| {
+                    let Outcome::Run { action, args, .. } =
+                        map.held(&self.key_state, |name| self.actions.repeats(name))
+                    else {
+                        return None;
+                    };
+                    self.actions.command(&action, args.as_ref())
+                }),
+                _ => None,
+            };
+            if let Some(Command::FindNext(next)) = cmd {
+                self.find_step(FindDirection::from_next(next), cx);
+            }
+        }
+        true
+    }
+
+    pub(super) fn command_from_key(
+        &mut self,
+        cmd: Command,
+        intent: SwitchIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cmd == Command::OpenPalette && self.has_waiting_question() && self.open_waiting_question(window, cx) {
+            return;
+        }
+        self.command_from_action(cmd, intent, window, cx);
+    }
+
+    /// Try an app action before terminal input; repeats cannot look up a new binding.
+    fn handle_shortcut(
+        &mut self,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> KeyDispatch {
+        let k = &ev.keystroke;
+        if ev.is_held {
+            match self.repeat_for(&k.key, physical) {
+                Some(KeyRepeat::Shortcut(cmd)) if crate::commands::repeats(cmd) => {
+                    let cmd = cmd.clone();
+                    self.typed_by = None;
+                    self.command_from_key(cmd, SwitchIntent::Chosen, window, cx);
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
+                Some(KeyRepeat::Forward { key, prefix }) => {
+                    // X11 can change modifiers mid-hold; the script still owns the original chord.
+                    let mut key = key.clone();
+                    let prefix = prefix.clone();
+                    key.action = "repeat";
+                    self.send_key_with_prefix(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), cx);
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
+                Some(KeyRepeat::Terminal { .. }) => return KeyDispatch::Unpaired,
+                Some(KeyRepeat::Server) => {}
+                _ => {
+                    self.typed_by = None;
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
+            }
+        }
+
+        let press = (!ev.is_held).then(|| KeyPress::new(k, physical)).flatten();
+        if !ev.is_held {
+            self.remember_key(k, physical, KeyRepeat::Server);
+        }
+        let dispatch = match self.server_key(ev, physical, press.as_ref(), composing, window, cx) {
+            ServerKey::Taken => {
+                cx.stop_propagation();
+                cx.notify();
+                return KeyDispatch::Taken;
+            }
+            ServerKey::Unbound => {
+                if let Some(cmd) = press.as_ref().and_then(|press| shortcut_for_press(press, &self.keys)) {
+                    self.remember_shortcut(k, physical, &cmd);
+                    let intent = if cmd == Command::Paste {
+                        self.paste_key_intent(press.as_ref())
+                    } else {
+                        SwitchIntent::Chosen
+                    };
+                    self.command_from_key(cmd, intent, window, cx);
+                    cx.stop_propagation();
+                    return KeyDispatch::Taken;
+                }
+                KeyDispatch::Terminal
+            }
+            ServerKey::Forward(key, prefix) => {
+                if !ev.is_held {
+                    self.remember_key(k, physical, KeyRepeat::Forward { key: key.clone(), prefix: prefix.clone() });
+                }
+                self.send_key_with_prefix(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), cx);
+                cx.stop_propagation();
+                cx.notify();
+                return KeyDispatch::Taken;
+            }
+            ServerKey::CommitText(by) => {
+                // GPUI must still deliver the input method's actual text.
+                self.remember_typed_key(by, ev, KeyDispatch::Unpaired.physical_key(ev), cx);
+                return KeyDispatch::Taken;
+            }
+            ServerKey::Terminal => KeyDispatch::Terminal,
+            ServerKey::ForwardAsInput => KeyDispatch::Unpaired,
+        };
+        if !ev.is_held {
+            // Wayland repeats the press's text but reports live raw Shift; X11 supplies fresh text.
+            let alt_press_shift = (k.modifiers.alt && cx.compositor_name() == "Wayland")
+                .then(|| physical.map_or(k.modifiers.shift, |p| p.shift));
+            self.remember_key(k, physical, KeyRepeat::Terminal { alt_press_shift });
+        }
+        dispatch
+    }
+
+    pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
+        let compose = key.key == "multi_key";
+        let state = std::mem::take(&mut self.empty_preedit);
+        // XKB withholds text on the key that changes visible preedit to
+        // invisible. An actual IME clear instead lets ordinary keys through.
+        let continues = state == EmptyPreedit::ClearedVisible
+            && (compose
+                || (key.key_char.is_none()
+                    && (key.key.starts_with("dead_") || matches!(keys::route(key, None), Route::Text))));
+        if state == EmptyPreedit::ComposingKey || continues {
+            self.empty_preedit = EmptyPreedit::NextKey;
+            return true;
+        }
+        state == EmptyPreedit::NextKey || compose || self.marked_text.is_some()
+    }
+
+    pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.typed_by = None;
+        if self.tab_menu_has_keys() {
+            // Pending bindings can replay a raw key without the interceptor.
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let composing = self.composition_owns_key(&ev.keystroke);
+        #[cfg(feature = "terminal-bench")]
+        crate::terminal_bench::key(&ev.keystroke.key);
+        // A key takes a tab's card down, wherever the keys go.
+        if self.dismiss_card() {
+            cx.notify();
+        }
+        if ev.keystroke.key == "escape" && self.cancel_shelf_press() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.context_menu_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.overlay_has_keys(window, cx) {
+            self.typed_by = None;
+            return;
+        }
+        if self.leader.is_some_and(|at| at.elapsed() > LEADER_WAIT) {
+            self.leader = None;
+        }
+        let k = &ev.keystroke;
+        let physical = keys::current_physical();
+        if self.copy_mode_key(ev, physical, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.leader.is_some() {
+            self.typed_by = None;
+            if ev.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(cmd) = crate::hints::follow(k, &self.view) {
+                self.leader = None;
+                self.command_from_key(cmd, SwitchIntent::Chosen, window, cx);
+            } else if !is_modifier(&k.key) {
+                self.leader = None;
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let dispatch = self.handle_shortcut(ev, physical, composing, window, cx);
+        if dispatch == KeyDispatch::Taken {
+            return;
+        }
+        let physical_key = dispatch.physical_key(ev);
+        let alt_press_shift = if ev.is_held
+            && let Some(KeyRepeat::Terminal { alt_press_shift }) = self.repeat_for(&k.key, physical)
+        {
+            *alt_press_shift
+        } else {
+            None
+        };
+        let pane_has_focus =
+            self.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
+        match keys::route_key_down(ev, physical, alt_press_shift) {
+            Route::LiteralText(key) => {
+                self.typed_by = None;
+                // Use the same focus as the stage's input handler. XKB leaves
+                // key_char empty while composing; a completed stroke commits
+                // its text in place of the mark, just like an IME commit.
+                if pane_has_focus {
+                    self.marked_text = None;
+                    self.empty_preedit = EmptyPreedit::Idle;
+                    self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            _ if composing => {
+                if pane_has_focus && !is_modifier(&k.key) {
+                    self.note_pane_key();
+                }
+            }
+            Route::Key(key) => {
+                self.send_key_with_prefix(key, &[], physical_key, cx);
+                cx.stop_propagation();
+            }
+            Route::Text => self.remember_typed_key(TypedBy::new(physical, ev.is_held), ev, physical_key, cx),
+            Route::Ignore => {}
+        }
+    }
+
+    pub(super) fn remember_typed_key(
+        &mut self,
+        mut by: TypedBy,
+        ev: &KeyDownEvent,
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_pane_key();
+        if let Some((physical, expected)) = physical.zip(ev.keystroke.key_char.as_deref().and_then(printable_scalar)) {
+            by.physical_commit = Some((physical, expected));
+            let at = by.at;
+            // The ordinary text fallback runs before the platform returns to the event loop.
+            // A later IME commit is not a physical key event.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |ws, _| {
+                    if let Some(by) = ws.typed_by.as_mut().filter(|by| by.at == at) {
+                        by.physical_commit = None;
+                    }
+                });
+            })
+            .detach();
+        }
+        self.typed_by = Some(by);
+    }
+
+    /// A dropdown from the toolbar is open, with its field taking the keys.
+    pub fn popover_has_keys(&self) -> bool {
+        self.switcher.as_ref().is_some_and(|s| !s.reveal.closing)
+            || self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing)
+    }
+}
+
+fn is_modifier(key: &str) -> bool {
+    matches!(key, "shift" | "control" | "alt" | "platform" | "function" | "capslock")
+}
+
+/// X11 can resume an older key's repeat after a newer key is released.
+/// Match by position when possible so modifier changes cannot change the owner.
+pub(super) enum RepeatKey {
+    Physical(&'static str),
+    Logical(String),
+}
+
+impl RepeatKey {
+    fn new(k: &Keystroke, physical: Option<Physical>) -> Self {
+        physical.and_then(|p| p.name).map_or_else(|| Self::Logical(k.key.clone()), Self::Physical)
+    }
+
+    fn matches(&self, logical: &str, physical: Option<Physical>) -> bool {
+        match self {
+            Self::Physical(name) => physical.is_some_and(|p| p.name == Some(*name)),
+            Self::Logical(name) => logical == name,
+        }
+    }
+}
+
+pub(super) enum KeyRepeat {
+    Server,
+    Shortcut(Command),
+    Forward { key: rex_core::keys::RexKey, prefix: Vec<String> },
+    CopyBinding { command: Command, repeats: bool },
+    CopyKey,
+    Terminal { alt_press_shift: Option<bool> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyDispatch {
+    Taken,
+    Terminal,
+    Unpaired,
+}
+
+impl KeyDispatch {
+    fn physical_key(self, ev: &KeyDownEvent) -> Option<PhysicalKey> {
+        terminal_keys::down_code().map(|code| PhysicalKey { code, pair_release: self == Self::Terminal && !ev.is_held })
+    }
+}
+
+enum ServerKey {
+    Taken,
+    Unbound,
+    Terminal,
+    /// Preserve the normal key encoding without arming a terminal release for Lua.
+    ForwardAsInput,
+    Forward(rex_core::keys::RexKey, Vec<String>),
+    /// The input method supplies the last key of this server sequence.
+    CommitText(TypedBy),
+}
+
+impl ServerKey {
+    fn forward(
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        key: &crate::keybind::Chord,
+        prefix: &[crate::keybind::Chord],
+        composing: bool,
+    ) -> Self {
+        let by_position = key.physical_key().is_some();
+        // Even a physical binding must leave keys owned by a composition alone.
+        // Outside composition a single-key forward normally uses terminal input.
+        if composing || (prefix.is_empty() && !by_position) {
+            return Self::ForwardAsInput;
+        }
+        let prefix = prefix.iter().map(crate::keybind::Chord::server_spelling).collect::<Vec<_>>();
+        match keys::route_forward(&ev.keystroke, physical, by_position, ev.is_held) {
+            Route::Key(key) => Self::Forward(key, prefix),
+            Route::Text if !prefix.is_empty() => {
+                let mut chars = ev.keystroke.key_char.as_deref().unwrap_or_default().chars();
+                let (Some(c), None) = (chars.next(), chars.next()) else { return Self::ForwardAsInput };
+                let mut by = TypedBy::new(physical, ev.is_held);
+                by.forward = Some((c, prefix));
+                Self::CommitText(by)
+            }
+            Route::Text | Route::LiteralText(_) | Route::Ignore => Self::ForwardAsInput,
+        }
+    }
+}
+
+pub(super) struct TypedBy {
+    physical: Option<Physical>,
+    is_held: bool,
+    at: Instant,
+    forward: Option<(char, Vec<String>)>,
+    physical_commit: Option<(PhysicalKey, char)>,
+}
+
+fn printable_scalar(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_control() => Some(c),
+        _ => None,
+    }
+}
+
+impl TypedBy {
+    pub(super) fn new(physical: Option<Physical>, is_held: bool) -> Self {
+        Self { physical, is_held, at: Instant::now(), forward: None, physical_commit: None }
+    }
+
+    fn physical_key(&self, text: &str, down: Option<u32>) -> Option<PhysicalKey> {
+        let (physical, expected) = self.physical_commit?;
+        (down == Some(physical.code) && printable_scalar(text) == Some(expected) && self.at.elapsed() < TYPED_BY_WINDOW)
+            .then_some(physical)
+    }
+
+    fn commit(typed_by: Option<Self>, text: &str) -> (impl Iterator<Item = rex_core::keys::RexKey>, Vec<String>) {
+        // A longer or delayed commit has no one key behind it. A different
+        // character may be a compose fallback delivered before the next key-down.
+        let (physical, is_held, prefix) = typed_by
+            .filter(|by| {
+                by.at.elapsed() < TYPED_BY_WINDOW
+                    && text.chars().count() == 1
+                    && by.forward.as_ref().is_none_or(|(expected, _)| text.starts_with(*expected))
+            })
+            .map_or((None, false, Vec::new()), |by| {
+                (by.physical, by.is_held, by.forward.map_or_else(Vec::new, |(_, prefix)| prefix))
+            });
+        let keys = text.chars().map(move |c| {
+            let mut key = keys::typed(c, physical);
+            if is_held {
+                key.action = "repeat";
+            }
+            key
+        });
+        (keys, prefix)
+    }
+}
+
+/// The app's own keys. They hold ctrl and shift, which leaves plain ctrl
+/// keys to the terminal, except the text size keys every terminal takes
+/// (ctrl with =, - and 0) and ctrl with page up or down for tabs.
+pub fn shortcut(k: &Keystroke, keys: &Keymap) -> Option<Command> {
+    shortcut_with_physical(k, None, keys)
+}
+
+pub fn shortcut_with_physical(k: &Keystroke, physical: Option<Physical>, keys: &Keymap) -> Option<Command> {
+    shortcut_for_press(&KeyPress::new(k, physical)?, keys)
+}
+
+pub(super) fn shortcut_for_press(press: &KeyPress, keys: &Keymap) -> Option<Command> {
+    match keys.lookup_press(press) {
+        PressBinding::Command(cmd) => Some(cmd),
+        PressBinding::Reserved | PressBinding::Unbound => None,
+    }
+}
+
+gpui_kit::actions!(rex, [SendTab, SendBackTab]);
+
+/// Outside the terminal, Tab actions beat the window root's focus cycling.
+/// The terminal suppresses both actions so it can read the raw key event.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", SendTab, Some("Rex")),
+        KeyBinding::new("shift-tab", SendBackTab, Some("Rex")),
+        KeyBinding::new("tab", NoAction, Some("TerminalTab")),
+        KeyBinding::new("shift-tab", NoAction, Some("TerminalTab")),
+        // The component library binds Inspector globally, including inside fields.
+        KeyBinding::new("ctrl-shift-i", NoAction, None),
+    ]);
+}
+
+impl Workspace {
+    pub fn tab_key(&mut self, back: bool, ev: Option<&KeyDownEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_menu_has_keys() || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented()) {
+            return;
+        }
+        if ev.is_none() && !self.overlay_action_takes_key("tab") {
+            return;
+        }
+        self.typed_by = None;
+        let composing = ev.is_some_and(|ev| self.composition_owns_key(&ev.keystroke));
+        if self.resume_card_tab(window, cx) {
+            return;
+        }
+        if self.rename.is_none() && self.toolbar.focus.contains_focused(window, cx) {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if !self.toolbar.focus.contains_focused(window, cx) {
+                self.focus.focus(window, cx);
+            }
+            return;
+        }
+        // Neither Find nor the folded filter button should send Tab to a pane.
+        if self.find.is_some() || self.sidebar_filter_button.is_focused(window) {
+            return;
+        }
+        if self.sidebar_filter_focused(window, cx) {
+            self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
+            return;
+        }
+        if let Some(p) = self.palette.as_mut() {
+            p.move_selection(if back { -1 } else { 1 });
+            self.preview_selected(cx);
+            cx.notify();
+            return;
+        }
+        if self.switcher.as_ref().is_some_and(|s| !s.reveal.closing) {
+            self.switcher_move(if back { -1 } else { 1 }, cx);
+            return;
+        }
+        if self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing) {
+            self.activity_move(if back { -1 } else { 1 }, cx);
+            return;
+        }
+        if self.rename.is_some() || (ev.is_none() && self.copy.is_some()) {
+            return;
+        }
+        if let Some(ev) = ev
+            && self.copy_mode_key(ev, keys::current_physical(), window, cx)
+        {
+            return;
+        }
+        if self.leader.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let dispatch = ev.map_or(KeyDispatch::Unpaired, |ev| {
+            self.handle_shortcut(ev, keys::current_physical(), composing, window, cx)
+        });
+        if dispatch == KeyDispatch::Taken {
+            return;
+        }
+        if composing {
+            self.note_pane_key();
+            return;
+        }
+        let key = rex_core::keys::RexKey {
+            text: if back { String::new() } else { "\t".into() },
+            unshifted: 9,
+            shift: back,
+            action: if ev.is_some_and(|ev| ev.is_held) { "repeat" } else { "press" },
+            ..rex_core::keys::RexKey::named("tab")
+        };
+        self.send_key_with_prefix(key, &[], ev.and_then(|ev| dispatch.physical_key(ev)), cx);
+    }
+}
+
+impl EntityInputHandler for Workspace {
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        !self.tab_menu_has_keys()
+    }
+
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _actual: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.typed_by = None;
+        self.empty_preedit = EmptyPreedit::Idle;
+        self.marked_text = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_menu_has_keys() {
+            return;
+        }
+        if !text.is_empty() {
+            self.note_pane_key();
+        }
+        // XIM can send the empty preedit update after the commit.
+        let had_mark = self.marked_text.take().is_some();
+        self.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
+        let by = self.typed_by.take();
+        let physical =
+            by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        let (keys, prefix) = TypedBy::commit(by, text);
+        for key in keys {
+            self.send_key_with_prefix(key, &prefix, physical, cx);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _selected: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_menu_has_keys() {
+            return;
+        }
+        self.typed_by = None;
+        let had_preedit = self.marked_text.is_some();
+        self.empty_preedit = if !text.is_empty() {
+            EmptyPreedit::Idle
+        } else if had_preedit
+            || matches!(self.empty_preedit, EmptyPreedit::AfterVisibleCommit | EmptyPreedit::ClearedVisible)
+        {
+            EmptyPreedit::ClearedVisible
+        } else {
+            // An invisible XKB mark protects the current key and the following
+            // completion or cancellation, which may arrive without a mark.
+            EmptyPreedit::ComposingKey
+        };
+        if !text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey {
+            self.note_pane_key();
+        }
+        if had_preedit == text.is_empty() {
+            self.reset_scrolling();
+        }
+        self.marked_text = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        crate::stage::cursor_bounds(self)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

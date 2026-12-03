@@ -1,0 +1,366 @@
+use std::collections::{HashMap, HashSet};
+
+use gpui_kit::{App, Bounds, Pixels, Point, Size, Window};
+use rex_core::{control, view::SessionView};
+use serde_json::Value;
+
+use super::{Drag, Ordered, Workspace};
+use crate::{
+    drag_resize::{DragUpdate, Geometry, Gesture, Preview, Target},
+    split::{Divider, Placement, place_window, place_window_with_previews},
+};
+
+#[derive(Clone)]
+pub(crate) struct GeometryCapture {
+    generation: u64,
+    window: String,
+    target: Target,
+    gesture: Gesture,
+    pub grab: Point<Pixels>,
+    pub area: Bounds<Pixels>,
+    pub other_button_released: bool,
+}
+
+#[derive(PartialEq)]
+pub(super) struct StageFrame(Bounds<Pixels>, Size<Pixels>, f32);
+
+impl StageFrame {
+    fn of(window: &Window) -> Self {
+        Self(window.bounds(), window.viewport_size(), window.scale_factor())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Previews {
+    // The workspace clears the map when its attachment, session or tab changes.
+    window: Option<String>,
+    targets: HashMap<Target, Preview>,
+    snap_once: HashSet<Target>,
+}
+
+impl Workspace {
+    fn geometry_tab(&self) -> Option<(u64, &str)> {
+        let tab = self.shelf_tab()?;
+        if self.shown_destroyed || self.attachment_connection != tab.connection {
+            return None;
+        }
+        Some((tab.connection, SessionView::of(&self.view).active_window_id()?))
+    }
+
+    pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
+        if self.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
+            self.stage_frame = None;
+            return self.cancel_tiled_drag() | self.cancel_geometry_capture();
+        }
+        false
+    }
+
+    pub(crate) fn note_stage_frame(&mut self, window: &Window) {
+        self.geometry_bounds_changed(window);
+        self.stage_frame = Some(StageFrame::of(window));
+    }
+
+    pub(crate) fn geometry_capture(&self, target: Target, grab: Point<Pixels>, cx: &App) -> Option<GeometryCapture> {
+        if self.stage_frame.is_none() || self.transfer_exit_pending(cx) {
+            return None;
+        }
+        let (generation, window) = self.geometry_tab()?;
+        let authoritative = SessionView::of(&self.view).window(window)?;
+        if self.stage_window.as_deref() != Some(window)
+            || !place_window(authoritative.raw(), self.stage_area, self.gap()).target_visible(&target)
+        {
+            return None;
+        }
+        Some(GeometryCapture {
+            generation,
+            window: window.to_owned(),
+            target,
+            gesture: Gesture::new(),
+            grab,
+            area: self.stage_area,
+            other_button_released: false,
+        })
+    }
+
+    pub(crate) fn geometry_capture_is_current(&self, capture: &GeometryCapture) -> bool {
+        // Accepted views validate the captured target before another input event can use it.
+        self.geometry_tab() == Some((capture.generation, capture.window.as_str())) && self.stage_area == capture.area
+    }
+
+    pub(crate) fn has_geometry_sample(&self, capture: &GeometryCapture) -> bool {
+        self.drag_previews.targets.get(&capture.target).is_some_and(|preview| preview.gesture == capture.gesture)
+    }
+
+    pub(crate) fn geometry_previews(&self) -> &HashMap<Target, Preview> {
+        &self.drag_previews.targets
+    }
+
+    pub(crate) fn geometry_affects_pane(&self, placement: &Placement, block: &str) -> bool {
+        self.drag_previews
+            .targets
+            .keys()
+            .chain(&self.drag_previews.snap_once)
+            .any(|target| placement.target_affects_pane(target, block))
+    }
+
+    pub(crate) fn finish_geometry_layout(&mut self) {
+        self.drag_previews.snap_once.clear();
+        if self.drag_previews.targets.is_empty() {
+            self.drag_previews.window = None;
+        }
+    }
+
+    pub(crate) fn update_geometry_preview(
+        &mut self,
+        capture: &GeometryCapture,
+        geometry: Option<Geometry>,
+        released: bool,
+    ) -> bool {
+        let (Some(geometry), Some(tx)) = (geometry, &self.ordered_tx) else { return false };
+        if capture.gesture.is_cancelled() {
+            return false;
+        }
+        self.drag_previews.window.get_or_insert_with(|| capture.window.clone());
+        let preview = self
+            .drag_previews
+            .targets
+            .entry(capture.target.clone())
+            .or_insert_with(|| Preview::new(capture.gesture.clone(), geometry));
+        if preview.gesture != capture.gesture {
+            *preview = Preview::new(capture.gesture.clone(), geometry);
+        }
+        let serial = tx.serial();
+        let changed = preview.geometry != geometry;
+        preview.geometry = geometry;
+        preview.released = released;
+        if preview.should_submit(serial) {
+            let sample = preview.submission.as_ref().map_or(1, |last| last.sample + 1);
+            let update = DragUpdate {
+                generation: capture.generation,
+                session: self.session_id.clone(),
+                window: capture.window.clone(),
+                target: capture.target.clone(),
+                gesture: capture.gesture.clone(),
+                sample,
+                geometry,
+            };
+            if tx.send(Ordered::DragResize(update)).is_ok() {
+                preview.submitted(sample, tx.serial());
+                return true;
+            }
+            // A worker failure racing this sample will clear the gesture via its tagged result.
+            if !capture.gesture.is_cancelled() {
+                self.cancel_geometry_capture();
+                self.drag_previews.targets.remove(&capture.target);
+            }
+            return true;
+        }
+        if released {
+            self.advance_geometry_preview(&capture.target);
+        }
+        changed
+    }
+
+    pub(crate) fn cancel_geometry_capture(&mut self) -> bool {
+        let Some(capture) = self.drag.as_ref().and_then(Drag::geometry_capture) else { return false };
+        if let Some(tx) = &self.ordered_tx {
+            tx.cancel_drag(&capture.gesture);
+        } else {
+            capture.gesture.cancel();
+        }
+        if self.has_geometry_sample(capture) {
+            self.drag_previews.targets.remove(&capture.target);
+        }
+        self.drag = None;
+        true
+    }
+
+    pub(super) fn clear_geometry_drags(&mut self) {
+        self.cancel_tiled_drag();
+        if let Some(tx) = &self.ordered_tx {
+            tx.cancel_drags();
+        }
+        self.cancel_geometry_capture();
+        for preview in self.drag_previews.targets.values() {
+            preview.gesture.cancel();
+        }
+        self.drag_previews = Previews::default();
+    }
+
+    pub(super) fn reconcile_geometry_previews(&mut self) {
+        self.discard_invalid_queued_drags();
+        let capture = self.drag.as_ref().and_then(Drag::geometry_capture);
+        let old_window = self.drag_previews.window.as_deref().or(capture.map(|capture| capture.window.as_str()));
+        let Some(old_window) = old_window else { return };
+        let current_tab = self.geometry_tab().is_some_and(|(_, window)| window == old_window);
+        let canonical = SessionView::of(&self.view)
+            .window(old_window)
+            .map(|window| place_window(window.raw(), self.stage_area, self.gap()))
+            .unwrap_or_default();
+        if capture.is_some_and(|capture| !current_tab || !canonical.target_visible(&capture.target)) {
+            self.cancel_geometry_capture();
+        }
+        let previews = &mut self.drag_previews;
+        previews.targets.retain(|target, preview| {
+            if !canonical.target_visible(target) {
+                if let Some(tx) = &self.ordered_tx {
+                    tx.cancel_drag(&preview.gesture);
+                }
+                return false;
+            }
+            if !current_tab {
+                // The final resize was ordered before the user left the tab. Keep the job, not the projection.
+                return false;
+            }
+            if preview.ready(self.revision) {
+                previews.snap_once.insert(target.clone());
+                return false;
+            }
+            true
+        });
+        if !current_tab {
+            *previews = Previews::default();
+        }
+        self.validate_divider_parent();
+    }
+
+    fn discard_invalid_queued_drags(&self) {
+        let Some(tx) = &self.ordered_tx else { return };
+        let view = SessionView::of(&self.view);
+        let gap = self.gap();
+        let mut placements = HashMap::new();
+        // A resize RPC doesn't carry the original window/layer for a split. Keep
+        // validating queued finals even after navigation has hidden their previews.
+        tx.retain_drags(|update| {
+            if update.session != self.session_id || update.generation != self.control_connection {
+                return false;
+            }
+            placements
+                .entry(update.window.clone())
+                .or_insert_with(|| {
+                    view.window(&update.window).map(|w| place_window(w.raw(), self.stage_area, gap)).unwrap_or_default()
+                })
+                .target_visible(&update.target)
+        });
+    }
+
+    pub(crate) fn current_divider(&self, divider: &Divider, target: &Target) -> Option<Divider> {
+        let window = SessionView::of(&self.view).active_window()?;
+        place_window_with_previews(window.raw(), self.stage_area, self.gap(), self.geometry_previews())
+            .dividers
+            .into_iter()
+            .find(|current| {
+                current.has_target(target)
+                    && (current.start - divider.start).abs() < 0.01
+                    && (current.len - divider.len).abs() < 0.01
+            })
+    }
+
+    fn validate_divider_parent(&mut self) {
+        if let Some(Drag::Divider { divider, capture, .. }) = &self.drag
+            && self.current_divider(divider, &capture.target).is_none()
+        {
+            self.cancel_geometry_capture();
+        }
+    }
+
+    fn advance_geometry_preview(&mut self, target: &Target) {
+        let Some(preview) = self.drag_previews.targets.get_mut(target) else { return };
+        if preview.ready(self.revision) {
+            self.drag_previews.targets.remove(target);
+            self.drag_previews.snap_once.insert(target.clone());
+            self.validate_divider_parent();
+        } else if let Some((sample, _)) = preview.request_read(self.revision) {
+            let Some(window) = self.drag_previews.window.clone() else { return };
+            let update = DragUpdate {
+                generation: self.control_connection,
+                session: self.session_id.clone(),
+                window,
+                target: target.clone(),
+                gesture: preview.gesture.clone(),
+                sample,
+                geometry: preview.geometry,
+            };
+            self.read_shown_view(Some(update));
+        }
+    }
+
+    fn drag_result_is_current(&self, control_id: u64, update: &DragUpdate) -> bool {
+        control_id == self.control_incarnation
+            && update.session == self.session_id
+            && self.geometry_tab() == Some((update.generation, update.window.as_str()))
+    }
+
+    pub(super) fn on_drag_resize_result(
+        &mut self,
+        control_id: u64,
+        update: DragUpdate,
+        result: anyhow::Result<u64>,
+        unanswered_notice: Option<String>,
+    ) {
+        if !self.drag_result_is_current(control_id, &update) {
+            return;
+        }
+        let preview = self.drag_previews.targets.get_mut(&update.target).filter(|p| p.gesture == update.gesture);
+        match result {
+            Ok(revision) => {
+                if preview.is_some_and(|p| p.acknowledge(&update.gesture, update.sample, revision)) {
+                    self.advance_geometry_preview(&update.target);
+                }
+            }
+            Err(error) => {
+                let unanswered = control::is_unanswered(&error);
+                let owns_preview = preview.is_some();
+                if owns_preview {
+                    self.drag_previews.targets.remove(&update.target);
+                    if self.drag.as_ref().and_then(Drag::geometry_capture).is_some_and(|c| c.gesture == update.gesture)
+                    {
+                        self.drag = None;
+                    }
+                    if let Some(notice) = unanswered_notice {
+                        self.toast(notice, true);
+                    } else if !unanswered {
+                        self.toast(format!("Couldn't resize the pane: {error:#}"), true);
+                    }
+                    self.validate_divider_parent();
+                }
+                // A cancelled gesture may still have changed the server's geometry.
+                if unanswered || owns_preview {
+                    self.refresh_view();
+                }
+            }
+        }
+    }
+
+    pub(super) fn on_drag_view_result(
+        &mut self,
+        control_id: u64,
+        update: DragUpdate,
+        result: anyhow::Result<Value>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let still_waiting = |ws: &Self| {
+            ws.drag_result_is_current(control_id, &update)
+                && ws
+                    .drag_previews
+                    .targets
+                    .get(&update.target)
+                    .is_some_and(|preview| preview.released && preview.matches(&update.gesture, update.sample))
+        };
+        if control_id != self.control_incarnation || !self.current_control(update.generation) {
+            return;
+        }
+        let failure = match result {
+            Ok(view) => {
+                self.on_front_view(view, cx);
+                "the view did not include the resize".to_owned()
+            }
+            Err(error) => format!("{error:#}"),
+        };
+        if still_waiting(self) {
+            self.drag_previews.targets.remove(&update.target);
+            self.validate_divider_parent();
+            self.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
+        }
+    }
+}

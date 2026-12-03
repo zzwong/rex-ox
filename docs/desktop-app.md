@@ -1,0 +1,1228 @@
+# The desktop app (rex-gui)
+
+How rex-gui looks, behaves and is driven, with the rest of the project in
+[README.md](../README.md).
+
+## Launching and session restore
+
+```sh
+rex-gui                   # the host and session last on screen
+rex-gui work              # a session by label, ID, or ID suffix
+rex-gui -S rex.example.test  # replace with your Rex server's address
+rex-gui --settings themes # open standalone Settings at Themes
+rex-gui --version         # version and build commit, e.g. rex-gui 0.1.0 (a488720)
+```
+
+`--settings [SECTION]` opens standalone Settings instead of a workspace; it
+defaults to General. `--settings=SECTION` also works. This is different from
+the lab launcher's JSON `--settings` option.
+
+`--version` (`-V`) opens no window and reads no settings. The commit is
+followed by `modified` when the tree had uncommitted changes. A substituted
+Git archive supplies the abbreviated commit; an export without Git metadata
+or a valid archive revision reports `unknown`. Copy Version Info adds client
+and server API ranges, the negotiated revision and connected server details.
+`rex-tui` takes the same flag.
+
+When you name a session, rex-gui checks for a full session ID first, then an
+exact, case-sensitive label, then a literal ID suffix. The first match type
+must identify just one session. If several sessions match, get a full
+session ID from `rex session list --json` on the same Rex host and launch
+again with that ID. An empty argument does not select a session. A failed
+lookup does not open a different session or host or create a new session.
+On a fresh profile, a named launch goes straight to that session instead
+of opening the walkthrough.
+
+With no session named, the window opens on the host and session that were
+last on screen, provided that host is This Computer or a configured remote
+host. If that session has closed since, it opens the host's first session,
+or a new one named main. If reopening a remote host fails, rex-gui tries
+This Computer and shows a notice if it opens there. The next launch still
+tries the saved host. A server given with `-S`, `REX_SERVER` or `REX_SOCKET`
+doesn't fall back. It gets the remembered session only when reopening is on,
+no session was named, and it matches the eligible saved host. The record is
+in `rex-gui/last-session.json` under an absolute `$XDG_STATE_HOME` or
+`~/.local/state`. Settings > General > Reopen the last session on launch
+turns the reopening off.
+
+## Startup recovery
+
+When startup cannot connect or open the session you named, a recovery
+panel explains why. If a remote restore and its local fallback both fail,
+it shows the remote error and notes that This Computer could not connect
+either. It shows the server's API
+range when Rex reports one below the client floor, distinguishes unknown,
+changed and revoked SSH keys, and does not offer to bypass certificate
+checks. **Retry** uses the same endpoint and target, including the ID of a
+session Rex already confirmed creating. If rex-gui cannot tell which session
+was created, use **Change Host** to choose where to open a session instead
+of repeating the create request. If you correct a remote address with **Edit
+Host**, choose the corrected host with **Switch Host**.
+
+## Local connection receipt
+
+Open **Rex Diagnostics** from the workspace you want to check and expand
+**Local connection receipt** on the **Rex Server** page. Choose **Start**
+before reproducing a connection problem. Closing Diagnostics leaves the
+recording on. Reopen it from the same workspace and choose **Copy Receipt**.
+You can copy even if Rex is still disconnected.
+
+With **Active connection** selected, the receipt copies only:
+
+- The receipt format version (`receipt v1`) and local aliases for this
+  window (`W1`), server (`H1`), successive control connections (`C1`, `C2`, …)
+  individual terminal streams (`S1`, `S2`, …), and local attachment
+  attempts (`A1`, `A2`, …).
+- Time since Start in tenths of a second, the starting connection state,
+  if it still fits, and changes Rex saw: connection lost, back with a
+  resumed or fresh handshake, ended, or disconnected. Disconnect and Pause
+  in Remote Hosts are local disconnects, not connection losses. A successful
+  startup Retry can show a fresh connection.
+- For each terminal stream, a transport silence deadline or a dropped link,
+  resume attempts and outcomes, an elapsed resume window, a snapshot stream
+  opening or being refused, a requested restart, waiting for control, the
+  scheduled retry delay, or the stream ending. A stream keeps its alias if
+  control reconnects and the stream survives. A reopened pane gets a new alias.
+- For startup, session switches, recovery and outgoing host switches, the
+  start and any accepted result. The direct attach RPC can reply, explicitly
+  refuse, or go unanswered at a deadline or when the connection is lost.
+  An unanswered attach has an unknown outcome. Other rows identify a target
+  missing before attach, a local failure, a superseded attempt, or whether
+  the workspace installed a view. Recovery also shows whether the direct
+  attachment is confirmed. A resumed connection can keep its lease without
+  sending a new attach. A view can be installed while the lease is still
+  unconfirmed. An outgoing switch is a preflight attempt on the source
+  workspace. Only the local attempt alias appears in its receipt.
+- For terminal input, the connection alias and whether the client could
+  not submit it, Rex explicitly refused it, its outcome is unknown because
+  the deadline passed or the reply was lost, or the failure is unclassified.
+  A separate row marks waiting input that the client discarded. Each kind
+  of failure appears once in an episode. An acknowledged input or a new
+  connection starts a new episode. A missing reply leaves delivery unknown.
+- How many earlier rows were left out, if the recording exceeded 128 rows.
+
+To investigate a different host's sidebar row, open the receipt's subject
+menu and choose that host, then select **Start**. The menu lists the rows
+this workspace already observes. Choosing a different subject clears any
+recording. Hiding or filtering out the row, removing the host, or replacing
+the subscription also clears the recording. Select the row again to start
+a capture on a new subscription.
+
+An observer receipt uses the same header, relative times and row limit.
+`H1` stands for the selected observer. Its rows report whether the observer
+was connected, not connected, retrying, or offline with backoff. A scheduled
+delay is shown in seconds at the watcher's base interval, before any timing
+spread. Rows describe the status delivered to this workspace. Updates can
+be combined before delivery.
+
+The rows are in client observation order, not server causal order. They
+describe what the client observed on each link. A quiet terminal can still
+answer transport pings. A snapshot stream opening means Rex accepted the
+handshake. The receipt cannot confirm that a snapshot was painted.
+The receipt doesn't include addresses, names, error text, API calls,
+terminal output, or the contents of input. It isn't the contents of the Server page.
+
+**Stop & Clear** erases the recording. It also clears 10 minutes after
+Start, if you select a different workspace in Diagnostics, if the workspace
+switches servers, or if the workspace or app closes. Nothing is saved or
+sent automatically. Paste what you copied into a local text editor and
+review the fields above before sharing it. You can include a short
+description of what you saw. Clearing Rex can't remove a copy already kept
+by your clipboard manager. To exercise the same controls in a private
+fixture, see [Qualify a connection receipt](lab.md#qualify-a-connection-receipt).
+
+## Keys
+
+Tabs appear in the toolbar or under their session in the sidebar, and the
+active tab's panes appear as cards. The app supports Wayland and X11.
+
+| Keys | Does |
+| --- | --- |
+| `ctrl+shift+t` | New tab |
+| `ctrl+shift+d`, `ctrl+shift+e` | Split right, split down |
+| `ctrl+shift+w` | Close the focused pane |
+| `ctrl+shift+enter` | Zoom the focused pane, or restore the layout |
+| `ctrl+shift+arrows` | Focus the pane in that direction |
+| `ctrl+pageup`, `ctrl+pagedown` | Previous or next tab |
+| `ctrl+shift+1` to `9` | Go to that tab |
+| `ctrl+shift+n` | New session |
+| `ctrl+alt+shift+n` | New session on a host chosen from a list |
+| `ctrl+alt+shift+u` | Mark the tab in front as unread |
+| `ctrl+shift+b` | Show or hide the sidebar |
+| `ctrl+shift+s` | Switch between tabs in the toolbar and tabs in a sidebar |
+| `ctrl+shift+c`, `ctrl+shift+v` | Copy the selection, paste |
+| `ctrl+shift+p` | Command palette |
+| `ctrl+shift+k` | Change session; type a name that doesn't exist to make it |
+| `ctrl+shift+o` | Go to any session, tab, pane or program |
+| `ctrl+shift+space` | Show the keys that can follow, then take one, such as `t` or `2` |
+| `ctrl+shift+f` | Find in the focused pane and its scrollback; Enter for the next (newer) match, Shift+Enter for the previous (older) match |
+| `ctrl+=`, `ctrl+-`, `ctrl+0` | Bigger, smaller, or default text, as in other terminals |
+
+Hold just Ctrl+Shift in the active workspace to show the keys that currently
+select its tabs.
+
+Most workspace shortcuts use ctrl and shift, so plain ctrl keys reach the
+terminal except for Ctrl+PageUp/Down and the text size keys. Keys reach Rex as
+the physical keys they are, on any keyboard layout, so a program sees the
+same key positions it would in the Mac app. When a program enables the kitty
+keyboard protocol or modifyOtherKeys, shifted symbols retain their Shift
+modifier in the key events sent to Rex.
+
+On a US layout, unbound chords such as `ctrl+shift+j`, `ctrl+alt+shift+j`,
+and `ctrl+.` reach the pane as CSI u, as in Ghostty, even
+when the program hasn't enabled extended keys. A shell without a binding for
+the sequence can print its tail at the prompt, such as `06;6u` for
+`ctrl+shift+j`. To keep a chord out of the pane, bind it to a function that
+returns `true` in `init.lua`, then run `rex config reload`:
+
+```lua
+rex.bind("ctrl+shift+j", function() return true end)
+```
+
+### Show or hide a workspace from another app
+
+On GNOME Wayland, open **Settings > Shortcuts > Global > Toggle Visibility**
+from a workspace and choose **Set Shortcut…**. GNOME offers a key and asks
+you to approve it. The row shows the key GNOME granted. Press it in another
+app or in Settings to raise the last workspace you used. Press it with that
+workspace in front to minimize it. Other workspaces and Settings stay open;
+the shortcut doesn't start Rex or create a session.
+
+Change or clear the key in GNOME Settings, or choose **Turn Off** in Rex to
+stop listening. Rex remembers whether you enabled it, not the key. Quitting
+releases the desktop shortcut session. Only one rex-gui process can listen
+at a time. Neither recording an in-app shortcut nor Remote Control can grant
+a desktop binding.
+
+This path was checked with GNOME Shell and Mutter 50.6, xdg-desktop-portal
+1.22.1 and xdg-desktop-portal-gnome 50.0 (GlobalShortcuts v1). It needs the
+Rex desktop entry and an activation token from the portal. The desktop
+shortcut is unavailable on X11 and on other Wayland desktops; those paths
+haven't been verified. Ordinary shortcuts still work in the focused window.
+
+## Layout and navigation
+
+Settings > Interface > Toolbar layout puts the session and its tabs in a
+toolbar above or below the panes, or in a sidebar on the left or right of
+the window. Below the panes, the toolbar moves the window and holds its
+buttons, and what it opens opens upward. On the right, the title row's
+sidebar toggle sits over the sidebar, beside the window's buttons. Settings
+> Interface > Window lets you set **Sidebar text size** to System, 14 pt or
+15 pt. Use the reset arrow to return to System. Titles, rename fields and
+Activity rows follow the size without changing the sidebar's width. System
+uses GNOME's text scaling preference when available, with 13 logical units
+at 100% or when the desktop does not report a preference. It does not use
+monitor DPI. Saved Small, Medium and Large choices stay fixed at 12, 13 and
+15 pt. You can also change the size from the command palette or a binding.
+
+**Show Back and Forward buttons** adds arrows for Navigate Back and Forward
+before the session in the toolbar, or beside Activity in the title row. The
+first-run appearance step offers all four toolbar layouts too. Find reserves
+top toolbar space only in layouts with a title row above the panes.
+
+**Navigate Back** follows the pane visits Rex recorded for your identity on
+this server, including visits in other tabs and sessions. At the oldest
+cached stop, Back asks Rex for an earlier visit. **Navigate Forward**
+retraces the confirmed stops in this window, up to 32 places including the
+current pane. Forward starts empty and is dimmed when there is no later
+stop. Both skip closed destinations. Choosing a pane, tab or session
+yourself, or reconnecting, starts a new walk. Go to Anything ranks recent
+places separately.
+
+Click a session label to collapse or expand its tabs. Click a tab to show it
+in this window, or use the + on a hovered label to open a new tab in that
+session. The bottom-left filter button and **Focus Tab Filter** open the tab
+filter; Esc or clearing the field dismisses it. Drag the sidebar's inner
+edge to set its width. Both side layouts use the same saved width.
+
+Swipe sideways with two fingers over a terminal pane to show or hide the
+sidebar. Swipe toward its edge to hide it and away from the edge to show it.
+In Settings > Interface > Window, **Use a gesture to toggle the sidebar**
+applies to Left and Right layouts and offers Swipe (hold Alt to scroll
+content), Alt-swipe (hold Alt to toggle the sidebar), and Off. Under
+Settings > Interface > Gestures, **Use trackpad gestures** is on by default;
+turn it off to disable both gestures. Spread over a pane to zoom it and pinch
+to restore it. Programs that take over terminal scrolling keep receiving
+their scroll input. On X11, the gesture requires a touchpad that advertises
+its touch or gesture capability through XInput 2.
+
+To bring back the name Rex generated for a session, open **Rename Session**
+from the Command Palette and click **Restore Generated Name**, or select it
+with the arrow keys and press Enter. This works even if you named the session
+at creation. Clearing the name field or clicking away from an empty inline
+field does not change the name.
+
+Sidebar rows and toolbar chips stack one icon per pane, with the focused
+pane in front. A pane with no recognized program uses its shell icon.
+Settings > Interface > Tabs sets the maximum icon count and the icon colors.
+Sidebar tabs show at most three icons. rex-gui shows the Antigravity mark
+when Rex reports a process or script named `agy`, `antigravity` or
+`antigravity-cli`. A wrapper can identify the program with an OSC 7501 `app`
+value such as `agy` or `Google Antigravity`.
+
+Settings > Integrations lists the harnesses reported by `rex skill status`.
+It uses the product name and mark for known programs. Recognizing
+Antigravity in a pane doesn't add it to Integrations: it appears there only
+if Rex reports an Antigravity harness.
+
+## Go to Anything
+
+Go to Anything (`ctrl+shift+o`) lists every session on the server with the
+tabs and panes in each, the session on screen first, each row saying which
+tab and session it is in. A row leads with the mark of the program in it and
+ends with its tab's badge. Choosing a pane in another session opens that
+session on the pane's tab with the pane focused. Typing matches a row's
+title, and also a program by name (`claude`, `pi`, `cargo`), a state
+(`blocked`, `working`, `done`, `failed`) and the tab or session a row is in,
+so `web logs` finds the logs tab of session web; a state finds the panes
+whose badge shows it, then the sessions. Places visited lately and the
+session on screen come first among equal matches. With nothing typed the
+list opens on the last few places visited, then the programs that are
+blocked, failed, working or done, then everything in the sidebar's order. A
+session whose tabs haven't been read yet is one row until they arrive.
+
+Go to Anything also lists sessions and tabs the sidebar has already seen on
+other hosts. Results from other hosts show the host name, so `studio logs`
+finds the Logs tab on Studio. Results can show **Offline** or **Last seen**
+when their host isn't currently reachable or being watched. Searching
+never connects to another host. Paused or removed hosts aren't listed.
+Choose a result to open that exact session or tab. If it no longer exists,
+Rex stays where you are.
+When the experimental quick switcher is on, Change Session and View Activity
+use the same list. The command palette's main search is unchanged.
+
+## Tabs, panes and rendering
+
+### Renaming, closing and undo close
+
+Double-click a tab in the current session to rename it; an empty tab name
+brings back the automatic one. A tab's × asks before it closes the tab and
+the programs in it: click it once to arm it, and again to close. A
+right-click on a session's row in the sidebar, or in the session picker,
+opens its menu: New Tab, Rename Session and Close Session, for any session
+of the host, shown or not. **Undo Close** reopens the last pane, tab or
+session closed from this window, with its terminal contents. Use
+Ctrl+Alt+Shift+T, or Shift+Super+T (the Mac chord) if your desktop passes it
+through. Repeat to reopen an earlier close. Rex holds closed items for about
+a minute. Closing a populated session needs no confirmation. Closing the
+last tab normally closes the session with it. Only the tab closes if the
+session is the host's only one, if a program is still running in the session
+outside that tab, if the layout changed during the close, or if Rex can't
+confirm either. Closing the only pane of the last tab also closes the
+session, unless it is the host's only session. One Undo Close restores what
+you closed, including the running programs. Typing `exit` in the last shell
+also removes the emptied session (with the same only-session exception),
+but doesn't put anything on the undo stack. If Rex may still hold an earlier
+close from this window in that session, cleanup waits for the hold to expire
+and checks again. A detached program is still running even if it has no tab;
+`exit` in the last visible shell leaves that program and its session alone.
+Explicitly closing an empty session asks first: Rex cannot restore it or the
+panes it still holds.
+
+### Move Tab to New Window
+
+On API r22 and newer, **Move Tab to New Window** moves the selected tab,
+including its running programs, into its own session and focuses a new
+window on it. The session takes the tab's title, with a numbered suffix if
+needed. Use the palette for the tab in front, or right-click another tab of
+the shown session. The action is disabled for a session's only tab. Moving
+doesn't add to Undo Close: the new window starts with no close history and
+the original keeps its history. If a move isn't confirmed, check the session
+list. Rex has no conditional destroy, so the client leaves the destination
+alone rather than risk closing a program another client has put there.
+
+### Empty sessions and appearance
+
+An empty session offers New Tab and Close Session. The palette also switches
+between light and dark, or back to following the desktop.
+
+### Pointer, selection and Find
+
+Dragging in a pane sets the primary selection, which middle-click pastes. It
+also writes to the clipboard when **Copy on selection** is on. Right-click
+opens a pane's menu, even over a program that uses the mouse, such as Claude
+Code, and shift+right-click sends the click to that program instead. Turn
+off **Right-click opens the menu in programs that use the mouse** in
+Settings > Terminal to give plain right-click back to such programs. Drag
+the gap between panes to resize them. Find remembers what it last looked
+for.
+
+### Moving and resizing panes
+
+To move a tiled pane, hover over its header while another pane has focus,
+then drag the four-arrow handle. Drop near an edge of another tile to make
+an equal split there without rebalancing the others, or drop in the center
+to swap the two panes without changing split ratios or focus. The blue
+preview shows a half tile for a split and the whole tile for a swap.
+Clicking the handle without dragging focuses the pane. Drops stay in the
+same tab, need the corresponding move or swap method on the server, and
+aren't available while zoomed. Press Esc to cancel; switching sessions or
+losing window focus also cancels the drag. An invalid release leaves the
+layout unchanged. If Rex refuses or doesn't confirm a drop, rex-gui reports
+it and refreshes the view without sending it again.
+
+A pane that changes size can reflow before the server applies the new size:
+while a gap or the sidebar edge is dragged, a pane is split or zoomed, the
+window is resized or the text size changes. The reflow is the one the
+server's resize will make, done on a local copy of the pane, so the text
+doesn't jump when the server's answer arrives. The pane draws its own text,
+clipped, as before in the alternate screen, in a program that reports the
+mouse, with history scrolled back, with Find or copy mode open, with a
+selection, while an image is placed in the pane, and once half a second
+passes without the host applying the size. Active input method composition
+also blocks the focused pane's preview. Up to three previews rebuild per
+frame, with the focused pane first. A click, a program's mouse report or the
+wheel over a reflowed pane ends the reflow first. Turn it off under Settings
+> Terminal > Resizing (Smooth terminal resizing).
+
+### Blocks without a view
+
+Blocks without a view in this client show their title or kind, a neutral
+icon, and a muted placeholder instead of a terminal error. Their panes still
+focus, move, resize, zoom and close; terminal input and actions do nothing
+there.
+
+### Images in a pane
+
+Images that a program draws with the kitty graphics protocol show in its
+pane: image viewers, plotting tools, and
+[terminal-browser](https://github.com/zenbu-labs/terminal-browser)'s pages.
+They take raw RGB and RGBA, PNG, and zlib-compressed data, sent whole or in
+chunks, and keep the cells the program put them on at any text size, through
+scrollback, resizing, the alternate screen and deletion. Both direct
+placements and Unicode placeholders (as used by
+`kitten icat --unicode-placeholder`) are drawn. Placeholder cells can move
+with the text or show just part of an image. Each screen keeps up to 320 MB
+of images, as in Ghostty and kitty. Images sent as a file path or shared
+memory are not drawn: those names refer to the server's machine.
+
+A pane opened after its images were drawn shows them when the server's
+snapshot carries them. From a snapshot it keeps at most 10 MB of images, the
+newest. The C decoder has a storage-limit option, but ghostty-vt 0.9's Rust
+decoder does not expose it. By the time it returns a terminal, it has
+already chosen which images to keep.
+
+### Customize panes
+
+Settings > Interface > Customize panes can highlight the focused pane's
+edge, off by default. When enabled, the highlight defaults to the accent
+color, 100% opacity and Fade. The section also adds a glow around the
+focused pane or shadows under the panes. Its Padding section sets the space
+between a pane's edges and its text, 10 pixels beside it and 6 above and
+below by default, from 0 to 48. Panes dim while the window is in the
+background unless Fade panes for inactive windows is off.
+
+### Splits and focus
+
+Its Splits & Focus section has two switches. Focus follows mouse focuses the
+pane the pointer comes to rest in, without a click. It leaves focus alone
+while a button is held, while the palette, a menu or a text field is up, and
+while the window is in the background, and a pane that opens under a pointer
+at rest waits for the pointer to move. Focus belongs to the session, so
+another client showing it sees the focus move. Focus follows mouse is off by
+default. Autobalance splits is on by default and evens out a tab's panes
+when one opens or closes, as Balance Splits does, and keeps any divider that
+was dragged until Balance Splits or a drag puts it back at its even share.
+
+### Motion
+
+The active pane highlight fades between panes or switches at once, as set in
+Customize panes. New panes grow out of the split and closed ones fold away.
+The toolbar-to-sidebar transition and the sidebar's selection highlight
+slide in Natural and snap in Snappy or Off. The selection in a menu or a
+list is on its row at once. The toolbar tab's hover fill fades only in
+Natural; an ordinary hover does not select the tab. `REX_GUI_MOTION` sets
+the motion to `natural`, `snappy` (the default), or `off`. GNOME's
+reduce-animations setting overrides that choice.
+
+### Copy, clipboard and OSC 52
+
+Copy on selection sends selected text to the clipboard when you release the
+pointer. Play animation on copy controls whether that release shows a sweep
+and a Copied confirmation. Explicit Copy still shows its confirmation when
+the sweep is off. Turning off Rounded corners squares terminal selections
+off, and turning off Show recently used paths keeps recent places out of
+Insert Path and Go to Directory. Blink speed's Custom choice adds a Blink
+interval in milliseconds.
+
+A program's OSC 52 copy reaches the clipboard only from the focused pane in
+the front tab of the active window, with no palette or dialog open.
+
+## Program status, Activity and notifications
+
+### Program status marks
+
+Programs that report what they're doing with OSC 7501, Rex's program status
+protocol, show one mark on their tab. When a program is blocked, its icon
+gets a blue dot and the title alternates with the program's message. With
+motion off and Animate blocked tabs on, the message stays in place. Turn
+Animate blocked tabs off to keep the title and blue dot without the message.
+A failure gets a red dot, work with a percentage a green pie in place of the
+icon, other work three pulsing dots at the right, and a finish a blue dot.
+Done and failed marks stay until you look at the tab, and across restarts:
+the server keeps these records, so on launch every tab holding one you
+haven't looked at gets its mark, including a failure reported while rex-gui
+was closed. The tab the window opens on is in view, so it counts as seen. A
+session that isn't in front keeps its tabs' marks in the sidebar, and its
+own row carries none: the session button and its row in the picker get a
+small dot instead, blue for a blocked, finished or unread tab, red when a
+failure is all there is. The Activity button gets the same dot for every
+session; it no longer moves, and work or progress alone leaves it plain. Rex
+has no record of what has been seen, so rex-gui keeps its own, per server
+and session, in `~/.local/state/rex-gui/attention.json`. The first time
+rex-gui attaches to a server, whatever the server already holds counts as
+seen; only what is reported after that is marked.
+
+### Unread and muted tabs
+
+Mark as Unread and Mute Tab are in the palette and in a tab's right-click
+menu. In the sidebar, another session's tab menu also offers Go to Tab and
+Close Tab; mute, unread and close act without switching sessions. Mark as
+Unread uses the same blue dot as a finish. Marking the tab in front keeps it
+unread until you leave it and come back. Mute adds a crossed-out speaker
+without hiding the tab's mark. Its programs raise no notifications or
+sounds, take no part in its session's status, and have no rows in Activity.
+A terminal bell does not mark a tab. Go to Anything still finds muted tabs.
+Rex keeps neither flag, so both are this client's, kept with what has been
+seen and lasting across restarts.
+
+### Activity
+
+Activity, from the eye button, lists every program that has said what it is
+doing on this host: the tab's icon and name, the session under it grouped by
+priority or the message or state grouped by session, and how long ago. A
+waiting row says what it waits for over its message, a working one shows the
+message in a chip, and a finished one reads Done. The row of the tab in
+front is lit. In the above and below layouts the list is a popover under the
+eye; in the side ones the eye swaps the sidebar's sessions for it in place,
+a row that is chosen goes to its tab and leaves the list up, and the eye or
+Esc brings the sessions back. Show Activity by Session and Show Activity by
+Priority in the palette group it either way.
+
+### Notifications
+
+The sidebar tab's tooltip can show the exact percentage. Customize panes can
+also draw a bar along the top of its pane. When a program in another tab
+finishes or needs you, a note rises at the bottom of the window, and
+clicking it goes there; with the window in the background it becomes a
+desktop notification.
+
+Under Settings > Notifications, turn on **Show system notifications** and
+choose which Tailscale alerts you want: sign-in, device approval, or failures.
+Rex sends these alerts for This Computer, even if you are working on a remote
+host or Rex is focused. An alert tells you to open Settings > Server. It does
+not contain a sign-in link or error details. Rex does not alert for a state
+that was already in effect when it connected.
+
+### Badge Dock icon
+
+**Badge Dock icon** in Settings > Notifications counts tabs with unseen
+program activity, once per tab across workspace windows in the same process.
+By default it counts Blocked, Error and Done; you can opt into Working or
+turn off individual statuses. Muted tabs don't count, and marking a tab
+unread doesn't add to the badge. The badge is independent of tab indicators,
+notifications and sound. Only hosts currently attached or already being
+watched count. Separately launched rex-gui processes don't combine counts.
+They share a launcher icon, so one instance can overwrite the other's count.
+Quitting one can clear the icon until another instance with unseen activity
+publishes again, within about 30 seconds if the session bus is available.
+
+The badge needs an installed launcher entry and a dock that supports Unity
+LauncherEntry on the session bus, such as a supporting Plasma setup or GNOME
+with a supporting Dash to Dock extension. Stock GNOME doesn't show it. A
+supporting dock that starts after rex-gui shows an existing count at once;
+other listeners can take up to 30 seconds. Do Not Disturb hides the badge on
+Plasma and Dash to Dock, and when the Rex count is zero, Dash to Dock shows
+Rex's unread desktop notifications on the icon instead. Seen times survive
+restarts, but if the server has only the latest report time after rex-gui
+was closed, a progress update to a previously seen Blocked or Working
+program can look like a new unseen episode.
+
+## Copy mode, actions and script questions
+
+### Copy mode
+
+Copy mode moves a cursor of its own through a pane's scrollback: the leader
+key then `[`, or Enter Copy Mode in the palette. It takes vi's keys, each
+after a count such as `5k` where a count makes sense:
+
+| Keys | Do |
+| --- | --- |
+| `h j k l`, arrows | Move a character or a row |
+| `w b e`, `W B E` | Next word, previous word, end of word; capitals for words of anything but spaces |
+| `0 ^ $`, home, end | Start of the line, its first nonblank character, its end |
+| `{ }` | Previous and next paragraph |
+| `H M L` | Top, middle and bottom of the view |
+| `ctrl+u ctrl+d`, `ctrl+b ctrl+f`, page up and down | Half a page, a page |
+| `ctrl+y ctrl+e` | Scroll the view a row |
+| `g G` | Top and bottom of the scrollback |
+| `/ ?`, Enter, `n N` | Open Find from the copy cursor, down or up, wrapping at the ends; accept the match; repeat, or repeat the other way |
+| `f F t T`, then `; ,` | To a character in the line, or just before it; repeat, or repeat the other way |
+| `v`, `V`, `ctrl+v` | Select characters, lines, or a block |
+| `o` | Go to the other end of the selection |
+| `y` or enter, `D` | Copy the selection, or the rest of the line, and leave |
+| escape, `q`, `ctrl+c` | Leave and restore the entry view; escape in Find only closes the bar |
+
+Keys copy mode doesn't use do what they do outside it. Typing or pasting
+into the pane leaves copy mode and returns to the live screen.
+
+A line that wrapped is one line to `0`, `$`, `D` and `f`. Each of these is
+also an action under the Mac app's name, such as `pane.copy_mode.search`,
+for `init.lua` to bind.
+
+### Actions and key modes
+
+Every palette row the Mac app also has binds under the Mac's name, and
+`rex do` runs it when [Remote Control](#remote-control) is allowed for that
+host. These take an argument:
+
+| Action | Argument | Without it |
+| --- | --- | --- |
+| `client.tab.goto` | `index`, the tab's place from 1 or `-1` for the last tab | needs it; `ctrl+shift+1` to `9` pass 1 to 9 |
+| `client.tab.move` | `direction`, `backward` or `forward` | needs it |
+| `client.host.switch` | `host`, a host's name or address | lists the hosts to choose from |
+| `session.new.on_host` | `host` | lists the hosts |
+| `client.host.connect`, `client.host.disconnect` | `host` | lists the remote hosts that are paused, or not |
+| `client.host.remove` | `host` | lists the remote hosts |
+| `pane.split`, `pane.focus`, `pane.move` | `direction` | needs it |
+| `session.select` | `session_id`, optional `window_id` | needs `session_id` |
+| `client.mode.enter` | `name` | needs it |
+
+`client.close` closes the focused pane, else the tab, else the window, for
+an `init.lua` written for the Mac; here Close Pane holds the key. Find Next
+and Find Previous step through find's matches as enter and shift+enter do,
+and open find on its last search when it's closed. Reload Config has the
+server read `init.lua` again, which it allows only on its own machine. The
+palette lists the actions and key modes `init.lua` defines, each with the
+key that runs it, as a built-in row shows its own; a changed key shows once
+the server has read `init.lua` again. When bindings share a key, hints skip
+client actions this app cannot perform, just as key handling does. Settings
+> Shortcuts shows configured keys for editing and notes where the server's
+resolved single key differs.
+
+### Script questions
+
+A `rex.ui.input` or `rex.ui.pick` question opens in the palette with a
+**From** label naming the connected host. After recent pane input, while the
+sidebar Activity list has focus, or while another overlay is open, the
+question waits in a **Question from** toolbar chip, followed by the host's
+name. Click it, use your **Command Palette** shortcut, or press the leader
+then `p` to open the oldest question. Enter and Ctrl+Enter can't answer
+during the first 300 ms or on a held repeat. Switching hosts drops the old
+questions without replying. Switching sessions on the same host keeps the
+open question.
+
+Use **Allow script questions** in Settings > Remote Hosts to decide which
+hosts can ask. This Computer and eligible hosts saved before this setting
+was introduced start with permission; new remote hosts do not. A Unix socket
+must use an absolute path to ask questions: a relative path can point to a
+different socket when you launch from another directory. The saved address
+stays as written. For an unsaved server named at launch, click the **Allow
+questions from** notice to grant permission for future questions. For an
+unsaved endpoint that isn't This Computer, the grant lasts only for that
+connection. The question that raised the notice has already been declined.
+
+Remote permission stays on this desktop, even when you share your host list.
+It applies to the approved address, not to a replacement address. If a
+shared host disappears and returns with the same ID and address between
+syncs, the desktop cannot tell that the row was replaced and keeps the
+permission.
+
+In pick questions, known icon names draw their icons. Choices without a
+recognized icon keep their titles aligned with the other rows. When a server
+forwards a question item naming an icon Rex doesn't know, rex-gui says so
+under the list, naming the item and the name, once when it opens rather than
+on every redraw, and writes the same warning to its log. Servers up to r27
+drop such names before rex-gui sees them, so the notice appears only with a
+server that forwards them. The footer names the key that submits
+by the question's `confirm` label: Enter for a single answer, and Ctrl+Enter
+for a question that takes several, where Enter ticks a row. Without
+`confirm` it reads Choose for a choice and Use for a text question, and a
+pick's row of typed text keeps Use. The terminal
+client has its own [script question controls and permissions](terminal-client.md#script-questions).
+
+### Float Pane and sidebar tab order
+
+Float Pane, in the palette or after the leader as `f`, lifts the focused
+pane into a card over the layout. Drag the header or hold Alt and drag
+inside the card to move it. Drag any edge or corner to resize it without
+moving the opposite side. Tabs in the sidebar can be dragged into a new
+order; a line shows where one will land, and the space that opens under the
+last tab takes it to the end.
+
+## Integrated Path Browser
+
+Typing after the last slash fuzzy-matches a complete directory listing.
+If Rex shows **Partial listing**, type the start of a name to search the
+server, ignoring case. Type more of the name if the results are still
+partial. Backspace to widen the search, or clear the name to return to the
+initial listing. Start with a dot to show hidden names.
+
+The transfer pickers search the same way. Download keeps checked entries
+by exact name in the same directory, even when a search hides them. If Rex
+can't read the directory, the picker shows an error instead of **No Results**.
+
+Insert Path and Go to Directory share the last five distinct paths submitted
+on each host. Insert Path shows recent files and folders; Go to Directory
+shows only recent folders. All windows and sessions on the host share this
+list until rex-gui quits.
+
+Recent paths appear below the current directory when the filter is empty.
+Turn off **Show recently used paths** in Settings > Terminal to hide them.
+In Insert Path, Enter inserts a recent file's shell-quoted path without
+running it. Enter opens a folder; Ctrl+Enter inserts its path instead.
+
+**Insert File…** opens the desktop file chooser. Select up to 16 local
+files. Rex uploads them as one batch and types their paths into the
+intended pane in the order returned by the chooser, without pressing Enter.
+If you switch panes, tabs, sessions or hosts, or Rex disconnects before
+the upload starts, the selection is no longer sent. If Rex doesn't confirm
+a started upload, check the pane before inserting again.
+
+## Program Resume
+
+On servers that negotiate API r24 or later, open **Show Program Resume**
+from the pane menu or command palette to inspect the focused terminal's
+records. **Chosen** and **Trusted** describe which record the server picked
+and whether its rules trust it. Arguments are hidden unless you choose
+**Show Arguments**.
+
+The card does not launch a program, report whether one restarted, or promise
+that it will. Reopening rex-gui leaves a running program on the server
+alone. If the server itself restarts, the server's restore setting and rules
+decide what comes back. On API r20–r23, the card shows that Program Resume
+is unavailable.
+
+## Remote hosts and SSH
+
+With remote hosts configured, the sidebar groups sessions and tabs by host:
+This Computer first, then the remote hosts in Settings order. Paused hosts
+are omitted. With no unpaused remote, the window shows its own sessions
+without a host header. Choose another host’s header to switch to it, or
+choose a tab underneath to show that session and tab in the same window; the
+groups, collapsed sessions, filter and scroll position stay in place. The
+filter and its arrow keys work across groups. Collapse Other Sessions keeps
+the shown session expanded and folds other sessions across the sidebar,
+without folding the host groups. Numbered tab shortcuts, drag reordering,
+menus and fold commands with a named session still act on the current host.
+In the Left or Right sidebar, drag a tab from the shown session onto another
+session’s label to move it to the end of that session without switching
+sessions or opening a window. You can drop onto a collapsed session. This
+requires Rex API r22 or later and at least two tabs in the source session.
+On another host you can expand a session, see a tab’s activity, mute and
+unread marks, and choose it. New Tab on another host opens that host with
+the new tab selected. Confirming Close Tab switches to its host and closes
+the chosen tab there.
+
+Visible sidebars share a read-only connection per observed host. It reads
+changes to the session list, tabs and terminal metadata without joining a
+session, opening a data stream or resizing a pane. A periodic full read
+catches missed changes. A host keeps its last known rows when a read fails.
+After losing a working non-SSH connection, the sidebar retries about every
+15 seconds for the first 90 seconds, then backs off up to four minutes
+between attempts. It shows **Reconnecting…** until the first failed attempt
+at or after 45 seconds, then **Offline** while retries continue. A host that
+has never connected backs off from the start. Choosing the host tries again
+immediately.
+
+When a configured Unix socket reappears or Linux reports a route or IP
+address change for a network host, a waiting sidebar observer can try
+early. Changes are grouped and early attempts are rate-limited. A failed
+early attempt keeps the scheduled retry, and healthy connections stay open.
+When path notifications are unavailable, the sidebar still uses its retry
+timer.
+
+An SSH host shows **Not connected** until a window connects to it. The
+sidebar observer never starts SSH. Choosing a host header or a tab uses the
+same login as Switch Host. Once you have visited a configured SSH host, the
+app keeps its forward after you leave, so visible sidebars can keep showing
+its sessions. The forward ends when you pause, disconnect or remove the
+host, or quit the app. Resuming a host restores its last known rows under
+**Not connected**; choose it to log in again. Hiding the last sidebar
+releases its read-only connection, not the SSH forward.
+
+The palette's **Switch Host** and **New Session on Host…** list This
+Computer and unpaused remote hosts; Switch Host also includes the current
+host if paused. **Connect Host…** lists paused remotes, **Disconnect Host…**
+lists unpaused remotes, and **Remove Host…** lists remotes. They do what
+Resume, Pause and Remove do in Settings > Remote Hosts. Pause asks first
+when a window shows the host, and Remove always asks. The separate
+**Disconnect** action in Settings is temporary and leaves the host in the
+sidebar.
+
+Choose **Add Remote Host…** in the palette or **Add Remote Host** in
+Settings > Remote Hosts. Each opens a **Tailnet Machines** list from the
+local `tailscale status --json`, with **Offline** and **Already added**
+markers where applicable. Choosing a machine in the palette opens the
+Settings sheet; choosing one in Settings fills the open sheet. Both use the
+address shown on the row. You can edit it or type an address by hand, with
+or without Tailscale. Opening the list or choosing a machine doesn't probe
+or save a host. Pressing Enter on a typed address in the palette saves it
+directly; use the Settings sheet to test a manually entered address before
+saving.
+
+**Test** checks only the address in the sheet. For a selected tailnet
+machine, it can show **Running Rex** and any listeners Rex reports,
+including the bound port of a `:0` listener. It doesn't try those listeners
+or guess a different address. A failed test says **Couldn't verify** and
+leaves the address editable. **Save** doesn't require a test.
+
+**Settings > Server** and its sidebar entry show the last status check for
+the selected endpoint. **Running** means Rex answered with its status.
+**No listener** means the Unix socket was missing or refused the connection
+when checked. A process can still own that path. Access denial, a timeout,
+an incompatible server, and an unverified reply each have their own status.
+**Refresh** checks again. On Linux, **Start Server** is disabled because
+the tested Rex launchers can replace a socket another process owns.
+
+**Details** also shows the current server's reported configured
+listeners and bound addresses. A wildcard bind is not an invitation address.
+These are read-only and are not used to connect or pair devices.
+
+The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
+or `ssh://[user@]host[:port][/socket]`. For addresses with a query or
+fragment, the recovery panel and host picker show an endpoint label without
+that part instead of the saved name. An `ssh://` host needs no network
+listener for Rex: the system `ssh` forwards a private local socket to the
+server's socket on the host, which is the default socket of the user ssh
+logs in as unless the address names one. `~/.ssh/config`, known hosts and
+the agent apply as they do in a terminal.
+
+ssh connects only to a host whose key it already knows. For an unknown key,
+**Review Host Key** in the host sheet or startup recovery panel shows the
+fingerprint to compare with the host's own
+(`ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub` there). With OpenSSH defaults,
+review checks `~/.ssh/known_hosts` and `~/.ssh/known_hosts2`; **Trust** adds
+the key to `~/.ssh/known_hosts` and **Cancel** writes nothing. A changed or
+revoked key is refused. Use a terminal if SSH uses a proxy, ambiguous
+known-hosts paths, or different settings for the socket lookup and the
+forward.
+
+Trust checks the key again before writing, but the check and append are not
+atomic with other writers. Avoid editing the known-hosts file in another
+process while trusting a key.
+
+When ssh asks for a password or passphrase, the window asks you with the
+text hidden; nothing you type is kept.
+
+Settings > Remote Hosts > SSH agent picks where ssh finds keys: the system
+agent in `SSH_AUTH_SOCK`, or a custom socket such as 1Password's
+`~/.1password/agent.sock`. The row says whether the agent answers and how
+many keys it holds. The Mac app also offers agents it finds on the Mac, such
+as Secretive; here a custom socket covers those.
+
+Forward Port, in the palette, reaches a port on the server's machine from
+this one, as `ssh -L` does, over any kind of host the server supports
+tunnels on. It lists the ports the focused pane's programs listen on and
+also accepts a typed port or `host:port`. The palette has a Stop row for
+each running forward. In Settings > Remote Hosts > Edit Host, the Forwards
+section lists the host's forwards across windows and lets you remove them or
+add a forward to a port on the server's loopback address. This machine
+listens on 127.0.0.1, on the same port when it's free and on a free one
+otherwise. Forwards end when the window that started them closes or changes
+host, and aren't remembered.
+
+## Links in terminal output
+
+Ctrl+click a link a program prints, or an OSC 8 hyperlink, to open it.
+Settings > Terminal > Links > Link handling makes a plain click open links
+instead, or turns link clicks off; with Off, no link opens from a click.
+Hold Ctrl over a web link to see its site before opening it. The hint shows
+only the scheme, host and any non-default port. It works in Ctrl+Click and
+Click modes, and stays hidden if the full URL is unknown or the hint doesn't
+fit in the pane. A plain-text link that continues beyond the visible rows
+cannot be opened until its boundaries are visible. An OSC 8 link can still
+open when its label is partly offscreen because it carries its own target.
+
+Web, mail and file links open directly with the desktop's handler. A link to
+any other scheme, such as `ssh://host`, launches whichever app is registered
+for it, and any program in a terminal can print one, so Links that open apps
+decides what a click does with it:
+
+- **Ask First**, the default, shows the whole link and offers Cancel, Open
+  Once and Always Open. Always Open trusts that exact link: a link that
+  differs after its scheme in any way asks again.
+- **Always Open** opens every such link without asking.
+- **Never Open** leaves them as plain text, trusted ones included.
+
+Settings lists trusted links under the policy, each with Remove. They are
+kept in `trusted-links.json` beside `settings.json`, on this computer only.
+Links to `javascript:`, `data:`, `rex:` and other schemes that run script or
+read local data never open, and neither does a link that isn't a well-formed
+URI of plain URI characters. Only the window's own controls change the
+policy: `rex do` and server scripts can't, and a key binding that asks for
+Always Open opens the palette's choice instead. Opening hands the link to
+the desktop; the chip that answers says the link was handed off, not that an
+app took it.
+
+## Open URLs and files from a Rex terminal
+
+On an API r25 or newer connection, run `rex open URL` in a Rex terminal to
+open the link on the computer running rex-gui. For a localhost URL from a
+remote host, rex-gui opens a local forward to the port on that host. Before
+opening a remote link or starting a forward for it, rex-gui asks unless
+Remote Control is on and the connected host is allowed in Remote Hosts.
+Unsaved hosts can still open a link if you choose **Open Link**.
+`rex open` takes only `http`, `https` and `file` targets; links to
+apps and `mailto:` are refused, whatever Links that open apps says or the
+trusted links hold.
+
+`rex open FILE` downloads a regular file to your Downloads directory and
+opens it with the desktop's default app. rex-gui asks before downloading
+from a remote host. Files over 100 MiB and executable launchers are refused;
+a new download never replaces an existing file. See
+[Review links and files from Rex](terminal-client.md#review-links-and-files-from-rex) for rex-tui.
+
+## Copy files to and from a pane
+
+Paste a screenshot into a terminal with Ctrl+Shift+V (or your Paste
+shortcut), **Paste into Pane** in the palette, or **Paste** in the pane's
+menu. rex-gui sends the image to the pane's server, even on This Computer.
+Rex types the escaped file path and a space, without pressing Enter. The
+file stays on the server until the terminal is closed.
+
+You can paste PNG, JPEG, WebP and GIF images up to 16 MiB. When a browser
+copies both a supported image and its URL, Paste into Pane takes the image.
+On Wayland it checks for PNG, JPEG, WebP and GIF in that order before plain
+text. If the image can't be read, it doesn't paste the URL instead. This
+preference doesn't affect text fields. To send a copied file, use Insert
+File or drop it onto a remote pane; pasting doesn't upload copied files.
+
+Upload to Pane Folder… and Download from Pane…, in the palette and in a
+terminal pane's menu, copy files and folders between this computer and the
+pane's working directory on its server, without typing anything into the
+pane. They need an API r23 or newer connection to a server that offers Rex's
+file block; otherwise the rows are greyed and say why.
+
+An upload asks whether to choose files or folders, since the desktop's
+chooser offers one kind at a time, then for the items. You can also drop
+files and folders from the desktop onto a remote pane on X11 or Wayland. A
+drop can include both kinds and asks for the same upload confirmation, for
+the pane under the pointer. A drop alone never uploads or types anything. If
+you release the drag before the file list arrives, which can happen within
+one round trip of entering the window, the drop can still prompt at the
+release position. The transfer times out if the list doesn't arrive.
+
+A download lists the pane's directory: Enter ticks a file or folder, the
+right arrow opens a folder. Ctrl+Enter asks to download ticked items (or the
+highlighted entry if nothing is ticked). Opening another directory clears
+the ticks. If the pane hasn't reported a directory, an upload first asks for
+one on that server. If a desktop chooser stops responding, choose either
+transfer action again to abandon the request and try again.
+
+Every job is confirmed in the window first. The confirmation names the host,
+the items and the destination, and for an upload says that files with the
+same names there are replaced and folders merged. A download is saved in
+your Downloads directory, or the folder you choose from the confirmation,
+and never replaces anything: one item keeps its name, several go into a new
+folder, and a name that is taken gets a number. Nothing downloaded is opened
+or made executable. Once the download finishes, Copy Path copies the saved
+path, including any number added to the name. Show in Folder appears if Rex
+finds a desktop portal or folder opener. If the folder can't be opened, the
+card still offers Copy Path.
+
+While a job runs, a card shows how much has been copied, with a Cancel
+button; choosing either action again offers to cancel as well. A window runs
+one job at a time, on the connection, session and pane it started from.
+Switching or reopening the host asks whether to keep the job going or stop
+it and proceed. Closing the window or quitting asks the same question. A
+dropped connection stops a job that hasn't reached its final write. Once a
+download starts publishing its files locally, that step finishes even if
+you switch. A job moves at most 100 MiB of file content and 4,096 files,
+folders and links. Links inside
+folders are left out in both directions, and so are FIFOs, sockets and
+devices. The upload confirmation or the finished download card says how many
+links were left out. A link chosen directly for upload is refused. If the
+upload has reached its final write, the card waits for Rex's result even if
+the control connection drops. A reported failure during that step may have
+left changes. If the result is lost, the outcome is unknown. In both cases
+the card asks you to check the destination before trying again. The client
+sends the upload only once. Remote Control cannot start, answer or cancel
+either action.
+
+## Remote Control
+
+Settings > General > Client Info > Remote Control lets Rex and other clients
+perform the app's actions, such as `rex do pane.split direction=right` run
+from a shell. Turn on the global switch and enable **Allow remote control**
+for the connected server in Settings > Remote Hosts. Both are off by
+default. If the switch was already on when you upgrade, it stays on and only
+This Computer is allowed. Re-enable the saved hosts you trust. Renaming a
+host keeps its grant; replacing its address or removing and adding it again
+does not.
+
+Allowing a host trusts that server and every requester it admits, including
+Unix peers and tailnet clients. Requests from unsaved hosts and sidebar
+observers are refused. An action that takes a host must name the same server
+that sent it. Session and pane actions still have to target what the window
+shows. `session.select` takes a `session_id` and optional `window_id` on the
+same server. If that tab does not exist, the window stays where it was. An
+accepted action shows a notice naming the host, requester, and action,
+without its arguments.
+
+### What each source can do
+
+| Source | Ordinary Remote Control | Script questions | `rex open` (r25+) |
+| --- | --- | --- | --- |
+| You, in the window | Set host permissions, Startup Command and Links That Open Apps; send input, copy and paste, confirm transfers, switch hosts and start forwards. | Open, answer or dismiss a question. Allow future questions with a host setting or the notice for an unsaved attachment. | Approve or cancel requests that ask. |
+| An allowed host, with Remote Control on | Change exposed settings such as appearance, link gestures and SSH agent selection, but not the grants, Startup Command or Links That Open Apps. Send Key and text Paste target the focused pane; Copy and Copy Mode can write the clipboard. Upload/Download are refused; Insert File opens a local chooser. Host actions stay on the sending server; Forward Port opens a picker, not a tunnel. | Needs its own Allow script questions permission. It can ask, not grant itself permission or answer the question. | A Rex CLI on the server's Unix socket can open an HTTP(S) link without asking, including a same-session forward for a loopback link. Remote files always ask. |
+| An unallowed host, or Remote Control off | No ordinary actions, including input, transfers, clipboard actions or navigation. | Can still ask if independently allowed; otherwise the question is declined. | Remote links ask before opening or forwarding a port. Remote files always ask. On This Computer, the CLI must belong to the window's user. |
+| Terminal output | Cannot invoke actions. OSC 52 can write, not read, the clipboard from the focused pane in the active window with no blocking overlay. A link needs a local gesture and follows the terminal link policy. | Only a control request can ask a question. | Printed links and escape sequences cannot create an open request or a forward. |
+| A stale connection | Deferred dispatch rechecks the window, host grant and destination; replies stay on the original socket. | Expired or stale calls are dropped. Answers recheck permission and stay on the original socket. Switching sessions on the same connection keeps the question. | Checks the connection and session again before acting on approval and before opening. If a link skipped the question, the host must still be allowed. The server must accept the reply before the desktop opens the target. |
+
+The action registry assigns each row a scope. App actions ignore the
+request's session and pane; Session actions check the shown session; Pane
+actions can target a shown pane; Focused actions require the focused pane.
+The registry also marks local-only actions, key-only forwarding, and
+specific refusals for ordinary requests. The separate `rex open` handler
+does not use those scopes. A script's own `rex do` uses Remote Control; a
+script question and its answer do not.
+
+Each window is a client of its own. `rex client list` shows a row with an ID
+for each window. A `rex-gui-sidebar` client is an observer, not a window
+that can perform actions or show prompts. `rex -C <id> do <action>` picks a
+window; an ID suffix such as the list's six characters is enough. If you
+know the session, `rex client list -s <session>` narrows the list to clients
+attached to it. Two windows on the same session still have separate client
+IDs. The Label setting under Settings > General > Client Info is shared by
+every window, so with two windows open, `rex -C <label>` refuses with
+"client target is ambiguous" and lists their IDs rather than guessing.
+
+## Themes and settings
+
+In Settings, search for a setting and choose a result to reveal and focus its
+available control without activating it. Tab and Shift+Tab bring the next or
+previous focused detail control into view. With normal motion the surroundings
+briefly dim; with reduced or off motion the row briefly tints. Focused text
+fields in the active window have a 3 px accent ring.
+
+Change Theme in the palette lists built-in themes and themes in
+`/usr/share/ghostty/themes`, `/usr/local/share/ghostty/themes`, and
+`ghostty/themes` and `rex-gui/themes` under the config directory described
+below. The window previews each as you move through the list. Enter keeps it
+for the current appearance; Escape cancels the preview.
+
+### Follow the local Ghostty palette
+
+When a light or dark theme slot has no explicit Rex choice, rex-gui follows
+the local Ghostty configuration, including a compatible palette generated by
+a desktop theme manager. It updates open workspaces and Settings when the
+source changes, without importing or saving it. Each desktop running rex-gui
+reads its own files; switching tabs, sessions or Rex hosts does not adopt a
+remote desktop's palette. The client sends active terminal defaults only to
+its eligible attached blocks; programs can still use explicit colors.
+
+1. Under the config directory (`$XDG_CONFIG_HOME` when absolute, otherwise
+   `~/.config`), follow reads the first readable root: `ghostty/config.ghostty`,
+   then `ghostty/config`. Even an empty readable first root masks the second.
+2. It reads `config-file` includes relative to the file naming them. A leading
+   `~/` stands for your home directory, as in Ghostty. Each file is applied
+   before its includes, in queue order; later values override earlier ones. A
+   missing include prefixed with `?` is optional. Symlinks and atomic
+   replacements are watched, as are missing paths that may appear later and
+   directories replaced along an include's path. Omarchy's
+   `config-file = ?"~/.local/state/omarchy/current/theme/ghostty.conf"` is
+   followed when `omarchy-theme-set` removes that `theme` directory and renames
+   the next theme into its place.
+3. The last `theme` value selects a single theme for both slots, or a pair
+   such as `theme = light:Paper,dark:Kiln`. Both halves of a pair are needed.
+   A built-in name wins over files of the same name. Otherwise a bare name
+   searches `/usr/share/ghostty/themes`, `/usr/local/share/ghostty/themes`,
+   `ghostty/themes`, then `rex-gui/themes`, with the last match winning. A
+   value containing `/` is a path: a leading `~/` is your home directory,
+   otherwise it is relative to the app's working directory unless absolute. Direct color settings in the config and includes override
+   the selected theme; a config with direct colors can also stand on its own.
+
+An explicitly selected light or dark theme wins for that slot. Auto color
+scheme uses the window's system appearance to choose a slot; fixed Light or
+Dark uses that slot and still follows its palette. Picker and editor previews
+stay on top of source updates until accepted or cancelled. Tint with Theme
+mixes window chrome from the active palette; turning it off gives neutral
+chrome without changing terminal colors. The extended palette switch below
+also applies to followed themes.
+
+If the source disappears or is invalid, rex-gui keeps the last complete valid
+pair and watches for recovery. On a fresh start without a valid source it uses
+Paper and Kiln. A missing named theme uses those defaults as a base for any direct colors;
+a missing selected path, broken include, malformed recognized color or incomplete pair
+invalidates the source. Reads are bounded, and follow does not execute config
+commands, import fonts or write the source. Very large theme catalogs, procfs
+magic links and file bind mounts over special files are not supported.
+
+### Import and migration
+
+Import Theme File, in the palette or Settings > Themes, copies a Ghostty theme
+file in and selects it. Migrate theme from Ghostty config is a separate,
+one-time import: it reads both `config` and `config.ghostty` and their
+`config-file` includes using its own search order. It takes the configured
+theme or pair, direct colors, `font-family` and `font-size`, and writes a copy
+named `Ghostty: …` or `Ghostty config` under `rex-gui/themes`. It replaces only
+copies it wrote before and leaves the Ghostty configuration alone. A config
+with only font settings sets the terminal font. The picker normally shows
+imported themes by their original names. Switch Appearance Mode turns a light
+window dark and a dark one light.
+
+Settings > Themes has a **Use extended theme palette** switch for each
+appearance. Turning it off restores xterm defaults for indexed colors 16–255
+without changing the theme file, ANSI 0–15, or truecolor. In the theme
+editor, you can override individual cube and grayscale colors. Turning off
+**Automatically regenerate palette** freezes the current base; **Reset
+Overrides** reveals that base again without changing the ANSI colors.
+
+Choices are kept in `~/.config/rex-gui/settings.json`, or in
+`$XDG_CONFIG_HOME/rex-gui/settings.json` when `XDG_CONFIG_HOME` is absolute:
+`theme_dark`, `theme_light`, `font_family`, `font_size`, `cursor_trail`,
+which draws a short smear behind the cursor as it moves and is off by
+default, and `opacity`. Below 1 the window lets the desktop through. A
+compositor that blurs behind windows, such as Hyprland's, turns it into
+frosted glass; GNOME shows it unblurred. Copy on selection is off by
+default; selections still set the primary selection for middle-click paste.
+Include idle processes in activity is on by default. Paper and Kiln remain
+the default light and dark themes. Settings are stored sparsely, so profiles
+without a saved value use the current default, while saved values take
+precedence.
+
+rex-gui accepts settings files up to and including 1 MiB (1,048,576 bytes).
+If the file is larger, rex-gui starts with defaults and leaves the file
+untouched. Back up the file, then reduce it to valid JSON within the limit
+and restart rex-gui. A save or migration that would exceed the limit is
+refused, leaving the current file in place.
+
+Terminal text has four more settings under Settings > Terminal. Font weight
+(`font_weight`, Thin to Black, Regular by default) adjusts the stroke weight
+of the terminal font. A variable face uses its `wght` axis within its
+supported range; a static family uses the nearest installed face. Bold text
+goes one step heavier, as CSS's `bolder` does. Under Advanced font settings,
+Ligatures (`ligatures`, on by default) joins characters like `->` and `!=`
+into the font's single symbols. Every glyph still starts on its own cell, so
+the columns after a ligature don't move. A ligature never crosses a change
+of color, style or background, and the cell under the cursor is shaped on
+its own, so the character there shows as itself. Render bold and italic
+(`render_bold_italic`: `both`, `bold`, `italic` or `neither`) decides which
+of a program's bold and italic attributes are drawn in those faces. Force
+bold and italic styles, which fakes the faces a font lacks, shows only for
+such a font and is not on Linux yet: GPUI's Linux text system does not
+support opt-in emboldening or slant for missing styles.
+
+Icon style, under Settings > Interface (`icon_style`: `glass`, `flat` or
+`monochrome`), sets how the tiles in Settings and Rex Diagnostics are drawn:
+as lit glass, as one flat colour, or with no colour of their own and the
+glyph in the text colour. A theme file can tune the finish with five
+optional keys, each a percentage of Glass's value from 0 to 200:
+`rex-icon-gradient`, `rex-icon-rim`, `rex-icon-sheen`,
+`rex-icon-sheen-height` and `rex-icon-glow`. A key the theme leaves out
+takes the style's value. The theme editor shows them under Icons. Ghostty
+doesn't know these keys, so keep them to themes in
+`~/.config/rex-gui/themes`.
+
+An SVG in `~/.config/rex-gui/glyphs` (under `$XDG_CONFIG_HOME` when it is
+set) replaces a built-in glyph: `NAME-16.svg` or `NAME-20.svg` for one size,
+or `NAME.svg` for both. The names are `bell`, `cloud`, `command`, `globe`,
+`laptop`, `palette`, `plug`, `server`, `terminal`, `window` and `wrench`.
+Only the shape counts; the tile paints it in its own ink. The sidebar draws
+glyphs at 16 px and cards and sheets at 20 px, so draw an override for the
+16 or 20 px grid with its edges on whole pixels, or it looks soft. A
+`NAME.svg` drawn for 16 px is scaled up for the 20 px tiles. Draw letters as
+paths: `<text>` and `<image>` elements are dropped. A file that doesn't
+parse or draws nothing is skipped with a log line, and the glyph falls back
+to `NAME.svg`, then to the built-in one. rex-gui reads the folder once, so
+restart it after changing a file.
+
+The app follows the desktop's light or dark appearance and gives its colors
+to the session's terminals, so programs that ask for the background get the
+one they're drawn on.
+
+## Settings from the palette and keys
+
+Setting actions are in the palette, under Keys, and each row says what Enter
+does, as the Mac app's rows do. A switch reads as the change it makes, such
+as Enable Focus Follows Mouse or Hide Key Sequence Hints. The toolbar
+layout, pane style, pane headers and color scheme have a row per choice,
+such as Tabs on the Left or Compact Pane Style, with the one in use ticked.
+Other choice and input rows say Change, such as Change Cursor Style, with
+what it is now at the row's end and a chevron: it lists the values to choose
+from, or for a number or a path, takes what is typed. A change is saved and
+shows at once, in every window and in an open Settings window, as if it were
+made there.
+
+The palette's rows follow the Mac app's order: sessions, tabs, hosts and the
+window first, then the Pane group, then the Keys group. Typed matches are
+grouped under Commands, Pane, Sessions and Tabs.
+
+Each is an action under the Mac's name, so `init.lua` can bind it and
+`rex do` runs it when [Remote Control](#remote-control) is allowed for that
+host. The tested servers don't offer client-script actions; see
+[client scripts](client-scripts.md). The `value` argument sets it
+directly. Without arguments, a switch toggles and a cycling choice advances
+in the advertised order and wraps. The palette and Customize View still let
+you pick a value directly.
+
+The nine stepped number settings, including the sidebar text size, also take
+`increase` and `decrease`, as whole numbers of steps of the same size the
+Settings control moves, and `reset` to return to the default. A call names
+exactly one of `value`, `increase`, `decrease` and `reset`.
+
+```lua
+rex.bind("ctrl+shift+y", "client.setting.interface.panes.headers", { value = "on_hover" })
+rex.bind("ctrl+shift+h", "client.setting.interface.panes.headers")    -- next choice
+rex.bind("ctrl+shift+j", "client.setting.terminal.cursor.force")       -- flips it
+rex.bind("ctrl+shift+u", "client.setting.terminal.typography.size")    -- asks
+rex.bind("ctrl+=", "client.setting.terminal.typography.size", { increase = 1 })
+rex.bind("ctrl+-", "client.setting.terminal.typography.size", { decrease = 1 })
+rex.bind("ctrl+0", "client.setting.terminal.typography.size", { reset = true })
+```
+
+The four status activities,
+`client.setting.notifications.activity.status_*`, take `value` to enable or
+disable the status, and `dock_badge`, `notifications`, `sound`, `sound_name`
+and `tabs` to set each part in the same call. With no arguments at all the
+action toggles the status.
+`client.setting.notifications.activity.dock_badge` controls the global badge
+switch independently of those per-status options.
+
+| Setting | `value` | Key binding with no arguments |
+| --- | --- | --- |
+| A switch | `true` or `false` | Toggles |
+| A fixed choice that cycles | the advertised Mac value, such as `on_hover` for Show on Hover; old keys such as `hover` also work | Advances to the next choice |
+| A theme, font or font style | its name | Opens the picker |
+| A number | the number Settings shows: `16` for a 16 pt font, `75` for 75% | Opens the input step |
+| A font weight | a number from 100 to 900, or its name such as `bold` or `Extra Light` | Opens the picker |
+| Fallback Fonts | family names as one comma-separated string, in lookup order; a JSON array is also taken, and empty restores the built-in list | Opens the input step |
+| SSH Agent | `system`, a named agent such as `1password`, or `custom` to open its editor | Opens the chooser without cycling |
+| SSH Agent Socket | a path, or `""` for the agent in `SSH_AUTH_SOCK` | Opens the input step |
+| Startup Command | an executable and quoted arguments, or `""` for the default login shell | Opens the input step |
+
+`rex do` refuses missing arguments rather than opening a picker or input
+step, including for SSH Agent. For a stepped number supply one of `value`,
+`increase`, `decrease` or `reset`.
+
+Terminal › Shell › Startup Command applies only to new terminals on This
+Computer. The client splits the text into arguments without evaluating shell
+syntax. New tabs, splits and floating panes inherit the source terminal's
+directory when available. `rex do` cannot change this setting; values
+supplied by a key binding or script require confirmation in the window.
+
+`client.setting.terminal.links.custom_schemes` (Links That Open Apps) takes
+`ask`, `always` or `never` (or the older `ask_first`, `always_open` and
+`never_open`). `rex do` and server scripts cannot change it. A key binding
+that would select Always Open, explicitly or by advancing from Ask First,
+opens the picker without saving until you choose a value.
+
+The settings the Mac app has no action for, or doesn't have, are named in
+the same way, by where they sit in Settings:
+`client.setting.interface.window.opacity`,
+`client.setting.interface.window.back_forward_buttons`,
+`client.setting.interface.appearance.icon_style`,
+`client.setting.interface.active_panes.glow`,
+`client.setting.interface.panes.shadows`,
+`client.setting.interface.panes.progress`,
+`client.setting.interface.launch.reopen_last_session`,
+`client.setting.notifications.activity.each_process`,
+`client.setting.notifications.activity.animate_blocked`,
+`client.setting.terminal.typography.weight`,
+`client.setting.terminal.advanced_fonts.character_spacing_px`,
+`client.setting.terminal.mouse.right_click_menu` and
+`client.setting.terminal.links.handling`. `rex -C <client> actions` lists
+them all with their arguments. The Mac's Label, Remote Control and Let
+agents name sessions have no action, here or there; neither do the shortcuts
+and the remote hosts.

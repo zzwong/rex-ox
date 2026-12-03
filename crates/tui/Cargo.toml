@@ -1,0 +1,23 @@
+[package]
+name = "rex-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+crossterm = "0.29.0"
+ghostty-vt.workspace = true
+libc = "0.2.191"
+rex-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+url = "2"
+
+[dev-dependencies]
+futures-util = "0.3.34"
+tokio-tungstenite = "0.30.0"

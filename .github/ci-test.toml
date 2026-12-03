@@ -1,0 +1,7 @@
+# These GUI dependencies are expensive to optimize for both test feature sets.
+# The CI tests check behavior. Interactive builds keep the workspace's profile.
+[profile.test.package]
+gpui-pre = { opt-level = 0 }
+gpui-base = { opt-level = 0 }
+gpui-pre-linux = { opt-level = 0 }
+gpui-component = { opt-level = 0 }

@@ -1,0 +1,1146 @@
+use std::{io, time::Duration};
+
+use futures::{SinkExt, StreamExt};
+use gpui_kit::AppContext;
+use rex_core::control::{CertificateProblem, Unanswered};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{
+    super::tests::{accept_test_peer, with_test_clipboard_workspace, with_test_workspace},
+    *,
+};
+
+fn original() -> RetryTarget {
+    RetryTarget::Original(Opening::Pick(None))
+}
+
+fn ssh(problem: SshProblem) -> anyhow::Error {
+    anyhow::Error::new(SshError { host: "private argument".into(), problem }).context("private URL")
+}
+
+#[::core::prelude::v1::test]
+fn classifies_startup_failures_and_supplies_the_same_safe_text_to_the_tooltip() {
+    use Action::*;
+    let generic = [
+        (io::ErrorKind::ConnectionRefused, "The connection was refused."),
+        (io::ErrorKind::TimedOut, "The request timed out."),
+    ];
+    let change = [Retry, EditHost, ChangeHost];
+    let title = "Could not connect to Lab.";
+    let fix = "If you change the address, select the corrected host with Switch Host.";
+    let generic_detail = Phase::Connect.detail();
+    let tls = io::Error::new(
+        io::ErrorKind::InvalidData,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+    );
+    let certificate = StartupFailure::classify(&tls.into(), Phase::Connect, original());
+    let cert_detail = format!(
+        "The app could not verify the certificate for lab.invalid:8443.\n\n{}\n\n{fix}",
+        CertificateProblem::UnknownIssuer.detail()
+    );
+    let mut rows = vec![
+        (
+            StartupFailure::classify(&ssh(SshProblem::UnknownHostKey), Phase::Connect, original()),
+            "SSH host key not trusted.",
+            "Check the fingerprint with the host administrator before trusting the key. Then come back here and retry."
+                .to_owned(),
+            "Host key not trusted",
+            vec![ReviewHostKey, Retry],
+        ),
+        (
+            StartupFailure::classify(&ssh(SshProblem::ChangedHostKey), Phase::Connect, original()),
+            title,
+            format!(
+                "The SSH host key has changed. SSH refuses the connection until you verify why the key changed and correct known_hosts.\n\n{fix}"
+            ),
+            "Could not connect",
+            change.to_vec(),
+        ),
+        (
+            StartupFailure::classify(
+                &ssh(rex_core::ssh::classify("WARNING: REVOKED HOST KEY DETECTED!")),
+                Phase::Connect,
+                original(),
+            ),
+            title,
+            format!(
+                "The SSH host key has been revoked. Contact the host administrator before connecting again.\n\n{fix}"
+            ),
+            "Could not connect",
+            change.to_vec(),
+        ),
+        (certificate, "Certificate not trusted.", cert_detail, "TLS error", vec![Retry, EditHost]),
+        (
+            StartupFailure::classify(&anyhow::anyhow!("private frame"), Phase::Connect, original()),
+            title,
+            format!("{generic_detail}\n\n{fix}"),
+            "Could not connect",
+            change.to_vec(),
+        ),
+    ];
+    for hi in [9, 19] {
+        rows.push((
+            StartupFailure { kind: Kind::TooOld(0, hi), detail: String::new(), retry: original() },
+            "Rex on Lab is too old for this app.",
+            format!("It offers API r0–r{hi}; this app needs r20 or later. Update Rex on Lab."),
+            "Server too old",
+            vec![Retry],
+        ));
+    }
+    for (kind, reason) in generic {
+        let err = anyhow::Error::new(io::Error::from(kind)).context("private address");
+        rows.push((
+            StartupFailure::classify(&err, Phase::Connect, original()),
+            title,
+            format!("{generic_detail} {reason}\n\n{fix}"),
+            "Could not connect",
+            change.to_vec(),
+        ));
+    }
+    for (failure, title, detail, chip, actions) in rows {
+        let ui = failure.presentation(
+            "Lab",
+            "https://private-user:private-password@lab.invalid:8443/?token=private-query",
+            false,
+        );
+        assert_eq!(ui.title, title);
+        assert_eq!(ui.detail, detail);
+        assert_eq!(ui.tooltip(), format!("{title}\n{detail}"));
+        assert_eq!(ui.chip, chip);
+        assert_eq!(ui.actions, actions);
+    }
+    assert!(
+        !StartupFailure::classify(&anyhow::anyhow!("failed"), Phase::Connect, original())
+            .presentation("This Computer", "/private/socket", true)
+            .can_edit
+    );
+}
+
+#[::core::prelude::v1::test]
+fn only_startup_failure_shows_the_panel_and_retry_is_claimed_once() {
+    with_test_workspace(
+        module_path!(),
+        "only_startup_failure_shows_the_panel_and_retry_is_claimed_once",
+        |workspace, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.server =
+                        "https://private-user:private-password@lab.invalid:8443/?token=private-query@leaked".into();
+                    let error = anyhow::anyhow!("private frame containing a reconnect token");
+                    let failure = StartupFailure::classify(&error, Phase::Connect, original());
+                    assert!(ws.startup_failure().is_none());
+                    ws.on_initial_failure(failure.clone());
+                    let ui = ws.startup_failure().unwrap();
+                    assert_eq!(ui.title, "Could not connect to lab.invalid:8443.");
+                    assert!(!ui.tooltip().contains("private") && !ui.tooltip().contains("leaked"));
+                    for (endpoint, host) in [
+                        ("lab.invalid?redirect=https://private-query-value", "lab.invalid"),
+                        ("lab.invalid#redirect=https://private-fragment-value", "lab.invalid"),
+                        ("lab.invalid:bad?redirect=https://private-query-value", "Current Server"),
+                        ("https://[::1]private", "Current Server"),
+                        ("unknown://private-host", "Current Server"),
+                        ("ssh://a@b@private-host", "Current Server"),
+                    ] {
+                        ws.server = endpoint.into();
+                        let ui = ws.startup_failure().unwrap();
+                        assert_eq!(ui.title, format!("Could not connect to {host}."), "{endpoint}");
+                        assert!(!ui.tooltip().contains("private"), "{endpoint}");
+                    }
+                    for link in [Link::Up, Link::Lost("lost".into()), Link::Failed("gone".into())] {
+                        ws.link = link.clone();
+                        ws.on_initial_failure(failure.clone());
+                        assert_eq!(ws.link, link);
+                        assert!(ws.startup_failure().is_none());
+                    }
+                    ws.rt = rt.handle().clone();
+                    ws.server = format!("http://{}", listener.local_addr().unwrap());
+                    ws.link = Link::StartupFailed(failure);
+                    ws.startup_failure_action(Action::Retry, window, cx);
+                    ws.startup_failure_action(Action::Retry, window, cx);
+                    assert!(matches!(ws.link, Link::Connecting));
+                })
+                .unwrap();
+            rt.block_on(async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                request(&mut peer, "session.bootstrap").await;
+                assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn blank_add_host_name_cannot_leak_into_startup_recovery() {
+    use crate::{
+        home_sync::{HomeSyncState, HomeSyncStatus},
+        host_picker::{self, HostVerb},
+        palette::Mode,
+        settings_window::{self, Section, model::Page},
+        tailnet::{TEST_LIST, TailnetList, TailnetUnavailable},
+    };
+
+    with_test_clipboard_workspace(module_path!(), "blank_add_host_name_cannot_leak_into_startup_recovery", |w, app| {
+        TEST_LIST.set(Some(TailnetList::Unavailable(TailnetUnavailable::NoPeers)));
+        let local = format!("{}/missing.sock", std::env::var("HOME").unwrap());
+        let settings = app.update(|cx| {
+            settings_window::open_linked_window(
+                Page::Section(Section::RemoteHosts),
+                false,
+                Default::default(),
+                Some(local.clone()),
+                local.clone(),
+                HomeSyncState { status: HomeSyncStatus::Unsupported, ..Default::default() },
+                crate::diagnostics::local(&local, false, false),
+                Box::new(|_, _| {}),
+                cx,
+            )
+            .unwrap()
+        });
+        for (endpoint, host, old_name) in [
+            ("https://lab.invalid?redirect=fixture@private-query-value", "lab.invalid", "private-query-value"),
+            (
+                "https://other.invalid#redirect=fixture@private-fragment-value",
+                "other.invalid",
+                "private-fragment-value",
+            ),
+        ] {
+            app.update(|cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        sw.open_startup_host(None, endpoint, false, window, cx).unwrap();
+                        sw.save_host(None, window, cx);
+                    })
+                    .unwrap();
+            });
+            app.run_until_parked();
+            app.update(|cx| {
+                w.update(cx, |ws, window, cx| {
+                    ws.server = endpoint.into();
+                    ws.link = Link::Connecting;
+                    let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+                    ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
+                    let index = ws.settings.remote_hosts.iter().position(|row| row.address == endpoint).unwrap();
+                    let title = format!("Could not connect to {host}.");
+                    let display = format!("https://{host}");
+                    let check = |ws: &Workspace| {
+                        let ui = ws.startup_failure().unwrap();
+                        assert_eq!(ui.title, title);
+                        assert!(ui.tooltip().starts_with(&format!("{title}\n")));
+                        assert!(!ui.tooltip().contains(old_name));
+                        assert_eq!(ws.settings.host_name(endpoint).as_deref(), Some(display.as_str()));
+                        let sidebar = crate::sidebar_hosts::ordered_hosts(
+                            &ws.local_server,
+                            &ws.server,
+                            &ws.settings.remote_hosts,
+                        );
+                        assert_eq!(sidebar.iter().find(|host| host.is_current).unwrap().name, display);
+                        let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
+                        let row = rows.iter().find(|row| row.current).unwrap();
+                        assert_eq!(row.title, display);
+                        assert_eq!(row.sub.as_deref(), Some(display.as_str()));
+                    };
+                    ws.startup_failure_action(Action::ChangeHost, window, cx);
+                    assert!(matches!(ws.palette.as_ref().unwrap().mode, Mode::Hosts(HostVerb::Switch)));
+                    check(ws);
+                    assert_eq!(ws.settings.remote_hosts[index].name, host);
+                    // Names cached by an older version must be safe without a rewrite.
+                    ws.settings.remote_hosts[index].name = old_name.into();
+                    check(ws);
+                    ws.close_palette(window, cx);
+                })
+                .unwrap();
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn change_host_uses_a_safe_label_in_the_switch_toasts() {
+    use crate::{
+        host_picker::{self, HostVerb},
+        palette,
+        settings::RemoteHost,
+    };
+
+    with_test_workspace(module_path!(), "change_host_uses_a_safe_label_in_the_switch_toasts", |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        // The raw port is invalid, so preflight will fail without a network connection.
+        let endpoint = "https://lab.invalid:8443?redirect=fixture@private-query-value";
+        let label = "https://lab.invalid:8443";
+        let switch_seq = workspace
+            .update(cx, |ws, window, cx| {
+                ws.rt = rt.handle().clone();
+                ws.local_server = format!("{}/missing.sock", std::env::var("HOME").unwrap());
+                ws.msg_tx = tx;
+                ws.settings.remote_hosts.push(RemoteHost {
+                    id: "legacy".into(),
+                    name: "private-query-value".into(),
+                    address: endpoint.into(),
+                    icon: Default::default(),
+                    paused: false,
+                    home_key: None,
+                    allow_script_questions: false,
+                    script_questions_identity: None,
+                });
+                let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+                ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
+                ws.startup_failure_action(Action::ChangeHost, window, cx);
+                let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
+                let row = rows.into_iter().find(|row| row.title == label).unwrap();
+                let palette::Action::Run(command) = row.action else { panic!("not a host command") };
+                ws.command_in(command, window, cx);
+                let switch = ws.switches.host.as_ref().unwrap();
+                assert_eq!(switch.address, endpoint);
+                assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), format!("Connecting to {label}…"));
+                switch.seq
+            })
+            .unwrap();
+        let message = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = rx.recv().await.unwrap();
+                    if matches!(message, Msg::HostSwitchFailed { seq, .. } if seq == switch_seq) {
+                        break message;
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        });
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.on_msg(message, cx);
+                let text = ws.toast.as_ref().unwrap().text.as_ref();
+                assert!(text.starts_with(&format!("Could not connect to {label}:")), "{text}");
+                assert!(!text.contains("private-query-value"));
+                ws.settings.remote_hosts.clear();
+                ws.command_in(Command::Host(HostVerb::Switch, Some(endpoint.into())), window, cx);
+                assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), format!("No host named “{label}”"));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn stage_paints_the_startup_failure_card_only_for_first_attach() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "stage_paints_the_startup_failure_card_only_for_first_attach",
+        |workspace, app| {
+            let raised = app.update(|cx| workspace.read(cx).unwrap().interface_theme().raised);
+            let paints_card = |cx: &mut gpui_kit::App| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.painted_quads().iter().any(|q| {
+                        q.background == crate::theme::color(raised).into()
+                            && q.corner_radii.top_left.as_f32() == 12.0 * window.scale_factor()
+                    })
+                })
+                .unwrap()
+            };
+            assert!(!app.update(paints_card));
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.on_initial_failure(StartupFailure::classify(
+                            &io::Error::from(io::ErrorKind::ConnectionRefused).into(),
+                            Phase::Connect,
+                            original(),
+                        ));
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            assert!(app.update(paints_card), "the stage should paint the recovery card");
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.link = Link::Lost("lost".into());
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            assert!(!app.update(paints_card));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn unanswered_or_unidentified_create_cannot_be_retried() {
+    for err in [
+        anyhow::Error::new(Unanswered { waited: Duration::from_secs(1) }),
+        session::create::MalformedCreateReply::for_operation::<session::create::CreateSession>().into(),
+    ] {
+        let mut target = RetryTarget::Original(Opening::NewSession);
+        let err = target.created(Err(err)).unwrap_err();
+        let failure = StartupFailure::classify(&err, Phase::Create, target);
+        let ui = failure.presentation("Lab", "https://lab.invalid", false);
+        assert_eq!(failure.retry, RetryTarget::Unconfirmed(Unconfirmed::Create));
+        assert_eq!(ui.actions, [Action::ChangeHost, Action::EditHost]);
+        assert_eq!(ui.title, "Lab did not confirm the new session.");
+        assert_eq!(ui.chip, "Not confirmed");
+        assert_eq!(
+            ui.detail,
+            "It may have been created. Use Change Host to choose where to open a session instead of repeating the request."
+        );
+        assert!(failure.retry.initial_session(&[]).is_err());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn transferred_tab_keeps_its_exact_target_and_warning_on_retry() {
+    let target = RetryTarget::Original(Opening::Transferred {
+        id: "destination".into(),
+        tab: "tab".into(),
+        name: "Destination".into(),
+    });
+    let failure = StartupFailure::classify(&anyhow::anyhow!("failed"), Phase::Attach, target.clone());
+    assert_eq!(failure.retry, target);
+    assert_eq!(
+        failure.retry.initial_session(&[]).unwrap(),
+        InitialSession::Transfer { id: "destination", tab: "tab", name: "Destination" }
+    );
+    assert!(failure.presentation("This Computer", "/private/socket", true).detail.contains("The tab moved"));
+}
+
+#[::core::prelude::v1::test]
+fn suspension_freezes_the_retry_target_before_or_after_a_mutation() {
+    let fresh = RetryTarget::Original(Opening::NewSession);
+    let mut before = PendingAttach::new(fresh.clone());
+    before.suspend();
+    assert!(before.progress.begin(Unconfirmed::Create).is_err());
+    assert_eq!(before.target(), Some(fresh.clone()));
+
+    let mut queued = PendingAttach::new(fresh.clone());
+    assert_eq!(queued.progress.begin(Unconfirmed::Create).unwrap(), fresh);
+    queued.suspend();
+    let exact = RetryTarget::ExactSession("created".into());
+    queued.progress.settled(exact.clone());
+    assert_eq!(queued.target(), Some(RetryTarget::Unconfirmed(Unconfirmed::Create)));
+
+    let mut answered = PendingAttach::new(fresh);
+    answered.progress.begin(Unconfirmed::Create).unwrap();
+    answered.progress.settled(exact.clone());
+    answered.suspend();
+    assert_eq!(answered.target(), Some(exact));
+
+    let mut moved = PendingAttach::new(RetryTarget::Original(Opening::Transferred {
+        id: "dest".into(),
+        tab: "tab".into(),
+        name: "Destination".into(),
+    }));
+    moved.progress.begin(Unconfirmed::Transfer).unwrap();
+    moved.suspend();
+    assert!(moved.transferred);
+    let failure =
+        StartupFailure::classify(&Unanswered { waited: Duration::ZERO }.into(), Phase::Attach, moved.target().unwrap());
+    let ui = failure.presentation("Lab", "https://lab.invalid", false);
+    assert!(ui.detail.contains("tab moved"));
+    assert!(!ui.actions.contains(&Action::Retry));
+}
+
+async fn request(peer: &mut super::super::tests::TestPeer, method: &str) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap().unwrap().unwrap();
+    let request: Value = serde_json::from_str(&message.into_text().unwrap()).unwrap();
+    assert_eq!(request["method"], method);
+    request
+}
+
+#[::core::prelude::v1::test]
+fn ambiguous_launch_targets_refuse_before_any_session_request() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for (query, mut rows) in [
+            (
+                "work",
+                [
+                    json!({"session_id":"session:a111", "label":"work"}),
+                    json!({"session_id":"session:b222", "label":"work"}),
+                ],
+            ),
+            (
+                "1234",
+                [
+                    json!({"session_id":"session:a1234", "label":"work"}),
+                    json!({"session_id":"session:b1234", "label":"logs"}),
+                ],
+            ),
+        ] {
+            for _ in 0..2 {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let server = async {
+                    let mut peer = accept_test_peer(&listener, false).await;
+                    bootstrap_reply(&mut peer, json!(rows)).await;
+                    assert_no_session_request(&mut peer).await;
+                };
+                let client = async {
+                    let Err(failure) = attempt(&endpoint, None, named(query), None, &mut None).await else {
+                        panic!("opened an ambiguous target")
+                    };
+                    let ui = failure.presentation("Lab", &endpoint, false);
+                    assert!(ui.detail.contains("full session ID"));
+                    assert!(ui.detail.len() < 200);
+                };
+                tokio::join!(server, client);
+                rows.reverse();
+            }
+        }
+    });
+}
+
+async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
+    let next = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
+    assert!(matches!(next, None | Some(Ok(Message::Close(_)))), "unexpected request: {next:?}");
+}
+
+fn named(query: &str) -> Progress {
+    Progress::new(RetryTarget::Original(Opening::Pick(Some(query.into()))))
+}
+
+fn resolution(id: &str) -> Value {
+    json!({"results":[{"query":id, "status":"resolved", "target":{
+        "kind":"session", "session_id":id, "label":"work"
+    }}]})
+}
+
+async fn resolver_request(peer: &mut super::super::tests::TestPeer, id: &str) -> Value {
+    let req = request(peer, "target.resolve").await;
+    assert_eq!(req["payload"], json!({"kinds":["session"], "queries":[id]}));
+    req
+}
+
+async fn bootstrap_reply(peer: &mut super::super::tests::TestPeer, rows: Value) {
+    let req = request(peer, "session.bootstrap").await;
+    respond(peer, req, json!({"attach_all":{"sessions":rows}})).await;
+}
+
+async fn refuse(peer: &mut super::super::tests::TestPeer, request: Value, code: &str) {
+    let reply = json!({"type":"response", "id":request["id"], "seq":0, "error":{
+        "code":code, "message":"private server description"
+    }});
+    peer.send(Message::text(reply.to_string())).await.unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn named_launch_uses_the_same_id_with_or_without_the_resolver() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const ID: &str = "session:literal";
+        for unavailable in [None, Some("method_not_found"), Some("revision_too_low")] {
+            for reverse in [false, true] {
+                let mut rows = [
+                    json!({"session_id":"session:suffix-work", "label":"other"}),
+                    json!({"session_id":ID, "label":"work"}),
+                ];
+                if reverse {
+                    rows.reverse();
+                }
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let server = async {
+                    let mut peer = accept_test_peer(&listener, false).await;
+                    bootstrap_reply(&mut peer, json!(rows)).await;
+                    let req = resolver_request(&mut peer, ID).await;
+                    match unavailable {
+                        Some(code) => refuse(&mut peer, req, code).await,
+                        None => respond(&mut peer, req, resolution(ID)).await,
+                    }
+                    for method in ["session.attach", "session.own_block"] {
+                        let req = request(&mut peer, method).await;
+                        assert_eq!(req["payload"]["session_id"], ID);
+                        respond(&mut peer, req, json!({"view":{}})).await;
+                    }
+                    assert_no_session_request(&mut peer).await;
+                };
+                let client = async {
+                    let (attachment, _) = attempt(&endpoint, None, named("work"), None, &mut None).await.unwrap();
+                    assert_eq!(attachment.session_id, ID);
+                    attachment.ctl.close();
+                };
+                tokio::join!(server, client);
+            }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn unmatched_or_non_session_queries_do_not_attach_or_create() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for query in ["", "  ", "block:01a22d39-9a41-7496-b3b5-3ca7c44c6cf9", "wrong"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                bootstrap_reply(&mut peer, json!([{"session_id":"session:only", "label":"work"}])).await;
+                assert_no_session_request(&mut peer).await;
+            };
+            let client = async {
+                let Err(failure) = attempt(&endpoint, None, named(query), None, &mut None).await else {
+                    panic!("opened {query:?}")
+                };
+                assert_eq!(failure.kind, Kind::NamedSession);
+                assert!(failure.detail.contains("was not found"));
+            };
+            tokio::join!(server, client);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn incomplete_bootstrap_cannot_make_a_duplicate_name_look_unique() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for malformed in [json!({"label":"work"}), json!({"session_id":"", "label":"work"})] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                bootstrap_reply(&mut peer, json!([{"session_id":"session:only", "label":"work"}, malformed])).await;
+                assert_no_session_request(&mut peer).await;
+            };
+            let client = async {
+                let Err(failure) = attempt(&endpoint, None, named("work"), None, &mut None).await else {
+                    panic!("opened")
+                };
+                let ui = failure.presentation("Lab", &endpoint, false);
+                assert_eq!(failure.kind, Kind::NamedSession);
+                assert_eq!(ui.detail, Phase::Resolve.detail());
+                assert!(ui.actions.contains(&Action::Retry));
+            };
+            tokio::join!(server, client);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn malformed_or_ambiguous_resolver_replies_do_not_fall_back() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const ID: &str = "session:original";
+        let mut other = resolution(ID);
+        other["results"][0]["target"]["session_id"] = json!("session:elsewhere");
+        let mut block = resolution(ID);
+        block["results"][0]["target"]["kind"] = json!("block");
+        for reply in [
+            json!({}),
+            resolution("wrong query"),
+            other,
+            block,
+            json!({"results":[{"query":ID, "status":"ambiguous", "reason":"private server description"}]}),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let detail = if reply["results"][0]["status"] == "ambiguous" {
+                NamedSessionError::Ambiguous.to_string()
+            } else {
+                Phase::Resolve.detail().to_owned()
+            };
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                bootstrap_reply(&mut peer, json!([{"session_id":ID, "label":"work"}])).await;
+                let req = resolver_request(&mut peer, ID).await;
+                respond(&mut peer, req, reply).await;
+                assert_no_session_request(&mut peer).await;
+            };
+            let client = async {
+                let Err(failure) = attempt(&endpoint, None, named("work"), None, &mut None).await else {
+                    panic!("opened")
+                };
+                assert_eq!(failure.detail, detail);
+                assert!(failure.detail.len() < 200);
+                assert!(!failure.detail.contains("private"));
+            };
+            tokio::join!(server, client);
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_late_resolver_reply_never_opens_the_named_session() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const ID: &str = "session:original";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let expired = tokio::sync::Notify::new();
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut peer, json!([{"session_id":ID, "label":"work"}])).await;
+            let req = resolver_request(&mut peer, ID).await;
+            tokio::time::timeout(Duration::from_secs(20), expired.notified()).await.unwrap();
+            let late = json!({"type":"response", "id":req["id"], "seq":0, "payload":resolution(ID)});
+            let _ = peer.send(Message::text(late.to_string())).await;
+            assert_no_session_request(&mut peer).await;
+        };
+        let client = async {
+            let mut attach_outcome = None;
+            let Err(failure) = attempt(&endpoint, None, named("work"), None, &mut attach_outcome).await else {
+                panic!("opened")
+            };
+            assert_eq!(attach_outcome, None);
+            assert_eq!(failure.retry, RetryTarget::NamedSession(ID.into()));
+            let ui = failure.presentation("Lab", &endpoint, false);
+            assert_eq!(ui.detail, "The session lookup timed out. No session was opened. Retry to check again.");
+            assert!(ui.actions.contains(&Action::Retry));
+            expired.notify_one();
+        };
+        tokio::join!(server, client);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_confirmed_id_that_vanishes_cannot_be_replaced_on_retry() {
+    assert_vanished_id_stays_missing(false);
+}
+
+#[::core::prelude::v1::test]
+fn retry_does_not_attach_a_missing_id_without_the_resolver() {
+    assert_vanished_id_stays_missing(true);
+}
+
+fn assert_vanished_id_stays_missing(resolver_unavailable: bool) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const ID: &str = "session:original";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut peer, json!([{"session_id":ID, "label":"work"}])).await;
+            let req = resolver_request(&mut peer, ID).await;
+            respond(&mut peer, req, resolution(ID)).await;
+            let req = request(&mut peer, "session.attach").await;
+            assert_eq!(req["payload"]["session_id"], ID);
+            refuse(&mut peer, req, "not_found").await;
+            assert_no_session_request(&mut peer).await;
+            let mut retry = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut retry, json!([{"session_id":"session:new", "label":"work"}])).await;
+            let req = resolver_request(&mut retry, ID).await;
+            if resolver_unavailable {
+                refuse(&mut retry, req, "method_not_found").await;
+            } else {
+                respond(&mut retry, req, json!({"results":[{"query":ID, "status":"not_found"}]})).await;
+            }
+            assert_no_session_request(&mut retry).await;
+        };
+        let client = async {
+            let Err(first) = attempt(&endpoint, None, named("work"), None, &mut None).await else { panic!("opened") };
+            assert_eq!(first.retry, RetryTarget::NamedSession(ID.into()));
+            assert!(first.detail.contains("was not found"));
+            let Err(retry) = attempt(&endpoint, None, Progress::new(first.retry), None, &mut None).await else {
+                panic!("retried into another session")
+            };
+            assert_eq!(retry.retry, RetryTarget::NamedSession(ID.into()));
+            assert_eq!(retry.detail, first.detail);
+        };
+        tokio::join!(server, client);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn unanswered_named_attach_is_retried_once_on_a_fresh_client() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const ID: &str = "session:original";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut first = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut first, json!([{"session_id":ID, "label":"work"}])).await;
+            let req = resolver_request(&mut first, ID).await;
+            respond(&mut first, req, resolution(ID)).await;
+            let req = request(&mut first, "session.attach").await;
+            assert_eq!(req["payload"]["session_id"], ID);
+            // The first attach gets no reply. Any further request on this socket fails the test.
+            tokio::time::timeout(Duration::from_secs(20), async {
+                let next = first.next().await;
+                assert!(matches!(next, None | Some(Ok(Message::Close(_)))), "unexpected request: {next:?}");
+            })
+            .await
+            .unwrap();
+
+            let mut retry = accept_test_peer(&listener, false).await;
+            bootstrap_reply(
+                &mut retry,
+                json!([
+                    {"session_id":"session:new", "label":"work"},
+                    {"session_id":ID, "label":"renamed"},
+                ]),
+            )
+            .await;
+            let req = resolver_request(&mut retry, ID).await;
+            respond(&mut retry, req, resolution(ID)).await;
+            for method in ["session.attach", "session.own_block"] {
+                let req = request(&mut retry, method).await;
+                assert_eq!(req["payload"]["session_id"], ID);
+                respond(&mut retry, req, json!({"view":{}})).await;
+            }
+            assert_no_session_request(&mut retry).await;
+        };
+        let client = async {
+            let mut attach_outcome = None;
+            let Err(failure) = attempt(&endpoint, None, named("work"), None, &mut attach_outcome).await else {
+                panic!("opened")
+            };
+            assert_eq!(attach_outcome, Some(AttachOutcome::Deadline));
+            assert_eq!(failure.retry, RetryTarget::NamedSession(ID.into()));
+            let ui = failure.presentation("Lab", &endpoint, false);
+            assert!(ui.detail.contains("did not reply within"));
+            assert!(ui.actions.contains(&Action::Retry));
+            let (attached, _) =
+                attempt(&endpoint, None, Progress::new(failure.retry), None, &mut attach_outcome).await.unwrap();
+            assert_eq!(attach_outcome, Some(AttachOutcome::Replied));
+            assert_eq!(attached.session_id, ID);
+            attached.ctl.close();
+        };
+        tokio::join!(server, client);
+    });
+}
+
+async fn respond(peer: &mut super::super::tests::TestPeer, request: Value, result: Value) {
+    let reply = json!({"type":"response", "id":request["id"], "seq":0, "payload":result});
+    peer.send(Message::text(reply.to_string())).await.unwrap();
+}
+
+#[::core::prelude::v1::test]
+fn create_reply_without_a_usable_id_suppresses_startup_retry() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for reply in [json!({}), json!({"session_id":"  "})] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                let req = request(&mut peer, "session.bootstrap").await;
+                respond(&mut peer, req, json!({"attach_all":{"sessions":[]}})).await;
+                let req = request(&mut peer, "session.create").await;
+                respond(&mut peer, req, reply).await;
+                let req = request(&mut peer, "session.list").await;
+                respond(&mut peer, req, json!({"sessions":[{"session_id":"possible"}]})).await;
+                let closed = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
+                assert!(matches!(closed, Some(Ok(Message::Close(_)))));
+            };
+            let client = async {
+                let target = Progress::new(RetryTarget::Original(Opening::NewSession));
+                let Err(failure) = attempt(&endpoint, None, target, None, &mut None).await else {
+                    panic!("create was confirmed")
+                };
+                assert_eq!(failure.retry, RetryTarget::Unconfirmed(Unconfirmed::Create));
+                assert!(!failure.presentation("Lab", &endpoint, false).actions.contains(&Action::Retry));
+            };
+            tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(server, client);
+            })
+            .await
+            .unwrap();
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn retry_attaches_exact_created_session_even_when_the_list_disagrees() {
+    assert_retry_keeps_exact_target(true);
+}
+
+#[::core::prelude::v1::test]
+fn retry_attaches_exact_selected_session_even_when_the_list_disagrees() {
+    assert_retry_keeps_exact_target(false);
+}
+
+fn assert_retry_keeps_exact_target(create: bool) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            let req = request(&mut peer, "session.bootstrap").await;
+            if create {
+                respond(&mut peer, req, json!({"attach_all":{"sessions":[]}})).await;
+                let req = request(&mut peer, "session.create").await;
+                respond(&mut peer, req, json!({"session_id":"confirmed"})).await;
+            } else {
+                respond(&mut peer, req, json!({"attach_all":{"sessions":[{"session_id":"confirmed"}]}})).await;
+            }
+            let req = request(&mut peer, "session.attach").await;
+            assert_eq!(req["payload"]["session_id"], "confirmed");
+            peer.send(Message::text(json!({"type":"response", "id":req["id"], "seq":0, "error":{"code":"busy", "message":"raw server frame"}}).to_string())).await.unwrap();
+            let mut retry = accept_test_peer(&listener, false).await;
+            let req = request(&mut retry, "session.bootstrap").await;
+            respond(&mut retry, req, json!({"attach_all":{"sessions":[{"session_id":"substitute"}]}})).await;
+            let req = request(&mut retry, "session.attach").await;
+            assert_eq!(req["payload"]["session_id"], "confirmed");
+            respond(&mut retry, req, json!({"view":{}})).await;
+            let req = request(&mut retry, "session.own_block").await;
+            respond(&mut retry, req, json!({})).await;
+            // Keep the socket open until the attempt receives the final reply.
+            retry
+        };
+        let client = async {
+            let opening = if create { Opening::NewSession } else { Opening::Restore("confirmed".into()) };
+            let first = Progress::new(RetryTarget::Original(opening));
+            let Err(failure) = attempt(&endpoint, None, first, None, &mut None).await else { panic!("first attach did not fail") };
+            let expected = if create {
+                RetryTarget::CreatedSession("confirmed".into())
+            } else {
+                RetryTarget::ExactSession("confirmed".into())
+            };
+            assert_eq!(failure.retry, expected);
+            assert!(!failure.detail.contains("raw server frame"));
+            let (attached, _) = attempt(&endpoint, None, Progress::new(failure.retry), None, &mut None).await.unwrap();
+            assert_eq!(attached.session_id, "confirmed");
+            attached.ctl.close();
+        };
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(server, client); }).await.unwrap();
+    });
+}
+
+#[derive(Clone, Copy)]
+enum CreateReply {
+    Lost { resumed: bool },
+    Confirmed,
+    Refused,
+}
+
+#[::core::prelude::v1::test]
+fn lost_remembered_host_create_does_not_fall_back_to_an_empty_local_server() {
+    remembered_host_create(
+        "lost_remembered_host_create_does_not_fall_back_to_an_empty_local_server",
+        CreateReply::Lost { resumed: true },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn lost_remembered_host_create_does_not_reconcile_on_a_fresh_client() {
+    remembered_host_create(
+        "lost_remembered_host_create_does_not_reconcile_on_a_fresh_client",
+        CreateReply::Lost { resumed: false },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn remembered_host_attach_refusal_does_not_fall_back_after_a_confirmed_create() {
+    remembered_host_create(
+        "remembered_host_attach_refusal_does_not_fall_back_after_a_confirmed_create",
+        CreateReply::Confirmed,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn remembered_host_create_refusal_still_falls_back() {
+    remembered_host_create("remembered_host_create_refusal_still_falls_back", CreateReply::Refused);
+}
+
+fn remembered_host_create(name: &str, reply: CreateReply) {
+    with_test_workspace(module_path!(), name, move |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (remote, local) = rt.block_on(async {
+            (TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap())
+        });
+        let remote_address = format!("http://{}", remote.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.rt = rt.handle().clone();
+                ws.msg_tx = tx;
+                ws.server = remote_address.clone();
+                ws.local_server = format!("http://{}", local.local_addr().unwrap());
+                ws.falls_back = true;
+                ws.start_attach(RetryTarget::Original(Opening::Restore("remembered".into())));
+            })
+            .unwrap();
+        let failed = rt.block_on(async {
+            let mut peer = accept_test_peer(&remote, false).await;
+            let req = request(&mut peer, "session.bootstrap").await;
+            respond(&mut peer, req, json!({"attach_all":{"sessions":[]}})).await;
+            let req = request(&mut peer, "session.create").await;
+            assert_eq!(req["payload"]["label"], "main");
+            match reply {
+                CreateReply::Lost { .. } => drop(peer),
+                other => {
+                    let request_to_refuse = if matches!(other, CreateReply::Confirmed) {
+                        respond(&mut peer, req, json!({"session_id":"created"})).await;
+                        let attach = request(&mut peer, "session.attach").await;
+                        assert_eq!(attach["payload"]["session_id"], "created");
+                        attach
+                    } else {
+                        req
+                    };
+                    peer.send(Message::text(
+                        json!({"type":"response", "id":request_to_refuse["id"],
+                            "error":{"code":"busy", "message":"fixture refusal"}})
+                        .to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+            }
+            tokio::time::timeout(Duration::from_secs(4), rx.recv()).await.unwrap().unwrap()
+        });
+        workspace.update(cx, |ws, _, cx| ws.on_msg(failed, cx)).unwrap();
+        let local_created = rt.block_on(async {
+            let ((), local_created) = tokio::join!(
+                async {
+                    if let CreateReply::Lost { resumed } = reply {
+                        let mut peer = accept_test_peer(&remote, resumed).await;
+                        if resumed {
+                            let read = request(&mut peer, "session.list").await;
+                            respond(&mut peer, read, json!({"sessions":[{"session_id":"possible"}]})).await;
+                        }
+                        let closed = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
+                        assert!(matches!(closed, Some(Ok(Message::Close(_)))));
+                    }
+                },
+                async {
+                    let Ok(mut peer) =
+                        tokio::time::timeout(Duration::from_millis(400), accept_test_peer(&local, false)).await
+                    else {
+                        return false;
+                    };
+                    let req = request(&mut peer, "session.bootstrap").await;
+                    respond(&mut peer, req, json!({"attach_all":{"sessions":[]}})).await;
+                    request(&mut peer, "session.create").await;
+                    true
+                }
+            );
+            local_created
+        });
+        assert_eq!(
+            local_created,
+            matches!(reply, CreateReply::Refused),
+            "fallback may create only after a definite refusal"
+        );
+        if matches!(reply, CreateReply::Refused) {
+            return;
+        }
+        workspace
+            .update(cx, |ws, window, cx| {
+                assert_eq!(ws.server, remote_address);
+                assert!(ws.switches.host.is_none());
+                let ui = ws.startup_failure().unwrap();
+                if matches!(reply, CreateReply::Confirmed) {
+                    assert!(ui.detail.contains("Rex created the session."));
+                    assert_eq!(ws.claim_startup_retry(), Some(RetryTarget::CreatedSession("created".into())));
+                    return;
+                }
+                assert!(ui.title.ends_with(" did not confirm the new session."));
+                assert_eq!(ui.chip, "Not confirmed");
+                assert!(ui.detail.starts_with("It may have been created."));
+                assert_eq!(ui.actions, [Action::ChangeHost, Action::EditHost]);
+                ws.startup_failure_action(Action::ChangeHost, window, cx);
+                assert!(matches!(
+                    ws.palette.as_ref().unwrap().mode,
+                    crate::palette::Mode::Hosts(crate::host_picker::HostVerb::Switch)
+                ));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn unsuccessful_restore_fallback_keeps_original_failure_and_host() {
+    with_test_workspace(
+        module_path!(),
+        "unsuccessful_restore_fallback_keeps_original_failure_and_host",
+        |workspace, cx| {
+            let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+            let observed = notified.clone();
+            let entity = workspace.entity(cx).unwrap();
+            let observer = cx.observe(&entity, move |_, _| observed.set(true));
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.server = "https://remote.invalid".into();
+                    ws.local_server = std::env::var("HOME").unwrap() + "/absent.sock";
+                    ws.falls_back = true;
+                    let err = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+                    ws.on_initial_failure(StartupFailure::classify(&err, Phase::Connect, original()));
+                    assert!(ws.startup_failure().is_none());
+                    let seq = ws.switches.restore_fallback.as_ref().unwrap().seq;
+                    assert_eq!(ws.switches.host.as_ref().unwrap().address, ws.local_server);
+                    ws.on_msg(
+                        Msg::HostSwitchFailed {
+                            attach_outcome: None,
+                            seq,
+                            canonical: ws.local_server.clone(),
+                            host_name: "This Computer".into(),
+                            error: session::HostSwitchError::Connect(ProbeError::TimedOut),
+                        },
+                        cx,
+                    );
+                    let ui = ws.startup_failure().unwrap();
+                    assert_eq!(ui.title, "Could not connect to remote.invalid.");
+                    assert!(ui.detail.contains("The connection was refused."));
+                    assert!(ui.detail.contains("This Computer could not connect either."));
+                    assert!(!ui.detail.contains("timed out"));
+                    assert!(ws.switches.restore_fallback.is_none());
+                })
+                .unwrap();
+            cx.defer(move |_| {
+                assert!(notified.get(), "a failed fallback must schedule a redraw");
+                drop(observer);
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
+    with_test_workspace(
+        module_path!(),
+        "successful_restore_fallback_opens_this_computer_instead_of_the_panel",
+        |workspace, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, events, _peer) = rt.block_on(async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let (control, peer) = tokio::join!(Control::connect(&endpoint), accept_test_peer(&listener, false));
+                let (ctl, events) = control.unwrap();
+                (ctl, events, peer)
+            });
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.server = "https://remote.invalid".into();
+                    ws.local_server = std::env::var("HOME").unwrap() + "/absent.sock";
+                    ws.falls_back = true;
+                    let err = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+                    ws.on_initial_failure(StartupFailure::classify(&err, Phase::Connect, original()));
+                    let seq = ws.switches.restore_fallback.as_ref().unwrap().seq;
+                    let attached = session::AttachedHost {
+                        server: ws.local_server.clone(),
+                        connection: ctl.connection(),
+                        ctl,
+                        events,
+                        session_id: "local-session".into(),
+                        view: json!({}),
+                        sessions: Vec::new(),
+                        seq: 0,
+                    };
+                    ws.on_msg(
+                        Msg::HostSwitchReady {
+                            attach_outcome: None,
+                            seq,
+                            host_name: "This Computer".into(),
+                            attached,
+                            list_at: Instant::now(),
+                        },
+                        cx,
+                    );
+                })
+                .unwrap();
+            cx.defer(move |cx| {
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.session_id, "local-session");
+                assert_eq!(ws.server, ws.local_server);
+                assert!(matches!(ws.link, Link::Up));
+                assert!(ws.startup_failure().is_none());
+            });
+        },
+    );
+}

@@ -1,0 +1,38 @@
+{
+  "type": "response",
+  "id": "program-resume-records",
+  "seq": 3,
+  "payload": {
+    "records": [
+      {
+        "owner": {
+          "pid": 101,
+          "name": "fixture-name"
+        },
+        "program": "fixture-second",
+        "cwd": "/",
+        "reported_at": "2000-01-01T00:00:00Z",
+        "untrusted_reason": "wrapped",
+        "command": [
+          "fixture-second",
+          "fixture-argument-two"
+        ]
+      },
+      {
+        "owner": {
+          "pid": 100,
+          "name": "fixture-name"
+        },
+        "program": "fixture-first",
+        "cwd": "/",
+        "reported_at": "2000-01-01T00:00:00Z",
+        "chosen": true,
+        "untrusted_reason": "no_rule",
+        "command": [
+          "fixture-first",
+          "fixture-argument-one"
+        ]
+      }
+    ]
+  }
+}

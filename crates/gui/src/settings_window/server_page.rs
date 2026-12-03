@@ -1,0 +1,1360 @@
+//! Settings > Server: reads server status, version and identity over the
+//! control socket, gates local server and Tailscale changes behind confirmation
+//! sheets, and edits this client's label.
+
+use std::time::SystemTime;
+
+use gpui_kit::{prelude::*, *};
+use rex_core::{
+    control::Control,
+    server,
+    session::{
+        self, TailscaleHttpsState, TailscaleState, TailscaleStatus, validate_client_label, validate_tailscale_hostname,
+    },
+};
+use serde_json::json;
+
+use super::{
+    PairRequest, SettingsWindow,
+    kit::{self, ButtonStyle, TileSize, text_field_box},
+    listeners::{LISTENER_LIMIT, ListenerRow, display_address, reported_listeners},
+    model::{
+        Modal, Page, Section, ServerAction, ServerCheckFailure, ServerCompatibility, ServerLiveInfo, ServerLiveLoad,
+        ServerSnapshot, format_server_uptime, next_server_uptime_update, server_confirm_copy, stop_server_target,
+    },
+    pages_core::detail_kv,
+    server_binary::read_local_installation,
+};
+use crate::{
+    glyphs::{self, Glyph, Grid},
+    theme::{Theme, alpha, color},
+    workspace::write_explicit_clipboard,
+};
+
+const CHECKING_SERVER_STATUS: &str = "Checking…";
+
+enum ServerOpResult {
+    Stopped,
+    Updated { toast: &'static str, info: Box<ServerLiveInfo> },
+}
+
+fn sync_tailscale_snapshot(server_snap: &mut ServerSnapshot, ts: Option<&TailscaleStatus>) {
+    server_snap.tailscale_user = ts.and_then(|t| t.account_login.clone());
+    if server::is_local(&server_snap.local_endpoint) {
+        server_snap.remote_address = ts.and_then(TailscaleStatus::reachable_url);
+        server_snap.pairing = ts.map_or(Err("Turn on Tailscale to pair another device."), TailscaleStatus::pairing_url);
+    } else {
+        server_snap.pairing = Err(super::model::NOT_HERE);
+    }
+}
+
+fn run_on_endpoint<T: Send + 'static>(
+    endpoint: String,
+    work: impl FnOnce(Control) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<T>> + Send>>
+    + Send
+    + 'static,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<T>> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        let res = match rt {
+            Ok(rt) => rt.block_on(async move {
+                let (ctl, _events) = Control::connect_as(&endpoint, "rex-gui").await?;
+                let close_ctl = ctl.clone();
+                let out = work(ctl).await;
+                close_ctl.close();
+                // Allow the close frame to flush before the runtime drops so the
+                // server doesn't hold the short-lived client waiting to reconnect.
+                tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+                out
+            }),
+            Err(e) => Err(e.into()),
+        };
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+fn checked_status(reply: &serde_json::Value) -> anyhow::Result<session::ServerStatus> {
+    let status = session::ServerStatus::parse(reply);
+    // Optional capabilities vary by revision. The identity and session count
+    // also feed the local installation check and Stop confirmation.
+    anyhow::ensure!(
+        status.pid > 0 && !status.instance_id.trim().is_empty() && reply["session_count"].is_u64(),
+        "Invalid server.status reply."
+    );
+    Ok(status)
+}
+
+async fn read_live_info(ctl: &Control, background: &BackgroundExecutor) -> anyhow::Result<ServerLiveInfo> {
+    let connection = ctl.connection();
+    let negotiated_revision = ctl.connection_info().map(|i| i.revision);
+    let status = checked_status(&ctl.call_on_connection(connection, "server.status", json!({})).await?)?;
+    let version = session::server_version(ctl).await.ok();
+    let whoami = session::server_whoami(ctl).await.ok();
+    anyhow::ensure!(ctl.connection() == connection, "The server connection changed while reading status.");
+    let installed = read_local_installation(ctl, connection, status.pid, background).await;
+    anyhow::ensure!(
+        ctl.is_up() && ctl.connection() == connection,
+        "The server connection changed while reading status."
+    );
+    Ok(ServerLiveInfo { status, version, negotiated_revision, whoami, installed })
+}
+
+fn ts_state_pill(state: TailscaleState, theme: &Theme) -> Div {
+    let (bg, border, fg) = match state {
+        TailscaleState::Running => (alpha(theme.ok, 0.14), alpha(theme.ok, 0.35), color(theme.ok)),
+        TailscaleState::Starting | TailscaleState::NeedsLogin | TailscaleState::NeedsMachineApproval => {
+            (alpha(theme.accent, 0.14), alpha(theme.accent, 0.35), color(theme.accent))
+        }
+        TailscaleState::Disabled => (kit::control_bg(theme), kit::hairline(theme), color(theme.muted)),
+    };
+    div()
+        .px(px(8.0))
+        .py(px(2.5))
+        .rounded(px(6.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .child(state.label())
+}
+
+fn detail_address_row(kind: &str, value: String, note: Option<String>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.0))
+        .text_size(px(12.0))
+        .text_color(color(theme.muted))
+        .child(div().flex_shrink_0().child(kind.to_owned()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .child(div().text_color(color(theme.text)).child(value))
+                .children(note.map(|note| div().text_size(px(11.0)).child(note))),
+        )
+}
+
+fn render_listener_group(load: &ServerLiveLoad, theme: &Theme) -> impl IntoElement {
+    let group = div()
+        .id("server-reported-listeners")
+        .mt(px(4.0))
+        .max_h(px(140.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .text_size(px(12.0))
+        .text_color(color(theme.muted))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child("Listeners reported by this server"));
+    match reported_listeners(load) {
+        Ok(listeners) => group
+            .children(listeners.iter().take(LISTENER_LIMIT).map(|listener| {
+                let row = ListenerRow::from_listener(listener);
+                detail_address_row(
+                    row.kind,
+                    row.bound,
+                    row.configured.map(|addr| format!("Configured as {addr}")),
+                    theme,
+                )
+            }))
+            .when(listeners.len() > LISTENER_LIMIT, |group| group.child("More listeners not shown")),
+        Err(message) => group.child(message),
+    }
+}
+
+impl SettingsWindow {
+    pub(crate) fn server_connection_restored(&mut self, endpoint: &str, cx: &mut Context<Self>) {
+        if self.nav.current() == Page::Section(Section::Server)
+            && server::same_server(&self.server.local_endpoint, endpoint)
+            && !matches!(self.server_state.load, ServerLiveLoad::Unchecked)
+            && matches!(self.server_state.busy, None | Some(CHECKING_SERVER_STATUS))
+        {
+            self.check_server_status(cx);
+        }
+    }
+
+    pub fn maybe_refresh_server_status(&mut self, cx: &mut Context<Self>) {
+        if self.server_state.busy.is_none() {
+            self.refresh_server_status(cx);
+        }
+    }
+
+    pub fn refresh_server_status(&mut self, cx: &mut Context<Self>) {
+        if self.server_state.busy.is_some() {
+            return;
+        }
+        self.server_state.last_error = None;
+        self.check_server_status(cx);
+    }
+
+    fn check_server_status(&mut self, cx: &mut Context<Self>) {
+        self.server_state.op_seq += 1;
+        let seq = self.server_state.op_seq;
+        let tailscale_events = self.server_state.tailscale_events;
+        self.server_state.busy = Some(CHECKING_SERVER_STATUS);
+        self.server_state.load = ServerLiveLoad::Loading;
+        self.server_uptime_task = None;
+        let endpoint = self.server.local_endpoint.clone();
+        let background = cx.background_executor().clone();
+        cx.notify();
+
+        let rx = run_on_endpoint(endpoint.clone(), move |ctl| {
+            Box::pin(async move { read_live_info(&ctl, &background).await })
+        });
+        cx.spawn(async move |this, cx| {
+            let res = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("Status check stopped.")));
+            let _ = this.update(cx, |sw, cx| {
+                sw.finish_server_check(&endpoint, seq, tailscale_events, res, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_server_check(
+        &mut self,
+        endpoint: &str,
+        seq: u64,
+        tailscale_events: u64,
+        result: anyhow::Result<ServerLiveInfo>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.server.local_endpoint != endpoint || self.server_state.op_seq != seq {
+            return;
+        }
+        self.server_state.busy = None;
+        // The status reply can predate a Tailscale event delivered on the workspace connection.
+        if result.is_ok() && self.server_state.tailscale_events != tailscale_events {
+            self.check_server_status(cx);
+            return;
+        }
+        match result {
+            Ok(info) => self.apply_live_server_info(info, cx),
+            Err(err) => self.apply_server_load_error(&err),
+        }
+        cx.notify();
+    }
+
+    fn apply_server_load_error(&mut self, err: &anyhow::Error) {
+        self.server_uptime_task = None;
+        self.server = ServerSnapshot::detect(Some(&self.server.local_endpoint));
+        self.server_state.load = ServerLiveLoad::from_error(err);
+    }
+
+    fn apply_live_server_info(&mut self, info: ServerLiveInfo, cx: &Context<Self>) {
+        if self.server_state.ready_info().is_none_or(|old| old.status.started_at != info.status.started_at) {
+            self.server_uptime_task = None;
+        }
+        if let Some(v) = &info.version {
+            self.report.server = Some(v.clone());
+        }
+        sync_tailscale_snapshot(&mut self.server, info.status.tailscale.as_ref());
+        self.server_state.load = ServerLiveLoad::Ready(Box::new(info));
+        self.sync_server_uptime_timer(cx);
+    }
+
+    pub(super) fn sync_server_uptime_timer(&mut self, cx: &Context<Self>) {
+        let Some(info) =
+            self.server_state.ready_info().filter(|_| self.nav.current() == Page::Section(Section::Server))
+        else {
+            self.server_uptime_task = None;
+            return;
+        };
+        if self.server_uptime_task.is_some() {
+            return;
+        }
+        let Some(started_at) = crate::activity::parse_rfc3339(&info.status.started_at) else {
+            return;
+        };
+        self.server_uptime_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let delay = next_server_uptime_update(started_at, SystemTime::now());
+                cx.background_executor().timer(delay).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn apply_tailscale_status(&mut self, endpoint: &str, ts: TailscaleStatus, cx: &mut Context<Self>) {
+        if !server::same_server(&self.server.local_endpoint, endpoint) {
+            return;
+        }
+        self.server_state.tailscale_events += 1;
+        sync_tailscale_snapshot(&mut self.server, Some(&ts));
+        if let ServerLiveLoad::Ready(info) = &mut self.server_state.load {
+            info.status.tailscale = Some(ts);
+        }
+        cx.notify();
+    }
+
+    fn open_server_confirm(&mut self, action: ServerAction, window: &mut Window, cx: &mut Context<Self>) {
+        if !server::is_local(&self.server.local_endpoint) {
+            self.toast("Server settings can only be changed on the local socket.", cx);
+            return;
+        }
+        if self.server_state.busy.is_some() {
+            return;
+        }
+        self.enter_modal_focus(window, cx);
+        self.server_modal_error = None;
+        let current_ts = self.server_state.ready_info().and_then(|i| i.status.tailscale.as_ref());
+        match action {
+            ServerAction::TailscaleEnable => {
+                self.ts_enable_limit_access = current_ts.is_none_or(TailscaleStatus::limit_access);
+                let host = current_ts.and_then(TailscaleStatus::short_hostname).unwrap_or("");
+                self.ts_hostname_input.update(cx, |s, cx| s.set_value(host, window, cx));
+            }
+            ServerAction::TailscaleRename => {
+                let host = current_ts.and_then(TailscaleStatus::short_hostname).unwrap_or("");
+                self.ts_hostname_input.update(cx, |s, cx| {
+                    s.set_value(host, window, cx);
+                    s.focus(window, cx);
+                });
+            }
+            _ => {}
+        }
+        self.modal = Some(Modal::ConfirmServer(action));
+        cx.notify();
+    }
+
+    pub fn commit_server_action(&mut self, action: ServerAction, cx: &mut Context<Self>) {
+        let endpoint = self.server.local_endpoint.clone();
+        if !server::is_local(&endpoint) {
+            self.modal = None;
+            self.toast("Server settings can only be changed on the local socket.", cx);
+            return;
+        }
+        if self.server_state.busy.is_some() {
+            return;
+        }
+
+        let validated_hostname = match action {
+            ServerAction::TailscaleEnable => {
+                let raw = self.ts_hostname_input.read(cx).value().trim().to_owned();
+                if raw.is_empty() {
+                    None
+                } else {
+                    match validate_tailscale_hostname(&raw) {
+                        Ok(h) => Some(h),
+                        Err(msg) => {
+                            self.server_modal_error = Some(msg.to_owned());
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            }
+            ServerAction::TailscaleRename => {
+                let raw = self.ts_hostname_input.read(cx).value().to_string();
+                match validate_tailscale_hostname(&raw) {
+                    Ok(h) => Some(h),
+                    Err(msg) => {
+                        self.server_modal_error = Some(msg.to_owned());
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let allow_tailnet_members = !self.ts_enable_limit_access;
+
+        self.modal = None;
+        self.server_modal_error = None;
+        self.server_state.op_seq += 1;
+        let seq = self.server_state.op_seq;
+        self.server_state.busy = Some(match action {
+            ServerAction::Stop => "Stopping…",
+            _ => "Updating Tailscale…",
+        });
+        self.server_state.last_error = None;
+        let background = cx.background_executor().clone();
+        cx.notify();
+
+        let rx = run_on_endpoint(endpoint, move |ctl| {
+            Box::pin(async move {
+                match action {
+                    ServerAction::Stop => {
+                        session::server_stop(&ctl, false).await?;
+                        Ok(ServerOpResult::Stopped)
+                    }
+                    ServerAction::TailscaleEnable => {
+                        session::server_tailscale_enable(&ctl, validated_hostname.as_deref(), allow_tailnet_members)
+                            .await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated { toast: "Enabled built-in Tailscale", info })
+                    }
+                    ServerAction::TailscaleDisable => {
+                        session::server_tailscale_disable(&ctl).await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated { toast: "Disabled built-in Tailscale", info })
+                    }
+                    ServerAction::TailscaleSetLimitAccess { limit_to_account } => {
+                        session::server_tailscale_enable(&ctl, None, !limit_to_account).await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated {
+                            toast: if limit_to_account {
+                                "Limited Tailscale access to your account"
+                            } else {
+                                "Allowed tailnet members"
+                            },
+                            info,
+                        })
+                    }
+                    ServerAction::TailscaleLogin => {
+                        session::server_tailscale_login(&ctl).await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated { toast: "Requested Tailscale sign-in link", info })
+                    }
+                    ServerAction::TailscaleLogout => {
+                        session::server_tailscale_logout(&ctl).await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated { toast: "Signed out of Tailscale", info })
+                    }
+                    ServerAction::TailscaleRename => {
+                        let host = validated_hostname.as_deref().unwrap_or_default();
+                        session::server_tailscale_rename(&ctl, host).await?;
+                        let info = Box::new(read_live_info(&ctl, &background).await?);
+                        Ok(ServerOpResult::Updated { toast: "Renamed Tailscale device", info })
+                    }
+                }
+            })
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("Server action stopped.")));
+            let _ = this.update(cx, |sw, cx| {
+                if sw.server_state.op_seq != seq {
+                    return;
+                }
+                sw.server_state.busy = None;
+                match res {
+                    Ok(ServerOpResult::Stopped) => {
+                        // A Stop acknowledgement is not a status observation. Probing a
+                        // socket-activated service here could immediately start it again.
+                        sw.server_uptime_task = None;
+                        sw.server = ServerSnapshot::detect(Some(&sw.server.local_endpoint));
+                        sw.server_state.load = ServerLiveLoad::Unchecked;
+                        sw.toast("Stop requested. Refresh to check server status.", cx);
+                    }
+                    Ok(ServerOpResult::Updated { toast, info }) => {
+                        sw.apply_live_server_info(*info, cx);
+                        sw.toast(toast, cx);
+                    }
+                    Err(err) => {
+                        let lost_status = matches!(
+                            ServerCheckFailure::from_error(&err),
+                            ServerCheckFailure::NoListener | ServerCheckFailure::Incompatible(_)
+                        );
+                        if lost_status {
+                            sw.apply_server_load_error(&err);
+                        }
+                        if !lost_status || sw.modal == Some(Modal::Pair) {
+                            sw.server_state.last_error = Some(format!("{err:#}"));
+                        }
+                        sw.toast("Server action failed", cx);
+                    }
+                }
+                if sw.modal == Some(Modal::Pair) && !matches!(sw.server_state.load, ServerLiveLoad::Unchecked) {
+                    // Recheck the current state without clearing an action error or retrying the action.
+                    sw.check_server_status(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn commit_client_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.client_label_input.read(cx).value().to_string();
+        match validate_client_label(&raw) {
+            Ok(clean) => {
+                self.client_label_error = None;
+                if raw != clean {
+                    self.client_label_input.update(cx, |s, cx| s.set_value(clean.clone(), window, cx));
+                }
+                self.data.client_label = clean.clone();
+                if self.save_and_notify(cx) {
+                    self.toast(if clean.is_empty() { "Cleared client label" } else { "Saved client label" }, cx);
+                }
+            }
+            Err(msg) => {
+                self.client_label_error = Some(msg.to_owned());
+                cx.notify();
+            }
+        }
+    }
+
+    fn toggle_server_details(&mut self, cx: &mut Context<Self>) {
+        self.show_server_details = !self.show_server_details;
+        cx.notify();
+    }
+
+    pub fn render_server_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let srv = &self.server;
+        let local = server::is_local(&srv.local_endpoint);
+        let busy = self.server_state.busy;
+        let idle = busy.is_none();
+        let live = self.server_state.ready_info();
+        let server_running = live.is_some();
+
+        let refresh_btn = kit::button(
+            "srv-refresh",
+            "Refresh",
+            ButtonStyle::Neutral,
+            idle,
+            theme,
+            cx.listener(|sw, _, _, cx| sw.refresh_server_status(cx)),
+        )
+        .into_any_element();
+
+        let start_unavailable = local && matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. });
+        let stop_btn = if server_running {
+            Some(
+                kit::button(
+                    "srv-stop-btn",
+                    "Stop Server",
+                    ButtonStyle::Danger,
+                    local && idle,
+                    theme,
+                    cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::Stop, w, cx)),
+                )
+                .into_any_element(),
+            )
+        } else if start_unavailable {
+            Some(kit::disabled_button("srv-start", "Start Server", theme).into_any_element())
+        } else {
+            None
+        };
+
+        let status_action = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(self.primary_button(
+                "Rex Server",
+                "srv-details-btn",
+                if self.show_server_details { "Hide Details" } else { "Details" },
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx,
+                cx.listener(|sw, _, _, cx| sw.toggle_server_details(cx)),
+            ))
+            .children(stop_btn);
+
+        let status_subtitle = match &self.server_state.load {
+            ServerLiveLoad::Ready(info) => format_server_uptime(&info.status.started_at, SystemTime::now()),
+            load => load.label().to_owned(),
+        };
+
+        let mut server_rows = vec![
+            self.control_cell(
+                "Rex Server",
+                theme,
+                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(kit::symbol_tile(0xe05d44, Glyph::Server, TileSize::Large, &self.icons(theme)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(color(theme.text))
+                                            .child("Rex Server"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(color(if server_running { theme.ok } else { theme.muted }))
+                                            .child(status_subtitle),
+                                    ),
+                            ),
+                    )
+                    .child(status_action),
+            )
+            .into_any_element(),
+        ];
+
+        if let ServerLiveLoad::Unavailable { message, .. } = &self.server_state.load {
+            server_rows.push(
+                div()
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .bg(kit::well_bg(theme))
+                    .text_size(px(11.5))
+                    .text_color(color(theme.muted))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(message.clone())
+                    .when(start_unavailable, |row| {
+                        row.child(
+                            "Start Server · Not on Linux yet. Starting Rex could replace another process’s socket.",
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(err) = &self.server_state.last_error
+            && !matches!(&self.server_state.load, ServerLiveLoad::Unavailable { message, .. } if message == err)
+        {
+            server_rows.push(
+                div()
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .bg(alpha(theme.danger, 0.1))
+                    .text_size(px(11.5))
+                    .text_color(color(theme.danger))
+                    .child(err.clone())
+                    .into_any_element(),
+            );
+        }
+
+        let server_version = live.and_then(ServerLiveInfo::running_version).unwrap_or("Unknown");
+        if self.show_server_details {
+            let api_revision = live.and_then(|i| i.negotiated_revision).map_or_else(
+                || "Unknown".to_owned(),
+                |rev| format!("r{rev} (rex-gui speaks {})", crate::diagnostics::offered_api_range()),
+            );
+            let mut details = div()
+                .px(px(14.0))
+                .py(px(8.0))
+                .bg(kit::well_bg(theme))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(detail_kv("Server Version", server_version, theme))
+                .child(detail_kv("API Revision", &api_revision, theme))
+                .child(detail_address_row("Endpoint", display_address(&srv.local_endpoint), None, theme));
+            if let Some(info) = live {
+                details = details
+                    .child(detail_kv("PID", &info.status.pid.to_string(), theme))
+                    .child(detail_kv("Sessions", &info.status.session_count.to_string(), theme))
+                    .child(detail_kv("Config Generation", &info.status.config_generation.to_string(), theme));
+                if let Some(w) = &info.whoami {
+                    let who = match &w.account {
+                        Some(acc) => format!("{} ({}, {})", acc, w.principal_kind, w.transport),
+                        None => format!("{} ({})", w.display, w.transport),
+                    };
+                    details = details.child(detail_kv("Identity", &who, theme));
+                }
+            }
+            details = details.child(render_listener_group(&self.server_state.load, theme));
+            let id = "srv-binary-diagnostics";
+            let binary_link = self
+                .detail_focus(self.control_focus(id, cx))
+                .track(div().id(id))
+                .role(Role::Link)
+                .aria_label("Open Binary Diagnostics")
+                .self_start()
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(color(theme.accent))
+                .hover(|s| s.underline())
+                .focus_visible(|s| s.underline())
+                .on_click(cx.listener(|sw, _, _, cx| {
+                    if let Err(error) =
+                        crate::diagnostics_window::open_binary(&sw.server.local_endpoint, sw.theme.clone(), cx)
+                    {
+                        sw.toast(crate::window_open::report_failure("Binary Diagnostics", &error), cx);
+                    }
+                }))
+                .child("Open Binary Diagnostics");
+            server_rows.push(details.child(binary_link).into_any_element());
+        }
+
+        let compatibility = self.server_state.load.compatibility();
+        let indicator = match compatibility {
+            ServerCompatibility::Full => theme.ok,
+            ServerCompatibility::Limited(_) => theme.ansi[3],
+            ServerCompatibility::Unqualified(_) => theme.danger,
+            ServerCompatibility::Unknown => theme.muted,
+        };
+        let compatibility_row = div()
+            .px(px(14.0))
+            .py(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(div().size(px(8.0)).flex_shrink_0().rounded_full().bg(color(indicator)))
+            .child(div().text_size(px(12.0)).text_color(color(theme.text)).child(compatibility.label()));
+
+        match &self.server_state.load {
+            ServerLiveLoad::Unavailable { message, .. } => self.search_summary("Running", message),
+            _ => self.search_summary("Running", server_version),
+        }
+        let mut version_rows = vec![
+            self.row("Running", None, div().text_color(color(theme.muted)).child(server_version.to_owned()), theme)
+                .into_any_element(),
+            compatibility_row.into_any_element(),
+        ];
+        if let Some((path, label)) = live.and_then(ServerLiveInfo::installed_row) {
+            version_rows.push(
+                self.row(
+                    "Installed",
+                    Some(&path.to_string_lossy()),
+                    div().text_color(color(theme.muted)).child(label.to_owned()),
+                    theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .child(kit::section_heading_with_action(
+                "Rex Server",
+                busy.filter(|&action| action != CHECKING_SERVER_STATUS),
+                refresh_btn,
+                false,
+                theme,
+            ))
+            .child(kit::card(theme, server_rows))
+            .child(kit::section_heading("Server Version", true, theme))
+            .child(kit::card(theme, version_rows));
+
+        let addr = srv.remote_address.as_deref();
+        let copy_button = addr.map(|addr| {
+            let addr = addr.to_owned();
+            kit::button(
+                "srv-copy-addr",
+                "Copy",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(move |sw, _, _, cx| {
+                    write_explicit_clipboard(addr.clone(), cx);
+                    sw.toast("Copied address", cx);
+                }),
+            )
+        });
+        let pair_button = self.primary_button(
+            "Remote Address",
+            "srv-pair",
+            "Pair",
+            ButtonStyle::Primary,
+            true,
+            theme,
+            cx,
+            cx.listener(|sw, _, window, cx| sw.request_pair(PairRequest::CurrentServer, window, cx)),
+        );
+        let pairing_row = self.row_with_search_mark(
+            "Remote Address",
+            if addr.is_some() { "Remote Address" } else { "Pair Device" },
+            addr,
+            div().flex().items_center().gap(px(6.0)).children(copy_button).child(pair_button),
+            theme,
+        );
+        let pairing_note = if !local {
+            "Connected to a remote host. Server and Tailscale controls require a local socket."
+        } else if !server_running {
+            "Pairing is unavailable until Rex can connect to the server."
+        } else {
+            match &srv.pairing {
+                Ok(_) => "Pair shows a code that Rex on another device on your tailnet can scan.",
+                Err(why) => why,
+            }
+        };
+        col = col
+            .child(div().h(px(12.0)))
+            .child(kit::card(theme, vec![pairing_row.into_any_element()]))
+            .child(kit::footnote(pairing_note, theme));
+
+        // Tailscale section
+        let ts = live.and_then(|i| i.status.tailscale.as_ref());
+        let ts_ready = ts.filter(|t| t.state == TailscaleState::Running);
+        let ts_controls_active = local && idle;
+        let ts_account_sub = match ts {
+            Some(t) => match t.state {
+                TailscaleState::Running => match (t.account_login.as_deref(), t.tailnet_name.as_deref()) {
+                    (Some(login), Some(net)) => format!("Signed in as {login} ({net})"),
+                    (Some(login), None) => format!("Signed in as {login}"),
+                    (None, _) => "Connected to your tailnet".to_owned(),
+                },
+                TailscaleState::NeedsLogin => "Sign in with Tailscale to connect".to_owned(),
+                TailscaleState::NeedsMachineApproval => "Waiting for tailnet admin machine approval".to_owned(),
+                TailscaleState::Starting => "Connecting to Tailscale…".to_owned(),
+                TailscaleState::Disabled => "Built-in Tailscale is off".to_owned(),
+            },
+            None if server_running => "Built-in Tailscale is unavailable on this server".to_owned(),
+            None => "Connect to the server to inspect Tailscale".to_owned(),
+        };
+
+        let disabled_reason = if !local {
+            "Tailscale controls require a local connection."
+        } else {
+            "Wait for the current server operation to finish."
+        };
+        if !ts_controls_active {
+            let summary = format!("{ts_account_sub}. {disabled_reason}");
+            for mark in ["Tailscale", "Signed in to Tailscale"] {
+                self.search_summary(mark, &summary);
+            }
+        }
+        let mut ts_header_actions = div().flex().items_center().gap(px(6.0));
+        if let Some(t) = ts {
+            if matches!(
+                t.state,
+                TailscaleState::Starting | TailscaleState::NeedsMachineApproval | TailscaleState::Running
+            ) {
+                ts_header_actions = ts_header_actions.child(ts_state_pill(t.state, theme));
+            }
+            if local && t.state == TailscaleState::NeedsLogin {
+                if let Some(url) = &t.auth_url {
+                    let open_url = url.clone();
+                    let copy_url = url.clone();
+                    ts_header_actions = ts_header_actions
+                        .child(self.primary_button(
+                            "Tailscale",
+                            "srv-ts-open-auth",
+                            "Open Sign-In",
+                            ButtonStyle::Primary,
+                            idle,
+                            theme,
+                            cx,
+                            cx.listener(move |sw, _, _, cx| {
+                                if crate::links::open(&open_url, cx) {
+                                    sw.toast("Opened Tailscale sign-in link", cx);
+                                } else {
+                                    sw.toast("Could not open sign-in URL", cx);
+                                }
+                            }),
+                        ))
+                        .child(kit::button(
+                            "srv-ts-copy-auth",
+                            "Copy Link",
+                            ButtonStyle::Neutral,
+                            idle,
+                            theme,
+                            cx.listener(move |sw, _, _, cx| {
+                                write_explicit_clipboard(copy_url.clone(), cx);
+                                sw.toast("Copied sign-in link", cx);
+                            }),
+                        ));
+                } else {
+                    ts_header_actions = ts_header_actions.child(self.primary_button(
+                        "Tailscale",
+                        "srv-ts-login",
+                        "Sign In",
+                        ButtonStyle::Primary,
+                        idle,
+                        theme,
+                        cx,
+                        cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleLogin, w, cx)),
+                    ));
+                }
+            }
+            let (id, label, style, action) = match t.state {
+                TailscaleState::Disabled => {
+                    ("srv-ts-enable", "Enable Tailscale", ButtonStyle::Primary, ServerAction::TailscaleEnable)
+                }
+                TailscaleState::Running => {
+                    ("srv-ts-logout", "Sign Out", ButtonStyle::Danger, ServerAction::TailscaleLogout)
+                }
+                _ => ("srv-ts-disable", "Turn Off", ButtonStyle::Neutral, ServerAction::TailscaleDisable),
+            };
+            let status_control = kit::button(
+                id,
+                label,
+                style,
+                ts_controls_active,
+                theme,
+                cx.listener(move |sw, _, w, cx| sw.open_server_confirm(action, w, cx)),
+            );
+            let mark = if t.state == TailscaleState::Running && t.account_login.is_some() {
+                "Signed in to Tailscale"
+            } else {
+                "Tailscale"
+            };
+            let status_control = if t.state == TailscaleState::NeedsLogin && local {
+                status_control
+            } else {
+                self.primary_control(mark, status_control, cx)
+            };
+            ts_header_actions = ts_header_actions.child(status_control);
+            if t.state == TailscaleState::NeedsMachineApproval {
+                ts_header_actions = ts_header_actions.child(kit::button(
+                    "srv-ts-logout",
+                    "Sign Out",
+                    ButtonStyle::Danger,
+                    ts_controls_active,
+                    theme,
+                    cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleLogout, w, cx)),
+                ));
+            }
+        }
+
+        let mut ts_rows = vec![
+            self.row(
+                if ts_ready.is_some_and(|t| t.account_login.is_some()) {
+                    "Signed in to Tailscale"
+                } else {
+                    "Tailscale"
+                },
+                Some(&ts_account_sub),
+                ts_header_actions,
+                theme,
+            )
+            .into_any_element(),
+        ];
+
+        if let Some(t) = ts_ready {
+            let limit = t.limit_access();
+            let limit_sub = match t.account_login.as_deref() {
+                Some(u) => format!("Rex verifies callers are signed in as {u}."),
+                None => "Restrict access to the signing Tailscale account.".to_owned(),
+            };
+            let dns = t.dns_name.as_deref().unwrap_or("Not assigned").to_owned();
+            let https = match t.https.as_ref() {
+                Some(h) if h.state == TailscaleHttpsState::Available => h.url.as_deref().unwrap_or("Available"),
+                Some(_) => "Pending…",
+                None => "Off",
+            }
+            .to_owned();
+            let tags = if t.tags.is_empty() { "None".to_owned() } else { t.tags.join(", ") };
+            self.search_summary("DNS Name", &dns);
+            self.search_summary("HTTPS", &https);
+            self.search_summary("Tags", &tags);
+            let device_name = t.short_hostname().unwrap_or("rex (default)");
+            if !ts_controls_active {
+                self.search_summary("Serve over Tailscale", &format!("On. {disabled_reason}"));
+                let limit_state = if limit { "On" } else { "Off" };
+                self.search_summary(
+                    "Limit access to your Tailscale account",
+                    &format!("{limit_state}. {disabled_reason}"),
+                );
+                self.search_summary("Device Name", &format!("{device_name}. {disabled_reason}"));
+            }
+            let value = |text: String| div().text_color(color(theme.muted)).child(text);
+
+            ts_rows.extend([
+                self.row(
+                    "Serve over Tailscale",
+                    Some("Expose this local Rex server over your tailnet."),
+                    div().when(!ts_controls_active, |d| d.opacity(0.45)).child(self.primary_control(
+                        "Serve over Tailscale",
+                        kit::toggle_switch_when(
+                            "srv-ts-serve",
+                            "Serve over Tailscale",
+                            true,
+                            ts_controls_active,
+                            theme,
+                            cx.listener(move |sw, _, w, cx| {
+                                if ts_controls_active {
+                                    sw.open_server_confirm(ServerAction::TailscaleDisable, w, cx);
+                                }
+                            }),
+                        ),
+                        cx,
+                    )),
+                    theme,
+                )
+                .into_any_element(),
+                self.row(
+                    "Limit access to your Tailscale account",
+                    Some(&limit_sub),
+                    div().when(!ts_controls_active, |d| d.opacity(0.45)).child(self.primary_control(
+                        "Limit access to your Tailscale account",
+                        kit::toggle_switch_when(
+                            "srv-ts-limit-access",
+                            "Limit access to your Tailscale account",
+                            limit,
+                            ts_controls_active,
+                            theme,
+                            cx.listener(move |sw, _, w, cx| {
+                                if ts_controls_active {
+                                    sw.open_server_confirm(
+                                        ServerAction::TailscaleSetLimitAccess { limit_to_account: !limit },
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        ),
+                        cx,
+                    )),
+                    theme,
+                )
+                .into_any_element(),
+                self.row("DNS Name", None, value(dns), theme).into_any_element(),
+                self.row("HTTPS", None, value(https), theme).into_any_element(),
+                self.row("Tags", None, value(tags), theme).into_any_element(),
+                self.row(
+                    "Device Name",
+                    Some("MagicDNS hostname on your tailnet."),
+                    div().flex().items_center().gap(px(8.0)).child(value(device_name.to_owned())).child(
+                        self.primary_button(
+                            "Device Name",
+                            "srv-ts-rename",
+                            "Rename",
+                            ButtonStyle::Neutral,
+                            ts_controls_active,
+                            theme,
+                            cx,
+                            cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleRename, w, cx)),
+                        ),
+                    ),
+                    theme,
+                )
+                .into_any_element(),
+            ]);
+        }
+
+        col = col.child(kit::section_heading("Tailscale", true, theme)).child(kit::card(theme, ts_rows)).children(
+            ts.and_then(|t| t.error.as_deref())
+                .map(|err| kit::footnote(&format!("Tailscale error: {err}"), theme).text_color(color(theme.danger))),
+        );
+
+        col.into_any_element()
+    }
+
+    pub fn render_server_confirm_modal(
+        &self,
+        action: ServerAction,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let endpoint = &self.server.local_endpoint;
+        let (title, confirm_label, is_danger, message) = server_confirm_copy(action, endpoint);
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(div().text_size(px(12.5)).text_color(color(theme.text)).child(message));
+
+        match action {
+            ServerAction::Stop => {
+                let count = self.server_state.ready_info().map(|info| info.status.session_count);
+                body = body.child(
+                    div().text_size(px(11.5)).text_color(color(theme.muted)).child(stop_server_target(endpoint, count)),
+                );
+            }
+            ServerAction::TailscaleEnable => {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(color(theme.muted))
+                                    .child("Device name (optional)"),
+                            )
+                            .child(text_field_box(
+                                "srv-modal-ts-host",
+                                "Device name (optional)",
+                                420.0,
+                                &self.ts_hostname_input,
+                                theme,
+                            )),
+                    )
+                    .child(self.row(
+                        "Limit access to your Tailscale account",
+                        Some("Only your signing Tailscale account may connect."),
+                        self.toggle_switch(
+                            "srv-modal-ts-limit",
+                            "Limit access to your Tailscale account",
+                            self.ts_enable_limit_access,
+                            theme,
+                            cx,
+                            cx.listener(|sw, _, _, cx| {
+                                sw.ts_enable_limit_access = !sw.ts_enable_limit_access;
+                                cx.notify();
+                            }),
+                        ),
+                        theme,
+                    ));
+            }
+            ServerAction::TailscaleRename => {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div().text_size(px(12.0)).text_color(color(theme.muted)).child("New Tailscale device name"),
+                        )
+                        .child(text_field_box(
+                            "srv-modal-ts-host",
+                            "New Tailscale device name",
+                            420.0,
+                            &self.ts_hostname_input,
+                            theme,
+                        )),
+                );
+            }
+            _ => {}
+        }
+
+        if let Some(err) = &self.server_modal_error {
+            body = body.child(div().text_size(px(11.5)).text_color(color(theme.danger)).child(err.clone()));
+        }
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(kit::dialog_button(
+                "srv-confirm-cancel",
+                "Cancel",
+                ButtonStyle::Neutral,
+                true,
+                theme,
+                cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+            ))
+            .child(kit::dialog_button(
+                "srv-confirm-ok",
+                confirm_label,
+                if is_danger { ButtonStyle::Danger } else { ButtonStyle::Primary },
+                true,
+                theme,
+                cx.listener(move |sw, _, _, cx| sw.commit_server_action(action, cx)),
+            ))
+            .into_any_element();
+
+        Some(
+            kit::modal_sheet(
+                "modal-server-confirm",
+                if is_danger { 0xe8705f } else { 0xe05d44 },
+                Glyph::Server,
+                title,
+                if action == ServerAction::Stop { "" } else { endpoint },
+                &self.modal_focus,
+                body.into_any_element(),
+                footer,
+                theme,
+                &self.icons(theme),
+                cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+            )
+            .into_any_element(),
+        )
+    }
+}
+
+impl SettingsWindow {
+    /// The code another device scans: the server's tailnet address and
+    /// nothing else, as `rex server tailscale pair` shows it.
+    pub fn render_pair_modal(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let note =
+            |text: &'static str| div().text_center().text_size(px(12.0)).text_color(color(theme.muted)).child(text);
+        let mut body = div().flex().flex_col().items_center().gap(px(10.0));
+        let mut footer = div().flex().items_center().gap(px(8.0));
+        let mut subtitle = "Tap “Pair via QR Code” in Rex on your other device.";
+        let ts_state = self.server_state.ready_info().and_then(|info| info.status.tailscale.as_ref()).map(|t| t.state);
+        match self.server.pairing.as_deref() {
+            _ if !server::is_local(&self.server.local_endpoint) => body = body.child(note(super::model::NOT_HERE)),
+            _ if self.server_state.busy.is_some_and(|busy| busy != CHECKING_SERVER_STATUS) => {
+                body = body.child(note("Waiting for the server action to finish…"));
+            }
+            _ if self.server_state.busy == Some(CHECKING_SERVER_STATUS)
+                || matches!(self.server_state.load, ServerLiveLoad::Loading) =>
+            {
+                body = body.child(note("Checking server status…"));
+            }
+            _ if matches!(self.server_state.load, ServerLiveLoad::Unchecked) => {
+                body = body.child(note("Close Pair Device and select Refresh to check server status."));
+            }
+            _ if matches!(
+                self.server_state.load,
+                ServerLiveLoad::Unavailable { reason: ServerCheckFailure::NoListener, .. }
+            ) =>
+            {
+                body = body.child(note("No listener answered at the server socket."));
+            }
+            _ if matches!(self.server_state.load, ServerLiveLoad::Unavailable { .. }) => {
+                body = body.child(note("Pairing is unavailable until Rex can connect to the server."));
+            }
+            Err(_) if ts_state == Some(TailscaleState::NeedsLogin) => {
+                body = body
+                    .child(svg().path(glyphs::path(Glyph::Globe, Grid::Px20)).size(px(20.0)).text_color(color(theme.muted)))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(theme.text))
+                            .child("Sign In to Tailscale"),
+                    )
+                    .child(note(
+                        "Rex has its own Tailscale connection, separate from the Tailscale app. Sign in to pair your other devices.",
+                    ))
+                    .child(kit::dialog_button(
+                        "pair-sign-in",
+                        "Sign In",
+                        ButtonStyle::Primary,
+                        true,
+                        theme,
+                        cx.listener(|sw, _, w, cx| sw.open_server_confirm(ServerAction::TailscaleLogin, w, cx)),
+                    ));
+            }
+            Err(why) => body = body.child(note(why)),
+            Ok(url) => {
+                subtitle = url;
+                if let Some(m) = crate::qr::matrix(url) {
+                    body = body.child(crate::qr::view(m, 6.0, color(0x000000), color(0xffffff)));
+                }
+                body = body
+                    .child(note("Scan this with Rex on your other device. It has to be on the same tailnet."))
+                    .child(note("The code holds this server's address, not a password or key."));
+                let copy = url.to_owned();
+                footer = footer.child(kit::dialog_button(
+                    "pair-copy",
+                    "Copy Address",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(move |sw, _, _, cx| {
+                        write_explicit_clipboard(copy.clone(), cx);
+                        sw.toast("Copied address", cx);
+                    }),
+                ));
+            }
+        }
+        footer = footer.child(kit::dialog_button(
+            "pair-done",
+            "Done",
+            ButtonStyle::Primary,
+            true,
+            theme,
+            cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+        ));
+        kit::modal_sheet(
+            "modal-pair",
+            0x3b82f6,
+            Glyph::Laptop,
+            "Pair Device",
+            subtitle,
+            &self.modal_focus,
+            body.into_any_element(),
+            footer.into_any_element(),
+            theme,
+            &self.icons(theme),
+            cx.listener(|sw, _, _, cx| sw.close_modal(cx)),
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod listener_render_tests {
+    use super::*;
+    use crate::workspace::tests::with_test_workspace_then;
+    use rex_core::session::ServerStatus;
+
+    fn live(address: &str) -> ServerLiveLoad {
+        ServerLiveLoad::Ready(Box::new(ServerLiveInfo {
+            status: ServerStatus::parse(
+                &json!({"listeners": [{"endpoint": "http://127.0.0.1:0", "addresses": [address]}]}),
+            ),
+            version: None,
+            negotiated_revision: Some(25),
+            whoami: None,
+            installed: None,
+        }))
+    }
+
+    #[::core::prelude::v1::test]
+    fn running_requires_identity_and_session_count_on_the_status_reply() {
+        for reply in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"pid": "42", "instance_id": "fixture", "session_count": 0}),
+            json!({"pid": 42, "instance_id": " ", "session_count": 0}),
+            json!({"pid": 42, "instance_id": "fixture"}),
+        ] {
+            let err = checked_status(&reply).unwrap_err();
+            assert_eq!(ServerLiveLoad::from_error(&err).label(), "Status unknown");
+        }
+        assert!(checked_status(&json!({"pid": 42, "instance_id": "fixture", "session_count": 0})).is_ok());
+    }
+
+    #[::core::prelude::v1::test]
+    fn details_render_and_toggle_never_connect_and_switch_discards_old_rows() {
+        with_test_workspace_then(
+            module_path!(),
+            "details_render_and_toggle_never_connect_and_switch_discards_old_rows",
+            true,
+            |ws, cx| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                ws.update(cx, |ws, window, cx| ws.open_settings(Some(Section::General), window, cx)).unwrap();
+                move |cx| {
+                    let settings = cx.windows().into_iter().find_map(|w| w.downcast::<SettingsWindow>()).unwrap();
+                    settings
+                        .update(cx, |sw, _, cx| {
+                            sw.server.local_endpoint = endpoint.clone();
+                            sw.server_state.load = live("127.0.0.1:1111");
+                            let theme = sw.theme.clone();
+                            let before = sw.server_state.op_seq;
+                            let _ = sw.render_server_page(&theme, cx);
+                            sw.toggle_server_details(cx);
+                            let _ = sw.render_server_page(&theme, cx);
+                            assert!(sw.show_server_details);
+                            assert_eq!(sw.server_state.op_seq, before);
+                            let rows = reported_listeners(&sw.server_state.load).unwrap();
+                            assert_eq!(ListenerRow::from_listener(&rows[0]).bound, "127.0.0.1:1111");
+
+                            let report = sw.report.clone();
+                            sw.set_server_context("unix:///fixture/new.sock", report, cx);
+                            let _ = sw.render_server_page(&theme, cx);
+                            assert_eq!(sw.server_state.load, ServerLiveLoad::Unchecked);
+                            sw.finish_server_check(
+                                &endpoint,
+                                sw.server_state.op_seq,
+                                0,
+                                Err(anyhow::anyhow!("old host")),
+                                cx,
+                            );
+                            assert_eq!(sw.server_state.load, ServerLiveLoad::Unchecked);
+                            let endpoint = sw.server.local_endpoint.clone();
+                            sw.server_state.load = live("127.0.0.1:2222");
+                            sw.finish_server_check(&endpoint, before, 0, Err(anyhow::anyhow!("older check")), cx);
+                            let _ = sw.render_server_page(&theme, cx);
+                            let [listener] = reported_listeners(&sw.server_state.load).unwrap() else {
+                                panic!("expected only the new server's listener");
+                            };
+                            assert_eq!(ListenerRow::from_listener(listener).bound, "127.0.0.1:2222");
+
+                            sw.server.local_endpoint = endpoint.clone();
+                            sw.server_state.load = ServerLiveLoad::Unchecked;
+                            sw.nav.push(Page::Section(Section::Server));
+                            let before = sw.server_state.op_seq;
+                            sw.server_connection_restored(&endpoint, cx);
+                            assert_eq!(sw.server_state.op_seq, before);
+                            assert_eq!(sw.server_state.load, ServerLiveLoad::Unchecked);
+                        })
+                        .unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                }
+            },
+        );
+    }
+}

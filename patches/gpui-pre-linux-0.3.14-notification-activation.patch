@@ -1,0 +1,82 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index 3a847c8..4b581f2 100644
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -5,6 +5,8 @@ mod linux;
+ pub use gpui_wgpu::glyph_atlas_paint_scope;
+ #[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
+ pub use linux::atlas_stats::{AtlasFrameStats, atlas_workload, set_atlas_frame_observer};
++#[cfg(feature = "wayland")]
++pub use linux::activate_wayland_window;
+ #[cfg(feature = "x11")]
+ pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index 32496bc..afda45c 100644
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -27,6 +27,8 @@ pub(crate) use platform::*;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
++pub use wayland::activate_wayland_window;
++#[cfg(feature = "wayland")]
+ pub(crate) use wayland::*;
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland.rs b/vendor/gpui-pre-linux/src/linux/wayland.rs
+index cbc962b..2045e32 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland.rs
+@@ -10,6 +10,7 @@ mod window;
+ pub mod layer_shell;
+
+ pub(crate) use client::*;
++pub use window::activate_wayland_window;
+
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/window.rs b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+index ebb5bbb..61fb6e5 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/window.rs
+@@ -49,6 +49,24 @@ use gpui::{
+ };
+ use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+
++thread_local! {
++    static EXTERNAL_ACTIVATION_TOKEN: Cell<Option<String>> = const { Cell::new(None) };
++}
++
++/// Requests activation with a token from an external user gesture. Returns
++/// false without activating if this window is not on Wayland.
++pub fn activate_wayland_window(window: &gpui::Window, token: &str) -> bool {
++    if !rwh::HasWindowHandle::window_handle(window)
++        .is_ok_and(|handle| matches!(handle.as_raw(), rwh::RawWindowHandle::Wayland(_)))
++    {
++        return false;
++    }
++    // GPUI calls the platform window synchronously, where the token is taken.
++    EXTERNAL_ACTIVATION_TOKEN.set(Some(token.to_owned()));
++    window.activate_window();
++    true
++}
++
+ #[derive(Default)]
+ pub(crate) struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+@@ -1893,7 +1911,14 @@ impl PlatformWindow for WaylandWindow {
+     }
+
+     fn activate(&self) {
++        let external = EXTERNAL_ACTIVATION_TOKEN.take();
+         let state = self.borrow();
++        if let Some(token) = external {
++            if let Some(activation) = &state.globals.activation {
++                activation.activate(token, &state.surface);
++            }
++            return;
++        }
+         if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
+         {
+             let token = activation.get_activation_token(

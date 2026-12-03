@@ -1,0 +1,141 @@
+use gpui_kit::{Context, Window};
+use serde_json::{Value, json};
+
+use super::{Command, SwitchIntent, Workspace, link_consent};
+use crate::{commands::Scope, keybind::KeyPress};
+
+pub(crate) enum ActionOrigin<'a> {
+    Key(Option<&'a KeyPress>),
+    Palette,
+}
+
+impl Workspace {
+    /// Runs an action a key or the palette named: this client's own, a mode
+    /// change, or the server's, through `client.action`.
+    pub(crate) fn run_action(
+        &mut self,
+        action: &str,
+        args: Option<Value>,
+        origin: ActionOrigin<'_>,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut cmd) = self.actions.command(action, args.as_ref()) {
+            if is_held && let Command::SendKey(key) = &mut cmd {
+                key.action = "repeat";
+            }
+            let intent = match (&cmd, &origin) {
+                (Command::Paste, ActionOrigin::Key(press)) => self.paste_key_intent(*press),
+                (Command::Paste, ActionOrigin::Palette) => SwitchIntent::Automatic,
+                _ => SwitchIntent::Chosen,
+            };
+            match origin {
+                ActionOrigin::Key(_) => self.command_from_key(cmd, intent, window, cx),
+                ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
+            }
+        } else if !self.mode_action(action, args.as_ref()) {
+            let origin = match origin {
+                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Palette => "palette",
+            };
+            let mut payload = json!({"action": action, "origin": origin, "session_id": self.session_id});
+            if let Some(block) = self.target_block() {
+                payload["block_id"] = json!(block);
+            }
+            if let Some(args) = args {
+                payload["args"] = args;
+            }
+            self.call_ordered("client.action", payload);
+        }
+        cx.notify();
+    }
+
+    /// Enters or leaves a keymap mode. False for any other action.
+    pub(super) fn mode_action(&mut self, action: &str, args: Option<&Value>) -> bool {
+        use crate::actions::{MODE_ENTER, MODE_EXIT, MODE_EXIT_ALL};
+        match action {
+            MODE_ENTER => {
+                if let Some(args) = args
+                    && let Some(name) = args["name"].as_str()
+                    && let Some(once) = args.get("once").map_or(Some(false), Value::as_bool)
+                {
+                    self.key_state.enter(name, once);
+                }
+            }
+            MODE_EXIT => self.key_state.exit(),
+            MODE_EXIT_ALL => self.key_state.exit_all(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Performs what a script's action handed back. Names this client
+    /// doesn't know are skipped, as the API asks.
+    pub(super) fn client_actions(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
+        let mut commands = Vec::new();
+        for action in list {
+            let Some((name, args)) = script_action(&self.actions, &action) else { continue };
+            if let Some(cmd) = self.actions.command(name, args) {
+                commands.push(cmd);
+            } else {
+                self.mode_action(name, args);
+            }
+        }
+        let Some(handle) = self.window_handle.downcast::<Workspace>().filter(|_| !commands.is_empty()) else { return };
+        let origin = cx.entity_id();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |ws, window, cx| {
+                if cx.entity_id() == origin {
+                    for command in commands {
+                        ws.command_from_action(command, SwitchIntent::Automatic, window, cx);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Arguments from a keymap or a server action need their own consent,
+    /// unlike the text the user just submitted in the palette or Settings.
+    pub(super) fn command_from_action(
+        &mut self,
+        cmd: Command,
+        intent: SwitchIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // An implicit choice needs the same consent as an explicit one.
+        let cmd = match cmd {
+            Command::Setting(name @ crate::setting_actions::CUSTOM_SCHEMES_ACTION, None) => {
+                let committed = match crate::settings::Settings::read_committed() {
+                    Ok(settings) => settings,
+                    Err(err) => {
+                        self.toast(format!("Reading settings: {err}"), true);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let next = crate::setting_actions::find(name).and_then(|decl| decl.next_choice(&committed));
+                Command::Setting(name, next)
+            }
+            _ => cmd,
+        };
+        if !self.confirm_startup_command(&cmd, window, cx) && !self.confirm_link_policy(&cmd, window, cx) {
+            self.command_in_with_intent(cmd, intent, window, cx);
+        }
+    }
+}
+
+fn script_action<'a>(
+    actions: &crate::actions::ClientActions,
+    action: &'a Value,
+) -> Option<(&'a str, Option<&'a Value>)> {
+    let name = action["action"].as_str()?;
+    if actions.entry(name).is_some_and(|entry| entry.scope == Scope::LocalOnly) || !link_consent::script_may_run(name) {
+        return None;
+    }
+    Some((name, action.get("args").filter(|v| !v.is_null())))
+}
+
+#[cfg(test)]
+mod tests;

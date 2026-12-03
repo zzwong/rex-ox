@@ -1,0 +1,668 @@
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use rex_core::{
+    control::{self, Control},
+    input::QueuedKeyTarget,
+    session,
+};
+use serde_json::{Value, json};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
+
+use super::{
+    Attachments, FocusCompletion, Msg, UndoOutcome, Workspace, image_paste, move_tab, navigation,
+    pane_write::{self, FailedPaneInput, PaneWrite},
+    tiled_drag, transfer_tab,
+    undo_close::undo_result,
+};
+use crate::drag_resize::{DragUpdate, Gesture};
+
+/// Work for the queue of ordered requests.
+pub(super) enum Ordered {
+    Call(String, Value),
+    RemoteCall(u64, String, Value),
+    DragResize(DragUpdate),
+    PaneDrop(tiled_drag::protocol::PaneDrop),
+    TiledHover(tiled_drag::hover::Focus),
+    SetTheme {
+        connection: u64,
+        payload: Value,
+    },
+    Focus {
+        connection: u64,
+        method: &'static str,
+        payload: Value,
+        sent: oneshot::Sender<()>,
+        completed: Option<FocusCompletion>,
+        ignore_missing: bool,
+    },
+    KeyAfterFocus {
+        key: rex_core::input::DeferredFocusKey,
+        sent: oneshot::Sender<()>,
+        discard: PasteKeyDiscard,
+    },
+    PanePaste(image_paste::QueuedPaste),
+    PaneWrite(pane_write::PaneWrite),
+    Close(crate::closing::UndoableClose),
+    MoveTab(move_tab::MoveTab),
+    TransferTab(transfer_tab::TransferTab),
+    Navigate(navigation::Navigate),
+    NewShell {
+        connection: u64,
+        session: String,
+        method: &'static str,
+        has_command: bool,
+        create: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<u64>>> + Send>>,
+        settled: oneshot::Sender<()>,
+        completed: FocusCompletion,
+    },
+    UndoClose {
+        connection: u64,
+        navigation: u64,
+        sent: oneshot::Sender<()>,
+        settled: watch::Sender<()>,
+    },
+    /// Move Pane to New Tab, whose calls each need the one before's answer.
+    MoveToNewTab {
+        connection: u64,
+        session: String,
+        block: String,
+        create: anyhow::Result<session::create::Creation<session::create::NewWindow>>,
+    },
+    /// Move into Current Tab: every pane of one tab into another, in order.
+    MoveIntoCurrentTab {
+        connection: u64,
+        session: String,
+        blocks: Vec<String>,
+        anchor: String,
+    },
+}
+
+pub(super) fn focus_target_gone(error: &anyhow::Error) -> bool {
+    matches!(control::rpc_error_code(error), Some("not_found" | "block_not_found" | "session_not_found"))
+}
+
+/// The server runs ordered requests one at a time, so once it leaves one
+/// unanswered, the ones queued behind it usually go unanswered too. Only
+/// the first of such a run gets a toast, until the server answers again.
+#[derive(Default)]
+struct Stall {
+    told: bool,
+}
+
+impl Stall {
+    fn toast(&mut self, method: &str, err: &anyhow::Error) -> Option<String> {
+        (!std::mem::replace(&mut self.told, true)).then(|| format!("{method}: {err:#}"))
+    }
+
+    fn clear(&mut self) {
+        self.told = false;
+    }
+}
+
+// Raw reports can arrive continuously while the worker waits for a paste.
+const MAX_PANE_WRITE_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Ordered>,
+    pane_write_bytes: usize,
+    pane_write_overflow: bool,
+    serial: u64,
+    closed: bool,
+    #[cfg(test)]
+    before_pane_write: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Queue {
+    fn cancel_drag(&mut self, gesture: &Gesture) {
+        gesture.cancel();
+        self.jobs.retain(|job| !matches!(job, Ordered::DragResize(update) if update.gesture == *gesture));
+    }
+
+    fn pop(&mut self) -> Option<Ordered> {
+        let job = self.jobs.pop_front()?;
+        if let Ordered::PaneWrite(write) = &job {
+            self.pane_write_bytes -= write.size();
+            if self.pane_write_bytes == 0 {
+                self.pane_write_overflow = false;
+            }
+        }
+        Some(job)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct OrderedTx {
+    queue: Arc<Mutex<Queue>>,
+    wake: mpsc::Sender<()>,
+}
+
+pub(super) struct OrderedRx {
+    queue: Arc<Mutex<Queue>>,
+    wake: mpsc::Receiver<()>,
+    #[cfg(test)]
+    pub(super) before_drag_submit: Option<Box<dyn FnOnce() + Send>>,
+}
+
+pub(super) enum PaneWriteEnqueue {
+    Queued,
+    Overflow,
+    Closed,
+}
+
+pub(super) fn channel() -> (OrderedTx, OrderedRx) {
+    let queue = Arc::new(Mutex::new(Queue::default()));
+    let (tx, rx) = mpsc::channel(1);
+    (
+        OrderedTx { queue: queue.clone(), wake: tx },
+        OrderedRx {
+            queue,
+            wake: rx,
+            #[cfg(test)]
+            before_drag_submit: None,
+        },
+    )
+}
+
+impl OrderedTx {
+    #[allow(clippy::result_large_err, reason = "return the unsent job like mpsc::Sender::send")]
+    pub(super) fn send(&self, job: Ordered) -> Result<(), mpsc::error::SendError<Ordered>> {
+        let mut queue = self.queue.lock().unwrap();
+        if queue.closed {
+            return Err(mpsc::error::SendError(job));
+        }
+        if let Ordered::DragResize(next) = &job {
+            if next.gesture.is_cancelled() {
+                return Err(mpsc::error::SendError(job));
+            }
+            if let Some(i) = queue.jobs.iter().rposition(|job| {
+                matches!(job, Ordered::DragResize(old)
+                    if old.generation == next.generation && old.session == next.session
+                        && old.window == next.window && old.target == next.target)
+            }) {
+                // Keep intervening ordered requests ahead of the new position.
+                queue.jobs.remove(i);
+            }
+        }
+        queue.jobs.push_back(job);
+        self.notify(&mut queue);
+        Ok(())
+    }
+
+    pub(super) fn queue_pane_write(
+        &self,
+        charge: usize,
+        replies: &mpsc::UnboundedSender<Msg>,
+        job: impl FnOnce() -> PaneWrite,
+    ) -> PaneWriteEnqueue {
+        let mut queue = self.queue.lock().unwrap();
+        if queue.closed {
+            return PaneWriteEnqueue::Closed;
+        }
+        if charge > MAX_PANE_WRITE_BYTES - queue.pane_write_bytes {
+            if !std::mem::replace(&mut queue.pane_write_overflow, true) {
+                let _ =
+                    replies.send(Msg::Status("Terminal input was dropped: the Rex server is too far behind.".into()));
+            }
+            return PaneWriteEnqueue::Overflow;
+        }
+        #[cfg(test)]
+        if let Some(before_pane_write) = queue.before_pane_write.take() {
+            before_pane_write();
+        }
+        let job = job();
+        let added = match queue.jobs.back_mut() {
+            Some(Ordered::PaneWrite(last)) => last.append(job),
+            _ => Err(job),
+        };
+        if let Err(job) = added {
+            queue.jobs.push_back(Ordered::PaneWrite(job));
+        }
+        queue.pane_write_bytes += charge;
+        self.notify(&mut queue);
+        PaneWriteEnqueue::Queued
+    }
+
+    fn notify(&self, queue: &mut Queue) {
+        queue.serial += 1;
+        // One wake suffices even when more work arrives before the worker can run.
+        let _ = self.wake.try_send(());
+    }
+
+    pub(super) fn serial(&self) -> u64 {
+        self.queue.lock().unwrap().serial
+    }
+
+    pub(super) fn cancel_drag(&self, gesture: &Gesture) {
+        self.queue.lock().unwrap().cancel_drag(gesture);
+    }
+
+    pub(super) fn cancel_drags(&self) {
+        self.retain_drags(|_| false);
+    }
+
+    pub(super) fn retain_drags(&self, mut valid: impl FnMut(&crate::drag_resize::DragUpdate) -> bool) {
+        self.queue.lock().unwrap().jobs.retain(|job| match job {
+            Ordered::DragResize(update) if !valid(update) => {
+                update.gesture.cancel();
+                false
+            }
+            _ => true,
+        });
+    }
+}
+
+impl OrderedRx {
+    async fn recv<T>(
+        &mut self,
+        submit_drag: impl Fn(&crate::drag_resize::DragUpdate) -> T,
+    ) -> Option<(Ordered, Option<T>)> {
+        loop {
+            let next = {
+                let mut queue = self.queue.lock().unwrap();
+                queue.pop().map(|job| {
+                    // Replacement and scope invalidation must see every resize until it is sent.
+                    let answer = match &job {
+                        Ordered::DragResize(update) => update.gesture.submit_if_live(|| {
+                            #[cfg(test)]
+                            if let Some(before_submit) = self.before_drag_submit.take() {
+                                before_submit();
+                            }
+                            submit_drag(update)
+                        }),
+                        _ => None,
+                    };
+                    (job, answer)
+                })
+            };
+            if next.is_some() {
+                return next;
+            }
+            self.wake.recv().await?;
+        }
+    }
+
+    fn cancel_drag(&self, gesture: &Gesture) {
+        self.queue.lock().unwrap().cancel_drag(gesture);
+    }
+
+    fn discard_pane_input(&self, failed: FailedPaneInput) {
+        let pane = Arc::new(failed);
+        let mut check = None;
+        for job in &mut self.queue.lock().unwrap().jobs {
+            if let Ordered::KeyAfterFocus { key, discard, .. } = job {
+                match key.target(pane.connection, &pane.session) {
+                    Some(QueuedKeyTarget::Pane(block)) if block == pane.block => discard.certain = true,
+                    Some(QueuedKeyTarget::Focus) if !discard.certain => {
+                        let check = check.get_or_insert_with(|| {
+                            Arc::new(PasteFocusCheck { pane: pane.clone(), matches: OnceCell::new() })
+                        });
+                        discard.checks.push(check.clone());
+                    }
+                    _ => {}
+                }
+            } else {
+                if let Ordered::PanePaste(later) = job {
+                    later.discard_text_after(&pane);
+                }
+                // Only adjacent keys can share a focus check; navigation may or may not move focus.
+                check = None;
+                if let Ordered::PaneWrite(write) = job {
+                    write.discard_after(&pane);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_recv(&mut self) -> Result<Ordered, mpsc::error::TryRecvError> {
+        use mpsc::error::TryRecvError;
+        self.queue
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| if self.wake.is_closed() { TryRecvError::Disconnected } else { TryRecvError::Empty })
+    }
+}
+
+#[cfg(test)]
+impl OrderedTx {
+    pub(super) fn before_pane_write(&self, f: impl FnOnce() + Send + 'static) {
+        self.queue.lock().unwrap().before_pane_write = Some(Box::new(f));
+    }
+
+    pub(super) fn locked_for_submission(&self) -> bool {
+        matches!(self.queue.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    pub(super) fn pending(&self) -> usize {
+        self.queue.lock().unwrap().jobs.len()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PasteKeyDiscard {
+    certain: bool,
+    checks: Vec<Arc<PasteFocusCheck>>,
+}
+
+struct PasteFocusCheck {
+    pane: Arc<FailedPaneInput>,
+    matches: OnceCell<bool>,
+}
+
+impl PasteKeyDiscard {
+    async fn should_discard(&self, worker: &Control) -> bool {
+        if self.certain {
+            return true;
+        }
+        for check in &self.checks {
+            let pane = &check.pane;
+            if *check
+                .matches
+                .get_or_init(|| async {
+                    // Only a confirmed move to a different pane makes these older keys safe to send.
+                    let view = worker
+                        .call_seq_on_connection_within(
+                            pane.connection,
+                            "session.view",
+                            json!({"session_id": pane.session}),
+                            Duration::from_secs(5),
+                        )
+                        .await;
+                    view.ok()
+                        .and_then(|(view, _)| session::focused_block(&session::unwrap_view(view)))
+                        .is_none_or(|block| block == pane.block)
+                })
+                .await
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Drop for OrderedRx {
+    fn drop(&mut self) {
+        let jobs = {
+            let mut queue = self.queue.lock().unwrap();
+            queue.closed = true;
+            std::mem::take(&mut queue.jobs)
+        };
+        drop(jobs);
+    }
+}
+
+fn reconcile_view(
+    worker: &Control,
+    control_id: u64,
+    connection: u64,
+    session: String,
+    replies: &mpsc::UnboundedSender<Msg>,
+) {
+    // If the socket is gone, reconnect does its own view read. Otherwise let this read
+    // run without adding another deadline to the ordered focus queue.
+    let answer = worker.request_on_connection(connection, "session.view", json!({"session_id": session}));
+    let replies = replies.clone();
+    tokio::spawn(async move {
+        if let Ok(view) = answer.await {
+            let _ = replies.send(Msg::View { control_id, connection, session, view });
+        }
+    });
+}
+
+pub(super) async fn run_ordered(
+    mut rx: OrderedRx,
+    worker: Control,
+    attachments: Attachments,
+    replies: mpsc::UnboundedSender<Msg>,
+    control_id: u64,
+) {
+    let mut stall = Stall::default();
+    while let Some((job, answer)) = rx
+        .recv(|update| {
+            let (method, payload) = update.request();
+            (method, worker.request_on_connection(update.generation, method, payload))
+        })
+        .await
+    {
+        let (method, result, report_error) = match job {
+            Ordered::Call(method, payload) => {
+                let result = worker.call(&method, payload).await;
+                (method, result, false)
+            }
+            Ordered::RemoteCall(connection, method, payload) => {
+                let result = worker.call_on_connection(connection, &method, payload).await;
+                (method, result, false)
+            }
+            Ordered::DragResize(update) => {
+                let Some((method, answer)) = answer else { continue };
+                let result = answer.await.and_then(|v| {
+                    v["revision"].as_u64().ok_or_else(|| anyhow::anyhow!("{method}: resize reply has no revision"))
+                });
+                let notice = match &result {
+                    Err(error) if control::is_unanswered(error) => {
+                        if update.gesture.is_cancelled() {
+                            None
+                        } else {
+                            stall.toast(method, error)
+                        }
+                    }
+                    _ => {
+                        stall.clear();
+                        None
+                    }
+                };
+                if result.is_err() {
+                    // The server may still apply an unanswered resize. Don't send any more for this gesture.
+                    rx.cancel_drag(&update.gesture);
+                }
+                let _ = replies.send(Msg::DragResizeResult { control_id, update, result, unanswered_notice: notice });
+                continue;
+            }
+            Ordered::PaneDrop(job) => {
+                job.run(&worker, &replies, control_id).await;
+                continue;
+            }
+            Ordered::TiledHover(job) => {
+                job.run(&worker, &replies).await;
+                continue;
+            }
+            Ordered::SetTheme { connection, payload } => {
+                let result = worker.call_on_connection(connection, "block.method", payload).await;
+                ("block.method".to_owned(), result, false)
+            }
+            Ordered::Focus { connection, method, payload, sent, completed, ignore_missing } => {
+                let answer = worker.request_on_connection(connection, method, payload);
+                let _ = sent.send(());
+                let result = answer.await;
+                let reported = completed.is_some_and(|completed| completed.finish(&result, &worker, &replies));
+                let report = !reported && (!ignore_missing || !result.as_ref().is_err_and(focus_target_gone));
+                (method.to_owned(), result, report)
+            }
+            Ordered::KeyAfterFocus { key, sent, discard, .. } => {
+                // Keep a discarded key's receipt in order so later focus cannot pass surviving input.
+                if discard.should_discard(&worker).await {
+                    key.discard();
+                } else {
+                    key.send().await;
+                }
+                let _ = sent.send(());
+                continue;
+            }
+            Ordered::PanePaste(paste) => {
+                if let Some(failed) = paste.run(&worker, control_id, &replies).await {
+                    rx.discard_pane_input(failed);
+                }
+                continue;
+            }
+            Ordered::PaneWrite(mut write) => {
+                if let Some(failed) = write.run().await {
+                    rx.discard_pane_input(failed);
+                }
+                continue;
+            }
+            Ordered::MoveTab(job) => {
+                job.run(&worker).await;
+                continue;
+            }
+            Ordered::TransferTab(job) => {
+                job.run(&worker, &replies, control_id).await;
+                continue;
+            }
+            Ordered::Close(close) => {
+                close.run(&replies, &attachments).await;
+                continue;
+            }
+            Ordered::Navigate(job) => {
+                job.run(&attachments, &replies).await;
+                continue;
+            }
+            Ordered::NewShell { connection, session, method, has_command, create, settled, completed } => {
+                let result = create.await;
+                completed.finish_revision(result.as_ref().copied());
+                if let Err(error) = result {
+                    let notice = if session::create::is_create_unconfirmed(&error)
+                        && let Some(thing) = super::CreatedThing::for_method(method)
+                    {
+                        reconcile_view(&worker, control_id, connection, session, &replies);
+                        Msg::CreateUnconfirmed { control_id, text: thing.unconfirmed(&error) }
+                    } else {
+                        let error = super::shell_creation_error(method, has_command, error);
+                        Msg::Status(super::creation_error_toast(&error))
+                    };
+                    let _ = replies.send(notice);
+                }
+                let _ = settled.send(());
+                continue;
+            }
+            Ordered::UndoClose { connection, navigation, sent, settled } => {
+                if let Ok(mut attach) = attachments.begin(connection).await {
+                    let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
+                    let _ = sent.send(());
+                    let result = answer.await;
+                    let outcome = match result {
+                        Err(e) if control::is_unanswered(&e) => stall.toast("Undo Close", &e).map(UndoOutcome::Failed),
+                        result => {
+                            stall.clear();
+                            Some(undo_result(result))
+                        }
+                    };
+                    if let Some(outcome) = outcome {
+                        let empty = matches!(outcome, UndoOutcome::Empty);
+                        // Keep remote focus blocked until the workspace handles the restore.
+                        let _ = replies.send(Msg::UndoFinished { connection, navigation, outcome, settled });
+                        if empty {
+                            attach.clear_history().await;
+                        }
+                    }
+                }
+                continue;
+            }
+            Ordered::MoveToNewTab { connection, session, block, create } => {
+                let moved = match create {
+                    Ok(create) => session::move_to_new_window(&worker, connection, &session, &block, create).await,
+                    Err(error) => Err(error),
+                };
+                if moved.as_ref().is_err_and(session::create::is_create_unconfirmed) {
+                    reconcile_view(&worker, control_id, connection, session, &replies);
+                }
+                let msg = match moved {
+                    Err(e) if session::create::unconfirmed_create_method(&e).is_some() => {
+                        let text = super::CreatedThing::Tab.unconfirmed(&e);
+                        let _ = replies.send(Msg::CreateUnconfirmed { control_id, text });
+                        None
+                    }
+                    Err(e) if control::is_unanswered(&e) => {
+                        stall.toast("Move Pane to New Tab", &e.context("Could not confirm the outcome"))
+                    }
+                    Err(e) if control::is_outcome_unknown(&e) => {
+                        Some(format!("Could not confirm the move to a new tab (outcome unknown): {e:#}"))
+                    }
+                    Err(e) => Some(format!("Couldn't move the pane to a new tab: {}", super::creation_error_toast(&e))),
+                    Ok(()) => None,
+                };
+                if let Some(text) = msg {
+                    let _ = replies.send(Msg::Status(text));
+                }
+                continue;
+            }
+            Ordered::MoveIntoCurrentTab { connection, session, blocks, anchor } => {
+                let moved = session::move_into_window(&worker, connection, &session, &blocks, &anchor).await;
+                let msg = match moved {
+                    Err(e) if control::is_unanswered(&e) => stall.toast("Move into Current Tab", &e),
+                    Err(e) => Some(format!("Couldn't move the panes here: {e:#}")),
+                    Ok(_) => None,
+                };
+                if let Some(text) = msg {
+                    let _ = replies.send(Msg::Status(text));
+                }
+                continue;
+            }
+        };
+        let msg = match result {
+            Err(e) if control::is_unanswered(&e) => stall.toast(&method, &e).map(Msg::Status),
+            Err(e) if report_error => {
+                stall.clear();
+                Some(Msg::Status(format!("{method}: {e:#}")))
+            }
+            // A script's action can hand this client actions to
+            // perform, and its failure is the user's to see.
+            result => {
+                stall.clear();
+                (method == "client.action").then(|| match result {
+                    Ok(v) => Msg::ClientActions(v["client_actions"].as_array().cloned().unwrap_or_default()),
+                    Err(e) => Msg::Status(format!("{e:#}")),
+                })
+            }
+        };
+        if let Some(msg) = msg {
+            let _ = replies.send(msg);
+        }
+    }
+}
+
+impl Workspace {
+    /// Calls a method in the background. Its effect comes back as events,
+    /// and a failure shows as a toast.
+    pub fn call(&self, method: &str, payload: Value) {
+        let Some(ctl) = self.ctl.clone() else { return };
+        let (tx, method) = (self.msg_tx.clone(), method.to_owned());
+        // Keep menu and keyboard reorders on their usual RPC path while making
+        // an in-flight reorder visible to the transfer eligibility check.
+        let reorder = (method == "session.move_window").then(|| self.tab_transfers.track_direct_reorder());
+        let connection = self.remote_control.dispatch_connection();
+        self.rt.spawn(async move {
+            let result = match connection {
+                Some(connection) => ctl.call_on_connection(connection, &method, payload).await,
+                None => ctl.call(&method, payload).await,
+            };
+            if let Err(e) = result {
+                let _ = tx.send(Msg::Status(format!("{method}: {e:#}")));
+            }
+            if let Some(reorder) = reorder {
+                drop(reorder);
+                let _ = tx.send(Msg::DirectTabReorderSettled);
+            }
+        });
+    }
+
+    /// Like `call`, but in order with the other ordered calls.
+    pub fn call_ordered(&self, method: &str, payload: Value) {
+        if let Some(tx) = &self.ordered_tx {
+            let job = match self.remote_control.dispatch_connection() {
+                Some(connection) => Ordered::RemoteCall(connection, method.to_owned(), payload),
+                None => Ordered::Call(method.to_owned(), payload),
+            };
+            let _ = tx.send(job);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

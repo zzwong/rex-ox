@@ -1,0 +1,456 @@
+use super::{TestPeer, test_control_peer, with_test_clipboard_workspace, with_test_workspace};
+use crate::{settings::Settings, workspace::*};
+use futures::{SinkExt, StreamExt};
+use tokio::runtime::{Builder, Runtime};
+use tokio_tungstenite::tungstenite::Message;
+
+fn view(session: &str, active: &str, tabs: &[&str], revision: u64) -> Value {
+    let windows: Vec<_> = tabs
+        .iter()
+        .map(|tab| {
+            json!({"window_id": tab, "focused_block_id": tab, "layers": [{
+                "layer_id": "tile", "kind": "tiled", "layout": {"block_id": tab},
+                "blocks": [{"block_id": tab, "owner": "client", "flavor": "fixture.nonterminal"}]
+            }]})
+        })
+        .collect();
+    json!({"session_id": session, "active_window_id": active, "windows": windows, "revision": revision})
+}
+
+fn source(tab: &str, revision: u64) -> Value {
+    view("source", tab, &["left", "right"], revision)
+}
+
+fn destination() -> Value {
+    view("destination", "target", &["target"], 1)
+}
+
+fn draw(handle: WindowHandle<Workspace>, app: &mut App) {
+    app.update_window(handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+}
+
+fn motion(ws: &Workspace) -> (f32, f32) {
+    (ws.tab_shift.value(), ws.tab_fade.value())
+}
+
+fn motion_targets(ws: &Workspace) -> (f32, f32) {
+    (ws.tab_shift.target(), ws.tab_fade.target())
+}
+
+fn assert_stationary(ws: &Workspace, tab: &str) {
+    assert_eq!(ws.stage_window.as_deref(), Some(tab));
+    assert_eq!(motion(ws), (0.0, 1.0), "no slide or veil for {tab}");
+    assert!(ws.tab_shift.settled() && ws.tab_fade.settled());
+    let bounds = ws.placement.bounds_of(tab).expect("destination must be laid out");
+    assert_eq!(ws.painted, [(tab.to_owned(), bounds)]);
+}
+
+fn source_frame(handle: WindowHandle<Workspace>, app: &mut App, tab: &str, revision: u64) {
+    handle
+        .update(app, |ws, _, cx| {
+            ws.on_view(source(tab, revision));
+            cx.notify();
+        })
+        .unwrap();
+    draw(handle, app);
+}
+
+fn assert_transition(ws: &Workspace, tab: &str, direction: f32) {
+    assert_eq!(ws.stage_window.as_deref(), Some(tab));
+    assert!(direction * ws.tab_shift.value() > 0.0, "wrong slide direction for {tab}");
+    assert!(ws.tab_fade.value() < 1.0, "incoming tab should fade in");
+    assert!(!ws.tab_shift.settled() && !ws.tab_fade.settled());
+}
+
+fn initial_source_frame(handle: WindowHandle<Workspace>, app: &mut App, style: Style) {
+    handle.update(app, |ws, _, _| ws.motion = style).unwrap();
+    source_frame(handle, app, "left", 1);
+    assert_stationary(handle.read(app).unwrap(), "left");
+}
+
+fn assert_next_source_frame(
+    handle: WindowHandle<Workspace>,
+    app: &mut App,
+    old_motion: (f32, f32),
+    old_targets: (f32, f32),
+) {
+    let ws = handle.read(app).unwrap();
+    assert_eq!(ws.stage_window.as_deref(), Some("right"));
+    assert_eq!(motion(ws), old_motion, "tab motion must not snap before drawing");
+    assert_eq!(motion_targets(ws), old_targets, "tab motion must not be retargeted");
+
+    draw(handle, app);
+    let ws = handle.read(app).unwrap();
+    assert_eq!(ws.session_id, "source");
+    assert_eq!(ws.focused_block().as_deref(), Some("right"));
+    assert_eq!(motion_targets(ws), old_targets, "drawing must not retarget tab motion");
+    if old_motion == old_targets {
+        assert_stationary(ws, "right");
+    } else {
+        assert_transition(ws, "right", 1.0);
+        let (shift, fade) = motion(ws);
+        assert!(shift < old_motion.0 && fade > old_motion.1, "the slide and fade must advance, not restart");
+        let mut bounds = ws.placement.bounds_of("right").expect("source tab must be laid out");
+        bounds.origin.x += px(shift);
+        assert_eq!(ws.painted, [("right".to_owned(), bounds)]);
+    }
+}
+
+fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control) -> mpsc::UnboundedReceiver<Msg> {
+    ws.rt = rt.handle().clone();
+    ws.link = Link::Up;
+    ws.control_connection = ctl.connection();
+    ws.attachment_connection = ctl.connection();
+    ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "source".into()));
+    ws.ctl = Some(ctl.clone());
+    ws.session_id = "source".into();
+    ws.sessions.entries = ["source", "unanswered", "refused", "destination"]
+        .map(|id| session::SessionEntry { id: id.into(), label: id.into() })
+        .into();
+    let (tx, rx) = mpsc::unbounded_channel();
+    ws.msg_tx = tx;
+    rx
+}
+
+async fn request(peer: &mut TestPeer, method: &str, payload: Value) -> Value {
+    let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+    let frame: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+    assert_eq!(frame["method"], method);
+    assert_eq!(frame["payload"], payload);
+    frame["id"].clone()
+}
+
+async fn respond(peer: &mut TestPeer, id: Value, body: Value) {
+    let mut frame = json!({"type": "response", "id": id, "seq": 0});
+    frame.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+    peer.send(Message::text(frame.to_string())).await.unwrap();
+}
+
+fn deliver(handle: WindowHandle<Workspace>, app: &mut App, msg: Msg) {
+    handle
+        .update(app, |ws, _, cx| {
+            ws.on_msg(msg, cx);
+            cx.notify();
+        })
+        .unwrap();
+}
+
+fn assert_destination_frames(handle: WindowHandle<Workspace>, app: &mut App) {
+    for _ in 0..2 {
+        draw(handle, app);
+        let ws = handle.read(app).unwrap();
+        assert_eq!(ws.session_id, "destination");
+        assert_eq!(ws.focused_block().as_deref(), Some("target"));
+        assert_stationary(ws, "target");
+    }
+}
+
+fn assert_source_attachment(ws: &Workspace, rt: &Runtime, connection: u64) {
+    assert_eq!(ws.session_id, "source");
+    assert_eq!(SessionView::of(&ws.view).active_window_id(), Some("left"));
+    assert_eq!(ws.attachment_connection, connection);
+    let attachments = ws.attachments.as_ref().unwrap();
+    let lease = rt.block_on(attachments.begin(connection)).unwrap();
+    assert_eq!(lease.recovered_attachment(), ("source", ShownLease::Confirmed));
+}
+
+fn late_reply(
+    control_id: u64,
+    connection: u64,
+    seq: u64,
+    exact: Option<ExactSwitch>,
+) -> (Msg, oneshot::Receiver<SwitchHandoff>) {
+    let (shown, received) = oneshot::channel();
+    let msg = Msg::Switched {
+        control_id,
+        connection,
+        seq,
+        session_id: "destination".into(),
+        view: destination(),
+        exact,
+        shown,
+        attach_outcome: None,
+    };
+    (msg, received)
+}
+
+fn rejects_reply(name: &str, cancel: bool, exact: Option<ExactSwitch>) {
+    with_test_workspace(module_path!(), name, move |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        handle
+            .update(app, |ws, _, cx| {
+                let _rx = fixture(ws, &rt, &ctl);
+                ws.on_view(source("left", 1));
+                let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                let (msg, mut receipt) = late_reply(ws.control_incarnation, ctl.connection(), seq, exact);
+                if cancel {
+                    ws.switches.cancel_session();
+                }
+                ws.on_msg(msg, cx);
+                assert!(matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+                assert!(!ws.is_switching());
+                assert_source_attachment(ws, &rt, ctl.connection());
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn cancelled_session_switch_ignores_late_completion() {
+    rejects_reply("cancelled_session_switch_ignores_late_completion", true, None);
+}
+
+#[::core::prelude::v1::test]
+fn vanished_exact_tab_does_not_install_the_active_substitute() {
+    rejects_reply(
+        "vanished_exact_tab_does_not_install_the_active_substitute",
+        false,
+        Some(ExactSwitch::Tab { id: "vanished".into(), focused: true }),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn host_switch_ignores_late_completion_with_colliding_ids() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "host_switch_ignores_late_completion_with_colliding_ids",
+        |handle, app| {
+            let rt = Builder::new_current_thread().enable_all().build().unwrap();
+            let ((a, _, _a_peer), (b, events, _b_peer)) =
+                rt.block_on(async { tokio::join!(test_control_peer(), test_control_peer()) });
+            let connection = b.connection();
+            assert_eq!(a.connection(), connection);
+            let host = "http://fixture-b.invalid";
+            let settings = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            std::fs::write(settings, "{}").unwrap();
+            let (old_tx, seq, old_control_id) = app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, cx| {
+                        let rx = fixture(ws, &rt, &a);
+                        ws.control_incarnation = 1;
+                        Workspace::pump_msgs(rx, cx);
+                        ws.on_view(source("left", 1));
+                        ws.local_server = host.into();
+                        ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
+                        let seq = ws.switches.begin_session(ws.navigation).unwrap();
+                        ws.connection_receipt
+                            .start_attempt(AttemptKey::Session { seq, control_id: ws.control_incarnation });
+                        let tx = ws.msg_tx.clone();
+                        ws.switches.host = Some(PendingHostSwitch {
+                            seq,
+                            address: host.into(),
+                            remote_control_host: None,
+                            target: session::HostTarget::Default,
+                            intent: SwitchIntent::Chosen,
+                            handle: rt.spawn(std::future::pending()),
+                            sidebar_close: None,
+                            notification_raise: None,
+                        });
+                        ws.on_msg(
+                            Msg::HostSwitchReady {
+                                attach_outcome: Some(session::AttachOutcome::Replied),
+                                seq,
+                                host_name: "Host B".into(),
+                                list_at: Instant::now(),
+                                attached: session::AttachedHost {
+                                    server: host.into(),
+                                    connection,
+                                    ctl: b.clone(),
+                                    events,
+                                    session_id: "source".into(),
+                                    view: source("left", 1),
+                                    sessions: ws.sessions.entries.clone(),
+                                    seq: 0,
+                                },
+                            },
+                            cx,
+                        );
+                        (tx, seq, ws.control_incarnation)
+                    })
+                    .unwrap()
+            });
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, cx| {
+                        assert_eq!(ws.server, host);
+                        assert!(ws.copy_receipt().is_none());
+                        assert_eq!(ws.control_incarnation, old_control_id);
+                        ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
+                        assert_eq!(ws.switches.begin_session(ws.navigation), Some(seq));
+                        ws.connection_receipt
+                            .start_attempt(AttemptKey::Session { seq, control_id: ws.control_incarnation });
+                    })
+                    .unwrap()
+            });
+            let (mut reply, mut receipt) = late_reply(old_control_id, connection, seq, None);
+            if let Msg::Switched { attach_outcome, .. } = &mut reply {
+                *attach_outcome = Some(session::AttachOutcome::Replied);
+            }
+            // The old pump is scoped to the old root, not the window or its numeric IDs.
+            let _ = old_tx.send(reply);
+            app.run_until_parked();
+            assert!(matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+            app.update(|cx| {
+                handle
+                    .update(cx, |ws, _, _| {
+                        assert_eq!(ws.switches.attempt, Some(seq));
+                        assert_source_attachment(ws, &rt, connection);
+                        let text = ws.copy_receipt().unwrap();
+                        let rows: Vec<_> = text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect();
+                        assert_eq!(rows, ["connected C1", "A1 session switch start"]);
+                    })
+                    .unwrap()
+            });
+            b.close();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn picker_switch_resets_tab_motion_only_after_attach() {
+    with_test_workspace(module_path!(), "picker_switch_resets_tab_motion_only_after_attach", |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        initial_source_frame(handle, app, Style::Natural);
+
+        for (i, target) in ["unanswered", "refused", "destination"].into_iter().enumerate() {
+            // Start each attach during a fresh transition, independent of earlier frame timing.
+            let revision = 2 + i as u64 * 2;
+            source_frame(handle, app, "right", revision);
+            let ws = handle.read(app).unwrap();
+            assert_transition(ws, "right", 1.0);
+            let old_motion = motion(ws);
+            let old_targets = motion_targets(ws);
+            handle
+                .update(app, |ws, window, cx| {
+                    // The session list is already supplied by the fixture.
+                    let control = ws.ctl.take();
+                    ws.open_palette(crate::palette::Mode::Sessions, window, cx);
+                    ws.ctl = control;
+                    let key = crate::switcher::SelectionKey::Session {
+                        host_canonical: rex_core::server::canonical_address(&ws.server),
+                        id: target.into(),
+                    };
+                    ws.palette_session_activate(&key, window, cx);
+                    assert!(ws.is_switching(), "picker must start the switch");
+                    assert_eq!(motion(ws), old_motion, "starting the switch must not reset motion");
+                    assert_eq!(motion_targets(ws), old_targets, "starting the switch must not retarget motion");
+                })
+                .unwrap();
+            let msg = rt.block_on(async {
+                let id = request(&mut peer, "session.attach", json!({"session_id": target})).await;
+                match target {
+                    "unanswered" => {}
+                    "refused" => {
+                        respond(&mut peer, id, json!({"error": {"code": "busy", "message": "attach refused"}})).await
+                    }
+                    _ => respond(&mut peer, id, json!({"payload": {"view": destination()}})).await,
+                }
+                tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap()
+            });
+            if target == "destination" {
+                assert!(matches!(msg, Msg::Switched { .. }));
+            } else {
+                let Msg::SwitchFailed { error: Some(ref error), .. } = msg else { panic!("expected switch failure") };
+                assert!(
+                    error.contains(if target == "unanswered" { "didn't answer" } else { "attach refused" }),
+                    "{error}"
+                );
+            }
+            deliver(handle, app, msg);
+            if target != "destination" {
+                let ws = handle.read(app).unwrap();
+                assert!(!ws.is_switching());
+                assert!(!ws.shown_destroyed);
+                assert_next_source_frame(handle, app, old_motion, old_targets);
+                source_frame(handle, app, "left", revision + 1);
+            }
+        }
+        assert_destination_frames(handle, app);
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn history_switch_resets_in_flight_tab_motion() {
+    with_test_workspace(module_path!(), "history_switch_resets_in_flight_tab_motion", |handle, app| {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        initial_source_frame(handle, app, Style::Snappy);
+        source_frame(handle, app, "right", 2);
+        assert_transition(handle.read(app).unwrap(), "right", 1.0);
+        let (tx, mut worker) = ordered_queue::channel();
+        let (attachments, replies) = handle
+            .update(app, |ws, window, cx| {
+                ws.ordered_tx = Some(tx);
+                ws.command_in(Command::NavigateBack, window, cx);
+                (ws.attachments.clone().unwrap(), ws.msg_tx.clone())
+            })
+            .unwrap();
+        let Ordered::Navigate(back) = worker.try_recv().expect("Back must queue a history step") else {
+            panic!("expected history step");
+        };
+        rt.spawn(async move { back.run(&attachments, &replies).await });
+        let msg = rt.block_on(async {
+            let id = request(&mut peer, "focus_history.reverse", json!({})).await;
+            respond(
+                &mut peer,
+                id,
+                json!({"payload": {"reversed": true, "cursor": 1,
+                "session_id": "destination", "window_id": "target", "block_id": "target"}}),
+            )
+            .await;
+            let id = request(&mut peer, "session.attach", json!({"session_id": "destination"})).await;
+            respond(&mut peer, id, json!({"payload": {"view": destination()}})).await;
+            tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(msg, Msg::NavigateFinished(_, navigation::Update::View { .. })));
+        deliver(handle, app, msg);
+        assert_destination_frames(handle, app);
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn same_session_tabs_keep_their_slide_and_fade() {
+    with_test_workspace(module_path!(), "same_session_tabs_keep_their_slide_and_fade", |handle, app| {
+        handle.update(app, |ws, _, _| ws.session_id = "source".into()).unwrap();
+        source_frame(handle, app, "left", 1);
+        for (i, style) in [Style::Natural, Style::Snappy, Style::Off].into_iter().enumerate() {
+            let revision = 2 + i as u64 * 3;
+            handle.update(app, |ws, _, _| ws.motion = style).unwrap();
+            source_frame(handle, app, "right", revision);
+            let ws = handle.read(app).unwrap();
+            if style == Style::Off {
+                assert_stationary(ws, "right");
+            } else {
+                assert_transition(ws, "right", 1.0);
+            }
+            let old_motion = motion(ws);
+            let old_targets = motion_targets(ws);
+            handle
+                .update(app, |ws, _, cx| {
+                    ws.install_switched_view("source".into(), source("right", revision + 1), cx);
+                    cx.notify();
+                })
+                .unwrap();
+            assert_next_source_frame(handle, app, old_motion, old_targets);
+            source_frame(handle, app, "left", revision + 2);
+            let ws = handle.read(app).unwrap();
+            if style == Style::Off {
+                assert_stationary(ws, "left");
+            } else {
+                assert_transition(ws, "left", -1.0);
+            }
+        }
+    });
+}

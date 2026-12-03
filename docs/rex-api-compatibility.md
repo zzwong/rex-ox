@@ -1,0 +1,787 @@
+# Rex server API compatibility
+
+rex-ox offers **r20–r27** by default; `REX_OX_API_REVISION` can lower the
+maximum. The client checks that the server selects the highest shared
+revision. The floor is r20 so every supported server can undo an undoable
+close. If the server's range excludes r20–r27, use a compatible client or
+server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
+or remove the cap. rex-ox does not update or restart the server
+automatically. Version Info lists the negotiated revision separately from
+the client and server ranges. If rex-gui can't attach on launch, the
+[startup recovery panel](desktop-app.md#startup-recovery) shows the
+server's range when it reports one below the client floor.
+
+See the [current Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md).
+
+A running server serves the reference for its own build at `/llms.txt`.
+[Rune's archived SDK notes](https://github.com/shuv1337/rex-rune/blob/cd65af502779434e46940181202c15e5c3d78418/vendor/rexrs/REX-LINUX.md)
+record the r10 addition, optional Tailscale `control_url` metadata. rex-ox
+ignores that field, so neither new calls nor capability gates are needed for r10.
+
+Do not increase the advertised maximum just because a server accepts a HELLO.
+Qualify each newly selectable revision against the client's requests, responses,
+events and terminal streams. Gate future revision-specific operations on the
+negotiated revision and any required capability, not the server product version
+or advertised maximum.
+
+## What each revision changes
+
+A server translates every message to the revision the connection selected, so
+one new server can be asked for each revision in turn. Preview.23 and
+snapshot.2564 were each driven through the calls this client makes (status,
+bootstrap, session and window and pane changes, the keymap, terminal block
+methods, `data.connect`) on a connection pinned to one revision, and the shapes
+of the observed responses and events were compared with the revision before.
+Preview.25 was checked the same way from r19 through r24, including a separate
+check with a tiled pane zoomed and a floating pane focused. On snapshot.2683,
+seven control connections per pin exercised r24 and r25: 112 requests and
+118 events per pin, including the focused layout case and control and data
+resume. The paired reply shapes, error codes, event shapes and counts, and
+the `help.all` and `session.help` catalogs matched. Terminal stream offsets
+varied with the nonce; the framing and resume behavior matched.
+
+On snapshot.2742, pinned r25, r26 and r27 connections each exercised 121
+requests and received 116 events in the common fixture. Reply and event shapes,
+event counts, error codes, and the `help.all` and `session.help` catalogs
+matched. The fixture included five creates, terminal I/O, file tickets, a
+loopback tunnel, control resume and data resume. Terminal byte counts varied,
+but framing and resume behavior matched. Separate fixtures checked creation
+keys and Program Resume with records present.
+
+| Revision | What changes for this client |
+| --- | --- |
+| r10 | Optional Tailscale `control_url`. Ignored. |
+| r11 | The terminal's `upload_begin` stops failing with `revision_too_low`. |
+| r12 | `server.status` and `session.bootstrap` gain `listeners`. Server Details and Add Remote Host's Test show `server.status` listeners; `session.bootstrap` listeners are ignored. |
+| r13 | The terminal's `download_begin` becomes available. |
+| r14 | Nothing in those calls and events. |
+| r15 | The terminal's `ports` becomes available. |
+| r16 | Nothing in those calls and events. |
+| r17 | A `rex.ui` call sends an app client `client_prompt_requested` and waits for `client.reply`. |
+| r18 | Nothing in those calls and events. |
+| r19 | `focus_history.reverse` becomes available. |
+| r20 | `block.close`, `session.close_window` and `session.destroy` accept `undoable`. `client.undo_close {}` restores the caller's most recent undoable close. Both clients opt in for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
+| r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
+| r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. A transferred last tab must not destroy the emptied source session: rex-gui waits for its own close to succeed or for a `child_exited` event from the shell it just typed into. rex-gui's Move Tab to New Window creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. rex-tui does not initiate transfers. |
+| r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
+| r24 | `program_resume_changed` replaces the live, command-free records for one terminal block. Inspecting the focused pane with **Show Program Resume** in rex-gui or Ctrl+] then r in rex-tui issues a deliberate `com.superlogical.terminal.program_resume_records` read. The GUI hides arguments until revealed, and rex-tui discards them. Neither reconnect nor server restart triggers a lookup or launches a program from either client. |
+| r25 | rex-gui advertises `client.url.open` and handles `rex open` requests. The CLI uses the existing `client_perform_requested` event even at r24; rex-ox does not offer or act on the action below r25. rex-gui forwards remote loopback URLs and downloads files through the terminal before handing them to the desktop. rex-tui lets the user review and copy ordinary supported HTTP(S) URLs or save server files to the client machine. It can review and forward `localhost`, literal IPv4 loopback and `[::1]` URLs; the listener runs on the machine running rex-tui, which may differ from the machine displaying it. See [review links and files from Rex](terminal-client.md#review-links-and-files-from-rex). |
+| r26 | The five creates (`session.create`, `session.new_window`, `session.new_split`, `session.new_layer` and `session.new_block`) accept a top-level `idempotency_key`. The clients send a fresh key per intentional action on r26 or later, and omit it below r26. The reply schema is unchanged. |
+| r27 | A deliberate Program Resume lookup can return `source: "detected"`. On snapshot.2742, events can carry that source and the `detected` reason at older pins, but an r24–r26 lookup omits the source. The card reports only what its own records say. |
+
+At r26, dropping the reply to each create left one new object in the server's
+session list, view or detached block inventory. The client did not resend on
+reconnect. A separate lab peer re-presented each key on the same running
+server and got the original object ID, without another creation. A new action
+added a second object. Keys are not object IDs: the clients do not persist
+keys, reuse them after a restart, or retry a create whose outcome is unknown.
+
+**Restore Generated Name** sends `session.set_label` with the selected session
+ID and an empty `label`. The session list, the session view, and the
+`session_label_changed` event agree on the generated name, including for
+sessions named at creation. The attached window refreshes its view when Rex
+announces the change. One selection sends one request; the app does not retry
+if Rex does not confirm it.
+
+The reset is offered on r20–r27. It was checked on preview.25 at r24,
+snapshot.2683 at r20 and r25, and snapshot.2742 at r21–r23, r26, and r27.
+
+Revisions 11 to 16 only add to what r10 sends. The clients offered them without
+new code when they were supported. A method added after r20 is gated on the
+negotiated revision before use: at a lower one the server answers `revision_too_low`.
+
+From r17 a `rex.ui` call reaches app clients, which have to answer prompts
+with a call ID. An action waits out its timeout, 300 seconds by default,
+for an app that stays silent, where it gets `unsupported` in under 50 ms from
+apps below r17. rex-gui shows an allowed question in the palette with a
+**From** label separate from the script title. Recent pane input or another
+focused overlay, including the sidebar Activity list, leaves it in a
+**Question from &lt;host&gt;** toolbar chip. Click the chip, use the **Command Palette**
+shortcut, or press Leader then `p` to open it. Enter and Ctrl+Enter cannot
+answer in the first 300 ms, and held repeats cannot answer.
+
+**Allow script questions** in Settings > Remote Hosts applies on this desktop.
+This Computer allows questions by default; eligible hosts saved before the
+setting was introduced keep permission on upgrade. New remote hosts start
+with it off, and Unix socket grants require absolute paths. Sharing a host
+list can't grant permission or carry it over to a different address. If a
+shared row disappears and returns with the same ID and address between
+syncs, the app can't detect the replacement.
+
+Closing an open question sends `cancelled: true`. Replies go only to the
+control connection that asked. In rex-gui, switching hosts drops questions
+from the old host without replying. Switching sessions on the same host
+keeps the open question. rex-tui shows an allowed question after Ctrl+] then
+`i`, and cancels it on a session switch. See the terminal client's
+[script question controls and permissions](terminal-client.md#script-questions).
+
+With a call ID, both clients decline prompts they cannot show, including
+prompts from unapproved hosts. A `not_supported` reply lets another app answer
+or the action fails at once.
+
+Revisions 18 and 19 add nothing to those calls and events besides
+`focus_history.reverse`. At the oldest cached stop, Navigate Back asks Rex
+for the previous pane visit for this identity, including visits in other tabs
+and sessions. The request moves focus and returns a cursor for the next older
+visit, so the clients don't send a second focus request. There is no
+`focus_history.go`; Navigate Forward starts empty and retraces the confirmed
+panes in this window, which caches up to 32 places including the current one.
+Choosing a pane, tab or session, or reconnecting, starts a new walk. An
+unanswered reverse isn't retried. Go to Anything ranks recent places
+separately. In rex-tui, Ctrl+] then `<` or `>` runs the same walk.
+
+On preview.25 the server's method descriptions (`rex api list`, `help.all`,
+`session.help`) describe the current build, even on a connection pinned below a
+method's minimum. Check a method on the pinned connection rather than
+inferring its availability from the list. For example, `session.move` already
+reorders sessions below r20; it isn't the r22 cross-session tab transfer.
+
+A tab transfer has no minimum tab count or expected-revision argument. rex-gui
+checks the source again just before sending the transfer, but another client
+can remove the other tab after that check. In that race both programs stay
+running in their destinations and the empty source session stays open.
+`session.destroy` likewise has no empty-session precondition. An observed
+empty view is not permission to destroy the destination of a failed move.
+rex-gui leaves the destination alone when the move isn't confirmed.
+
+No revision from r20 through r24 added a request that waits for the app to
+reply. The control message limit stayed at 1,048,576 bytes at all six pins
+on preview.25. The r21 view change matters even to a client that never calls
+a new method: with only `zoomed_block_id`, it would either hide the floating
+pane or draw the unzoomed tiles behind it.
+
+The snapshot.2742 comparison included clipboard and notification events,
+configuration reload, and an onboarding block. It did not cover every kind
+of program status event or Tailscale sign-in and approval.
+
+## Shared terminal ownership
+
+Two persistent control clients used one private Unix server and the same local
+principal. Both welcomes selected the requested revision: snapshot.2683 at
+r20 and r25, preview.25 at r24, and snapshot.2742 at r27. The
+[ownership probe](lab.md#check-shared-terminal-ownership) matched server-issued
+identities and read the size from inside each pane's PTY, not from a resize
+request or a client viewport. All four pins gave the same results. The probe
+also reproduced them on snapshot.2819 at r20, r25 and r27:
+
+| Operation | Observed result |
+| --- | --- |
+| A attaches, takes ownership of a pane and requests 93 columns × 28 rows. B subscribes and reads without joining. | Only A is directly attached. A owns the pane and the PTY measures 93 × 28. |
+| B attaches without claiming the pane and requests 72 × 19. | Both clients are directly attached, but A still owns the pane and the sampled grid is 93 × 28. |
+| B takes the pane, then detaches. Neither client resends a size. | The owner and sampled grid change to B at 72 × 19, then back to A at 93 × 28. Rex remembered both requests in this case. |
+| B and A each select a tab, then select different panes within the split tab. | The other client receives a newer view event for each change. Both reads agree on the active tab and each tab's focused pane. |
+| A and B send one explicitly addressed write each before waiting for either reply. B targets the inactive tab. | The target PTYs count one byte from the intended writer and zero from the other. The third pane counts zero and no pane reports unexpected bytes. |
+| A closes a tab undoably. B tries Undo Close, then A does. Repeat for a non-last pane. | B has no undo history and the object stays absent. A restores the original tab and block IDs. Both views and the separate block inventory agree. |
+
+On preview.25 at r24 and snapshot.2819 at r20, r25 and r27, B also took one
+pane by ID in the three-pane session. Both clients reported B as its owner
+and A as the owner of the other two panes.
+
+A direct attachment is not a sizing claim. Ownership is per block and the
+PTY grid is shared, not a separate grid per reader. This check does not cover
+local viewport size, desktop focus, unaddressed keys, ordering across clients,
+reconnect timing, fairness with more than two clients, or behavior on a
+remote device. It does not qualify either frontend's rendering.
+
+### Two GUI workspaces
+
+With two local rex-gui processes, switching to a session took ownership of
+both tiled panes. Raising the other window left ownership with the client
+that switched. The [two-GUI lab](lab.md#run-the-two-gui-handoff) observed
+the following on X11 and GNOME Wayland with preview.25 at r24 and
+snapshot.2819 pinned to r20, r25 and r27.
+
+| Action | Observed scope and result |
+| --- | --- |
+| B shows another session while the peer splits A’s pane. | B receives a newer view notification. A remains the only directly attached GUI on the split session and owns both panes. Neither GUI sends a theme to the other session. |
+| B switches to A’s session. A raises and resizes its window, then B resizes its own. | Both workspaces paint at the owner’s PTY grid. On X11, A requested 96 × 14 for each pane while B owned both at 57 × 10. Resizing B changed the PTYs to 66 × 11 (65 × 11 on Wayland in this lab). |
+| B focuses the lower pane, switches away, then returns. | Both GUIs show the new focused pane. Leaving releases B’s direct attachment and both PTYs converge on A’s grid. Returning restores B’s ownership and size. |
+| A closes the lower pane. B tries Undo Close. A switches away and invokes Undo Close. | B gets `not_found`. While showing the other session A retains a direct attachment for Undo. A restores the original block ID. Both clients paint fresh output from the restored PTY. |
+| A leaves again, then quits and relaunches. | A disowns the panes while the hidden Undo attachment is still present. After the hold expires only B is attached. B keeps painting through A’s exit. The relaunched A takes ownership under a fresh identity. After both quit, the server reports the original client IDs and connection states. |
+
+The explicit Kiln and Paper profiles retained separate chrome and terminal
+backgrounds while looking at the same restored pane. After A restored it,
+the program’s OSC 11 query returned Kiln’s `#17140f`. B continued to paint
+Paper’s `#faf6ee`. At this checkpoint on X11 r24, A had sent `set_theme`
+twice each for the original and restored panes, and once for the pane in U.
+B’s counts for the same panes were two, three and two.
+
+### Late replies with two GUI workspaces
+
+The [late-reply lab](lab.md#hold-and-release-one-guis-reply) buffers one
+response on A's workspace connection. B keeps its own connection and a
+separate reader confirms B's changes before A's reply is released. Both
+clients run against one private server.
+
+| Interleaving | Observed result |
+| --- | --- |
+| A reselects U while its attach reply for S is held. B changes the focused pane in S. | A keeps painting U and sends no ownership claim for S. After release A leaves S and B still owns both panes. A's plain key reaches U with stable server focus. |
+| A still wants S when B closes the focused pane. | A reads the announced revision before showing S, then adopts and claims the surviving pane. The PTY switches from B's 59 × 26 grid to A's 101 × 32. Both GUIs paint the larger grid and A's paste reaches the surviving pane. |
+| A's divider resize applies while its reply is held. B then closes one side of the split. | The ratio moves from 0.50 to about 0.61 before the close. Both GUIs paint the remaining pane before and after release. The old pane and divider stay absent, focus stays on the surviving pane, and A sends one divider resize. |
+| A's write reply is held while B pastes into a different pane, then into the same pane in a separate run of the gate. | Each PTY receives the expected bytes once and in each sender's order. B's two pastes can complete while A's first reply is held. A's queued paste follows after release. |
+| A queues a second paste to Q while its first write reply is held. B closes Q before release, then restores it. | The second paste is dropped. It reaches neither the other live panes nor the restored Q. A can paste into the surviving pane after release. |
+| Rex answers the attach to S and the relay cuts A's control socket. | A resumes the same identity on U and accepts input there. S still lists A as directly attached immediately after resume, with B still owning its pane. A sends no second attach or ownership claim for S. A's clean exit removes that attachment and relaunch obtains a fresh identity. B's connections and PTY survive. |
+
+The case passed on X11 and headless GNOME Wayland with preview.25 at r24 and
+snapshot.2819 pinned to r20, r25 and r27. It samples the visible workspace and
+PTY output across bounded checkpoints. Mixed GUI/TUI clients, the last-tab
+deletion race, devices on other hosts, and the time to expire the hidden
+attachment from the cut remain outside this case.
+
+### Last-tab close interleavings
+
+Before Close Tab replaces a last-tab close with `session.destroy`, rex-gui
+reads `session.list_blocks` (including detached blocks), then rechecks
+`session.view`. It closes only the requested tab if another block remains,
+the view revision changed, or a check fails. The reads and destroy are
+separate operations. Another client can add a tab after the view read, or a
+detached block after the inventory read without advancing the view revision.
+Closing that race requires a server operation that checks the expected tab
+and all other live blocks, including detached blocks, atomically with
+removal. A view-revision condition alone misses the detached-block case.
+
+The [last-tab probe](lab.md#reproduce-the-last-tab-close-interleavings) uses
+two directly attached control peers on a private server. A's attach view
+shows one tab at revision 1, its session list includes an unrelated standby
+session, and its inventory contains only the tab's pane. A's final view
+still reports the same tab at revision 1 in both cases. B confirms its new
+tab and pane in a newer view, or its detached block in a separate inventory.
+
+| Selected API for both peers | Server | View revision after B adds a tab | View revision after B adds a detached block | Live sessions after undoable destroy, both cases |
+| --- | --- | --- | --- | --- |
+| r20 | snapshot.2819 | 2 | 1 | Standby only |
+| r24 | preview.25 | 2 | 1 | Standby only |
+| r25 | snapshot.2819 | 2 | 1 | Standby only |
+| r27 | snapshot.2819 | 2 | 1 | Standby only |
+
+Rex accepted the destroy in all eight runs. The target inventory returned
+`session_not_found`. The standby view and inventory stayed intact, and its
+PTY returned a fresh sample. The result covers disappearance from live
+inventory. Undo holds may retain the programs. Existing GUI transcript
+tests cover earlier peer mutations that the inventory or final view can see.
+
+The [two-GUI probe](lab.md#run-the-same-interleavings-through-rex-gui)
+reproduced both interleavings on X11 and headless GNOME Wayland at all four
+pins. Each run starts at view revision 3 with two attached GUI workspaces.
+
+| Reply held on A's Close Tab preflight | Change confirmed before release | Close sent by A |
+| --- | --- | --- |
+| Final `session.view` at revision 3 | B's **New Tab** advances the view to revision 4. Both GUIs paint fresh output in the new tab. | One undoable `session.destroy` |
+| `session.list_blocks` with only the original pane | A direct peer creates a detached block with a live PTY. A's subsequent view still shows the original tab at revision 3. | One undoable `session.destroy` |
+
+Rex accepted all 16 GUI destroys. Only the standby session remained live.
+Both GUI workspaces attached to the standby and painted fresh output there.
+
+Both probes used snapshot.2819 in place of the unavailable snapshot.2683 and
+snapshot.2742 builds.
+
+## Tailscale alerts for This Computer
+
+One read-only client per rex-gui process subscribes with
+`session.attach_all` (`event_scope: session`) on This Computer's Unix socket.
+It reads `server.status` on that same connection for the server instance ID,
+Tailscale baseline and event-sequence watermark. The snapshot is silent on
+first connect and reconnect. If `tailscale` or its `state` is absent, the
+first known event sets the baseline silently. Without an instance ID, no
+alerts are sent. Unknown state values don't count as recovery or failure.
+
+After the baseline, `tailscale_status_changed` can alert on entry into
+`needs_login`, `needs_machine_approval`, or a known state with a nonempty
+`error`. The desktop gets fixed text and no event details. Repeated reports,
+including a rotated auth link or changed error text, don't repeat the alert.
+
+On preview.25 (r24), snapshot.2683 (r25 and pinned r20) and snapshot.2742
+(r27), an isolated server returned `instance_id` and `tailscale.state:
+disabled`, with no error or account fields. `session.attach_all` accepted
+the subscription, a real session-created event confirmed the stream, and
+the next status reply's `seq` matched that event. The login, approval and
+failure transitions and the r20 missing-status fallback were checked with
+synthetic relay fixtures and a private notification bus. No live Tailscale
+node, sign-in or approval was used.
+
+## Desktop launch targets
+
+On preview.25 (r24), snapshot.2683 (r25 and r20), and snapshot.2742
+(r27), `session.bootstrap` with `event_scope: "all"` and no attachments
+returned IDs and literal labels in session order. On the same pinned
+connection, `target.resolve` with `kinds: ["session"]` tried a full ID
+first, then a case-insensitive label, then a hexadecimal ID suffix. It
+reported `resolved`, `ambiguous`, or `not_found`, but did not say which
+matching rule won. Moving a session changed the bootstrap order, not the
+resolved IDs or which queries were ambiguous.
+
+On all four pins, `case` and `Case` were ambiguous when both labels
+existed. ` SOURCE ` matched `source`, and `session:badge` and
+`block:badge` failed as malformed IDs even when those exact labels existed.
+A label equal to another session's 12-digit suffix won over that suffix.
+An unclaimed four-digit suffix matched, but suffixes of one to three digits
+did not. The server also accepted a hyphenated suffix and a full UUID with its
+hyphens removed. Empty and space-only queries selected the sole session
+on a one-session server. A full block ID selected its containing session.
+
+For a desktop launch with an argument, rex-gui uses the bootstrap list to
+apply its own precedence: literal full session ID, exact case-sensitive
+label, then literal ID suffix of any length. The list must be complete, and
+only one session may match at the winning tier. An empty or space-only
+argument does not select a default, and a block ID cannot select its
+containing session. This keeps old spellings without letting normalization
+or list order choose a different session. On the same connection, rex-gui
+asks `target.resolve` to confirm only that full session ID and attaches only
+if the reply names it. If the method is unavailable, rex-gui attaches only
+if that ID is in the current bootstrap list, including on Retry. Neither a
+failed confirmation nor a vanished session selects another target.
+This does not change bare launches, restore, or rex-tui.
+
+## Tailnet discovery in Add Remote Host
+
+The palette's **Add Host** step and **Add Remote Host** in Settings > Remote
+Hosts read local `tailscale status --json` once per opening. They list
+machines, not Rex servers, with **Offline** and **Already added** markers.
+Selecting a machine in the palette opens the Settings sheet; selecting one
+in Settings fills the open sheet. Both use its displayed address without
+probing or saving it. The address stays editable, and manual entry works
+without Tailscale. Pressing Enter on a typed address in the palette saves it
+directly; use the Settings sheet to test a manually entered address before
+saving.
+
+**Test** connects only to the address in the sheet. For an endpoint matching
+the selected machine, it reads `server.version` and then `server.status`,
+including over SSH. **Running Rex** shows reported listeners, including the
+bound port for a `:0` listener. The app doesn't dial those listeners or guess
+other addresses. A failed Test shows **Couldn't verify** and leaves the
+address editable. **Save** does not require a successful Test.
+
+## Tiled pane drops
+
+Drag a tiled pane by the four-arrow handle in its header. The blue preview shows a half-tile split at an edge or a swap at the center.
+A short click focuses the pane. Escape, losing window focus, or switching
+sessions cancels the drag. Drops stay in the same tab and aren't available
+while zoomed. Dropping on an edge makes an equal split without rebalancing
+the others; a swap keeps the existing split ratios and focus.
+
+rex-gui checks `help.all` on the current connection for `session.move_block`
+(edge) and `session.swap_blocks` (center), rather than gating on a revision
+number. On release it checks the active tab and both panes against
+`session.view` before sending one ordered mutation. On refusal or an
+unconfirmed reply it reports the problem and refreshes the view without
+retrying.
+
+## Terminal notification delivery (OSC 9 and 777)
+
+On r20–r27, the terminal's `desktop_notification` event carries `title` and
+`body`, but no occurrence ID shared across connections. The control `seq`
+is per connection and starts over on reconnect. Rex does not match alerts
+by text or time, so separate alerts with identical text are never merged.
+
+Within one rex-gui process, the lowest-numbered open workspace with a current
+control connection showing the reporting session sends its desktop alerts.
+If none shows that session, the lowest-numbered workspace with a current
+connection to the same canonical host sends them instead. Paused, failed,
+and reconnecting workspaces cannot own delivery until their control connection
+is current again. An alert arriving during a handover may be missed or
+delivered twice. In-app toasts are unchanged, and desktop alerts are still
+suppressed while any Rex window has focus.
+
+## Terminal directory listings
+
+`com.superlogical.terminal.list_dir` takes `path`, `files`, optional `prefix`
+(a case-insensitive start of a name), and `limit`. The default limit is 2,000
+entries. A reply can contain fewer and still be `truncated: true`. Start with
+an unfiltered read. If it is truncated, pass `prefix` to search beyond the
+entries already returned. A prefixed reply can still be truncated; it is not
+a continuation page. Sorting and hiding dotfiles are up to the client.
+
+The lab directory held 2,105 files, 2,105 folders, and one dotfile. These
+counts describe the probe, not guaranteed response sizes or ordering:
+
+| Server (negotiated revision) | Default, files included / directories only | `FILE-`, limit 2,000 | Exact case-swapped file / directory prefix absent from the default reply |
+| --- | --- | --- | --- |
+| preview.25 (r24) | 1,600 / 2,000, both truncated | 1,297, truncated | One match each, not truncated |
+| snapshot.2683 (r25) | 1,600 / 2,000, both truncated | 1,297, truncated | One match each, not truncated |
+| snapshot.2683 (r20) | 1,600 / 2,000, both truncated | 1,297, truncated | One match each, not truncated |
+| snapshot.2742 (r25; server offers up to r27) | 1,600 / 2,000, both truncated | 1,297, truncated | One match each, not truncated |
+
+On all four pins, an explicit `limit: 2000` matched the default listings.
+`FOLDER-` with `files: false` and `limit: 1` returned one folder and
+`truncated: true`. `.h` matched `.Hidden`, and a nonmatching prefix returned
+`status: "ok"`, `entries: []`, and `truncated: false`. A missing path, a file
+used as a directory, and an unreadable directory also returned `entries: []`
+and `truncated: false`, but with `status: "missing"`, `"not_dir"`, and
+`"denied"`, respectively. Directory search works at r20; filesystem block
+transfers still require r23.
+
+## Filesystem block transfers (r23)
+
+Use an attached control connection. Create a detached `com.superlogical.fs.fs`
+block with `session.new_block`, setting `options.working_dir` to the server
+directory against which relative paths should resolve. The reply gives the
+`block_id` and session `revision`. No window or terminal is involved. Check
+**both** the negotiated revision (at least 23) and the flavor in
+`block_creator.list`: the server can disable the filesystem creator. On
+snapshot.2683 an unattached create failed with `conflict` (409); even with
+a block, both begin calls failed with `revision_too_low` at r20 and r22.
+
+| On the fs block | Arguments under `args` | Reply payload |
+| --- | --- | --- |
+| `com.superlogical.fs.download_begin` | `ref: "download:<uuid>"`, `paths`, `recursive: true` for directories | `ticket`, `expires_in_ms`, `roots`, `entries`, `size` |
+| `com.superlogical.fs.upload_begin` | `ref: "upload:<uuid>"`, `roots`, `entries`, `size`, optional destination `path` | `ticket`, `expires_in_ms`, absolute destination `path` |
+
+Both requests take `session_id` and `block_id` outside `args`. Choose a new
+canonical UUID for each ref. Use the returned ticket directly: no
+`data.connect`. Open `/api/data` with `rex.data.bytes.v1` and send binary
+`01` followed by the 16 decoded ticket bytes. Both tickets advertised
+60,000 ms. Reusing either after a successful transfer, or trying either
+unused ticket after 61 seconds, returned binary `82 01` (unknown or expired).
+The 32-byte WELCOME (`81` prefix) is not archive data.
+
+- **Download:** join the binary messages in order; there is one uncompressed
+  tar, not one stream per path. Every match contributes its basename as a
+  root. `entries` counts files and directories, including roots; `size`
+  counts file content, not tar headers, padding or PAX metadata. A symbolic
+  link inside a directory arrives as a typeflag `2` member of size 0 and
+  counts in `entries`. FIFOs are left out and not counted; hard-linked
+  names arrive as separate regular files (preview.25 r24 and snapshot.2683 r25).
+  In the [round trip](../crates/core/tests/fixtures/fs_transfer/),
+  two roots and four entries held 76,805 content bytes in 84,480 tar bytes.
+  A 76,800-byte file crossed messages. The server sent an empty binary
+  message at the end, then closed normally (1000).
+- **Upload:** describe the same three counts, send one tar in messages of
+  at most 65,536 bytes, then send an empty binary message. Wait for close
+  1000 before reporting success. The server's own empty message can arrive
+  **before the first upload byte**: it ends only the server's output. With
+  `path` omitted, the reply named the block's working directory. An existing
+  destination directory received both roots. A single file sent to a named
+  file replaced its contents. Closing the stream after 4,096 bytes and
+  before EOF instead left the existing file unchanged in the lab.
+- **Errors and limits:** an empty path list, a bad ref prefix, a directory
+  without recursion, two roots with the same basename, fewer entries than
+  roots, or multiple roots sent to a non-directory returned `bad_request`
+  (400). A missing download source returned `not_found` (404). A declared
+  upload larger than available storage returned `too_large` (413) at begin,
+  without sending any bytes; the error required **2 GiB free after the
+  upload** on this lab filesystem. Neither reply advertised a fixed archive
+  size or entry cap. The 1,048,576-byte WELCOME limit is for control
+  messages, not an archive budget.
+
+Close the detached block with `block.close` on the original connection.
+On snapshot.2683 a detached fs block outlived the client that made it: it
+stayed in `session.list_blocks` until closed. `rex_core::fs_transfer` tries
+to close it when a job finishes, fails or is dropped. The block can stay
+behind if cleanup fails.
+The two-root round trip ran at r23 on snapshot.2683. A single-file round
+trip also passed on preview.25 at r24 and snapshot.2683 at r25. The
+snapshot CLI's `rex cp -r` likewise copied the two roots out of the lab.
+This copies between filesystems. It is not Insert File (which uploads through
+the terminal before the resulting paths are typed) and not `rex open` (which
+opens a file on the desktop). rex-gui's Upload to Pane Folder… and Download
+from Pane… run these jobs one at a time per window, after a confirmation in
+the window. rex-tui uses the same transfer with [explicit paths and
+confirmation](terminal-client.md#file-transfers).
+
+## Program marks and Integrations
+
+rex-gui uses Rex's foreground process information and OSC 7501 `app`
+reports to choose a program mark. A report counts only while its owner is
+still in the foreground process chain. Antigravity names include `agy`,
+`antigravity`, `antigravity-cli`, `google-antigravity` and `Google Antigravity`.
+A wrapper reported only as `bash` needs a recognized `app` report to show
+that mark. The mark clears when the program exits.
+
+Settings > Integrations lists the harnesses reported by `rex skill status`.
+It uses the same known marks and product names. A pane mark does not mean
+Rex can manage the integration: Antigravity appears in terminal panes but
+isn't listed in Integrations unless `rex skill status` reports it.
+
+## Program Resume
+
+The [Linux restart exercise](lab-program-resume.md) qualified preview.25 at
+r24 with `--restore=true` and an explicit synthetic trust rule. With
+`--restore=false`, that build did not advertise OSC 7577 to the program.
+Restarting only rex-gui left the reporting process alive with the same PID. Restarting
+Rex on the same state restored the pane and ran the trusted record once;
+clearing the record or closing its block prevented it from running. A
+trusted record whose explicit working directory was gone was declined
+(`dir_gone`); the replacement shell used the default directory, not the
+unavailable saved directory. Another restart with the directory back did
+not run the declined record. Neither reconnect nor restart sent a launch,
+terminal input, or a Program Resume lookup from rex-gui.
+
+A fresh GUI connection did not receive a snapshot of the existing record
+until the program reported again. The client can inspect current records
+with a deliberate lookup, but neither the events nor the reply describes a
+restart outcome: even the successful marker-only restore returned an empty
+record list after the program exited. The card never equates **Chosen** or
+**Trusted** with a restart. In earlier qualification, preview.23 at r19 and
+the r9 build both displayed the unsupported state and sent no lookup. Both
+builds are now below the client floor. The
+[scrubbed fixtures](../crates/core/tests/fixtures/program_resume/README.md)
+cover the wire shapes separately from the live restart.
+
+On snapshot.2742, an inert foreground program matched an explicit detection
+and trust rule without an OSC report. At r24–r27 an allowlisted invocation
+was trusted and chosen, while an extra argument was refused (`extra_argument`).
+Events had a `detected` source and no command arrays at every tested pin.
+Only the r27 lookup included `source`; the r24–r26 card does not infer that
+missing provenance from an earlier event. With restore on, restarting Rex
+launched the allowed program once more and did not launch the refused one.
+
+## `rex open`
+
+On snapshot.2683, an ordinary URL, a localhost URL and a file all arrive as
+`client_perform_requested` with action `client.url.open`, argument `url`, and
+origin `cli`. The command's session and block are included when it runs in a
+pane. There is no additional terminal sequence. A localhost URL arrives
+unchanged, so rex-gui creates a loopback-only forward when the window is on a
+remote host. Each forward gets its own `.localhost` name so it does not share
+cookies with the browser's usual localhost address. Sites that require the
+original HTTP Host or TLS certificate name may reject the rewritten URL. A
+file URL names a path on the server, not a local path or a
+transfer ticket. rex-gui obtains the ticket with the terminal's
+`com.superlogical.terminal.download_begin`, not the r23 file-transfer block.
+See the [scrubbed wire samples](../crates/core/tests/fixtures/rex_open/README.md).
+
+The snapshot does not attest which command sent the request. rex-gui checks
+for a Rex CLI connected to the server's Unix socket, and for the same Unix
+user on the local server. Remote links require confirmation unless Remote
+Control is on and the exact host attached to the window is allowed. If that
+permission is lost before the link opens, rex-gui does not open the link and
+closes any forward it started for that request. Remote files always require
+confirmation. The server must accept the client's reply before rex-gui hands
+the target to the desktop, so confirmation and transfer must finish before
+the command times out. Files are capped at 100 MiB and saved without execute
+permission or overwriting an existing download.
+
+rex-tui uses the same terminal byte stream for file downloads after explicit
+review and confirmation. It also waits for Rex to acknowledge the reply
+before publishing the file. See [Review links and files from Rex](terminal-client.md#review-links-and-files-from-rex).
+
+## Forward Port listener suggestions
+
+`com.superlogical.terminal.ports` takes `session_id`, `block_id` and an
+empty `args` object on an attached connection. The reply has `status`,
+`ports` and `processes`. Each TCP entry has an IP literal `address` (no
+brackets), `protocol`, `port`, and `first_seen_at`; the optional `pid`
+links to a process in the same reply. `status: "ok"` with empty arrays is
+an empty scan, not a refusal.
+
+Each pin was checked with two attached panes: one with two IPv4 addresses
+and an IPv6-only wildcard sharing a port, and one with a different port.
+Both panes were read before starting services, while listening, and after
+stopping them. On each pin, the connection received exactly one start and
+one stop snapshot per pane without an intervening read.
+
+| Server | Selected API | `terminal.ports` | `ports_changed` |
+| --- | --- | --- | --- |
+| preview.25 | r24 | Separate TCP addresses and pane-scoped results | Start and stop snapshots, including an empty list |
+| snapshot.2683 | r25 | Same | Same |
+| snapshot.2683 | r20 | Same | Same |
+| snapshot.2742 | r27 (wire probe only) | Same | Same |
+
+`ports_changed` is a `session_event` → `block_event` from
+`com.superlogical.terminal`, with the session and block IDs in the envelopes.
+It carries a complete replacement in the same shape as the read, not a
+patch or a reason to issue another read. The app only applies matching
+snapshots to the open picker. There is no revision gate within r20–r25.
+The server scans in the background, so an idle pane's changes may not be
+reported right away. **Refresh Suggestions** reads again even on a server
+that doesn't send the event. It doesn't create a tunnel.
+
+The picker lists TCP destinations by bind address and port. IPv4 and IPv6
+wildcards dial `127.0.0.1` and `::1`, respectively. An IPv6 literal is
+bracketed in the row, not in the tunnel's `host` argument. Partial and
+truncated snapshots display the entries they have; unsupported or failed
+reads leave manual entry and Stop available. The app does not follow a
+truncated snapshot's `id` with `blob_read`. Those fallback shapes were
+checked with a fake peer, not induced on the pinned servers.
+
+The desktop lab checked preview.25 r24 and snapshot.2683 r25 on X11 and
+snapshot.2683 r20 on Wayland. The open picker updated when a listener was
+removed and restored. The chosen forwards returned distinct service markers,
+listened only on local loopback, and closed on Stop.
+
+## Byte streams the reference leaves out
+
+`rex.data.bytes.v1` carries a file or a TCP connection's bytes, and the client
+sends on it too. The upstream reference describes data connections as
+server-to-client only, so these details come from probing preview.23 on an
+isolated socket.
+
+- **Uploads (`upload_begin`, r11).** Send exactly `size` bytes in binary
+  messages of at most 64 KiB, then one empty binary message. The server closes
+  with 1000 once every file of the batch has arrived and their paths are typed.
+  A client close aborts the batch, and so does closing the control connection
+  before then, so a batch's streams run at the same time and the control
+  connection stays up until they close. `crates/core/src/upload.rs`.
+- **Tunnels (`com.superlogical.tunnel.dial`).** The block connects to its
+  `host` and `port` on the server's side. Each connection the client accepts
+  opens its own stream with `data.connect` using `data_ref_id: conn:<uuid>`
+  with a new UUID. The stream carries the connection both ways. An empty
+  binary message ends one direction, as a TCP half-close does, and the
+  server closes with 1000 once both have ended. Other references close
+  with 1008 after the handshake. Every revision preview.23 offers lists
+  the creator, so Forward Port checks `block_creator.list` rather than the
+  revision.
+  `crates/core/src/tunnel.rs`.
+
+## Terminal input order
+
+The reference says `block.method` doesn't wait for earlier requests. In
+practice the server reorders terminal `write`s sent back to back far more
+often than not. On preview.23 and the r9 build, two writes swapped places in
+60 to 84 percent of runs, and nearly every run of ten or more arrived out of
+order. A `client.key` sent right after a `write` overtook it in nearly every
+run. Waiting for each answer before sending the next request kept the order
+in every run, so the clients send a block's input through
+`crates/core/src/input.rs`, which keeps one `write` in flight per block and
+holds later keys behind it. Writes wait for earlier keys too, and queued
+input does not cross reconnects. `crates/core/tests/write_order.rs` is the
+opt-in check.
+
+## Verification
+
+For current behavior checks, use preview.25 at r24, snapshot.2683 at r25
+and r20, and snapshot.2742 at r27. To check revision-dependent behavior, also
+pin snapshot.2742 to r26 or a lower revision (see [the lab kit](lab.md)).
+The table records qualification history, including builds below today's floor.
+
+| Server | Build | Advertised | Selected |
+| --- | --- | --- | --- |
+| `0.0.1793420730-g6d0d9a` | `6d0d9a36` | 0–9 | 9 |
+| `0.1.0-preview.23` | `c67cc2d0` | 0–19 | 19 |
+| `0.1.0-snapshot.2564` | `b7435e08` | 0–21 | 19 (previous offer) |
+| `0.1.0-preview.25` | `b070aae6` | 0–24 | 24 |
+| `0.1.0-snapshot.2683` | `8d139115` | 0–25 | 25 |
+| `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
+
+Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
+client offered r9–r10, selecting 10. They weren't run again.
+
+The probe checks bootstrap, listing and attaching, status and keymap requests,
+session label events, terminal input and rendered output through libghostty, and
+control resume after dropping only the transport. After reconnect it verifies
+an event, restored terminal content, and new output without a fresh session
+attach.
+
+Loopback fixtures cover supported and unsupported selections, optional and
+malformed WELCOME fields, unknown messages, resume token rotation, and the
+distinction between compatibility refusal and an event-backlog close.
+
+### Opt-in lifecycle probe
+
+Run it against a lab from the kit (`docs/lab.md`), never the installed desktop
+server: it renames a session and types commands into its terminal. Start the
+server binary to probe and a fixture shell, then choose the expected revision
+(`24` for preview.25, `25` for snapshot.2683, or `27` for snapshot.2742).
+To exercise r20 on snapshot.2683 or r26 on snapshot.2742, set both
+`REX_OX_API_REVISION` and `REX_API_TEST_REVISION` to that revision for the
+probe command. Don't export the cap: the CI commands must run without it.
+
+```sh
+lab() { tools/lab/lab.py api "$@"; }
+lab server start --rex /path/to/rex
+lab session api-compat-fixture -- /bin/sh -i
+d=$(lab path)
+REX_API_TEST_SOCKET="$d/rex-run/server.sock" REX_API_TEST_RELAY="$d/probe-relay.sock" \
+    REX_API_TEST_REVISION=24 cargo test --locked -p rex-core \
+    --test api_compatibility live_control_terminal_and_reconnect -- --exact --ignored --nocapture
+```
+
+The probe binds a relay of its own at `REX_API_TEST_RELAY`, separate from the
+kit's `relay.sock`.
+
+The same file holds four more opt-in probes, run the same way by name:
+
+- `a_stalled_data_connection_recovers` stalls only data connections;
+  `every_connection_stalled_recovers` stalls both control and data. They
+  leave sockets open, as a laptop's sleep or a network change does,
+  and wait for output printed afterwards to reach the pane. A data connection counts as
+  dropped after 50 s of silence, so each takes about a minute.
+  `REX_API_TEST_STALL_LIMIT_SECS` (default 150) bounds each wait for a
+  control event or the post-stall output.
+- `a_quiet_stream_stays_on_one_connection` leaves the pane silent for
+  `REX_API_TEST_QUIET_SECS` (default 180) and checks that the relay opened
+  only one data connection. It does not count individual ping replies.
+- `live_fs_transfer_round_trip` uploads two roots (a directory with an empty
+  subdirectory, and a binary file) through `rex_core::fs_transfer`, downloads them
+  again, and checks numbered names on a repeated download, a directory download
+  that counts but omits a link, a cancelled upload leaving the destination alone,
+  and that no fs block is left. It needs
+  `REX_API_TEST_FS_DIR`, an empty directory under which it creates separate
+  local and server-side subdirectories, since the lab server runs here. It
+  takes no relay. Below r23 it checks only that the transfer is refused.
+
+The relay path must be unused before each run. Finish with `lab down`, then
+remove the lab's directory. The probe never uses the default socket.
+
+## Mac action arguments and client row
+
+Checked against the current Mac app (0.1.0-preview.35) over SSH on
+2026-11-27. All 85 `client.setting.*` actions take their value in `value`,
+as rex-gui's do, and `session.select` takes a required `session_id` and an
+optional `window_id`, as rex-gui's does. Nine number settings also take
+`increase`, `decrease` and `reset`, and the four status activity actions take
+per-part arguments. rex-gui accepts both forms.
+
+The choice schemas list captured Mac values first, in capture order, then
+Linux-only values and any old Linux spellings. The aliases below change the
+action interface, not `settings.json` or Settings > Shortcuts IDs. The
+`client.keymap` request and Lua export use the Mac spellings for fixed values.
+
+| Suffix of `client.setting.` action | Mac value → local key | Linux-only values |
+| --- | --- | --- |
+| `interface.toolbar.auto_hide_toolbar` | `always_show` → `always`, `on_hover` → `hover` | |
+| `interface.panes.headers` | `always_show` → `always`, `on_hover` → `hover` | |
+| `interface.tabs.shell_icon_theme` | `theme_accent` → `accent` | |
+| `interface.active_panes.fade` | `both` → `surface_content` | |
+| `terminal.advanced_fonts.bold_italic` | `bold_only` → `bold`, `italic_only` → `italic` | |
+| `terminal.links.custom_schemes` | `ask` → `ask_first`, `always` → `always_open`, `never` → `never_open` | |
+| `interface.active_panes.active_border_color` | `blue` → `light_blue`, `yellow` → `amber`, `magenta` → `purple`, `text` → `terminal_text` | `white` |
+| `interface.active_panes.active_border_animation` | `move` → `fade` (Linux does not move the highlight) | |
+| `interface.toolbar.layout` | Same spelling; the Mac order is `above`, `left`, `right` | `below` |
+
+For fixed choices that cycle, omitting `value` advances in schema order,
+without stopping on aliases for a value already visited. A current value
+outside the list starts at the first choice. The Linux-only fixed choices
+for Icon Style, Show Progress in Panes, Move Minimized Floating Windows and
+Link Handling also cycle. SSH Agent keeps opening its chooser from a
+binding: Secretive is Mac-only, named agents must be checked first, and
+Custom opens an editor.
+
+`rex do` refuses omitted arguments when a setting would open a picker or
+input step, including SSH Agent. Stepped numbers still accept any one of
+`value`, `increase`, `decrease` or `reset`. The Rex CLI validates their
+`minProperties` before sending an empty request, so it reports that schema
+error rather than rex-gui's diagnostic naming the accepted arguments.
+Startup Command and Links That Open Apps cannot be changed by `rex do`.
+An explicit or implicit Always Open from a binding requires a choice in
+the window before anything is saved.
+
+`client.theme.change` takes an optional `name` from the theme picker’s catalog.
+`client.theme.import` takes an absolute local `path`, but on Linux it only
+prefills the import dialog. The app reads the file after the user confirms
+in the window, even when the request came from a key binding. An import
+request does not replace an open Settings dialog or interrupt shortcut
+recording. Unlike on the Mac, `path` and `client.appearance.switch_mode`’s
+`mode` are optional on Linux: omitting
+them opens the unfilled import dialog or toggles the current appearance.
+
+Terminal Font Style is free text (an installed face) on the Mac; Linux
+accepts an installed face or a built-in style.
+
+Character Spacing accepts whole-number text such as `2 px` (−5 to 20 px)
+or `5%` (−50 to 100%). Bare text follows the unit selected in Advanced
+Font Settings. A JSON integer still means percent, and the Linux-only
+`terminal.advanced_fonts.character_spacing_px` setting action still takes
+an integer in pixels. Omitting `value` in a local binding opens the picker.
+
+On preview.25 and snapshot.2683, `rex do` validates the advertised value
+types and numeric bounds before dispatch. Use `rex do
+client.setting.terminal.advanced_fonts.character_spacing 'value=2 px'`
+for explicit units. `value=2` is read as a number; to send bare text, use
+`--args '{"value":"2"}'`. rex-gui checks the text's syntax and range at
+application time, using the current unit if the text has no suffix.
+
+The Mac app's row in `rex client list` reports its name and version
+(`0.1.0-preview.35`) with no build commit. rex-gui reports `rex-gui` and its
+package version, also without the commit that `--version` prints. The rows
+differ only in identity, which is deliberate.

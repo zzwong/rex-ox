@@ -1,0 +1,103 @@
+diff --git a/vendor/gpui-pre/src/gpui.rs b/vendor/gpui-pre/src/gpui.rs
+index abd966d..506236b 100644
+--- a/vendor/gpui-pre/src/gpui.rs
++++ b/vendor/gpui-pre/src/gpui.rs
+@@ -41,6 +41,9 @@ mod global;
+ mod input;
+ mod inspector;
+ mod interactive;
++mod pointer_scroll;
++#[doc(hidden)]
++pub use pointer_scroll::{current_scroll_is_finger, with_finger_pointer_scroll};
+ mod key_dispatch;
+ mod keymap;
+ mod path_builder;
+diff --git a/vendor/gpui-pre/src/pointer_scroll.rs b/vendor/gpui-pre/src/pointer_scroll.rs
+new file mode 100644
+index 0000000..c5040ff
+--- /dev/null
++++ b/vendor/gpui-pre/src/pointer_scroll.rs
+@@ -0,0 +1,49 @@
++use std::{cell::Cell, thread::LocalKey};
++
++use crate::{PlatformInput, ScrollEvent, ScrollSource};
++
++thread_local! {
++    static PENDING_FINGER: Cell<bool> = const { Cell::new(false) };
++    static DISPATCHING_FINGER: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Mark one native pointer scroll for the platform's synchronous input callback.
++/// The callback consumes the marker before opening an application update.
++pub fn with_finger_pointer_scroll<T>(dispatch: impl FnOnce() -> T) -> T {
++    let _pending = Scope::set(&PENDING_FINGER, true);
++    dispatch()
++}
++
++/// Whether the current pointer scroll dispatch came from a finger device.
++pub fn current_scroll_is_finger() -> bool {
++    DISPATCHING_FINGER.get()
++}
++
++pub(crate) fn take_native_finger_scroll(event: &PlatformInput) -> bool {
++    PENDING_FINGER.replace(false)
++        && matches!(
++            event,
++            PlatformInput::Scroll(ScrollEvent {
++                source: ScrollSource::Pointer,
++                ..
++            })
++        )
++}
++
++pub(crate) fn enter_dispatch(finger: bool) -> impl Drop {
++    Scope::set(&DISPATCHING_FINGER, finger)
++}
++
++struct Scope(&'static LocalKey<Cell<bool>>, bool);
++
++impl Scope {
++    fn set(slot: &'static LocalKey<Cell<bool>>, value: bool) -> Self {
++        Self(slot, slot.replace(value))
++    }
++}
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        self.0.set(self.1);
++    }
++}
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 775021f..055e27b 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -2287,8 +2287,11 @@ impl Window {
+         platform_window.on_input({
+             let mut cx = cx.to_async();
+             Box::new(move |event| {
++                let finger = crate::pointer_scroll::take_native_finger_scroll(&event);
+                 handle
+-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
++                    .update(&mut cx, |_, window, cx| {
++                        window.dispatch_event_with_scroll_source(event, cx, finger)
++                    })
+                     .with_context(|| {
+                         format!("dispatching input for window {:?}", handle.window_id())
+                     })
+@@ -6108,6 +6111,16 @@ impl Window {
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
++        self.dispatch_event_with_scroll_source(event, cx, false)
++    }
++
++    fn dispatch_event_with_scroll_source(
++        &mut self,
++        event: PlatformInput,
++        cx: &mut App,
++        finger: bool,
++    ) -> DispatchEventResult {
++        let _scroll_source = crate::pointer_scroll::enter_dispatch(finger);
+         #[cfg(feature = "profiler")]
+         self.window_profiler.begin_input(event.kind_name());
+         let update_count_before = self.invalidator.update_count();

@@ -1,0 +1,653 @@
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+#[cfg(test)]
+use gpui_kit::{ClipboardEntry, ClipboardItem, Image};
+use gpui_kit::{Context, ImageFormat};
+use rex_core::{
+    control::{self, Control},
+    input::{InputFailure, PasteReservation, PasteWrite},
+    upload,
+};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::{
+    Command, FocusView, Msg, Ordered, SwitchIntent, Workspace, connection_receipt::InputBinding,
+    pane_write::FailedPaneInput, shortcut_for_press,
+};
+use crate::keybind::{KeyPress, Keymap};
+
+mod reader;
+
+pub(crate) use reader::install_pane_clipboard;
+
+const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
+const MIN_REVISION: u64 = 11;
+const NEEDS_TERMINAL: &str = "Paste needs a live terminal pane.";
+const UNCONFIRMED_FOCUS: &str = "Couldn't confirm the focused pane for paste.";
+const DISCONNECTED: &str = "Rex is not connected.";
+const UNSUPPORTED: &str = "This terminal doesn't support image uploads.";
+const UNCONFIRMED: &str = "Rex didn't confirm the image paste. Check the pane before pasting again.";
+const SERVER_SIZE: &str = "Rex refused the image: server size limit.";
+
+pub(super) fn use_image_paste(intent: SwitchIntent, copying: bool, finding: bool) -> bool {
+    intent == SwitchIntent::Chosen && !copying && !finding
+}
+
+// The window can replace its workspace when it changes hosts.
+#[derive(Clone, Default)]
+pub(super) struct UploadSlot {
+    busy: Rc<Cell<bool>>,
+}
+
+impl UploadSlot {
+    fn start(&self) -> Result<InProgress, &'static str> {
+        if self.busy.replace(true) {
+            return Err("An image paste is already in progress.");
+        }
+        Ok(InProgress(self.busy.clone()))
+    }
+}
+
+struct InProgress(Rc<Cell<bool>>);
+
+impl Drop for InProgress {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+pub(super) struct QueuedPaste {
+    connection: u64,
+    session: String,
+    block: Option<String>,
+    content: PasteContent,
+    prior_focus: Option<FocusBeforePaste>,
+    view: watch::Receiver<u64>,
+    earlier_keys: oneshot::Receiver<()>,
+    input_receipt: InputBinding,
+    skip_text_in: Vec<String>,
+    _ordered: oneshot::Sender<()>,
+}
+
+type FocusReceipt = watch::Receiver<Option<FocusView>>;
+
+enum FocusBeforePaste {
+    Pending(FocusReceipt),
+    Refresh(FocusReceipt),
+}
+
+impl QueuedPaste {
+    fn note_discard(&self) {
+        self.input_receipt.note_failure(self.connection, InputFailure::WaitingDiscarded);
+    }
+
+    pub(super) fn discard_text_after(&mut self, failed: &FailedPaneInput) {
+        if self.connection == failed.connection && self.session == failed.session {
+            self.skip_text_in.push(failed.block.clone());
+        }
+    }
+
+    pub(super) async fn run(
+        mut self,
+        worker: &Control,
+        control_id: u64,
+        replies: &mpsc::UnboundedSender<Msg>,
+    ) -> Option<FailedPaneInput> {
+        if (&mut self.earlier_keys).await.is_err() || self.view.has_changed().is_err() {
+            self.note_discard();
+            return None;
+        }
+        let mut refreshed = None;
+        let prior_focus = self.prior_focus.take();
+        if let Some(FocusBeforePaste::Refresh(focus)) = prior_focus {
+            // The latest event can belong to a different request. Check where
+            // focus actually landed without repeating the unanswered mutation.
+            let result =
+                worker.call_on_connection(self.connection, "session.view", json!({"session_id": self.session})).await;
+            let Ok(view) = result else {
+                self.note_discard();
+                let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
+                return None;
+            };
+            refreshed = Some((focus, view));
+        } else if let Some(FocusBeforePaste::Pending(mut focus)) = prior_focus {
+            // The focus reply can arrive either before or after the corresponding view.
+            if focus.borrow().is_none() {
+                let _ = focus.changed().await;
+            }
+            let result = *focus.borrow();
+            if matches!(result, Some(FocusView::Unanswered(_))) {
+                self.note_discard();
+                let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
+                return None;
+            }
+            if let Some(FocusView::Confirmed(revision)) = result {
+                let settled = self.view.wait_for(|&seen| seen >= revision);
+                match tokio::time::timeout(Duration::from_secs(5), settled).await.map(|view| view.map(|_| ())) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => {
+                        self.note_discard();
+                        return None;
+                    }
+                    Err(_) => {
+                        self.note_discard();
+                        let _ = replies.send(Msg::Status(UNCONFIRMED_FOCUS.into()));
+                        return None;
+                    }
+                }
+            }
+        }
+        if self.view.has_changed().is_err() {
+            self.note_discard();
+            return None;
+        }
+        let (started, completion) = oneshot::channel();
+        replies
+            .send(Msg::PanePaste(PanePaste {
+                control_id,
+                connection: self.connection,
+                session: self.session.clone(),
+                block: self.block,
+                content: self.content,
+                skip_text_in: self.skip_text_in,
+                refreshed,
+                started,
+            }))
+            .ok()?;
+        let TextWrite { block, outcome } = completion.await.ok()?;
+        (outcome.await == Ok(PasteWrite::Failed)).then_some(FailedPaneInput {
+            connection: self.connection,
+            session: self.session,
+            block,
+        })
+    }
+}
+
+struct TextWrite {
+    block: String,
+    outcome: oneshot::Receiver<PasteWrite>,
+}
+
+type PasteStarted = oneshot::Sender<TextWrite>;
+
+pub(super) enum PasteContent {
+    Clipboard { allow_image: bool },
+    Captured(reader::CapturedClipboard),
+    Text(String),
+}
+
+pub struct PanePaste {
+    control_id: u64,
+    connection: u64,
+    session: String,
+    block: Option<String>,
+    content: PasteContent,
+    skip_text_in: Vec<String>,
+    refreshed: Option<(FocusReceipt, Value)>,
+    started: PasteStarted,
+}
+
+impl PanePaste {
+    pub(super) fn apply(self, ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        if self.control_id == ws.control_incarnation
+            && ws.current_control(self.connection)
+            && self.session == ws.session_id
+            && !self.started.is_closed()
+        {
+            if let Some((focus, view)) = self.refreshed {
+                ws.on_front_view(view, cx);
+                if ws.local_pane_focus.as_ref().is_some_and(|pending| pending.revision.same_channel(&focus)) {
+                    ws.local_pane_focus = None;
+                }
+            }
+            ws.start_pane_paste(self.block, self.content, Some(self.started), &self.skip_text_in, cx);
+        }
+    }
+}
+
+pub(super) struct PasteTarget {
+    pub(super) block: String,
+    pub(super) session: String,
+    pub(super) server: String,
+    pub(super) connection: u64,
+    control: u64,
+}
+
+impl PasteTarget {
+    fn session_is_shown(&self, ws: &Workspace) -> bool {
+        self.server == ws.server && self.session == ws.session_id && !ws.shown_destroyed
+    }
+
+    fn pane_is_present(&self, ws: &Workspace) -> bool {
+        self.session_is_shown(ws) && ws.terminal_presence(&self.session, &self.block) == Some(true)
+    }
+
+    pub(super) fn is_current(&self, ws: &Workspace) -> bool {
+        ws.control_incarnation == self.control
+            && ws.control_connection == self.connection
+            && ws.ctl.as_ref().is_none_or(|ctl| ctl.connection() == self.connection)
+            && self.pane_is_present(ws)
+    }
+}
+
+impl Workspace {
+    pub(super) fn pane_paste_target(&self, block: Option<String>) -> Option<PasteTarget> {
+        let target = PasteTarget {
+            block: block.or_else(|| self.focused_block())?,
+            session: self.session_id.clone(),
+            server: self.server.clone(),
+            connection: self.control_connection,
+            control: self.control_incarnation,
+        };
+        (!target.session.is_empty() && target.pane_is_present(self)).then_some(target)
+    }
+
+    pub(super) fn paste_key_intent(&self, press: Option<&KeyPress>) -> SwitchIntent {
+        // The effective keymap includes the server's bindings. Only client shortcuts authorize an image.
+        if press.is_some_and(|press| {
+            shortcut_for_press(press, &Keymap::new(&self.settings.shortcuts)) == Some(Command::Paste)
+        }) {
+            SwitchIntent::Chosen
+        } else {
+            SwitchIntent::Automatic
+        }
+    }
+
+    pub(crate) fn queue_pane_clipboard(&mut self, allow_image: bool, cx: &mut Context<Self>) {
+        self.leader = None;
+        self.queue_pane_paste(self.target.clone(), PasteContent::Clipboard { allow_image }, cx);
+    }
+
+    pub(super) fn queue_pane_text(&mut self, block: String, text: String, cx: &mut Context<Self>) {
+        self.queue_pane_paste(Some(block), PasteContent::Text(text), cx);
+    }
+
+    pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
+        if block.is_none() && self.switch_input_waiting() {
+            match self.capture_pane_paste(content, true, cx) {
+                Ok(content) => self.hold_switch_input(super::switching::ReconnectInput::Paste(content)),
+                Err(message) => self.show_clipboard_error(Err(message), cx),
+            }
+            return;
+        }
+        let connection = self.control_connection;
+        let Some((worker, input)) = self.ordered_tx.as_ref().zip(self.input.as_ref()) else {
+            self.start_pane_paste(block.or_else(|| self.chosen_pane().map(str::to_owned)), content, None, &[], cx);
+            return;
+        };
+        let prior_focus = self.local_pane_focus.as_ref().filter(|_| block.is_none()).and_then(|focus| {
+            if focus.unanswered() {
+                Some(FocusBeforePaste::Refresh(focus.revision.clone()))
+            } else {
+                focus.unseen_at(self.revision).then(|| FocusBeforePaste::Pending(focus.revision.clone()))
+            }
+        });
+        let block = if prior_focus.is_none() {
+            let Some(block) = block.or_else(|| self.focused_block()) else {
+                self.toast(NEEDS_TERMINAL, true);
+                cx.notify();
+                return;
+            };
+            Some(block)
+        } else {
+            // Only an unresolved focus request can choose the pane later.
+            None
+        };
+        let content = match self.capture_pane_paste(content, false, cx) {
+            Ok(content) => content,
+            Err(message) => return self.show_clipboard_error(Err(message), cx),
+        };
+        let paste = QueuedPaste {
+            connection,
+            session: self.session_id.clone(),
+            prior_focus,
+            view: self.paste_view.subscribe(),
+            earlier_keys: input.focus_fence(connection, &self.session_id),
+            input_receipt: self.connection_receipt.input.clone(),
+            block,
+            content,
+            skip_text_in: Vec::new(),
+            _ordered: self.focus_order.track_pane_input(connection),
+        };
+        let _queued = worker.send(Ordered::PanePaste(paste));
+        #[cfg(feature = "terminal-bench")]
+        if _queued.is_ok() {
+            crate::terminal_bench::handoff_input("ordered", "paste");
+        }
+    }
+
+    fn capture_pane_paste(
+        &self,
+        content: PasteContent,
+        recovering: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<PasteContent, &'static str> {
+        match content {
+            PasteContent::Clipboard { allow_image } => {
+                reader::capture(self.rt.clone(), allow_image, recovering, cx).map(PasteContent::Captured)
+            }
+            content => Ok(content),
+        }
+    }
+
+    fn start_pane_paste(
+        &mut self,
+        block: Option<String>,
+        content: PasteContent,
+        started: Option<PasteStarted>,
+        skip_text_in: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.pane_paste_target(block).filter(|t| t.is_current(self)) else {
+            self.toast(NEEDS_TERMINAL, true);
+            cx.notify();
+            return;
+        };
+        let allow_text = !skip_text_in.contains(&target.block);
+        let text = match content {
+            PasteContent::Captured(clipboard) => {
+                let text =
+                    reader::ClipboardText { started, allowed: allow_text, bracketed: self.bracketed_paste(&target) };
+                return clipboard.deliver_to(target, text);
+            }
+            PasteContent::Clipboard { allow_image } => {
+                // The terminal can change modes while X11 negotiates with the clipboard owner.
+                let text =
+                    reader::ClipboardText { started, allowed: allow_text, bracketed: self.bracketed_paste(&target) };
+                return self.paste_from_pane_clipboard(target, reader::begin(cx, allow_image), text, cx);
+            }
+            _ if !allow_text => {
+                if !matches!(content, PasteContent::Text(ref text) if text.is_empty()) {
+                    self.connection_receipt.input.note_failure(target.connection, InputFailure::WaitingDiscarded);
+                }
+                return;
+            }
+            PasteContent::Text(text) => Some(text),
+        };
+        if let Some(text) = text
+            && let Some(reservation) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target))
+        {
+            self.finish_pane_paste(&target, reservation, &text, cx);
+        }
+    }
+
+    #[cfg(test)]
+    fn paste_from_legacy_clipboard(
+        &mut self,
+        target: PasteTarget,
+        started: Option<PasteStarted>,
+        allow_text: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let result = match clipboard_paste(item) {
+            Ok(Paste::Text(text)) if allow_text => {
+                if let Some(reservation) = self.reserve_pane_paste(&target, started, self.bracketed_paste(&target)) {
+                    self.finish_pane_paste(&target, reservation, &text, cx);
+                }
+                Ok(())
+            }
+            Ok(Paste::Text(text)) => {
+                if !text.is_empty() {
+                    self.connection_receipt.input.note_failure(target.connection, InputFailure::WaitingDiscarded);
+                }
+                Ok(())
+            }
+            Ok(Paste::Empty) => Ok(()),
+            Ok(Paste::Image(name, image)) => self.start_image_paste(target, name, image.bytes, None, cx),
+            Err(message) => Err(message),
+        };
+        self.show_clipboard_error(result, cx);
+    }
+
+    fn bracketed_paste(&self, target: &PasteTarget) -> bool {
+        self.terms.get(&target.block).is_some_and(|term| term.pane.bracketed_paste())
+    }
+
+    fn reserve_pane_paste(
+        &self,
+        target: &PasteTarget,
+        started: Option<PasteStarted>,
+        bracketed: bool,
+    ) -> Option<PasteReservation> {
+        let mut reservation = self.input.as_ref()?.reserve_paste_on_connection(
+            target.connection,
+            &target.session,
+            &target.block,
+            bracketed,
+        )?;
+        if let Some(started) = started {
+            started.send(TextWrite { block: target.block.clone(), outcome: reservation.completion() }).ok()?;
+        }
+        Some(reservation)
+    }
+
+    fn finish_pane_paste(
+        &mut self,
+        target: &PasteTarget,
+        reservation: PasteReservation,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if reservation.fill(text) {
+            // Only accepted terminal input may end Copy Mode and clear its selection.
+            self.prepare_terminal_input(&target.block, cx);
+            self.note_pane_key();
+        }
+    }
+
+    fn show_clipboard_error(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
+        if let Err(message) = result {
+            self.toast(message, true);
+            cx.notify();
+        }
+    }
+
+    fn start_image_paste(
+        &mut self,
+        target: PasteTarget,
+        name: &'static str,
+        bytes: Vec<u8>,
+        claim: Option<InProgress>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if !target.is_current(self) {
+            return Err(NEEDS_TERMINAL);
+        }
+        let ctl = self.ctl.clone().filter(control::Control::is_up).ok_or(DISCONNECTED)?;
+        if self.current_control_revision().is_some_and(|revision| revision < MIN_REVISION) {
+            return Err(UNSUPPORTED);
+        }
+        let claim = claim.map_or_else(|| self.image_paste.start(), Ok)?;
+        self.prepare_terminal_input(&target.block, cx);
+
+        let connection = target.connection;
+        let send = upload::send_bytes_on_connection(
+            &ctl,
+            connection,
+            target.server.clone(),
+            &target.session,
+            &target.block,
+            name,
+            bytes,
+        );
+        let task = self.rt.spawn(async move {
+            send.await.err().map(|err| failure_message(&err, ctl.is_up(), ctl.connection() == connection))
+        });
+        cx.spawn(async move |this, cx| {
+            let failure = task.await.unwrap_or(Some("Couldn't paste image: the upload stopped."));
+            drop(claim);
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(message) = failure.filter(|_| target.session_is_shown(ws)) {
+                    ws.toast(message, true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        Ok(())
+    }
+}
+
+fn failure_message(err: &anyhow::Error, connected: bool, same_connection: bool) -> &'static str {
+    if control::is_unanswered(err) || upload::is_outcome_unknown(err) {
+        return UNCONFIRMED;
+    }
+    if let Some(refusal) = err.downcast_ref::<upload::Refused>() {
+        return if refusal.code == 1009 { SERVER_SIZE } else { "Couldn't paste image: Rex refused the upload stream." };
+    }
+    match control::rpc_error_code(err) {
+        Some("method_not_found" | "revision_too_low") => UNSUPPORTED,
+        Some("too_large") => SERVER_SIZE,
+        Some("block_not_found" | "session_not_found") => NEEDS_TERMINAL,
+        Some(_) => "Couldn't paste image: Rex refused the upload.",
+        None if !connected || control::is_outcome_unknown(err) => DISCONNECTED,
+        None if !same_connection => NEEDS_TERMINAL,
+        None if err.is::<tokio::time::error::Elapsed>() => "Couldn't paste image: the upload timed out.",
+        // Transport errors can include an endpoint or ticket. Don't echo them into the UI.
+        None => "Couldn't paste image: the upload stream failed.",
+    }
+}
+
+#[cfg(test)]
+enum Paste {
+    Empty,
+    Text(String),
+    Image(&'static str, Image),
+}
+
+#[cfg(test)]
+fn clipboard_paste(item: ClipboardItem) -> Result<Paste, &'static str> {
+    let mut text = String::new();
+    let mut has_image = false;
+    for entry in item.into_entries() {
+        match entry {
+            ClipboardEntry::Image(image) => {
+                has_image = true;
+                if let Some(name) = image_name(image.format) {
+                    check_image(image.format, &image.bytes)?;
+                    return Ok(Paste::Image(name, image));
+                }
+            }
+            ClipboardEntry::String(entry) => text.push_str(&entry.text),
+            ClipboardEntry::ExternalPaths(_) => {}
+        }
+    }
+    if has_image {
+        return Err(UNSUPPORTED_FORMAT);
+    }
+    Ok(if text.is_empty() { Paste::Empty } else { Paste::Text(text) })
+}
+
+fn image_name(format: ImageFormat) -> Option<&'static str> {
+    match format {
+        ImageFormat::Png => Some("clipboard.png"),
+        ImageFormat::Jpeg => Some("clipboard.jpg"),
+        ImageFormat::Webp => Some("clipboard.webp"),
+        ImageFormat::Gif => Some("clipboard.gif"),
+        _ => None,
+    }
+}
+
+const UNSUPPORTED_FORMAT: &str = "Can't paste this image format. Copy as PNG, JPEG, WebP or GIF.";
+const IMAGE_TOO_LARGE: &str = "Image is too large to paste (16 MiB maximum).";
+const IMAGE_READ_ERROR: &str = "Couldn't read the clipboard image.";
+
+fn check_image(format: ImageFormat, bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.len() > IMAGE_LIMIT {
+        return Err(IMAGE_TOO_LARGE);
+    }
+    let matches = match format {
+        ImageFormat::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        ImageFormat::Jpeg => bytes.starts_with(b"\xff\xd8\xff"),
+        ImageFormat::Webp => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        ImageFormat::Gif => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        _ => false,
+    };
+    matches.then_some(()).ok_or(IMAGE_READ_ERROR)
+}
+
+#[cfg(test)]
+mod routing_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::ExternalPaths;
+
+    fn image(format: ImageFormat, bytes: Vec<u8>) -> Image {
+        Image { format, bytes, id: 0 }
+    }
+
+    #[test]
+    fn only_local_pane_paste_can_upload_an_image() {
+        assert!(use_image_paste(SwitchIntent::Chosen, false, false));
+        assert!(!use_image_paste(SwitchIntent::Chosen, true, false));
+        assert!(!use_image_paste(SwitchIntent::Chosen, false, true));
+        assert!(!use_image_paste(SwitchIntent::Automatic, false, false));
+    }
+
+    #[test]
+    fn supported_image_keeps_its_encoded_bytes_and_has_a_fixed_name() {
+        for (format, bytes, name) in [
+            (ImageFormat::Png, b"\x89PNG\r\n\x1a\npayload".as_slice(), "clipboard.png"),
+            (ImageFormat::Jpeg, b"\xff\xd8\xffpayload", "clipboard.jpg"),
+            (ImageFormat::Webp, b"RIFF\x08\x00\x00\x00WEBPpayload", "clipboard.webp"),
+            (ImageFormat::Gif, b"GIF87apayload", "clipboard.gif"),
+            (ImageFormat::Gif, b"GIF89apayload", "clipboard.gif"),
+        ] {
+            let item =
+                ClipboardItem { entries: vec!["some URL".to_owned().into(), image(format, bytes.to_vec()).into()] };
+            assert!(matches!(clipboard_paste(item), Ok(Paste::Image(n, image)) if n == name && image.bytes == bytes));
+        }
+    }
+
+    #[test]
+    fn image_errors_do_not_fall_back_to_text() {
+        for (format, bytes, error) in [
+            (ImageFormat::Bmp, b"BM".as_slice(), "Can't paste this image format. Copy as PNG, JPEG, WebP or GIF."),
+            (ImageFormat::Webp, b"RIFF\x08\x00\x00\x00", "Couldn't read the clipboard image."),
+        ] {
+            let item = ClipboardItem { entries: vec![image(format, bytes.to_vec()).into(), "URL".to_owned().into()] };
+            assert_eq!(clipboard_paste(item).err(), Some(error));
+        }
+    }
+
+    #[test]
+    fn exact_limit_is_allowed_but_one_more_byte_is_not() {
+        let mut image = image(ImageFormat::Png, b"\x89PNG\r\n\x1a\n".to_vec());
+        image.bytes.resize(IMAGE_LIMIT, 0);
+        assert!(check_image(image.format, &image.bytes).is_ok());
+        image.bytes.push(0);
+        assert_eq!(check_image(image.format, &image.bytes), Err(IMAGE_TOO_LARGE));
+    }
+
+    #[test]
+    fn the_busy_slot_does_not_affect_text_or_survive_completion() {
+        let path = "file:///some path.png";
+        let slot = UploadSlot::default();
+        let upload = slot.start().unwrap();
+        let next_root = slot.clone();
+        assert_eq!(next_root.start().err(), Some("An image paste is already in progress."));
+        assert!(
+            matches!(clipboard_paste(ClipboardItem::new_string(path.into())), Ok(Paste::Text(text)) if text == path)
+        );
+        drop(upload);
+        assert!(next_root.start().is_ok());
+    }
+
+    #[test]
+    fn file_manager_entries_alone_are_not_pasted() {
+        let item = ClipboardItem::from(ClipboardEntry::ExternalPaths(ExternalPaths(
+            ["/some file.png".into()].into_iter().collect(),
+        )));
+        assert!(matches!(clipboard_paste(item), Ok(Paste::Empty)));
+    }
+
+    #[test]
+    fn a_reservation_timeout_does_not_suggest_a_retry() {
+        let timeout = control::Unanswered { waited: std::time::Duration::from_secs(1) }.into();
+        assert_eq!(failure_message(&timeout, false, false), UNCONFIRMED);
+    }
+}

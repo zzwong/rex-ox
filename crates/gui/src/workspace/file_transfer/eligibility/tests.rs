@@ -1,0 +1,48 @@
+use super::*;
+
+const READY: Facts = Facts { revision: Some(25), creator: Some(true), attached: true, terminal: true, remote: true };
+
+#[::core::prelude::v1::test]
+fn a_transfer_needs_r23_the_fs_block_and_an_attached_terminal() {
+    assert_eq!(availability(READY), Ok(()));
+    assert_eq!(availability(Facts { revision: Some(23), ..READY }), Ok(()));
+    // Not asked yet isn't a refusal: the action asks before it offers anything.
+    assert_eq!(availability(Facts { creator: None, ..READY }), Ok(()));
+    for revision in [20, 22] {
+        assert_eq!(availability(Facts { revision: Some(revision), ..READY }), Err(Unavailable::RequiresRevision));
+    }
+    assert_eq!(availability(Facts { revision: None, ..READY }), Err(Unavailable::Disconnected));
+    assert_eq!(availability(Facts { creator: Some(false), ..READY }), Err(Unavailable::NoCreator));
+    assert_eq!(availability(Facts { attached: false, ..READY }), Err(Unavailable::NoSession));
+    assert_eq!(availability(Facts { terminal: false, ..READY }), Err(Unavailable::NoPane));
+    // An old server says so before it is asked what it offers.
+    assert_eq!(
+        availability(Facts {
+            revision: Some(20),
+            creator: Some(false),
+            attached: false,
+            terminal: false,
+            remote: false
+        }),
+        Err(Unavailable::RequiresRevision)
+    );
+    for why in [
+        Unavailable::Disconnected,
+        Unavailable::RequiresRevision,
+        Unavailable::NoCreator,
+        Unavailable::NoSession,
+        Unavailable::NoPane,
+    ] {
+        assert!(!why.message().is_empty() && why.brief().chars().count() <= 18, "{why:?}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_local_pane_offers_explicit_transfers_but_refuses_desktop_drops() {
+    let local = Facts { remote: false, ..READY };
+    assert_eq!(availability(local), Ok(()));
+    assert_eq!(drop_availability(local), Err(Unavailable::LocalPane));
+    assert_eq!(Unavailable::LocalPane.message(), "Needs a remote terminal pane");
+    assert_eq!(drop_availability(READY), Ok(()));
+    assert_eq!(drop_availability(Facts { revision: Some(20), ..READY }), Err(Unavailable::RequiresRevision));
+}

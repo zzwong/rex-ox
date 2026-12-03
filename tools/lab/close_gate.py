@@ -1,0 +1,93 @@
+"""Identify a last-tab Close Tab preflight on one workspace control socket."""
+
+from resume_audit import obj
+from ownership_audit import identity_tag
+
+
+SELECTORS = frozenset(("close-tab/inventory", "close-tab/final-view"))
+PREFLIGHT = ("session.attach", "session.list", "session.list_blocks", "session.view")
+CLOSE = ("session.destroy", "session.close_window")
+
+
+def tagged_rows(rows, key):
+    return " ".join(sorted(identity_tag(obj(row).get(key)) for row in rows)) if isinstance(rows, list) else "-"
+
+
+def layout_tags(windows):
+    if not isinstance(windows, list):
+        return "-"
+    tabs = []
+    for window in map(obj, windows):
+        layers = window.get("layers")
+        if not isinstance(layers, list) or any(not isinstance(obj(layer).get("blocks"), list) for layer in layers):
+            return "-"
+        blocks = [block for layer in layers for block in layer["blocks"]]
+        tabs.append(f"{identity_tag(window.get('window_id'))}:{tagged_rows(blocks, 'block_id')}")
+    return " ".join(sorted(tabs))
+
+
+def summary(method, payload):
+    if method == "session.list":
+        return "sessions=" + tagged_rows(payload.get("sessions"), "session_id")
+    if method == "session.list_blocks":
+        blocks = payload.get("blocks")
+        if not isinstance(blocks, list):
+            return "blocks=-"
+        placements = [(identity_tag(obj(row).get("block_id")), identity_tag(obj(row).get("window_id"))) for row in blocks]
+        return "blocks=" + " ".join(f"{block}:{tab}" for block, tab in sorted(placements))
+    view = obj(payload.get("view", payload))
+    revision = view.get("revision")
+    rev = revision if type(revision) is int and 0 <= revision < 2**64 else "-"
+    return (f"session={identity_tag(view.get('session_id'))} revision={rev} "
+            f"tabs={layout_tags(view.get('windows'))}")
+
+
+class ClosePreflight:
+    def __init__(self, selector, session, note):
+        self.hold = "session.list_blocks" if selector == "close-tab/inventory" else "session.view"
+        self.session = session
+        self.note = note
+        self.step = 0
+        self.pending = None
+        self.invalid = False
+
+    def request(self, method, request_id, payload):
+        if not isinstance(payload, dict):
+            return False
+        if self.step < len(PREFLIGHT):
+            if method != PREFLIGHT[self.step]:
+                return False
+            if method == "session.list":
+                if payload:
+                    return False
+            elif set(payload) != {"session_id"} or identity_tag(payload["session_id"]) != self.session:
+                return False
+        elif self.step != len(PREFLIGHT) or method not in CLOSE or identity_tag(payload.get("session_id")) != self.session:
+            return False
+        if self.pending:
+            self.note("ambiguous " + method)
+            self.invalid = True
+            return False
+        self.pending = (method, request_id)
+        if method in CLOSE:
+            keys = {"session_id", "undoable", "window_id"} if method == "session.close_window" else {"session_id", "undoable"}
+            if set(payload) != keys:
+                self.note("unexpected payload " + method)
+            self.note(f"request {method} undoable={payload.get('undoable') is True} "
+                      f"tab={identity_tag(payload.get('window_id'))}")
+        return method == self.hold
+
+    def response(self, request_id, message):
+        if not self.pending or request_id != self.pending[1]:
+            return
+        method, _ = self.pending
+        self.pending = None
+        error = message.get("error") is not None
+        if method in CLOSE:
+            self.note(f"reply {method} " + ("rejected" if error else "accepted"))
+        elif error:
+            self.note("error " + method)
+            self.invalid = True
+        else:
+            self.note(f"reply {method} " + summary(method, obj(message.get("payload"))))
+        self.step += 1

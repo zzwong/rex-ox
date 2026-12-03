@@ -1,0 +1,72 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index e702b57..dfe7014 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -213,6 +213,7 @@ pub struct X11ClientState {
+     xkb_context: xkbc::Context,
+     pub(crate) xcb_connection: Rc<XCBConnection>,
+     xkb_device_id: i32,
++    detectable_auto_repeat: bool,
+     client_side_decorations_supported: bool,
+     pub(crate) x_root_index: usize,
+     pub(crate) resource_database: Database,
+@@ -473,6 +474,22 @@ impl X11Connection {
+         )?;
+         anyhow::ensure!(xkb.supported, "X server does not support XKB");
+ 
++        // Synthetic releases can arrive in a different batch from their repeat presses.
++        let repeat_flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
++        let detectable_auto_repeat = get_reply(
++            || "Failed to request detectable XKB auto-repeat",
++            xcb_connection.xkb_per_client_flags(
++                xkb::ID::USE_CORE_KBD.into(),
++                repeat_flag,
++                repeat_flag,
++                0u8.into(),
++                0u8.into(),
++                0u8.into(),
++            ),
++        )
++        .log_err()
++        .is_some_and(|reply| (reply.value & repeat_flag) == repeat_flag);
++
+         let events = xkb::EventType::STATE_NOTIFY
+             | xkb::EventType::MAP_NOTIFY
+             | xkb::EventType::NEW_KEYBOARD_NOTIFY;
+@@ -564,6 +581,7 @@ impl X11Connection {
+                 xkb_context,
+                 xcb_connection,
+                 xkb_device_id,
++                detectable_auto_repeat,
+                 client_side_decorations_supported,
+                 x_root_index,
+                 resource_database,
+@@ -694,6 +712,7 @@ impl X11Client {
+         &self,
+         xcb_connection: &XCBConnection,
+     ) -> Result<(), EventHandlerError> {
++        let detectable_auto_repeat = self.0.borrow().detectable_auto_repeat;
+         loop {
+             let mut events = Vec::new();
+             let mut windows_to_refresh = HashSet::new();
+@@ -711,7 +730,7 @@ impl X11Client {
+                             Event::Expose(expose_event) => {
+                                 windows_to_refresh.insert(expose_event.window);
+                             }
+-                            Event::KeyRelease(_) => {
++                            Event::KeyRelease(_) if !detectable_auto_repeat => {
+                                 if let Some(last_keymap_change_event) =
+                                     last_keymap_change_event.take()
+                                 {
+@@ -721,7 +740,10 @@ impl X11Client {
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+-                                last_key_release = Some((event, sequence));
++                                // Only the release immediately before a press can be a repeat pair.
++                                if let Some(previous) = last_key_release.replace((event, sequence)) {
++                                    events.push(previous);
++                                }
+                             }
+                             Event::KeyPress(key_press) => {
+                                 if let Some(last_keymap_change_event) =

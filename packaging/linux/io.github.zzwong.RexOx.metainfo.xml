@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.zzwong.RexOx</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Rex</name>
+  <summary>Manage sessions on a Rex server</summary>
+  <developer id="io.github.zzwong.rexox">
+    <name>Rex Ox</name>
+  </developer>
+  <description>
+    <p>Browse Rex sessions, tabs and panes in a desktop window. Connect to a local or remote Rex server and return to your running terminals.</p>
+  </description>
+  <launchable type="desktop-id">io.github.zzwong.RexOx.desktop</launchable>
+  <url type="homepage">https://github.com/zzwong/rex-ox</url>
+  <content_rating type="oars-1.1"/>
+</component>

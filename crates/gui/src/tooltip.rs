@@ -1,0 +1,555 @@
+//! Tooltips for the controls around the panes. They centre on their control
+//! and stay inside the window, as the pane header's own tooltips do, rather
+//! than following the pointer as GPUI's built-in tooltip does.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{prelude::*, *};
+
+use crate::{
+    header::ui_run,
+    theme::{Theme, alpha, color},
+};
+
+/// How long a pointer rests on a control before its tooltip comes up. Every
+/// tooltip in the window keeps the same pace.
+pub(crate) const DELAY: Duration = Duration::from_millis(450);
+const FADE: f32 = 0.12;
+/// The space between a control and its tooltip, above or below.
+const GAP: f32 = 6.0;
+/// How far a tooltip stays from the window's sides and ends.
+const EDGE: f32 = 4.0;
+const HEIGHT: f32 = 24.0;
+
+/// The side of its control a tooltip or card hangs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Below,
+    Above,
+    Right,
+    Left,
+}
+
+/// Where a tooltip of `size` sits for an `anchor`, inside `stage`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub origin: Point<Pixels>,
+    /// The side it ended up on, which may not be the one asked for at an
+    /// edge of the window.
+    pub side: Side,
+}
+
+/// Places a tooltip against its control and keeps it inside the window: under
+/// or over it, centred, or beside it and centred on its height. A side with
+/// no room takes the other one; then it shifts just enough to fit.
+pub(crate) fn place(anchor: Bounds<Pixels>, size: Size<Pixels>, stage: Bounds<Pixels>, prefer: Side) -> Placement {
+    let w = size.width.as_f32();
+    let h = size.height.as_f32();
+    let left = stage.origin.x.as_f32() + EDGE;
+    let right = (stage.right().as_f32() - w - EDGE).max(left);
+    let top = stage.origin.y.as_f32() + EDGE;
+    let bottom = (stage.bottom().as_f32() - h - EDGE).max(top);
+    let (origin, side) = match prefer {
+        Side::Below | Side::Above => {
+            let x = (anchor.center().x.as_f32() - w / 2.0).clamp(left, right);
+            let above_y = anchor.top().as_f32() - GAP - h;
+            let below_y = anchor.bottom().as_f32() + GAP;
+            let fits_above = above_y >= top;
+            let fits_below = below_y <= bottom;
+            let above = if prefer == Side::Above { fits_above || !fits_below } else { !fits_below && fits_above };
+            let y = if above { above_y } else { below_y }.clamp(top, bottom);
+            (point(px(x), px(y)), if above { Side::Above } else { Side::Below })
+        }
+        Side::Right | Side::Left => {
+            let y = (anchor.center().y.as_f32() - h / 2.0).clamp(top, bottom);
+            let right_x = anchor.right().as_f32() + GAP;
+            let left_x = anchor.left().as_f32() - GAP - w;
+            let fits_right = right_x + w <= stage.right().as_f32() - EDGE;
+            let fits_left = left_x >= left;
+            let on_right = if prefer == Side::Right { fits_right || !fits_left } else { !fits_left && fits_right };
+            let x = if on_right { right_x } else { left_x }.clamp(left, right);
+            (point(px(x), px(y)), if on_right { Side::Right } else { Side::Left })
+        }
+    };
+    Placement { origin, side }
+}
+
+/// The colours a tooltip draws its ground and edge in.
+#[derive(Clone, Copy)]
+pub(crate) struct Colors {
+    pub ground: u32,
+    pub edge: u32,
+}
+
+impl Colors {
+    pub(crate) fn of(theme: &Theme) -> Self {
+        Self { ground: theme.raised, edge: theme.faint }
+    }
+}
+
+/// What a control's tooltip says. Most name the control and its keys; a tab
+/// shows a card of its panes instead, which the window reads when it draws.
+#[derive(Clone)]
+pub(crate) enum Body {
+    Text { label: SharedString, hint: Option<SharedString> },
+    Tab(crate::tab_card::Tab),
+    Activity(crate::tab_card::ActivityRow),
+}
+
+/// A control's tooltip while it is under the pointer.
+#[derive(Clone)]
+pub(crate) struct Hover {
+    pub key: String,
+    pub bounds: Bounds<Pixels>,
+    pub body: Body,
+    pub side: Side,
+    pub colors: Colors,
+}
+
+/// A tooltip the frame shows, and when its control was first hovered.
+pub(crate) struct Shown {
+    pub hover: Hover,
+    pub at: Instant,
+}
+
+impl Shown {
+    /// Whether this is a tab's card rather than a one-line tooltip.
+    pub(crate) fn is_card(&self) -> bool {
+        matches!(self.hover.body, Body::Tab(_) | Body::Activity(_))
+    }
+}
+
+thread_local! {
+    /// The controls whose tooltip is due, in the order the pointer entered
+    /// them; the innermost is the one shown. Hover arrives as an element
+    /// callback without the workspace in reach, and a frame reads it back.
+    static HOVERED: RefCell<Vec<Hover>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_hovered(hover: Hover) {
+    HOVERED.with(|h| {
+        let mut held = h.borrow_mut();
+        match held.iter_mut().find(|other| other.key == hover.key) {
+            Some(other) => *other = hover,
+            None => held.push(hover),
+        }
+    });
+}
+
+/// Drops a control's hover. A control inside another, such as a row's close
+/// button, leaves the one around it to be found next.
+pub(crate) fn forget(key: &str) {
+    HOVERED.with(|h| h.borrow_mut().retain(|held| held.key != key));
+}
+
+pub(crate) fn hovered() -> Option<Hover> {
+    HOVERED.with(|h| h.borrow().last().cloned())
+}
+
+/// Wraps `element` so its tooltip is anchored to it. `key` identifies the
+/// control between frames.
+fn wrapper(
+    element: impl IntoElement + 'static,
+    key: SharedString,
+    hovered_with: impl Fn(Bounds<Pixels>, bool) + 'static,
+) -> Stateful<Div> {
+    let bounds = Rc::new(Cell::new(None));
+    let measured = bounds.clone();
+    div()
+        .flex_shrink_0()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(b) = children.first() {
+                measured.set(Some(*b));
+            }
+        })
+        .child(element)
+        .id(SharedString::from(format!("tip:{key}")))
+        .on_hover(move |is_hovered, window, _| {
+            if *is_hovered {
+                if let Some(bounds) = bounds.get() {
+                    hovered_with(bounds, true);
+                }
+            } else {
+                hovered_with(Bounds::default(), false);
+            }
+            // Nothing else redraws for a hover alone.
+            window.refresh();
+        })
+}
+
+/// Wraps `element` so its tooltip is anchored to it: `label` with the keys
+/// that do the same, on `side` of the control.
+pub(crate) fn anchor(
+    element: impl IntoElement + 'static,
+    key: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    hint: Option<String>,
+    side: Side,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let key: SharedString = key.into();
+    let body = Body::Text { label: label.into(), hint: hint.map(Into::into) };
+    let colors = Colors::of(theme);
+    let on_hover_key = key.clone();
+    let tooltip_key = key.clone();
+    wrapper(element, key, move |bounds, is_hovered| {
+        if is_hovered {
+            set_hovered(Hover { key: tooltip_key.to_string(), bounds, body: body.clone(), side, colors });
+        } else {
+            forget(&on_hover_key);
+        }
+    })
+}
+
+/// Wraps a tab's row or chip so its card is anchored to it.
+pub(crate) fn anchor_tab(
+    element: impl IntoElement + 'static,
+    key: impl Into<SharedString>,
+    tab: crate::tab_card::Tab,
+    side: Side,
+    theme: &Theme,
+) -> Stateful<Div> {
+    anchor_card(element, key, Body::Tab(tab), side, theme)
+}
+
+/// Wraps an Activity row so its card is anchored to it, with the same delay
+/// and dismissal as a tab's.
+pub(crate) fn anchor_activity(
+    element: impl IntoElement + 'static,
+    key: impl Into<SharedString>,
+    row: crate::tab_card::ActivityRow,
+    side: Side,
+    theme: &Theme,
+) -> Stateful<Div> {
+    anchor_card(element, key, Body::Activity(row), side, theme)
+}
+
+fn anchor_card(
+    element: impl IntoElement + 'static,
+    key: impl Into<SharedString>,
+    body: Body,
+    side: Side,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let key: SharedString = key.into();
+    let colors = Colors::of(theme);
+    let on_hover_key = key.clone();
+    let tooltip_key = key.clone();
+    wrapper(element, key, move |bounds, is_hovered| {
+        if is_hovered {
+            set_hovered(Hover { key: tooltip_key.to_string(), bounds, body: body.clone(), side, colors });
+        } else {
+            forget(&on_hover_key);
+        }
+    })
+}
+
+/// A tooltip's label and keys, shaped and ready to place.
+pub(crate) struct Card {
+    label: ShapedLine,
+    hint: Option<ShapedLine>,
+    pub size: Size<Pixels>,
+}
+
+impl Card {
+    pub(crate) fn new(label: &str, hint: Option<&str>, show: f32, theme: &Theme, window: &mut Window) -> Self {
+        let label_line = {
+            let run = ui_run(label, alpha(theme.text, show), FontWeight::NORMAL);
+            window.text_system().shape_line(label.into(), px(12.0), &[run], None)
+        };
+        let hint_line = hint.map(|h| {
+            let run = ui_run(h, alpha(theme.muted, show), FontWeight::NORMAL);
+            window.text_system().shape_line(h.into(), px(11.0), &[run], None)
+        });
+        let gap = if hint_line.is_some() { 10.0 } else { 0.0 };
+        let w = label_line.width.as_f32() + gap + hint_line.as_ref().map_or(0.0, |l| l.width.as_f32()) + 18.0;
+        Self { label: label_line, hint: hint_line, size: size(px(w), px(HEIGHT)) }
+    }
+
+    pub(crate) fn paint(
+        &self,
+        placement: Placement,
+        show: f32,
+        ground: u32,
+        edge: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // The card starts a shade nearer its control and moves away as it
+        // fades in.
+        let lift = if placement.side == Side::Above { 4.0 * (1.0 - show) } else { -4.0 * (1.0 - show) };
+        let b = Bounds { origin: placement.origin + point(px(0.0), px(lift)), size: self.size };
+        let shadow = BoxShadow {
+            color: alpha(0x000000, 0.30 * show),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        };
+        window.paint_drop_shadows(b, Corners::all(px(7.0)), &[shadow]);
+        window.paint_quad(quad(
+            b,
+            px(7.0),
+            alpha(ground, 0.98 * show),
+            px(1.0),
+            alpha(edge, 0.45 * show),
+            BorderStyle::Solid,
+        ));
+        let _ =
+            self.label.paint(point(b.origin.x + px(9.0), b.origin.y), px(HEIGHT), TextAlign::Left, None, window, cx);
+        if let Some(l) = &self.hint {
+            let at = point(b.right() - px(9.0) - l.width, b.origin.y);
+            let _ = l.paint(at, px(HEIGHT), TextAlign::Left, None, window, cx);
+        }
+    }
+}
+
+/// One line of a card: the glyph its row shows, and the two things it says
+/// about the row's subject.
+pub(crate) struct Line {
+    pub icon: AnyElement,
+    pub text: SharedString,
+    /// Muted, after the text; the directory a pane's shell is in, for one.
+    pub detail: Option<SharedString>,
+    /// How far along a program is, at the line's trailing edge with a pie.
+    pub progress: Option<u8>,
+    /// Drawn in the muted ink, as the message and directory under a process.
+    pub soft: bool,
+}
+
+/// A card with a title over one line per subject: a tab's panes, and later
+/// the rows of another list. It measures itself when it is made, so its
+/// caller can place it with `place` before it draws.
+pub(crate) struct List {
+    title: SharedString,
+    lines: Vec<Line>,
+    pub size: Size<Pixels>,
+}
+
+const LIST_PAD_X: f32 = 10.0;
+const LIST_PAD_Y: f32 = 8.0;
+const LIST_TITLE_H: f32 = 19.0;
+const LIST_LINE_H: f32 = 19.0;
+const LIST_ICON: f32 = 12.0;
+const LIST_GAP: f32 = 7.0;
+const LIST_TITLE_SIZE: f32 = 12.5;
+const LIST_SIZE: f32 = 12.0;
+/// The widest a percentage can be, and the pie drawn after it.
+const LIST_PERCENT: &str = "100%";
+const LIST_PROGRESS_GAP: f32 = 5.0;
+const LIST_PIE: f32 = 14.0;
+/// Room for a shaped width and the box that draws it to differ by a hair.
+const LIST_SLACK: f32 = 2.0;
+const LIST_BORDER: f32 = 1.0;
+
+impl List {
+    pub(crate) fn new(title: SharedString, lines: Vec<Line>, show: f32, theme: &Theme, window: &mut Window) -> Self {
+        let shape = |text: &str, weight, c: Hsla, window: &mut Window| {
+            let run = ui_run(text, c, weight);
+            window.text_system().shape_line(text.to_owned().into(), px(LIST_SIZE), &[run], None).width.as_f32()
+        };
+        let title_w = {
+            let run = ui_run(&title, alpha(theme.text, show), FontWeight::SEMIBOLD);
+            window.text_system().shape_line(title.clone(), px(LIST_TITLE_SIZE), &[run], None).width.as_f32()
+        };
+        let percent_w = shape(LIST_PERCENT, FontWeight::NORMAL, alpha(theme.muted, show), window);
+        let mut widest: f32 = title_w;
+        for line in &lines {
+            let ink = if line.soft { alpha(theme.muted, show) } else { alpha(theme.text, show) };
+            let mut w = LIST_ICON + LIST_GAP + shape(&line.text, FontWeight::NORMAL, ink, window);
+            if let Some(detail) = &line.detail {
+                w += LIST_GAP + shape(detail, FontWeight::NORMAL, alpha(theme.muted, show), window);
+            }
+            if line.progress.is_some() {
+                w += LIST_GAP + percent_w + LIST_PROGRESS_GAP + LIST_PIE;
+            }
+            widest = widest.max(w);
+        }
+        let h = 2.0 * (LIST_PAD_Y + LIST_BORDER) + LIST_TITLE_H + lines.len() as f32 * LIST_LINE_H;
+        let w = 2.0 * (LIST_PAD_X + LIST_BORDER) + widest + LIST_SLACK;
+        Self { title, lines, size: size(px(w), px(h)) }
+    }
+
+    /// The card itself, with its top left corner at `origin`.
+    pub(crate) fn element(self, origin: Point<Pixels>, show: f32, theme: &Theme) -> AnyElement {
+        let text = alpha(theme.text, show);
+        let muted = alpha(theme.muted, show);
+        let title = div()
+            .h(px(LIST_TITLE_H))
+            .flex()
+            .items_center()
+            .text_size(px(LIST_TITLE_SIZE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text)
+            .whitespace_nowrap()
+            .child(self.title);
+        let lines = self.lines.into_iter().map(move |line| {
+            let ink = if line.soft { muted } else { text };
+            div()
+                .h(px(LIST_LINE_H))
+                .flex()
+                .items_center()
+                .gap(px(LIST_GAP))
+                .text_size(px(LIST_SIZE))
+                .child(div().w(px(LIST_ICON)).h(px(LIST_ICON)).flex_shrink_0().child(line.icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(LIST_GAP))
+                        .child(div().flex_shrink_0().whitespace_nowrap().text_color(ink).child(line.text))
+                        .children(line.detail.map(|detail| div().min_w_0().truncate().text_color(muted).child(detail))),
+                )
+                .children(line.progress.map(|percent| {
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(LIST_PROGRESS_GAP))
+                        .text_color(muted)
+                        .child(format!("{percent}%"))
+                        .child(crate::chrome::progress_pie(f32::from(percent) / 100.0, color(theme.ok)))
+                }))
+        });
+        list_surface(origin, self.size, show, theme).child(title).children(lines).into_any_element()
+    }
+}
+
+pub(crate) fn list_surface(origin: Point<Pixels>, size: Size<Pixels>, show: f32, theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .left(origin.x)
+        .top(origin.y)
+        .w(size.width)
+        .h(size.height)
+        .flex()
+        .flex_col()
+        .px(px(LIST_PAD_X))
+        .py(px(LIST_PAD_Y))
+        .rounded(px(7.0))
+        .overflow_hidden()
+        .bg(alpha(theme.raised, 0.98 * show))
+        .border_1()
+        .border_color(alpha(theme.faint, 0.45 * show))
+        .shadow(vec![BoxShadow {
+            color: alpha(0x000000, 0.30 * show),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+}
+
+/// Draws a card of `title` over `lines` against `anchor`: measured, placed on
+/// `side` of its control and kept inside `stage`. A tab's card is one of
+/// these, and a list of rows elsewhere can be another.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_card(
+    title: impl Into<SharedString>,
+    lines: Vec<Line>,
+    anchor: Bounds<Pixels>,
+    side: Side,
+    stage: Bounds<Pixels>,
+    show: f32,
+    theme: &Theme,
+    window: &mut Window,
+) -> AnyElement {
+    let card = List::new(title.into(), lines, show, theme, window);
+    let placed = place(anchor, card.size, stage, side);
+    card.element(placed.origin, show, theme)
+}
+
+/// Fades a tooltip in over its first moment.
+pub(crate) fn show_for(rest: f32, motion: crate::motion::Style) -> Option<f32> {
+    if rest < 0.0 {
+        return None;
+    }
+    Some(if motion == crate::motion::Style::Off { 1.0 } else { crate::motion::ease_out_cubic(rest / FADE) })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Bounds, Pixels, point, px, size};
+
+    use super::{Side, place};
+
+    fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+    }
+
+    #[test]
+    fn a_tooltip_centres_under_its_control() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let got = place(b(300.0, 100.0, 40.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(got.origin, point(px(270.0), px(136.0)));
+        assert_eq!(got.side, Side::Below);
+    }
+
+    #[test]
+    fn a_tooltip_shifts_inward_at_each_edge() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let at_left = place(b(0.0, 100.0, 20.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(at_left.origin.x, px(4.0));
+        let at_right = place(b(780.0, 100.0, 20.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(at_right.origin.x, px(800.0 - 100.0 - 4.0));
+    }
+
+    #[test]
+    fn a_tooltip_flips_above_when_there_is_no_room_below() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let got = place(b(300.0, 560.0, 40.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Below);
+        assert_eq!(got.side, Side::Above);
+        assert_eq!(got.origin.y, px(560.0 - 6.0 - 24.0));
+    }
+
+    #[test]
+    fn tabs_below_place_a_tooltip_above_its_control() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let got = place(b(300.0, 300.0, 40.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Above);
+        assert_eq!(got.side, Side::Above);
+        assert_eq!(got.origin.y, px(300.0 - 6.0 - 24.0));
+    }
+
+    #[test]
+    fn a_control_at_the_very_top_still_gets_a_tooltip_below() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let got = place(b(300.0, 0.0, 40.0, 30.0), size(px(100.0), px(24.0)), stage, Side::Above);
+        assert_eq!(got.side, Side::Below);
+        assert_eq!(got.origin.y, px(36.0));
+    }
+
+    #[test]
+    fn a_card_beside_its_control_centres_on_its_height() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let row = b(0.0, 200.0, 200.0, 30.0);
+        let got = place(row, size(px(120.0), px(80.0)), stage, Side::Right);
+        assert_eq!(got.origin, point(px(206.0), px(175.0)));
+        assert_eq!(got.side, Side::Right);
+    }
+
+    #[test]
+    fn a_card_beside_a_sidebar_on_the_right_goes_to_the_rows_left() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let row = b(560.0, 200.0, 200.0, 30.0);
+        let got = place(row, size(px(120.0), px(80.0)), stage, Side::Left);
+        assert_eq!(got.origin, point(px(434.0), px(175.0)));
+        assert_eq!(got.side, Side::Left);
+    }
+
+    #[test]
+    fn a_card_beside_its_control_takes_the_other_side_when_it_has_no_room() {
+        let stage = b(0.0, 0.0, 800.0, 600.0);
+        let row = b(600.0, 200.0, 190.0, 30.0);
+        let got = place(row, size(px(200.0), px(80.0)), stage, Side::Right);
+        assert_eq!(got.side, Side::Left);
+        assert_eq!(got.origin.x, px(600.0 - 6.0 - 200.0));
+        let near_top = place(b(0.0, 4.0, 200.0, 30.0), size(px(120.0), px(80.0)), stage, Side::Right);
+        assert_eq!(near_top.origin.y, px(4.0), "kept inside the window's ends");
+    }
+}

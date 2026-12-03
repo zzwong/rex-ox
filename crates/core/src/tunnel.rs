@@ -1,0 +1,639 @@
+//! Forward Port: a port on the server's machine, reached from a port on
+//! this one, as `ssh -L` does.
+//!
+//! The server's `com.superlogical.tunnel.dial` block connects to a host and
+//! port on its side. This side listens; each connection it accepts opens a
+//! `rex.data.bytes.v1` stream on the block's `conn:<uuid>` reference, and
+//! the stream carries the connection's bytes both ways. An empty message
+//! ends one direction, as a TCP half-close does; the server closes the
+//! stream with 1000 once both have ended.
+
+use std::{io, net::SocketAddr, time::Duration};
+
+use anyhow::{Context, Result, anyhow};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+    task::{JoinHandle, JoinSet},
+};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::{
+    control::Control,
+    data::{BYTES_SUBPROTOCOL, DataConn, ssh_data_endpoint},
+    open_request::Deadline,
+    upload::new_uuid,
+};
+
+pub const DIAL: &str = "com.superlogical.tunnel.dial";
+/// The largest binary message a data stream takes.
+const CHUNK: usize = 64 * 1024;
+/// How long to wait after `accept` found the process out of descriptors.
+const OUT_OF_DESCRIPTORS_PAUSE: Duration = Duration::from_millis(100);
+
+/// Whether an `accept` error means the listener itself is gone, so there is
+/// nothing left to accept. Every other error costs at most the connection
+/// being accepted.
+fn listener_closed(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK | libc::EFAULT))
+}
+
+/// Whether `accept` failed because the process is out of descriptors, where
+/// retrying at once would spin until one is freed.
+fn out_of_descriptors(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE))
+}
+
+/// Whether a `block_creator.list` result offers `flavor`.
+pub fn lists_flavor(list: &Value, flavor: &str) -> bool {
+    list["creators"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|c| c["flavors"].as_array().into_iter().flatten())
+        .any(|f| f["flavor"] == flavor)
+}
+
+/// A port being forwarded, until [`Forward::stop`].
+pub struct Forward {
+    /// Where this machine listens.
+    pub local: SocketAddr,
+    /// What the server's machine connects to, as `host:port`.
+    pub target: String,
+    pub block: String,
+    session: String,
+    accept: JoinHandle<()>,
+    activate: Option<oneshot::Sender<()>>,
+}
+
+/// Starts forwarding `local_port` here (0 or a taken port picks a free one)
+/// to `host:port` on the machine of `session`'s server.
+pub async fn start(
+    ctl: Control,
+    connection: u64,
+    server: String,
+    session: String,
+    host: &str,
+    port: u16,
+    local_port: u16,
+) -> Result<Forward> {
+    let listener = prepare_listener(&ctl, connection, local_port).await?;
+    start_forward(&ctl, connection, &server, &session, (host, port), listener, Lifetime::Manual).await
+}
+
+/// A loopback listener reserved without creating a server block.
+pub struct PreparedForward(TcpListener);
+
+pub async fn prepare_forward(ctl: &Control, connection: u64, local_port: u16) -> Result<PreparedForward> {
+    Ok(PreparedForward(prepare_listener(ctl, connection, local_port).await?))
+}
+
+/// Creates a forward on one connection. Call [`Forward::activate`] after accepting it.
+pub async fn start_pinned(
+    ctl: &Control,
+    connection: u64,
+    server: &str,
+    session: &str,
+    target: (&str, u16),
+    prepared: PreparedForward,
+) -> Result<Forward> {
+    let endpoint = ssh_data_endpoint(ctl, connection, server)?;
+    start_forward(ctl, connection, endpoint.as_deref().unwrap_or(server), session, target, prepared.0, Lifetime::Pinned)
+        .await
+}
+
+pub type PreparedOpen = PreparedForward;
+
+pub async fn prepare_open(ctl: &Control, connection: u64) -> Result<PreparedOpen> {
+    prepare_forward(ctl, connection, 0).await
+}
+
+/// Starts a `rex open` forward on the requesting connection, before its deadline.
+pub async fn start_on_connection(
+    ctl: &Control,
+    connection: u64,
+    server: &str,
+    session: &str,
+    target: (&str, u16),
+    prepared: PreparedOpen,
+    deadline: Deadline,
+) -> Result<Forward> {
+    start_forward(ctl, connection, server, session, target, prepared.0, Lifetime::Open(deadline)).await
+}
+
+enum Lifetime {
+    Manual,
+    Pinned,
+    Open(Deadline),
+}
+
+async fn prepare_listener(ctl: &Control, connection: u64, local_port: u16) -> Result<TcpListener> {
+    let creators = ctl.call_on_connection(connection, "block_creator.list", json!({})).await?;
+    if !lists_flavor(&creators, DIAL) {
+        return Err(anyhow!("this Rex server can't forward ports"));
+    }
+    match TcpListener::bind(("127.0.0.1", local_port)).await {
+        Ok(l) => Ok(l),
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await.context("listening on this machine"),
+    }
+}
+
+async fn start_forward(
+    ctl: &Control,
+    connection: u64,
+    server: &str,
+    session: &str,
+    (host, port): (&str, u16),
+    listener: TcpListener,
+    lifetime: Lifetime,
+) -> Result<Forward> {
+    let local = listener.local_addr()?;
+    let input = crate::session::create::NewBlock {
+        session_id: session.to_owned(),
+        flavor: DIAL.into(),
+        options: Some(json!({"host": host, "port": port, "client_address": local.to_string()})),
+        label: None,
+    };
+    // Discovery and binding can take time; check again before creating the block.
+    if let Lifetime::Open(deadline) = lifetime {
+        deadline.check()?;
+    }
+    let made = ctl
+        .prepare_creation(connection)?
+        .with(input)
+        .open_detached()
+        .await
+        .context("starting the tunnel on the server")?;
+    let block = made.block_id;
+    let (c, server, s, b) = (ctl.clone(), server.to_owned(), session.to_owned(), block.clone());
+    let pin_streams = !matches!(lifetime, Lifetime::Manual);
+    let (activate, ready) = if matches!(lifetime, Lifetime::Pinned) {
+        let (tx, rx) = oneshot::channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let accept = tokio::spawn(async move {
+        if let Some(ready) = ready
+            && ready.await.is_err()
+        {
+            return;
+        }
+        let mut streams = JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = streams.join_next(), if !streams.is_empty() => {},
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        let (c, srv, s, b) = (c.clone(), server.clone(), s.clone(), b.clone());
+                        let epoch = if pin_streams { connection } else { c.connection() };
+                        streams.spawn(async move { let _ = relay(&c, epoch, &srv, &s, &b, stream).await; });
+                    }
+                    // A connection that went away before it was accepted, an
+                    // interrupted call or an exhausted descriptor table must
+                    // not take the whole forward, and its live connections,
+                    // down with it.
+                    Err(e) if listener_closed(&e) => break,
+                    Err(e) => {
+                        if out_of_descriptors(&e) {
+                            tokio::time::sleep(OUT_OF_DESCRIPTORS_PAUSE).await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    Ok(Forward { local, target, block, session: session.to_owned(), accept, activate })
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+impl Forward {
+    pub fn activate(&mut self) {
+        if let Some(activate) = self.activate.take() {
+            let _ = activate.send(());
+        }
+    }
+
+    pub fn stop_listening(&self) {
+        self.accept.abort();
+    }
+
+    /// Stops listening and closes the tunnel, which ends its connections.
+    pub async fn stop(self, ctl: &Control) {
+        self.stop_on_connection(ctl, ctl.connection()).await;
+    }
+
+    /// Cancels a provisional forward without closing a block on a new connection.
+    pub async fn stop_on_connection(self, ctl: &Control, connection: u64) {
+        let _ = self.close_on_connection(ctl, connection).await;
+    }
+
+    /// Stops listening and reports whether the server closed the dial block.
+    pub fn close_on_connection(
+        self,
+        ctl: &Control,
+        connection: u64,
+    ) -> impl Future<Output = Result<()>> + Send + use<> {
+        self.accept.abort();
+        let reply = ctl.request_on_connection(
+            connection,
+            "block.close",
+            json!({"session_id": self.session, "block_id": self.block}),
+        );
+        async move { reply.await.map(|_| ()) }
+    }
+}
+
+/// Carries one accepted connection over its own stream of the tunnel.
+async fn relay(ctl: &Control, connection: u64, server: &str, session: &str, block: &str, tcp: TcpStream) -> Result<()> {
+    let r = ctl
+        .call_on_connection(
+            connection,
+            "data.connect",
+            json!({
+                "session_id": session,
+                "block_id": block,
+                "data_ref_id": format!("conn:{}", new_uuid()?),
+                "subprotocol": BYTES_SUBPROTOCOL,
+            }),
+        )
+        .await?;
+    let ticket = r["ticket"].as_str().ok_or_else(|| anyhow!("data.connect returned no ticket"))?;
+    let conn = DataConn::open_as(server, ticket, BYTES_SUBPROTOCOL).await?;
+    let (mut ws_tx, mut ws_rx) = conn.ws.split();
+    let (mut tcp_rx, mut tcp_tx) = tcp.into_split();
+    let up = async {
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = tcp_rx.read(&mut buf).await?;
+            ws_tx.send(Message::binary(buf[..n].to_vec())).await?;
+            // An empty message is this side's end of input.
+            if n == 0 {
+                return anyhow::Ok(());
+            }
+        }
+    };
+    let down = async {
+        while let Some(msg) = ws_rx.next().await {
+            match msg? {
+                Message::Binary(b) if b.is_empty() => tcp_tx.shutdown().await?,
+                Message::Binary(b) => tcp_tx.write_all(&b).await?,
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        anyhow::Ok(())
+    };
+    tokio::pin!(up, down);
+    tokio::select! {
+        result = &mut down => result,
+        result = &mut up => {
+            // Local EOF ends only one direction; the peer can still send data.
+            result?;
+            down.await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::tests::{PeerWs, answer, install_test_ssh_attachment, next_request, serve_one, until_closed};
+    use crate::test_socket::SocketDir;
+    use tokio::net::UnixListener;
+    use tokio::time::{Instant, timeout, timeout_at};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::handshake::server::{ErrorResponse, Request, Response},
+    };
+
+    const SESSION: &str = "session:fixture";
+    const BLOCK: &str = "block:fixture";
+    const TEST_LIMIT: Duration = Duration::from_secs(5);
+
+    async fn control(streams: usize, forward: bool) -> (Control, JoinHandle<()>) {
+        let (endpoint, peer) = serve_one(move |mut ws| async move {
+            if forward {
+                let list = next_request(&mut ws).await;
+                assert_eq!(list["method"], "block_creator.list");
+                answer(&mut ws, &list, json!({"creators": [{"flavors": [{"flavor": DIAL}]}]})).await;
+                let new = next_request(&mut ws).await;
+                assert_eq!(new["method"], "session.new_block");
+                answer(&mut ws, &new, json!({"block_id": BLOCK})).await;
+            }
+            for _ in 0..streams {
+                let connect = next_request(&mut ws).await;
+                assert_eq!(connect["method"], "data.connect");
+                assert_eq!(connect["payload"]["subprotocol"], BYTES_SUBPROTOCOL);
+                answer(&mut ws, &connect, json!({"ticket": "AAAAAAAAAAAAAAAAAAAAAA"})).await;
+            }
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _) = Control::connect(&endpoint).await.unwrap();
+        (ctl, peer)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn select_bytes(req: &Request, mut response: Response) -> std::result::Result<Response, ErrorResponse> {
+        assert_eq!(req.uri().path(), "/api/data");
+        assert_eq!(req.headers()["Sec-WebSocket-Protocol"], BYTES_SUBPROTOCOL);
+        response.headers_mut().insert("Sec-WebSocket-Protocol", BYTES_SUBPROTOCOL.parse().unwrap());
+        Ok(response)
+    }
+
+    async fn data_peer(listener: &TcpListener) -> PeerWs {
+        let (stream, _) = listener.accept().await.unwrap();
+        data_socket(stream).await
+    }
+
+    async fn data_socket<S>(stream: S) -> tokio_tungstenite::WebSocketStream<S>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let mut ws = accept_hdr_async(stream, select_bytes).await.unwrap();
+        let mut hello = vec![0; 17];
+        hello[0] = 0x01;
+        assert_eq!(ws.next().await.unwrap().unwrap(), Message::binary(hello));
+        let mut welcome = vec![0; 32];
+        welcome[0] = 0x81;
+        ws.send(Message::binary(welcome)).await.unwrap();
+        ws
+    }
+
+    #[tokio::test]
+    async fn pinned_forward_opens_data_on_the_requesting_ssh_socket() {
+        timeout(TEST_LIMIT, async {
+            let dir = SocketDir::new("attached.sock");
+            let socket = dir.path().join("attached.sock");
+            let data = UnixListener::bind(&socket).unwrap();
+            let (mut ctl, peer) = control(1, true).await;
+            install_test_ssh_attachment(&mut ctl, socket);
+            let connection = ctl.connection();
+            let prepared = prepare_open(&ctl, connection).await.unwrap();
+            // The address cannot open another SSH connection. Only the socket
+            // captured from the control handshake can receive the ticket.
+            let mut forward =
+                start_pinned(&ctl, connection, "ssh://", SESSION, ("127.0.0.1", 80), prepared).await.unwrap();
+            forward.activate();
+            let mut tcp = TcpStream::connect(forward.local).await.unwrap();
+            let (stream, _) = data.accept().await.unwrap();
+            let mut ws = data_socket(stream).await;
+            send_up(&mut tcp, &mut ws, b'Q').await;
+            send_down(&mut ws, &mut tcp, b'A').await;
+            drop(forward);
+            ctl.close();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn relay_pair() -> (Control, JoinHandle<()>, JoinHandle<Result<()>>, TcpStream, PeerWs) {
+        let (ctl, control_peer) = control(1, false).await;
+        let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", data.local_addr().unwrap());
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(tcp.local_addr().unwrap()).await.unwrap();
+        let (accepted, _) = tcp.accept().await.unwrap();
+        let c = ctl.clone();
+        let task = tokio::spawn(async move { relay(&c, c.connection(), &endpoint, SESSION, BLOCK, accepted).await });
+        let ws = data_peer(&data).await;
+        (ctl, control_peer, task, client, ws)
+    }
+
+    async fn send_down<S>(ws: &mut tokio_tungstenite::WebSocketStream<S>, tcp: &mut TcpStream, byte: u8)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        ws.send(Message::binary(vec![byte])).await.unwrap();
+        assert_eq!(tcp.read_u8().await.unwrap(), byte);
+    }
+
+    async fn send_up<S>(tcp: &mut TcpStream, ws: &mut tokio_tungstenite::WebSocketStream<S>, byte: u8)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        tcp.write_u8(byte).await.unwrap();
+        assert_eq!(ws.next().await.unwrap().unwrap(), Message::binary(vec![byte]));
+    }
+
+    fn assert_terminal_read(result: io::Result<usize>) {
+        match result {
+            Ok(0) => (),
+            Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) => (),
+            other => panic!("expected EOF or a terminal socket error, got {other:?}"),
+        }
+    }
+
+    async fn established_data_end(explicit_close: bool) {
+        timeout(TEST_LIMIT, async {
+            let (ctl, control_peer, task, mut client, mut ws) = relay_pair().await;
+            send_down(&mut ws, &mut client, b'r').await;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            if explicit_close {
+                ws.send(Message::Close(None)).await.unwrap();
+            } else {
+                drop(ws);
+            }
+            let mut byte = [0];
+            let (read, end) = tokio::join!(timeout_at(deadline, client.read(&mut byte)), timeout_at(deadline, task));
+            let read = read.unwrap_or_else(|_| {
+                panic!("TCP client still waiting after data socket ended; relay completed: {}", end.is_ok());
+            });
+            assert_terminal_read(read);
+            let result = end.expect("relay stayed alive after data socket ended").unwrap();
+            if explicit_close {
+                result.unwrap();
+            }
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn data_socket_drop_ends_an_established_tcp_connection() {
+        established_data_end(false).await;
+    }
+
+    #[tokio::test]
+    async fn websocket_close_ends_an_established_tcp_connection() {
+        established_data_end(true).await;
+    }
+
+    #[tokio::test]
+    async fn remote_half_close_keeps_forwarding_upstream() {
+        timeout(TEST_LIMIT, async {
+            let (ctl, control_peer, task, mut client, mut ws) = relay_pair().await;
+            send_down(&mut ws, &mut client, b'r').await;
+            ws.send(Message::binary(Vec::new())).await.unwrap();
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            send_up(&mut client, &mut ws, b'u').await;
+            client.shutdown().await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::binary(Vec::new()));
+            ws.send(Message::Close(None)).await.unwrap();
+            task.await.unwrap().unwrap();
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_half_close_sends_one_empty_message_and_keeps_forwarding_downstream() {
+        timeout(TEST_LIMIT, async {
+            let (ctl, control_peer, task, mut client, mut ws) = relay_pair().await;
+            client.shutdown().await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::binary(Vec::new()));
+            send_down(&mut ws, &mut client, b'r').await;
+            // A round trip before close lets us check for extra empty messages without sleeping.
+            let ping = vec![b'p'];
+            ws.send(Message::Ping(ping.clone().into())).await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Pong(ping.into()));
+            ws.send(Message::Close(None)).await.unwrap();
+            task.await.unwrap().unwrap();
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_stream_keeps_sibling_and_future_connections_open() {
+        timeout(TEST_LIMIT, async {
+            let (ctl, control_peer) = control(3, true).await;
+            let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", data.local_addr().unwrap());
+            let forward =
+                start(ctl.clone(), ctl.connection(), endpoint, SESSION.into(), "localhost", 80, 0).await.unwrap();
+            let mut first = TcpStream::connect(forward.local).await.unwrap();
+            let mut first_ws = data_peer(&data).await;
+            send_down(&mut first_ws, &mut first, b'a').await;
+            let mut sibling = TcpStream::connect(forward.local).await.unwrap();
+            let mut sibling_ws = data_peer(&data).await;
+            send_down(&mut sibling_ws, &mut sibling, b'b').await;
+
+            drop(first_ws);
+            assert_terminal_read(
+                timeout(Duration::from_secs(1), first.read(&mut [0])).await.expect("failed stream did not end"),
+            );
+            send_up(&mut sibling, &mut sibling_ws, b'c').await;
+            send_down(&mut sibling_ws, &mut sibling, b'd').await;
+            let mut later = TcpStream::connect(forward.local).await.unwrap();
+            let mut later_ws = data_peer(&data).await;
+            send_up(&mut later, &mut later_ws, b'e').await;
+            send_down(&mut later_ws, &mut later, b'f').await;
+            drop(forward);
+            ctl.close();
+            control_peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn an_accept_error_keeps_the_forward_unless_the_listener_is_gone() {
+        let error = io::Error::from_raw_os_error;
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ECONNABORTED, libc::EINTR, libc::EPROTO] {
+            assert!(!listener_closed(&error(errno)), "{errno} ends the forward");
+        }
+        for errno in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
+            assert!(listener_closed(&error(errno)), "{errno} keeps accepting");
+        }
+        assert!(out_of_descriptors(&error(libc::EMFILE)));
+        assert!(out_of_descriptors(&error(libc::ENFILE)));
+        assert!(!out_of_descriptors(&error(libc::ECONNABORTED)));
+    }
+
+    #[tokio::test]
+    async fn manual_forward_worker_does_not_discover_or_create_on_a_new_connection() {
+        use crate::control::{Event, tests::accept_revision};
+        timeout(TEST_LIMIT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (drop_peer, dropped) = tokio::sync::oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let first = accept_revision(&listener, 25, 25).await;
+                dropped.await.unwrap();
+                drop(first);
+                let mut second = accept_revision(&listener, 25, 25).await;
+                let read = next_request(&mut second).await;
+                assert_eq!(read["method"], "session.list", "the stale action must not start discovery");
+                answer(&mut second, &read, json!({})).await;
+                until_closed(second).await;
+            });
+            let (ctl, mut events) = Control::connect(&endpoint).await.unwrap();
+            let worker = start(ctl.clone(), ctl.connection(), endpoint, SESSION.into(), "localhost", 80, 0);
+            drop_peer.send(()).unwrap();
+            assert!(matches!(events.recv().await, Some(Event::Lost(_))));
+            assert!(matches!(events.recv().await, Some(Event::Back { connection: 2, .. })));
+            assert!(worker.await.is_err());
+            ctl.call("session.list", json!({})).await.unwrap();
+            ctl.close();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_expired_open_does_not_create_a_dial_block_after_discovery() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            let list = next_request(&mut ws).await;
+            assert_eq!(list["method"], "block_creator.list");
+            answer(&mut ws, &list, json!({"creators": [{"flavors": [{"flavor": DIAL}]}]})).await;
+            // A later request shares the same send queue, so no sleep is needed
+            // to prove the mutation wasn't enqueued.
+            let barrier = next_request(&mut ws).await;
+            assert_eq!(barrier["method"], "fixture.barrier");
+            answer(&mut ws, &barrier, json!({})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let deadline = Deadline::from_payload(&json!({"timeout_ms": 0}), std::time::Instant::now());
+        let prepared = prepare_open(&ctl, ctl.connection()).await.unwrap();
+        let result = start_on_connection(
+            &ctl,
+            ctl.connection(),
+            &endpoint,
+            "session:fixture",
+            ("localhost", 80),
+            prepared,
+            deadline,
+        )
+        .await;
+        assert_eq!(result.err().unwrap().to_string(), "the open request expired");
+        ctl.call("fixture.barrier", json!({})).await.unwrap();
+        ctl.close();
+        peer.await.unwrap();
+    }
+
+    #[test]
+    fn finds_the_dial_flavor_in_the_creator_list() {
+        let list = json!({"creators": [
+            {"name": "com.superlogical.terminal", "flavors": [{"flavor": "com.superlogical.terminal.shell", "name": "shell"}]},
+            {"name": "com.superlogical.tunnel", "flavors": [
+                {"flavor": DIAL, "name": "dial"},
+                {"flavor": "com.superlogical.tunnel.listen", "name": "listen"}
+            ]}
+        ]});
+        assert!(lists_flavor(&list, DIAL));
+        assert!(!lists_flavor(&json!({"creators": []}), DIAL));
+        assert!(!lists_flavor(&json!({}), DIAL));
+    }
+}

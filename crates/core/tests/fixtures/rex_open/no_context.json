@@ -1,0 +1,12 @@
+{
+  "type": "event", "seq": 7,
+  "payload": {"type": "client_perform_requested", "payload": {
+    "call_id": "1", "action": "client.url.open", "args": {"url": "file:///srv/fixture/notes.txt"},
+    "origin": "cli",
+    "requester": {
+      "client_id": "client:fixture-1",
+      "info": {"kind": "cli", "platform": "linux", "name": "rex", "version": "0.1.0-snapshot.2683"},
+      "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1234}
+    }
+  }}
+}

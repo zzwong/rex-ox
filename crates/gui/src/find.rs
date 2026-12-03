@@ -1,0 +1,768 @@
+//! Finding text in a pane, scrollback included, with libghostty's search.
+
+use std::time::{Duration, Instant};
+
+use ghostty_vt::{
+    Terminal,
+    screen::{Screen, TrackedGridRef},
+    search::{Scroll, Search},
+    terminal::{Point, PointCoordinate, PointSpace},
+};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    prelude::*,
+    *,
+};
+
+pub use rex_core::find::{Hit, advance, hits_of};
+use rex_core::{
+    copy_mode::{match_start, match_starts},
+    copy_motion::{Pos, next_match},
+    pane::Pane,
+    view::SessionView,
+};
+
+use crate::{
+    float_shelf::{FindRestore, RestoreStatus},
+    workspace::{Command, Workspace},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FindDirection {
+    Previous,
+    Next,
+}
+
+impl FindDirection {
+    pub(crate) fn from_next(next: bool) -> Self {
+        if next { Self::Next } else { Self::Previous }
+    }
+
+    pub(crate) fn command(self) -> Command {
+        Command::FindNext(self == Self::Next)
+    }
+
+    pub(crate) fn for_enter(shift: bool) -> Self {
+        Self::from_next(!shift)
+    }
+
+    pub(crate) fn older(self) -> bool {
+        self == Self::Previous
+    }
+}
+
+const FIND_SPEECH_PAUSE: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MatchCount {
+    pub(crate) position: usize,
+    pub(crate) total: usize,
+}
+
+impl MatchCount {
+    pub(crate) fn new(total: usize, selected: Option<usize>) -> Self {
+        // Ghostty indexes newest first; Find Next counts up toward newer output.
+        let position = selected.and_then(|index| total.checked_sub(index)).unwrap_or(0);
+        Self { position, total }
+    }
+}
+
+#[derive(Default)]
+struct MatchFeedback {
+    after: Option<Instant>,
+    live: Option<MatchCount>,
+}
+
+impl MatchFeedback {
+    fn observe(&mut self, count: Option<MatchCount>, active: bool, now: Instant) {
+        // Expose later count changes for review without reading out background output.
+        if !active || self.live != count {
+            self.live = None;
+        }
+        if !active {
+            self.after = None;
+        } else if count.is_some() && self.after.is_some_and(|after| now >= after) {
+            self.after = None;
+            self.live = count;
+        }
+    }
+}
+
+pub struct Find {
+    pub block: String,
+    pub input: Entity<InputState>,
+    pub needle: String,
+    pub(crate) float_restore: Option<FindRestore>,
+    /// Bound to the terminal it was made with; a new stream for the pane
+    /// replaces the terminal, and the search is made again.
+    search: Option<Search>,
+    pub total: usize,
+    pub selected: Option<usize>,
+    pub hits: Vec<Hit>,
+    pub opened: Instant,
+    /// Still searching; frames keep coming until it's done.
+    pub busy: bool,
+    /// Closing Find gives the match back to copy mode if it still owns this pane.
+    pub from_copy: bool,
+    copy_search: Option<CopySearch>,
+    pending_select: bool,
+    accept_when_ready: bool,
+    feedback: MatchFeedback,
+    feedback_timer: Option<Task<()>>,
+    /// When the needle last changed, for the matches' bloom.
+    pub changed: Instant,
+    _subscription: Subscription,
+}
+
+struct CopySearch {
+    cursor: Option<TrackedGridRef>,
+    screen: Option<Screen>,
+    back: bool,
+}
+
+impl CopySearch {
+    fn new(t: &Terminal, at: Pos, back: bool) -> Self {
+        let cursor = t.track_grid_ref(Point::Screen(PointCoordinate { x: at.col, y: at.row as u32 })).ok();
+        Self { cursor, screen: t.active_screen().ok(), back }
+    }
+
+    fn origin(&self, t: &Terminal) -> Option<Pos> {
+        if self.screen != t.active_screen().ok() {
+            return None;
+        }
+        self.cursor.as_ref()?.point(PointSpace::Screen).ok().flatten().map(|p| Pos::new(p.x, u64::from(p.y)))
+    }
+
+    fn select(&self, s: &mut Search, pane: &mut Pane) {
+        let Some(t) = pane.terminal() else { return };
+        let matches = s.matches(t).unwrap_or_default();
+        if matches.is_empty() {
+            return;
+        }
+        let starts = match_starts(t, &matches);
+        let target = self
+            .origin(t)
+            .and_then(|at| next_match(&starts, at, self.back))
+            .and_then(|(pos, _)| matches.iter().position(|m| match_start(t, m) == Some(pos)))
+            .unwrap_or(0);
+        let selected = s.selected_index().ok().flatten().filter(|i| *i < matches.len());
+        if selected == Some(target) {
+            return;
+        }
+        if selected.is_none() && target == 0 {
+            pane.select_search_match(s, true);
+            return;
+        }
+        // Ghostty can only step. Skip scrolling until the final step, so
+        // the pane never visits the matches between the newest and this one.
+        let _ = s.set_select_scroll(Some(Scroll::None));
+        let current = selected.unwrap_or_else(|| {
+            let _ = s.select_next(t);
+            0
+        });
+        let len = matches.len();
+        let older_steps = if target >= current { target - current } else { len - (current - target) };
+        let newer_steps = len - older_steps;
+        let older = older_steps <= newer_steps;
+        for _ in 1..older_steps.min(newer_steps) {
+            let moved = if older { s.select_next(t) } else { s.select_prev(t) };
+            if !matches!(moved, Ok(true)) {
+                break;
+            }
+        }
+        let _ = s.set_select_scroll(Some(Scroll::IfNeeded));
+        pane.select_search_match(s, older);
+    }
+}
+
+impl Find {
+    /// Searches again for `needle`.
+    fn restart(&mut self, t: &Terminal) {
+        let needle = self.needle.clone();
+        if self.search.is_none() {
+            self.search = Search::new(t).ok();
+            if let Some(s) = self.search.as_mut() {
+                let _ = s.set_select_scroll(Some(Scroll::IfNeeded));
+            }
+        }
+        let Some(s) = self.search.as_mut() else { return };
+        let _ = s.set_needle(t, (!needle.is_empty()).then_some(needle.as_str()));
+        // Ordinary Find can select its newest match as soon as it has one.
+        self.pending_select = true;
+        self.accept_when_ready = false;
+        self.changed = Instant::now();
+    }
+
+    /// Catches up with new output and collects the matches in view.
+    pub fn refresh(&mut self, pane: &mut Pane) {
+        self.hits.clear();
+        let Some(t) = pane.terminal() else { return };
+        if self.search.is_none() && !self.needle.is_empty() {
+            self.restart(t);
+        }
+        let Some(s) = self.search.as_mut() else { return };
+        self.busy = !advance(s, t);
+        self.total = s.total_matches().unwrap_or(0);
+        if self.pending_select && self.total > 0 && (self.copy_search.is_none() || !self.busy) {
+            self.pending_select = false;
+            match &self.copy_search {
+                Some(origin) => origin.select(s, pane),
+                None => pane.select_search_match(s, true),
+            }
+        }
+        let Some(t) = pane.terminal() else { return };
+        self.selected = s.selected_index().ok().flatten();
+        let selected = s.selected_match(t).ok().flatten();
+        for m in s.viewport_matches(t).unwrap_or_default() {
+            let is = selected.as_ref().is_some_and(|sel| sel.equals(t, &m).unwrap_or(false));
+            hits_of(t, &m, is, &mut self.hits);
+        }
+    }
+
+    fn waiting_for_copy_match(&self) -> bool {
+        self.copy_search.is_some() && self.pending_select && self.busy
+    }
+
+    pub(crate) fn has_search(&self) -> bool {
+        self.search.is_some() && !self.needle.is_empty()
+    }
+
+    pub fn can_step(&self) -> bool {
+        self.has_search() && self.total > 0 && !self.waiting_for_copy_match()
+    }
+
+    fn step(&mut self, pane: &mut Pane, direction: FindDirection) {
+        if self.can_step()
+            && let Some(s) = self.search.as_mut()
+        {
+            pane.select_search_match(s, direction.older());
+        }
+    }
+
+    pub fn forget_terminal(&mut self) {
+        self.search = None;
+        self.total = 0;
+        self.selected = None;
+        self.hits.clear();
+        self.busy = false;
+        self.pending_select = false;
+        self.accept_when_ready = false;
+        self.feedback = MatchFeedback::default();
+        self.feedback_timer = None;
+        if let Some(origin) = &mut self.copy_search {
+            origin.cursor = None;
+        }
+    }
+
+    fn settled_count(&self) -> Option<MatchCount> {
+        (self.has_search() && !self.busy).then(|| MatchCount::new(self.total, self.selected))
+    }
+
+    pub(crate) fn match_feedback(&self) -> Option<(MatchCount, bool)> {
+        if self.feedback.after.is_some() {
+            return None;
+        }
+        self.settled_count().map(|count| (count, self.feedback.live == Some(count)))
+    }
+
+    fn ready_to_accept(&self) -> bool {
+        self.accept_when_ready && !self.waiting_for_copy_match()
+    }
+}
+
+impl Workspace {
+    pub(crate) fn active_find(&self) -> Option<&Find> {
+        let find = self.find.as_ref()?;
+        // A pending focus request isn't proof that the pane on screen changed.
+        let focused = SessionView::of(&self.view).active_window()?.focused_block_id()?;
+        (find.block == focused && self.terms.contains_key(focused)).then_some(find)
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.focused_block() else { return };
+        self.open_pane_find(block, None, window, cx);
+    }
+
+    pub(crate) fn open_copy_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(copy) = self.copy.as_mut() else { return };
+        let Some(t) = self.terms.get(&copy.block).and_then(|t| t.pane.terminal()) else { return };
+        copy.clear_count();
+        let origin = CopySearch::new(t, copy.at(), back);
+        let block = copy.block.clone();
+        self.open_pane_find(block, Some(origin), window, cx);
+    }
+
+    fn open_pane_find(
+        &mut self,
+        block: String,
+        copy_search: Option<CopySearch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.terms.contains_key(&block) {
+            return;
+        }
+        self.cancel_tiled_drag();
+        self.reset_scrolling();
+        if let Some(copy) = self.copy.as_mut().filter(|c| c.block == block) {
+            copy.cancel_jump();
+        }
+        let previous = self.find.as_ref().map_or_else(|| self.last_find.clone(), |f| f.needle.clone());
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(previous).placeholder("Find"));
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            i.select_all(window, cx);
+        });
+        let subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::Change => ws.find_restart(cx),
+            InputEvent::PressEnter { shift, .. } if ws.overlay_action_takes_key("enter") => {
+                ws.find_step(FindDirection::for_enter(*shift), cx);
+            }
+            _ => {}
+        });
+        let now = Instant::now();
+        let from_copy = self.copy.as_ref().is_some_and(|c| c.block == block);
+        self.find = Some(Find {
+            block,
+            input,
+            needle: String::new(),
+            float_restore: None,
+            search: None,
+            total: 0,
+            selected: None,
+            hits: Vec::new(),
+            opened: now,
+            busy: false,
+            from_copy,
+            copy_search,
+            pending_select: false,
+            accept_when_ready: false,
+            feedback: MatchFeedback::default(),
+            feedback_timer: None,
+            changed: now,
+            _subscription: subscription,
+        });
+        self.find_restart(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn sync_find_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut restore) = self.find.as_mut().and_then(|f| f.float_restore.take()) else { return };
+        match restore.observe(self.shelf_tab(), rex_core::session::active_window(&self.view)) {
+            RestoreStatus::Focused => {
+                let had_focus =
+                    self.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
+                if self.dismiss_find(cx) && had_focus {
+                    self.focus.focus(window, cx);
+                }
+            }
+            RestoreStatus::Waiting => {
+                if let Some(find) = &mut self.find {
+                    find.float_restore = Some(restore);
+                }
+            }
+            RestoreStatus::Cancelled => {}
+        }
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_find(cx) {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// A copy search must not scroll the pane again after its entry view is restored.
+    pub(crate) fn cancel_copy_find(&mut self, block: &str, cx: &mut Context<Self>) {
+        if !self.find.as_ref().is_some_and(|f| f.block == block && f.copy_search.is_some()) {
+            return;
+        }
+        let f = self.find.take().unwrap();
+        self.last_find = f.needle;
+        let input_focus = f.input.read(cx).focus_handle(cx);
+        let Some(handle) = self.window_handle.downcast::<Workspace>() else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |ws, window, cx| {
+                if ws.find.is_none() && input_focus.is_focused(window) {
+                    ws.focus.focus(window, cx);
+                }
+            });
+        });
+    }
+
+    fn dismiss_find(&mut self, cx: &mut Context<Self>) -> bool {
+        let hand_back = self.active_find().is_some_and(|f| f.from_copy);
+        let Some(f) = self.find.take() else { return false };
+        if hand_back {
+            self.find_hand_back(&f, cx);
+        }
+        self.last_find = f.needle;
+        cx.notify();
+        true
+    }
+
+    /// A search made from copy mode takes copy mode back to the match it is
+    /// on, and leaves it searching for what Find looked for.
+    fn find_hand_back(&mut self, f: &Find, cx: &mut Context<Self>) {
+        if !self.copy.as_ref().is_some_and(|c| c.block == f.block) {
+            return;
+        }
+        let (needle, hit) = (&f.needle, f.hits.iter().find(|h| h.selected).copied());
+        let back = f.copy_search.as_ref().is_some_and(|origin| origin.back);
+        self.in_copy_mode(cx, |copy, pane| {
+            copy.search_for(needle, back, pane);
+            if let Some(hit) = hit {
+                copy.put(pane, hit.from, hit.row);
+            }
+            crate::copymode::Outcome::Stay
+        });
+    }
+
+    fn find_restart(&mut self, cx: &mut Context<Self>) {
+        if self.active_find().is_none() {
+            return;
+        }
+        let f = self.find.as_mut().unwrap();
+        let needle = f.input.read(cx).value().to_string();
+        if f.needle != needle {
+            f.feedback.live = None;
+            // Wait for a pause in typing as well as for the search to settle.
+            let after = (!needle.is_empty()).then(|| Instant::now() + FIND_SPEECH_PAUSE);
+            f.feedback.after = after;
+            f.feedback_timer = after.map(|after| {
+                cx.spawn(async move |workspace, cx| {
+                    cx.background_executor().timer(after.saturating_duration_since(Instant::now())).await;
+                    let _ = workspace.update(cx, |_, cx| cx.notify());
+                })
+            });
+        }
+        f.needle = needle;
+        let Some(term) = self.terms.get_mut(&f.block) else { return };
+        let Some(t) = term.pane.terminal() else { return };
+        f.restart(t);
+        f.refresh(&mut term.pane);
+        cx.notify();
+    }
+
+    pub(crate) fn find_step(&mut self, direction: FindDirection, cx: &mut Context<Self>) {
+        if !self.active_find().is_some_and(Find::can_step) {
+            return;
+        }
+        let f = self.find.as_mut().unwrap();
+        let Some(term) = self.terms.get_mut(&f.block) else { return };
+        f.feedback.after = Some(Instant::now());
+        f.feedback_timer = None;
+        f.step(&mut term.pane, direction);
+        f.refresh(&mut term.pane);
+        cx.notify();
+    }
+
+    /// Called each frame before the panes are painted. Returns whether the
+    /// selected match changed position.
+    pub fn find_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(find) = self.find.as_ref() else { return false };
+        if self.active_find().is_none() {
+            let had_focus = find.input.read(cx).focus_handle(cx).is_focused(window);
+            self.dismiss_find(cx);
+            if had_focus {
+                self.focus.focus(window, cx);
+            }
+            return false;
+        }
+        let f = self.find.as_mut().unwrap();
+        let before = f.hits.iter().find(|h| h.selected).copied();
+        let feedback_before = f.match_feedback();
+        let count = if let Some(t) = self.terms.get_mut(&f.block) {
+            f.refresh(&mut t.pane);
+            f.settled_count()
+        } else {
+            f.hits.clear();
+            None
+        };
+        let after = f.hits.iter().find(|h| h.selected).copied();
+        let accepting = f.ready_to_accept();
+        let active = !accepting && window.is_window_active() && f.input.read(cx).focus_handle(cx).is_focused(window);
+        f.feedback.observe(count, active, Instant::now());
+        // The overlay was built before the stage ran its search for this frame.
+        if window.is_a11y_active() && feedback_before != f.match_feedback() {
+            window.request_animation_frame();
+        }
+        if accepting && let Some(handle) = window.window_handle().downcast::<Workspace>() {
+            let input = f.input.entity_id();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |ws, window, cx| {
+                    if ws.active_find().is_some_and(|f| f.input.entity_id() == input && f.ready_to_accept()) {
+                        ws.close_find(window, cx);
+                    }
+                });
+            });
+        }
+        before != after
+    }
+
+    pub fn find_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let physical = crate::keys::current_physical();
+        match crate::workspace::shortcut_with_physical(&ev.keystroke, physical, &self.keys) {
+            // Pasting goes into the field: it's where the typing is.
+            Some(Command::Paste) => {
+                if !ev.is_held
+                    && let (Some(text), Some(f)) = (cx.read_from_clipboard().and_then(|c| c.text()), self.find.as_ref())
+                {
+                    let line = text.lines().next().unwrap_or_default().to_owned();
+                    f.input.update(cx, |i, cx| i.insert(line, window, cx));
+                    self.find_restart(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            // Keys that go somewhere else take the user there; find gives
+            // way. Keys that act on the pane or the text stay with the field.
+            Some(
+                cmd @ (Command::OpenPalette
+                | Command::OpenSessions
+                | Command::OpenAnything
+                | Command::ChooseTheme
+                | Command::NewTab
+                | Command::NewSession
+                | Command::NextTab
+                | Command::PrevTab
+                | Command::GoToTab(_)
+                | Command::GoToTabNumber(_)
+                | Command::GoToLastTab
+                | Command::ToggleSidebar
+                | Command::Leader),
+            ) => {
+                if !ev.is_held || crate::commands::repeats(&cmd) {
+                    if !ev.is_held {
+                        self.remember_shortcut(&ev.keystroke, physical, &cmd);
+                    }
+                    self.close_find(window, cx);
+                    self.command_in(cmd, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            Some(cmd @ Command::FindNext(_)) => {
+                self.command_in(cmd, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => {}
+        }
+        match ev.keystroke.key.as_str() {
+            "escape" => self.close_find(window, cx),
+            "up" => self.find_step(FindDirection::Previous, cx),
+            "down" => self.find_step(FindDirection::Next, cx),
+            // A search from copy mode is done when its match is: enter takes
+            // it there and gives the keys back, rather than stepping on.
+            "enter" if self.find.as_ref().is_some_and(|f| f.from_copy) => {
+                if let Some(f) = self.find.as_mut().filter(|f| f.waiting_for_copy_match()) {
+                    f.accept_when_ready = true;
+                } else {
+                    self.close_find(window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ghostty_vt::terminal::Options;
+    use gpui_kit::{Focusable, KeyDownEvent, Keystroke};
+    use rex_core::copy_mode::CopyMode;
+
+    use super::{
+        CopySearch, FIND_SPEECH_PAUSE, Instant, MatchCount, MatchFeedback, Pane, Pos, Search, Terminal, match_start,
+    };
+    use crate::{
+        term::Term,
+        workspace::tests::{feed_test_terminal, focused_pane_view, replace_test_terminal_stream, with_test_workspace},
+    };
+
+    #[test]
+    fn find_feedback_waits_for_the_query_and_ignores_unsolicited_results() {
+        let now = Instant::now();
+        let settled = now + FIND_SPEECH_PAUSE;
+        let four = Some(MatchCount::new(4, Some(0)));
+        let five = Some(MatchCount::new(5, Some(1)));
+        let mut feedback = MatchFeedback { after: Some(settled), live: None };
+        feedback.observe(four, true, now);
+        assert_eq!(feedback.live, None);
+        feedback.observe(None, true, settled);
+        assert_eq!(feedback.live, None);
+        assert_eq!(feedback.after, Some(settled));
+        feedback.observe(four, true, settled);
+        assert_eq!(feedback.live, four);
+        assert_eq!(feedback.after, None);
+        feedback.observe(four, true, settled);
+        assert_eq!(feedback.live, four);
+        feedback.observe(five, true, settled);
+        feedback.observe(four, true, settled);
+        assert_eq!(feedback.live, None);
+        feedback.after = Some(settled);
+        feedback.observe(five, false, settled);
+        feedback.observe(five, true, settled);
+        assert_eq!(feedback.live, None);
+    }
+
+    #[test]
+    fn a_confirmed_pane_change_retires_find_and_rejects_a_stale_step() {
+        with_test_workspace(
+            module_path!(),
+            "a_confirmed_pane_change_retires_find_and_rejects_a_stale_step",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        let flavor = "com.superlogical.terminal.shell";
+                        ws.view = focused_pane_view(flavor);
+                        ws.view["windows"][0]["layers"][0]["blocks"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(serde_json::json!({"block_id": "b2", "flavor": flavor}));
+                        for (block, text) in [("b1", b"needle needle".as_slice()), ("b2", b"other".as_slice())] {
+                            let mut term = Terminal::new(Options { cols: 40, rows: 3, max_scrollback: 0 }).unwrap();
+                            term.vt_write(text);
+                            ws.terms.insert(block.into(), Term::new(Pane::for_terminal(term).unwrap()));
+                        }
+                        ws.last_find = "needle".into();
+                        ws.open_find(window, cx);
+                        let find = ws.find.as_ref().unwrap();
+                        assert_eq!((find.total, find.selected), (2, Some(0)));
+                        assert!(find.input.read(cx).focus_handle(cx).is_focused(window));
+
+                        ws.view["windows"][0]["focused_block_id"] = "b2".into();
+                        ws.find_step(super::FindDirection::Next, cx);
+                        assert_eq!(ws.find.as_ref().unwrap().selected, Some(0));
+                        let input = ws.find.as_ref().unwrap().input.clone();
+                        input.update(cx, |i, cx| i.set_value("other query", window, cx));
+                        ws.find_restart(cx);
+                        let find = ws.find.as_ref().unwrap();
+                        assert_eq!((find.needle.as_str(), find.total), ("needle", 2));
+                        ws.find_layout(window, cx);
+                        assert!(ws.find.is_none());
+                        assert_eq!(ws.last_find, "needle");
+                        assert!(ws.focus.is_focused(window));
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn clearing_find_during_a_replacement_snapshot_leaves_no_matches_to_step() {
+        with_test_workspace(
+            module_path!(),
+            "clearing_find_during_a_replacement_snapshot_leaves_no_matches_to_step",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                        let mut term = Terminal::new(Options { cols: 40, rows: 3, max_scrollback: 0 }).unwrap();
+                        term.vt_write(b"needle needle needle needle");
+                        let snapshot = ghostty_vt::snapshot::encode(&term).unwrap();
+                        ws.terms.insert("b1".into(), Term::new(Pane::for_terminal(term).unwrap()));
+                        ws.last_find = "needle".into();
+                        ws.open_find(window, cx);
+                        let f = ws.find.as_ref().unwrap();
+                        assert_eq!((f.total, f.selected), (4, Some(0)));
+                        assert_eq!(f.hits.len(), 4);
+                        assert!(f.can_step());
+                        let input = f.input.clone();
+
+                        let (partial, finish) = snapshot.split_at(snapshot.len() - 1);
+                        replace_test_terminal_stream(ws, "b1", partial.to_vec());
+                        assert!(!ws.terms["b1"].pane.ready());
+                        let f = ws.find.as_ref().unwrap();
+                        assert_eq!((f.total, f.selected), (0, None));
+                        assert!(f.hits.is_empty() && !f.busy && !f.can_step());
+                        assert!(f.match_feedback().is_none());
+
+                        input.update(cx, |i, cx| i.set_value("", window, cx));
+                        ws.find_restart(cx);
+                        feed_test_terminal(ws, "b1", finish);
+                        assert!(ws.terms["b1"].pane.ready());
+                        ws.find_layout(window, cx);
+                        ws.find_step(super::FindDirection::Next, cx);
+                        let f = ws.find.as_ref().unwrap();
+                        assert!(f.needle.is_empty() && !f.has_search() && !f.can_step());
+                        assert_eq!((f.total, f.selected), (0, None));
+
+                        input.update(cx, |i, cx| i.set_value("needle", window, cx));
+                        ws.find_restart(cx);
+                        assert!(ws.find.as_ref().unwrap().can_step());
+                        ws.find_step(super::FindDirection::Next, cx);
+                        let f = ws.find.as_ref().unwrap();
+                        assert_eq!((f.total, f.selected), (4, Some(3)));
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn accept_when_ready_hands_the_match_back_after_layout() {
+        with_test_workspace(module_path!(), "accept_when_ready_hands_the_match_back_after_layout", |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                    let mut t = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 1000 }).unwrap();
+                    t.vt_write(b"start\r\nneedle\r\nend\x1b[H");
+                    let mut pane = Pane::for_terminal(t).unwrap();
+                    ws.copy = Some(CopyMode::enter("b1", &mut pane).unwrap());
+                    ws.terms.insert("b1".into(), Term::new(pane));
+                    ws.last_find = "needle".into();
+                    ws.open_copy_find(false, window, cx);
+                    let f = ws.find.as_mut().unwrap();
+                    f.restart(ws.terms["b1"].pane.terminal().unwrap());
+                    // A partial search can already have a match count.
+                    f.busy = true;
+                    assert_eq!(f.total, 1);
+                    assert!(!f.can_step());
+                    ws.find_key(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    let f = ws.find.as_ref().unwrap();
+                    assert!(f.accept_when_ready && !f.ready_to_accept());
+                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 0));
+                    ws.find_layout(window, cx);
+                    let f = ws.find.as_ref().unwrap();
+                    assert!(f.ready_to_accept() && f.can_step());
+                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 0));
+                })
+                .unwrap();
+            workspace
+                .update(cx, |ws, _, _| {
+                    assert!(ws.find.is_none());
+                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 1));
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn copy_search_picks_the_next_match_from_the_cursor_in_either_direction() {
+        let mut t = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 1000 }).unwrap();
+        t.vt_write(b"needle 0\r\nneedle 1\r\nmid\r\nneedle 3\r\nneedle 4\r\nneedle 5\r\nend");
+        let mut pane = Pane::for_terminal(t).unwrap();
+        for (row, back, expected) in [(2, false, 3), (2, true, 1), (6, false, 0), (0, true, 5)] {
+            let t = pane.terminal().unwrap();
+            let mut search = Search::new(t).unwrap();
+            search.set_needle(t, Some("needle")).unwrap();
+            search.run(t).unwrap();
+            CopySearch::new(t, Pos::new(0, row), back).select(&mut search, &mut pane);
+            let t = pane.terminal().unwrap();
+            let selected = search.selected_match(t).unwrap().unwrap();
+            assert_eq!(match_start(t, &selected), Some(Pos::new(0, expected)));
+            let view = t.scrollbar().unwrap();
+            assert!((view.offset..view.offset + view.len).contains(&expected));
+        }
+    }
+}

@@ -1,0 +1,11 @@
+Package: rex-ox
+Version: @VERSION@-1
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: rex-ox <noreply@localhost>
+Installed-Size: @INSTALLED_SIZE@
+Depends: @SHLIBS@, fontconfig, fonts-dejavu-core, hicolor-icon-theme, libegl1, libegl-mesa0, libvulkan1, libwayland-client0, libwayland-egl1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, mesa-vulkan-drivers, openssh-client, xdg-utils
+Description: Desktop and terminal clients for the Rex multiplexer
+ rex-gui shows a Rex server's sessions, tabs and panes in a window.
+ rex-tui attaches to a Rex session from a terminal.

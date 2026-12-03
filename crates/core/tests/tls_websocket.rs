@@ -1,0 +1,136 @@
+use std::{path::Path, sync::Arc, time::Duration};
+
+use rex_core::{
+    control::CONTROL_SUBPROTOCOL,
+    data::TERMINAL_SUBPROTOCOL,
+    server::{open_ws, open_ws_limited},
+};
+use rustls::{
+    ServerConfig,
+    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+};
+use tokio::{net::TcpListener, process::Command, time::timeout};
+use tokio_rustls::TlsAcceptor;
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::handshake::server::{Request, Response},
+};
+
+const CASE: &str = "REX_TEST_TLS_WEBSOCKET_CASE";
+
+#[tokio::test]
+async fn websocket_certificate_roots() {
+    if let Ok(case) = std::env::var(CASE) {
+        let expected = match case.as_str() {
+            "file" | "dir" | "partial" => None,
+            "default" | "unreadable" => Some("UnknownIssuer"),
+            _ => panic!("unknown test case: {case}"),
+        };
+        check_connections(expected).await;
+        return;
+    }
+
+    // Each child gets its own certificate paths without changing the test
+    // runner's process environment or depending on inherited overrides.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tls");
+    for (case, file, dir) in [
+        ("file", Some("ca/root.pem"), None),
+        ("dir", None, Some("ca")),
+        ("partial", Some("missing.pem"), Some("ca")),
+        ("unreadable", Some("missing.pem"), Some("missing-dir")),
+        ("default", None, None),
+    ] {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "websocket_certificate_roots", "--nocapture"])
+            .env(CASE, case)
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR")
+            .kill_on_drop(true);
+        if let Some(file) = file {
+            cmd.env("SSL_CERT_FILE", fixtures.join(file));
+        }
+        if let Some(dir) = dir {
+            cmd.env("SSL_CERT_DIR", fixtures.join(dir));
+        }
+        let output = timeout(Duration::from_secs(15), cmd.output())
+            .await
+            .unwrap_or_else(|_| panic!("{case}: TLS test child timed out"))
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{case}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+}
+
+async fn check_connections(expected: Option<&str>) {
+    let leaf = CertificateDer::from_pem_slice(include_bytes!("fixtures/tls/loopback.pem")).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls/loopback-key.pem")).unwrap();
+    let config = ServerConfig::builder().with_no_client_auth().with_single_cert(vec![leaf], key).unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+
+    for scheme in ["https", "wss"] {
+        for (path, protocol) in [("/api/control", CONTROL_SUBPROTOCOL), ("/api/data", TERMINAL_SUBPROTOCOL)] {
+            check_connection(&acceptor, scheme, "127.0.0.1", path, protocol, expected).await;
+        }
+    }
+    if expected.is_none() {
+        check_connection(
+            &acceptor,
+            "wss",
+            "localhost",
+            "/api/control",
+            CONTROL_SUBPROTOCOL,
+            Some("certificate not valid for name"),
+        )
+        .await;
+    }
+}
+
+async fn check_connection(
+    acceptor: &TlsAcceptor,
+    scheme: &str,
+    host: &str,
+    path: &str,
+    protocol: &str,
+    expected: Option<&str>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("{scheme}://{host}:{}", listener.local_addr().unwrap().port());
+    let peer = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let stream = acceptor.accept(stream).await;
+        if expected.is_some() {
+            assert!(stream.is_err(), "the client accepted the certificate for {address}");
+            return;
+        }
+        #[allow(clippy::result_large_err)]
+        let select_protocol = |request: &Request, mut response: Response| {
+            assert_eq!(request.uri().path(), path);
+            assert_eq!(request.headers()["Sec-WebSocket-Protocol"], protocol);
+            response.headers_mut().insert("Sec-WebSocket-Protocol", protocol.parse().unwrap());
+            Ok(response)
+        };
+        accept_hdr_async(stream.unwrap(), select_protocol).await.unwrap();
+    };
+    let client = async {
+        let result = if path == "/api/data" {
+            open_ws_limited(&address, path, protocol, 4096).await
+        } else {
+            open_ws(&address, path, protocol).await
+        };
+        match (result, expected) {
+            (Ok(_), None) => {}
+            (Err(err), Some(expected)) => {
+                assert!(format!("{err:#}").contains(expected), "{address}{path}: {err:#}");
+            }
+            (Ok(_), Some(expected)) => panic!("{address}{path}: expected {expected}"),
+            (Err(err), None) => panic!("{address}{path}: {err:#}"),
+        }
+    };
+    timeout(Duration::from_secs(5), async { tokio::join!(client, peer) })
+        .await
+        .unwrap_or_else(|_| panic!("{address}{path}: TLS fixture timed out"));
+}

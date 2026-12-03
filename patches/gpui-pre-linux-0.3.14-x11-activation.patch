@@ -1,0 +1,539 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index 9d87d37..513846f 100644
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -1,6 +1,8 @@
+ #![cfg(any(target_os = "linux", target_os = "freebsd"))]
+ mod linux;
+ 
++#[cfg(feature = "x11")]
++pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+     current_platform, current_platform_with_startup_token, last_key_code, last_key_info,
+     last_key_shift, linux_platform,
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index a24908e..05f0f67 100644
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -28,6 +28,8 @@ pub(crate) use text_system::*;
+ pub(crate) use wayland::*;
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
++#[cfg(feature = "x11")]
++pub use x11::{with_x11_window_activation, x11_user_event_time};
+ 
+ use std::rc::Rc;
+ 
+diff --git a/vendor/gpui-pre-linux/src/linux/x11.rs b/vendor/gpui-pre-linux/src/linux/x11.rs
+index f9b9727..ba373c0 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11.rs
+@@ -1,3 +1,4 @@
++mod activation;
+ mod client;
+ mod clipboard;
+ mod display;
+@@ -5,6 +6,7 @@ mod event;
+ mod window;
+ mod xim_handler;
+ 
++pub use activation::{with_x11_window_activation, x11_user_event_time};
+ pub(crate) use client::*;
+ pub(crate) use clipboard::wait_for_clipboard_handovers;
+ pub(crate) use display::*;
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/activation.rs b/vendor/gpui-pre-linux/src/linux/x11/activation.rs
+new file mode 100644
+index 0000000..79d5fc8
+--- /dev/null
++++ b/vendor/gpui-pre-linux/src/linux/x11/activation.rs
+@@ -0,0 +1,156 @@
++use std::cell::Cell;
++use std::time::{Duration, Instant};
++
++use x11rb::protocol::Event;
++
++pub(super) type RequestSequence = u64;
++
++thread_local! {
++    static INPUT_TIME: Cell<u32> = const { Cell::new(0) };
++    static LATEST_PRESS_TIME: Cell<u32> = const { Cell::new(0) };
++    static NEXT_WINDOW_TIME: Cell<Option<u32>> = const { Cell::new(None) };
++}
++
++fn scoped<T: Copy, R>(slot: &Cell<T>, value: T, f: impl FnOnce() -> R) -> R {
++    struct Restore<'a, T: Copy>(&'a Cell<T>, T);
++    impl<T: Copy> Drop for Restore<'_, T> {
++        fn drop(&mut self) {
++            self.0.set(self.1);
++        }
++    }
++    let _restore = Restore(slot, slot.replace(value));
++    f()
++}
++
++/// The X server timestamp of the key or button event being dispatched, if any.
++pub fn x11_user_event_time() -> Option<u32> {
++    let time = INPUT_TIME.get();
++    (time != 0).then_some(time)
++}
++
++/// Opens one window with the given X11 user event time. Without a triggering
++/// gesture, request no initial focus on X11. Other backends ignore the hint.
++pub fn with_x11_window_activation<R>(event_time: Option<u32>, open: impl FnOnce() -> R) -> R {
++    NEXT_WINDOW_TIME.with(|slot| scoped(slot, Some(event_time.unwrap_or(0)), open))
++}
++
++pub(super) fn with_input_time<R>(event: Event, dispatch: impl FnOnce(Event) -> R) -> R {
++    let time = match &event {
++        // The high bit marks SendEvent, not input from the X server.
++        Event::KeyPress(e) if e.response_type & 0x80 == 0 => e.time,
++        Event::KeyRelease(e) if e.response_type & 0x80 == 0 => e.time,
++        Event::XinputButtonPress(e) if e.response_type & 0x80 == 0 => e.time,
++        Event::XinputButtonRelease(e) if e.response_type & 0x80 == 0 => e.time,
++        _ => 0,
++    };
++    // A release completes a gesture; it must not invalidate an action bound to its press.
++    if time != 0 && matches!(event, Event::KeyPress(_) | Event::XinputButtonPress(_)) {
++        // Presses arrive in server order, so the newest one always replaces the
++        // last; comparing would wedge after a 2^31 ms gap reads as going back.
++        LATEST_PRESS_TIME.set(time);
++    }
++    INPUT_TIME.with(|slot| scoped(slot, time, || dispatch(event)))
++}
++
++fn after(time: u32, earlier: u32) -> bool {
++    // X11 times are wrapping millisecond counters, not ordinary integers.
++    (time.wrapping_sub(earlier) as i32) > 0
++}
++
++pub(super) fn has_newer_input(time: u32) -> bool {
++    let latest = LATEST_PRESS_TIME.get();
++    time != 0 && latest != 0 && after(latest, time)
++}
++
++pub(super) fn take_window_time() -> Option<u32> {
++    NEXT_WINDOW_TIME.take().map(|time| if has_newer_input(time) { 0 } else { time })
++}
++
++pub(super) struct PendingActivation {
++    pub(super) time: u32,
++    pub(super) first_request: Option<RequestSequence>,
++    // A window manager may never signal readiness for the initial map.
++    deadline: Instant,
++}
++
++impl PendingActivation {
++    pub(super) fn new(time: u32) -> Option<Self> {
++        (time != 0).then(|| Self { time, first_request: None, deadline: Instant::now() + Duration::from_secs(1) })
++    }
++
++    pub(super) fn expired(&self) -> bool {
++        Instant::now() >= self.deadline
++    }
++
++    pub(super) fn can_request(&self, property_serial: Option<RequestSequence>) -> bool {
++        // A queued WM_STATE event from before our first request is not new
++        // evidence that the window is ready.
++        self.first_request.is_none_or(|first| property_serial.is_some_and(|serial| serial >= first))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use x11rb::protocol::xproto::KeyPressEvent;
++
++    #[test]
++    fn input_time_is_scoped_to_genuine_dispatch() {
++        assert_eq!(x11_user_event_time(), None);
++        let mut key = KeyPressEvent { response_type: 2, time: 123, ..Default::default() };
++        with_input_time(Event::KeyPress(key), |_| assert_eq!(x11_user_event_time(), Some(123)));
++        key.response_type |= 0x80;
++        with_input_time(Event::KeyPress(key), |_| assert_eq!(x11_user_event_time(), None));
++        assert_eq!(x11_user_event_time(), None);
++    }
++
++    #[test]
++    fn window_hint_is_consumed_once_and_does_not_leak() {
++        with_x11_window_activation(Some(123), || {
++            assert_eq!(take_window_time(), Some(123));
++            assert_eq!(take_window_time(), None);
++        });
++        with_x11_window_activation(None, || assert_eq!(take_window_time(), Some(0)));
++        with_x11_window_activation(Some(234), || {});
++        assert_eq!(take_window_time(), None);
++    }
++
++    #[test]
++    fn newer_presses_invalidate_a_gesture_even_when_the_clock_wraps() {
++        let mut key = KeyPressEvent { response_type: 2, time: u32::MAX, ..Default::default() };
++        with_input_time(Event::KeyPress(key), |_| ());
++        let gesture = key.time;
++        key.time = 1;
++        key.response_type = 3;
++        with_input_time(Event::KeyRelease(key), |_| ());
++        key.response_type = 0x82;
++        with_input_time(Event::KeyPress(key), |_| ());
++        assert!(!has_newer_input(gesture));
++        with_x11_window_activation(Some(gesture), || assert_eq!(take_window_time(), Some(gesture)));
++
++        key.response_type = 2;
++        with_input_time(Event::KeyPress(key), |_| ());
++        assert!(has_newer_input(gesture));
++        assert!(!has_newer_input(1));
++        with_x11_window_activation(Some(gesture), || assert_eq!(take_window_time(), Some(0)));
++
++        // A press after a gap longer than half the clock still becomes the
++        // newest, so a later gesture isn't taken for a stale one.
++        key.time = 1 + (1 << 31) + 10;
++        with_input_time(Event::KeyPress(key), |_| ());
++        assert!(!has_newer_input(key.time));
++    }
++
++    #[test]
++    fn followup_requires_a_new_wm_notification_across_wire_serial_wraps() {
++        assert!(PendingActivation::new(0).is_none());
++        let mut activation = PendingActivation::new(123).unwrap();
++        assert!(activation.can_request(None));
++        activation.first_request = Some(65_536);
++        assert!(!activation.can_request(None));
++        assert!(!activation.can_request(Some(0)));
++        assert!(!activation.can_request(Some(65_535)));
++        assert!(activation.can_request(Some(65_536)));
++        assert!(activation.can_request(Some(131_072)));
++    }
++}
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 1734b49..52859a4 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -42,7 +42,7 @@ use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
+ 
+ use super::{
+     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
+-    XimHandler, button_or_scroll_from_event_detail, check_reply,
++    XimHandler, activation::RequestSequence, button_or_scroll_from_event_detail, check_reply,
+     clipboard::{self, Clipboard},
+     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
+     pressed_button_from_mask, xcb_flush,
+@@ -692,11 +692,11 @@ impl X11Client {
+ 
+             // event handlers for new keyboard / remapping refresh the state without using event
+             // details, this deduplicates them.
+-            let mut last_keymap_change_event: Option<Event> = None;
++            let mut last_keymap_change_event = None;
+ 
+             loop {
+-                match xcb_connection.poll_for_event() {
+-                    Ok(Some(event)) => {
++                match xcb_connection.poll_for_event_with_sequence() {
++                    Ok(Some((event, sequence))) => {
+                         match event {
+                             Event::Expose(expose_event) => {
+                                 windows_to_refresh.insert(expose_event.window);
+@@ -711,7 +711,7 @@ impl X11Client {
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+-                                last_key_release = Some(event);
++                                last_key_release = Some((event, sequence));
+                             }
+                             Event::KeyPress(key_press) => {
+                                 if let Some(last_keymap_change_event) =
+@@ -723,7 +723,7 @@ impl X11Client {
+                                     events.push(last_keymap_change_event);
+                                 }
+ 
+-                                if let Some(Event::KeyRelease(key_release)) =
++                                if let Some((Event::KeyRelease(key_release), release_sequence)) =
+                                     last_key_release.take()
+                                 {
+                                     // We ignore that last KeyRelease if it's too close to this KeyPress,
+@@ -731,22 +731,22 @@ impl X11Client {
+                                     if key_release.detail != key_press.detail
+                                         || key_press.time.saturating_sub(key_release.time) > 20
+                                     {
+-                                        events.push(Event::KeyRelease(key_release));
++                                        events.push((Event::KeyRelease(key_release), release_sequence));
+                                     }
+                                 }
+-                                events.push(Event::KeyPress(key_press));
++                                events.push((Event::KeyPress(key_press), sequence));
+                             }
+                             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
+                                 if let Some(release_event) = last_key_release.take() {
+                                     events.push(release_event);
+                                 }
+-                                last_keymap_change_event = Some(event);
++                                last_keymap_change_event = Some((event, sequence));
+                             }
+                             _ => {
+                                 if let Some(release_event) = last_key_release.take() {
+                                     events.push(release_event);
+                                 }
+-                                events.push(event);
++                                events.push((event, sequence));
+                             }
+                         }
+                     }
+@@ -775,11 +775,11 @@ impl X11Client {
+                 break;
+             }
+ 
+-            for event in events.into_iter() {
++            for (event, sequence) in events {
+                 let mut state = self.0.borrow_mut();
+                 if !state.has_xim() {
+                     drop(state);
+-                    self.handle_event(event);
++                    self.handle_event(event, Some(sequence));
+                     continue;
+                 }
+ 
+@@ -806,9 +806,9 @@ impl X11Client {
+                             continue;
+                         }
+                         if xim_connected {
+-                            self.xim_handle_event(event);
++                            self.xim_handle_event(event, sequence);
+                         } else {
+-                            self.handle_event(event);
++                            self.handle_event(event, Some(sequence));
+                         }
+                     }
+                     Err(err) => {
+@@ -820,7 +820,7 @@ impl X11Client {
+                         let mut state = self.0.borrow_mut();
+                         state.take_xim();
+                         drop(state);
+-                        self.handle_event(event);
++                        self.handle_event(event, Some(sequence));
+                     }
+                 }
+             }
+@@ -910,12 +910,17 @@ impl X11Client {
+             .map(|window_reference| window_reference.window.clone())
+     }
+ 
+-    fn handle_event(&self, event: Event) -> Option<()> {
++    fn handle_event(&self, event: Event, sequence: Option<RequestSequence>) -> Option<()> {
++        super::activation::with_input_time(event, |event| self.dispatch_event(event, sequence))
++    }
++
++    fn dispatch_event(&self, event: Event, sequence: Option<RequestSequence>) -> Option<()> {
+         match event {
+             Event::UnmapNotify(event) => {
+                 let mut state = self.0.borrow_mut();
+                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
+                     window_ref.is_mapped = false;
++                    window_ref.window.cancel_initial_activation();
+                 }
+                 handle_visibility_changed(state, event.window);
+             }
+@@ -925,6 +930,9 @@ impl X11Client {
+                     window_ref.is_mapped = true;
+                 }
+                 handle_visibility_changed(state, event.window);
++                if let Some(window) = self.get_window(event.window) {
++                    window.activate_on_map(None).log_err();
++                }
+             }
+             Event::VisibilityNotify(event) => {
+                 let mut state = self.0.borrow_mut();
+@@ -1082,7 +1090,14 @@ impl X11Client {
+                     .log_err();
+             }
+             Event::PropertyNotify(event) => {
+-                let window = self.get_window(event.window)?;
++                let state = self.0.borrow();
++                let window = state.windows.get(&event.window)?;
++                let check_activation = event.atom == state.atoms.WM_STATE && window.is_mapped;
++                let window = window.window.clone();
++                drop(state);
++                if check_activation {
++                    window.activate_on_map(sequence).log_err();
++                }
+                 window
+                     .property_notify(event)
+                     .context("X11: Failed to handle property notify")
+@@ -1548,7 +1563,7 @@ impl X11Client {
+     fn handle_xim_callback_event(&self, event: XimCallbackEvent) {
+         match event {
+             XimCallbackEvent::XimXEvent(event) => {
+-                self.handle_event(event);
++                self.handle_event(event, None);
+             }
+             XimCallbackEvent::XimCommitEvent(window, text) => {
+                 self.xim_handle_commit(window, text);
+@@ -1559,7 +1574,7 @@ impl X11Client {
+         };
+     }
+ 
+-    fn xim_handle_event(&self, event: Event) -> Option<()> {
++    fn xim_handle_event(&self, event: Event, sequence: RequestSequence) -> Option<()> {
+         match event {
+             Event::KeyPress(event) | Event::KeyRelease(event) => {
+                 let mut state = self.0.borrow_mut();
+@@ -1584,7 +1599,7 @@ impl X11Client {
+                 drop(state);
+             }
+             event => {
+-                self.handle_event(event);
++                self.handle_event(event, Some(sequence));
+             }
+         }
+         Some(())
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index 1a1be2f..67f7ce6 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -33,7 +33,8 @@ use std::{
+     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+ };
+ 
+-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
++use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES, activation};
++use activation::RequestSequence;
+ 
+ x11rb::atom_manager! {
+     pub XcbAtoms: AtomsCookie {
+@@ -59,6 +60,8 @@ x11rb::atom_manager! {
+         WM_DELETE_WINDOW,
+         WM_CHANGE_STATE,
+         WM_TRANSIENT_FOR,
++        WM_STATE,
++        _NET_WM_USER_TIME,
+         _NET_WM_PID,
+         _NET_WM_NAME,
+         _NET_WM_ICON,
+@@ -280,6 +283,7 @@ pub struct X11WindowState {
+     maximized_horizontal: bool,
+     hidden: bool,
+     active: bool,
++    pending_activation: Option<activation::PendingActivation>,
+     /// Owned by the client's `WindowRef`, which combines the mapped state with
+     /// `VisibilityNotify`; this is the last value it reported.
+     visibility: WindowVisibility,
+@@ -568,6 +572,19 @@ impl X11WindowState {
+ 
+         // Collect errors during setup, so that window can be destroyed on failure.
+         let setup_result = maybe!({
++            let activation_time = activation::take_window_time();
++            if let Some(time) = activation_time {
++                check_reply(
++                    || "X11 ChangeProperty for _NET_WM_USER_TIME failed.",
++                    xcb.change_property32(
++                        xproto::PropMode::REPLACE,
++                        x_window,
++                        atoms._NET_WM_USER_TIME,
++                        xproto::AtomEnum::CARDINAL,
++                        &[time],
++                    ),
++                )?;
++            }
+             let pid = std::process::id();
+             check_reply(
+                 || "X11 ChangeProperty for _NET_WM_PID failed.",
+@@ -845,6 +862,7 @@ impl X11WindowState {
+                 atoms: *atoms,
+                 input_handler: None,
+                 active: false,
++                pending_activation: activation_time.and_then(activation::PendingActivation::new),
+                 // The window is not mapped until the client sees `MapNotify`.
+                 visibility: WindowVisibility::Hidden,
+                 hovered: false,
+@@ -1065,6 +1083,59 @@ impl X11WindowStatePtr {
+         }
+     }
+ 
++    pub(super) fn cancel_initial_activation(&self) {
++        self.state.borrow_mut().pending_activation = None;
++    }
++
++    pub(super) fn activate_on_map(&self, property_serial: Option<RequestSequence>) -> anyhow::Result<()> {
++        let mut state = self.state.borrow_mut();
++        let Some(activation) = &state.pending_activation else {
++            return Ok(());
++        };
++        if state.active || activation.expired() || activation::has_newer_input(activation.time) {
++            state.pending_activation = None;
++            return Ok(());
++        }
++
++        if !activation.can_request(property_serial) {
++            return Ok(());
++        }
++        // The window manager can publish NormalState before actually showing
++        // the window. If focus has not arrived, the next NormalState update
++        // gives us one more chance to ask.
++        let reply = self.xcb.get_property(false, self.x_window, state.atoms.WM_STATE,
++                                          state.atoms.WM_STATE, 0, 1)?.reply()?;
++        const NORMAL_STATE: u32 = 1;
++        if reply.value32().and_then(|mut values| values.next()) == Some(NORMAL_STATE) {
++            let request = self.activate_at(&state, activation.time)?;
++            if activation.first_request.is_some() {
++                state.pending_activation = None;
++            } else if let Some(activation) = &mut state.pending_activation {
++                activation.first_request = Some(request);
++            }
++        }
++        Ok(())
++    }
++
++    fn activate_at(&self, state: &X11WindowState, time: u32) -> anyhow::Result<RequestSequence> {
++        let message = xproto::ClientMessageEvent::new(
++            32,
++            self.x_window,
++            state.atoms._NET_ACTIVE_WINDOW,
++            [1, time, 0, 0, 0],
++        );
++        let request = self.xcb.send_event(
++            false,
++            state.x_root_window,
++            xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
++            message,
++        )?;
++        let serial = request.sequence_number();
++        drop(request);
++        xcb_flush(&self.xcb);
++        Ok(serial)
++    }
++
+     pub fn property_notify(&self, event: xproto::PropertyNotifyEvent) -> anyhow::Result<()> {
+         let state = self.state.borrow_mut();
+         if event.atom == state.atoms._NET_WM_STATE {
+@@ -1367,6 +1438,9 @@ impl X11WindowStatePtr {
+     }
+ 
+     pub fn set_active(&self, focus: bool) {
++        if focus {
++            self.cancel_initial_activation();
++        }
+         let callback = self.callbacks.borrow_mut().active_status_change.take();
+         if let Some(mut fun) = callback {
+             fun(focus);
+@@ -1569,23 +1643,7 @@ impl PlatformWindow for X11Window {
+     }
+ 
+     fn activate(&self) {
+-        let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
+-        let message = xproto::ClientMessageEvent::new(
+-            32,
+-            self.0.x_window,
+-            self.0.state.borrow().atoms._NET_ACTIVE_WINDOW,
+-            data,
+-        );
+-        self.0
+-            .xcb
+-            .send_event(
+-                false,
+-                self.0.state.borrow().x_root_window,
+-                xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+-                message,
+-            )
+-            .log_err();
+-        xcb_flush(&self.0.xcb);
++        self.0.activate_at(&self.0.state.borrow(), x11rb::CURRENT_TIME).log_err();
+     }
+ 
+     fn request_attention(&self) {

@@ -1,0 +1,405 @@
+use std::time::Duration;
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
+use ghostty_vt::{Terminal, terminal::Options};
+use rex_core::{
+    control,
+    pane::Pane,
+    stream::{self, DataMsg, QueuedData},
+};
+use tokio::{net::TcpListener, sync::mpsc, time::timeout};
+
+use super::*;
+use crate::{
+    app::{Inbox, TerminalStream, test_peer::Peer},
+    input::{Input, InputTarget, KeyInfo, Received},
+    layout::place_window,
+};
+
+fn terminal() -> Pane {
+    let mut pane =
+        Pane::for_terminal(Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap()).unwrap();
+    pane.feed_local(b"select this text\r\n\x1b[?1002h\x1b[?1006h\x1b[?2004h");
+    pane
+}
+
+async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
+    let (listener, endpoint) = Peer::listen().await;
+    let (connected, peer) = tokio::join!(control::Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+    let (ctl, events) = connected.unwrap();
+    let block =
+        |id| json!({"block_id": id, "creator_name": "com.superlogical.terminal", "owner": {"client_id": "fixture"}});
+    let view = json!({
+        "session_id":"s", "revision":1, "active_window_id":"w",
+        "windows":[{"window_id":"w", "focused_block_id":"left", "layers":[{
+            "kind":"tiled", "blocks":[block("left"), block("right")], "layout":{"split":{
+                "direction":"horizontal", "before":{"block_id":"left"}, "after":{"block_id":"right"}
+            }}
+        }]}]
+    });
+    let (data_tx, data) = stream::bounded_channel();
+    let (msg_tx, messages) = mpsc::unbounded_channel();
+    let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (81, 20), data_tx, msg_tx);
+    let inbox = Inbox { data, messages };
+    app.placement = place_window(app.active_window().unwrap(), app.pane_area());
+    for block in ["left", "right"] {
+        app.panes.insert(block.into(), terminal());
+        app.streams.insert(block.into(), TerminalStream { id: 1, _cancel: tokio::sync::watch::channel(()).0 });
+    }
+    (app, inbox, peer, listener, events)
+}
+
+fn input(app: &mut App, event: Event) {
+    app.on_input(Received { workspace: app.workspace, target: InputTarget::default(), input: Input::Event(event) });
+}
+
+fn pointer(app: &mut App, kind: MouseEventKind, column: u16, modifiers: KeyModifiers) {
+    input(app, Event::Mouse(MouseEvent { kind, column, row: 0, modifiers }));
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, column: u16) {
+    pointer(app, kind, column, KeyModifiers::NONE);
+}
+
+async fn write(peer: &mut Peer, block: &str, bytes: &str) -> Value {
+    loop {
+        let call = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        if call["payload"]["method"] == "program_status" {
+            peer.answer(&call, json!({})).await;
+            continue;
+        }
+        assert_eq!(call["method"], "block.method");
+        assert_eq!(call["payload"]["block_id"], block);
+        assert_eq!(call["payload"]["method"], "write");
+        assert_eq!(call["payload"]["args"]["data"], bytes);
+        return call;
+    }
+}
+
+async fn expect_write(peer: &mut Peer, block: &str, bytes: &str) {
+    let call = write(peer, block, bytes).await;
+    peer.answer(&call, json!({})).await;
+}
+
+async fn no_input(peer: &mut Peer) {
+    while let Ok(call) = timeout(Duration::from_millis(75), peer.next()).await {
+        assert_eq!(call["payload"]["method"], "program_status", "unexpected request: {call}");
+        peer.answer(&call, json!({})).await;
+    }
+}
+
+async fn deliver(app: &mut App, inbox: &mut Inbox, events: &mut mpsc::UnboundedReceiver<control::Event>) {
+    loop {
+        let msg = timeout(Duration::from_secs(2), inbox.messages.recv()).await.unwrap().unwrap();
+        let done = matches!(
+            msg,
+            AppMsg::PointerFocus(_) | AppMsg::PointerPasteFinished(_) | AppMsg::MouseMode(_) | AppMsg::View { .. }
+        );
+        assert!(app.deliver_msg(msg, events).is_none());
+        if done {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_paste_reserves_the_clicked_pane_while_focus_is_unanswered() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    mouse(&mut app, Down(Left), 43);
+    let focus = peer.next().await;
+    assert_eq!(focus["method"], "session.focus_block");
+    assert_eq!(focus["payload"]["block_id"], "right");
+    expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;
+    mouse(&mut app, Up(Left), 43);
+    expect_write(&mut peer, "right", "\x1b[<0;3;1m").await;
+
+    input(&mut app, Event::Paste("sample".into()));
+    mouse(&mut app, Down(Left), 44);
+    mouse(&mut app, Up(Left), 44);
+    no_input(&mut peer).await;
+    peer.answer(&focus, json!({})).await;
+    let call = peer.next().await;
+    assert_eq!(call["method"], "session.view");
+    let mut view = app.view.clone();
+    view["revision"] = json!(2);
+    view["windows"][0]["focused_block_id"] = json!("right");
+    peer.answer(&call, view).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    for bytes in ["\x1b[200~sample\x1b[201~", "\x1b[<0;4;1M", "\x1b[<0;4;1m"] {
+        expect_write(&mut peer, "right", bytes).await;
+    }
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    app.host_key_events = true;
+    app.displayed_connection = Some(1);
+    mouse(&mut app, Down(Left), 43);
+    let focus = peer.next().await;
+    expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;
+    mouse(&mut app, Up(Left), 43);
+    expect_write(&mut peer, "right", "\x1b[<0;3;1m").await;
+    input(&mut app, Event::Paste("sample".into()));
+    for kind in [KeyEventKind::Press, KeyEventKind::Repeat, KeyEventKind::Release] {
+        app.on_input(Received {
+            workspace: app.workspace,
+            target: InputTarget::Pane(Some(1)),
+            input: Input::Key(
+                KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, kind),
+                KeyInfo { kitty_code: Some(u32::from('a')), ..KeyInfo::default() },
+            ),
+        });
+    }
+    no_input(&mut peer).await;
+    peer.answer(&focus, json!({})).await;
+    let call = peer.next().await;
+    assert_eq!(call["method"], "session.view");
+    peer.answer(&call, app.view.clone()).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    expect_write(&mut peer, "right", "\x1b[200~sample\x1b[201~").await;
+    for action in ["press", "repeat", "release"] {
+        let key = loop {
+            let call = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            if call["payload"]["method"] != "program_status" {
+                break call;
+            }
+            peer.answer(&call, json!({})).await;
+        };
+        assert_eq!(key["method"], "client.key");
+        assert_eq!(key["payload"]["block_id"], "right");
+        assert_eq!(key["payload"]["key"]["action"], action);
+        peer.answer(&key, json!({})).await;
+    }
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn a_click_in_another_pane_waits_for_the_paste_to_finish() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    mouse(&mut app, Down(Left), 43);
+    let focus = peer.next().await;
+    expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;
+    mouse(&mut app, Up(Left), 43);
+    expect_write(&mut peer, "right", "\x1b[<0;3;1m").await;
+
+    input(&mut app, Event::Paste("sample".into()));
+    mouse(&mut app, Down(Left), 2);
+    mouse(&mut app, Up(Left), 2);
+    let next_focus = peer.next().await;
+    assert_eq!(next_focus["payload"]["block_id"], "left");
+    no_input(&mut peer).await;
+    peer.answer(&focus, json!({})).await;
+    let call = peer.next().await;
+    assert_eq!(call["method"], "session.view");
+    peer.answer(&call, app.view.clone()).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    let paste = write(&mut peer, "right", "\x1b[200~sample\x1b[201~").await;
+    no_input(&mut peer).await;
+    peer.answer(&paste, json!({})).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+    expect_write(&mut peer, "left", "\x1b[<0;3;1m").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn replacing_a_stream_cancels_a_paste_and_the_click_waiting_behind_it() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
+    mouse(&mut app, Down(Left), 43);
+    let focus = peer.next().await;
+    expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;
+    mouse(&mut app, Up(Left), 43);
+    expect_write(&mut peer, "right", "\x1b[<0;3;1m").await;
+    input(&mut app, Event::Paste("sample".into()));
+    mouse(&mut app, Down(Left), 44);
+    mouse(&mut app, Up(Left), 44);
+    app.on_data(QueuedData { generation: 1, message: DataMsg::Open { block: "right".into(), nonce: 2 } });
+    app.panes.insert("right".into(), terminal());
+    deliver(&mut app, &mut inbox, &mut events).await;
+    peer.answer(&focus, json!({})).await;
+    let view = peer.next().await;
+    assert_eq!(view["method"], "session.view");
+    peer.answer(&view, app.view.clone()).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn overlapping_buttons_keep_the_original_pane_in_both_release_orders() {
+    use MouseButton::{Left, Middle, Right};
+    use MouseEventKind::{Down, Drag, Up};
+    for (first, second, release, motion, final_release) in [(Left, Middle, 0, 33, 1), (Middle, Left, 1, 32, 0)] {
+        let (mut app, _, mut peer, _, _) = fixture().await;
+        mouse(&mut app, Down(Left), 2);
+        expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+        mouse(&mut app, Down(Middle), 60);
+        expect_write(&mut peer, "left", "\x1b[<1;40;1M").await;
+        mouse(&mut app, Drag(Middle), 8);
+        expect_write(&mut peer, "left", "\x1b[<33;9;1M").await;
+        mouse(&mut app, Up(Right), 60);
+        mouse(&mut app, Up(first), 60);
+        expect_write(&mut peer, "left", &format!("\x1b[<{release};40;1m")).await;
+        mouse(&mut app, Drag(second), 9);
+        expect_write(&mut peer, "left", &format!("\x1b[<{motion};10;1M")).await;
+        mouse(&mut app, Up(second), 9);
+        expect_write(&mut peer, "left", &format!("\x1b[<{final_release};10;1m")).await;
+        assert!(app.pointer.capture.is_none());
+        no_input(&mut peer).await;
+    }
+}
+
+#[tokio::test]
+async fn a_live_press_can_be_released_after_a_tracking_mode_change() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    let before = app.mouse_mode("left");
+    assert!(before.is_some());
+    mouse(&mut app, Down(Left), 2);
+    expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+
+    app.panes.get_mut("left").unwrap().feed_local(b"\x1b[?1003h");
+    assert!(app.mouse_mode("left").is_some_and(|mode| Some(mode) != before));
+    app.check_mouse_mode("left");
+
+    mouse(&mut app, Up(Left), 4);
+    expect_write(&mut peer, "left", "\x1b[<0;5;1m").await;
+    no_input(&mut peer).await;
+}
+
+#[derive(Clone, Copy)]
+enum Recovery {
+    Confirmed,
+    Replaced,
+    ModeChanged,
+    FreshClient,
+    Unanswered,
+}
+
+async fn reconnect(case: Recovery) {
+    use MouseButton::{Left, Middle};
+    use MouseEventKind::{Down, Up};
+    let (mut app, mut inbox, mut first, listener, mut events) = fixture().await;
+    mouse(&mut app, Down(Left), 2);
+    let press = write(&mut first, "left", "\x1b[<0;3;1M").await;
+    if !matches!(case, Recovery::Unanswered) {
+        first.answer(&press, json!({})).await;
+        // Receipt of a later write proves that the first press was confirmed.
+        mouse(&mut app, Down(Middle), 3);
+        let press = write(&mut first, "left", "\x1b[<1;4;1M").await;
+        first.answer(&press, json!({})).await;
+        // A read request orders its response after the middle press response.
+        let sent = app.ctl.request_on_connection(1, "session.view", json!({"session_id":"s"}));
+        let call = first.next().await;
+        first.answer(&call, app.view.clone()).await;
+        sent.await.unwrap();
+    }
+    drop(first);
+    let resumed = !matches!(case, Recovery::FreshClient);
+    let mut next = timeout(Duration::from_secs(2), Peer::accept(&listener, 27, resumed)).await.unwrap();
+    let lost = events.recv().await.unwrap();
+    assert!(matches!(lost, control::Event::Lost(_)));
+    app.on_control(lost);
+    mouse(&mut app, Up(Left), 2);
+    mouse(&mut app, Up(Middle), 3);
+    if matches!(case, Recovery::Replaced) {
+        app.on_data(QueuedData { generation: 1, message: DataMsg::Open { block: "left".into(), nonce: 2 } });
+        // Even an identically configured replacement cannot receive old releases.
+        app.panes.insert("left".into(), terminal());
+    }
+
+    let back = events.recv().await.unwrap();
+    assert!(matches!(back, control::Event::Back { connection: 2, resumed: actual } if actual == resumed));
+    app.on_control(back);
+    let view = next.next().await;
+    if !resumed {
+        assert_eq!(view["method"], "session.attach");
+        assert!(app.pointer.releases.is_empty());
+        no_input(&mut next).await;
+        return;
+    }
+    assert_eq!(view["method"], "session.view");
+    next.answer(&view, app.view.clone()).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    if matches!(case, Recovery::Replaced | Recovery::Unanswered) {
+        assert!(app.pointer.releases.is_empty());
+        no_input(&mut next).await;
+        return;
+    }
+
+    let modes = next.next().await;
+    assert_eq!(modes["method"], "block.method");
+    assert_eq!(modes["payload"]["method"], "modes");
+    assert_eq!(modes["payload"]["block_id"], "left");
+    let sgr = !matches!(case, Recovery::ModeChanged);
+    let flags = MouseMode::DEC_MODES
+        .map(|mode| json!({"number":mode.value(), "set": mode.value() == 1002 || (sgr && mode.value() == 1006)}));
+    next.answer(&modes, json!({"screen":"primary", "modes":flags})).await;
+    deliver(&mut app, &mut inbox, &mut events).await;
+    if matches!(case, Recovery::Confirmed) {
+        expect_write(&mut next, "left", "\x1b[<0;3;1m").await;
+        expect_write(&mut next, "left", "\x1b[<1;4;1m").await;
+    }
+    no_input(&mut next).await;
+}
+
+#[tokio::test]
+async fn both_confirmed_releases_reach_the_original_pane_once_after_reconnect() {
+    reconnect(Recovery::Confirmed).await;
+}
+
+#[tokio::test]
+async fn a_replacement_stream_never_receives_a_release() {
+    reconnect(Recovery::Replaced).await;
+}
+
+#[tokio::test]
+async fn a_fresh_server_client_cannot_recover_the_old_clients_releases() {
+    reconnect(Recovery::FreshClient).await;
+}
+
+#[tokio::test]
+async fn a_different_mouse_mode_never_receives_a_recovered_release() {
+    reconnect(Recovery::ModeChanged).await;
+}
+
+#[tokio::test]
+async fn an_unanswered_press_is_never_replayed_or_released() {
+    reconnect(Recovery::Unanswered).await;
+}
+
+#[tokio::test]
+async fn a_shift_selection_and_border_resize_stay_local() {
+    use MouseButton::{Left, Right};
+    use MouseEventKind::{Down, Drag, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    pointer(&mut app, Down(Left), 1, KeyModifiers::SHIFT);
+    mouse(&mut app, Up(Right), 3);
+    pointer(&mut app, Drag(Left), 7, KeyModifiers::SHIFT);
+    assert!(app.panes["left"].selection_text().is_some());
+    assert!(matches!(app.drag, Some(super::Drag::Select { .. })));
+    no_input(&mut peer).await;
+    app.drag = None;
+
+    mouse(&mut app, Down(Left), 40);
+    mouse(&mut app, Up(Right), 40);
+    mouse(&mut app, Drag(Left), 44);
+    let resize = peer.next().await;
+    assert_eq!(resize["method"], "session.resize_pane");
+    assert_eq!(resize["payload"]["before_block_id"], "left");
+    assert_eq!(resize["payload"]["after_block_id"], "right");
+    peer.answer(&resize, json!({})).await;
+    mouse(&mut app, Up(Left), 44);
+    assert!(app.drag.is_none());
+    no_input(&mut peer).await;
+}

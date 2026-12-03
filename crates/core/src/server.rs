@@ -1,0 +1,486 @@
+//! Where a Rex server listens, and opening WebSockets to it.
+//!
+//! A local server listens on a Unix socket. A remote one is reached over
+//! HTTPS, such as the address built-in Tailscale gives it,
+//! `https://rex.example.test`, or over SSH (see [`crate::ssh`]).
+
+use std::{os::fd::AsRawFd, path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpStream, UnixStream},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, client_async_tls_with_config,
+    tungstenite::{self, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig},
+};
+
+mod terminal_read;
+
+/// Covers the TCP connect, the TLS handshake and the HTTP upgrade, so an
+/// unreachable host fails instead of hanging the client.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+pub(crate) struct ConnectTimeout {
+    message: String,
+}
+
+impl std::fmt::Display for ConnectTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConnectTimeout {}
+
+#[derive(Debug)]
+struct UnixConnect {
+    socket: String,
+    kind: std::io::ErrorKind,
+}
+
+impl std::fmt::Display for UnixConnect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "connect {}", self.socket)
+    }
+}
+
+/// Only the initial connect to a directly addressed Unix socket carries this
+/// context. A forwarder or a failure after connect says nothing about its listener.
+pub fn unix_connect_error_kind(err: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    err.downcast_ref::<UnixConnect>().map(|connect| connect.kind)
+}
+
+#[derive(Debug)]
+pub(crate) struct HttpRefusal {
+    pub status: u16,
+    message: String,
+}
+
+impl std::fmt::Display for HttpRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HttpRefusal {}
+
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+pub type Ws = WebSocketStream<MaybeTlsStream<Box<dyn Io>>>;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Target {
+    Unix(String),
+    Net { tls: bool, host: String, port: u16 },
+    Ssh(crate::ssh::SshTarget),
+}
+
+impl Target {
+    /// Accepts the forms `rex -S` does for an address: a socket path,
+    /// `unix://PATH`, a URL, or a bare `HOST[:PORT]`, which means HTTPS.
+    pub(crate) fn parse(s: &str) -> Result<Self> {
+        if let Some(path) = s.strip_prefix("unix://") {
+            return Ok(Self::Unix(path.to_owned()));
+        }
+        if s.starts_with('/') || s.starts_with('.') {
+            return Ok(Self::Unix(s.to_owned()));
+        }
+        if let Some(rest) = s.strip_prefix("ssh://") {
+            return Ok(Self::Ssh(crate::ssh::SshTarget::parse(rest)?));
+        }
+        let (tls, rest) = match s.split_once("://") {
+            Some(("https" | "wss", rest)) => (true, rest),
+            Some(("http" | "ws", rest)) => (false, rest),
+            Some((scheme, _)) => bail!("{s}: unsupported scheme {scheme}"),
+            None => (true, s),
+        };
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.is_empty() || authority.contains('/') {
+            bail!("{s}: expected a host, such as rex.your-tailnet.ts.net, or a socket path");
+        }
+        let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+            let (host, after) = v6.split_once(']').ok_or_else(|| anyhow!("{s}: unclosed ["))?;
+            (host, after.strip_prefix(':'))
+        } else {
+            match authority.rsplit_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        if host.is_empty() {
+            bail!("{s}: expected a host, such as rex.your-tailnet.ts.net, or a socket path");
+        }
+        let port = match port {
+            Some(p) => p.parse().with_context(|| format!("{s}: bad port {p}"))?,
+            None if tls => 443,
+            None => 80,
+        };
+        Ok(Self::Net { tls, host: host.to_owned(), port })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Unix,
+    Https,
+    Http,
+    Ssh,
+}
+
+/// Classifies an address without returning its host, socket path or parse error.
+pub fn transport(address: &str) -> Option<Transport> {
+    match Target::parse(address.trim()).ok()? {
+        Target::Unix(_) => Some(Transport::Unix),
+        Target::Net { tls: true, .. } => Some(Transport::Https),
+        Target::Net { tls: false, .. } => Some(Transport::Http),
+        Target::Ssh(_) => Some(Transport::Ssh),
+    }
+}
+
+/// The host in a remote Rex address, without its scheme, user, port or socket path.
+/// This compares machine names without treating different endpoints as the same server.
+pub fn host_part(address: &str) -> Option<String> {
+    match Target::parse(address.trim()).ok()? {
+        Target::Unix(_) => None,
+        Target::Net { host, .. } => Some(host),
+        Target::Ssh(target) => {
+            let host = target.host();
+            // The SSH destination retains brackets around literals with a port.
+            if let Some(bracketed) = host.strip_prefix('[') {
+                let (literal, suffix) = bracketed.split_once(']')?;
+                if !suffix.is_empty() {
+                    suffix.strip_prefix(':')?.parse::<u16>().ok()?;
+                }
+                literal.parse::<std::net::Ipv6Addr>().ok()?;
+                return Some(literal.to_owned());
+            }
+            Some(host.to_owned())
+        }
+    }
+}
+
+/// Normalizes `s` so equivalent spellings of one server match: a local socket
+/// (`unix:///p` vs `/p`), a URL (bare host vs `https://`, `wss://`, host case,
+/// default port, trailing slash) or an `ssh://` host's case.
+pub fn canonical_address(s: &str) -> String {
+    let trimmed = s.trim();
+    match Target::parse(trimmed) {
+        Ok(target) => canonical_target(target),
+        Err(_) => trimmed.strip_suffix('/').unwrap_or(trimmed).to_owned(),
+    }
+}
+
+/// Identity for script question consent, not for rewriting saved addresses.
+/// A relative Unix path has no stable endpoint across launches.
+pub fn permission_endpoint(raw: &str) -> Option<String> {
+    match Target::parse(raw.trim()).ok()? {
+        Target::Unix(path) => path.starts_with('/').then(|| format!("unix://{path}")),
+        // OpenSSH can pass the original destination to a proxy command (%n).
+        Target::Ssh(t) => Some(ssh_address(&t.dest, t.port, t.socket.as_deref())),
+        target => Some(canonical_target(target)),
+    }
+}
+
+fn canonical_target(target: Target) -> String {
+    match target {
+        Target::Unix(path) => path,
+        Target::Net { tls, host, port } => {
+            let scheme = if tls { "https" } else { "http" };
+            let host = host.to_ascii_lowercase();
+            let host = if host.contains(':') { format!("[{host}]") } else { host };
+            if port == if tls { 443 } else { 80 } {
+                format!("{scheme}://{host}")
+            } else {
+                format!("{scheme}://{host}:{port}")
+            }
+        }
+        // The port stays as written: without one, ~/.ssh/config may pick a
+        // port other than 22, so the two aren't known to be the same server.
+        Target::Ssh(t) => {
+            let dest = match t.dest.rsplit_once('@') {
+                Some((user, host)) => format!("{user}@{}", host.to_ascii_lowercase()),
+                None => t.dest.to_ascii_lowercase(),
+            };
+            ssh_address(&dest, t.port, t.socket.as_deref())
+        }
+    }
+}
+
+fn ssh_address(dest: &str, port: Option<u16>, socket: Option<&str>) -> String {
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    format!("ssh://{dest}{port}{}", socket.unwrap_or_default())
+}
+
+/// Whether `a` and `b` refer to the same Rex server address.
+pub fn same_server(a: &str, b: &str) -> bool {
+    canonical_address(a) == canonical_address(b)
+}
+
+/// Whether `s` is an address a client can reach a server at, in the forms
+/// `rex -S` takes.
+pub fn check_address(s: &str) -> Result<()> {
+    Target::parse(s.trim()).map(|_| ())
+}
+
+/// Whether `server` names a server on this machine, where the connection
+/// can't drop the way a network can.
+pub fn is_local(server: &str) -> bool {
+    matches!(Target::parse(server.trim()), Ok(Target::Unix(_)))
+}
+
+pub fn default_server() -> String {
+    env_server().unwrap_or_else(local_socket)
+}
+
+/// The server the launch environment names, if any.
+pub fn env_server() -> Option<String> {
+    // Rex sets REX_SERVER in its own terminals.
+    std::env::var("REX_SERVER").or_else(|_| std::env::var("REX_SOCKET")).ok()
+}
+
+/// The local machine, even if the launch environment points at a different server.
+pub fn local_socket() -> String {
+    use std::os::unix::fs::MetadataExt;
+    // The rex CLI looks for its server's socket directly in REX_RUNTIME_DIR
+    // when that is set, so a server started there is this machine's.
+    if let Some(dir) = std::env::var_os("REX_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|p| p.is_absolute()) {
+        return dir.join("server.sock").to_string_lossy().into_owned();
+    }
+    let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(1000);
+    format!("/run/user/{uid}/rex/server.sock")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalSocket {
+    pub inode: u32,
+    pub cookie: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct WsPeer {
+    pub ssh_forward: Option<PathBuf>,
+    pub local_pid: Option<u32>,
+    pub local_socket: Option<LocalSocket>,
+}
+
+fn local_socket_identity(stream: &UnixStream) -> Option<LocalSocket> {
+    use std::os::unix::fs::MetadataExt;
+
+    let fd = stream.as_raw_fd();
+    let inode = std::fs::metadata(format!("/proc/self/fd/{fd}")).ok()?.ino();
+    let inode = u32::try_from(inode).ok()?;
+    let mut cookie = 0u64;
+    let mut length = std::mem::size_of_val(&cookie) as libc::socklen_t;
+    // SAFETY: `fd` is the live UnixStream descriptor; `cookie` and `length`
+    // point to valid writable values of the sizes passed to getsockopt.
+    let result = unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_COOKIE, (&mut cookie as *mut u64).cast(), &mut length)
+    };
+    (result == 0 && usize::try_from(length).ok()? == std::mem::size_of_val(&cookie))
+        .then_some(LocalSocket { inode, cookie })
+}
+
+pub async fn open_ws(server: &str, path: &str, subprotocol: &str) -> Result<Ws> {
+    Ok(open_ws_with_peer(server, path, subprotocol).await?.0)
+}
+
+/// Like `open_ws`, refusing any frame or message from the server longer
+/// than `max_message` before it is buffered.
+pub async fn open_ws_limited(server: &str, path: &str, subprotocol: &str, max_message: usize) -> Result<Ws> {
+    let config = WebSocketConfig::default().max_message_size(Some(max_message)).max_frame_size(Some(max_message));
+    Ok(open_ws_configured(server, path, subprotocol, Some(config), false).await?.0)
+}
+
+pub(crate) async fn open_terminal_ws(server: &str) -> Result<Ws> {
+    // Use a small codec reservation because the transport reads ahead during bursts.
+    let config = WebSocketConfig::default().read_buffer_size(4096);
+    Ok(open_ws_configured(server, "/api/data", crate::data::TERMINAL_SUBPROTOCOL, Some(config), true).await?.0)
+}
+
+pub(crate) async fn open_ws_with_peer(server: &str, path: &str, subprotocol: &str) -> Result<(Ws, WsPeer)> {
+    open_ws_configured(server, path, subprotocol, None, false).await
+}
+
+async fn open_ws_configured(
+    server: &str,
+    path: &str,
+    subprotocol: &str,
+    config: Option<WebSocketConfig>,
+    terminal_read_ahead: bool,
+) -> Result<(Ws, WsPeer)> {
+    // Logging in over SSH and setting up its forward come first.
+    let limit = match Target::parse(server.trim()) {
+        Ok(Target::Ssh(_)) => CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT,
+        _ => CONNECT_TIMEOUT,
+    };
+    tokio::time::timeout(limit, connect(server, path, subprotocol, config, terminal_read_ahead))
+        .await
+        .map_err(|_| anyhow!(ConnectTimeout { message: format!("{server}: no answer within {}s", limit.as_secs()) }))?
+}
+
+async fn connect(
+    server: &str,
+    path: &str,
+    subprotocol: &str,
+    config: Option<WebSocketConfig>,
+    terminal_read_ahead: bool,
+) -> Result<(Ws, WsPeer)> {
+    let target = Target::parse(server.trim())?;
+    let mut peer = WsPeer::default();
+    let (io, url): (Box<dyn Io>, String) = match &target {
+        Target::Ssh(t) => {
+            let local = crate::ssh::local_socket(server.trim(), t).await?;
+            let s = UnixStream::connect(&local).await.with_context(|| format!("connect {}", local.display()))?;
+            // Peer credentials on this stream identify the forwarder, not Rex.
+            peer.ssh_forward = Some(local);
+            (Box::new(s), format!("ws://localhost{path}"))
+        }
+        Target::Unix(socket) => {
+            let s = UnixStream::connect(socket).await.map_err(|err| {
+                let context = UnixConnect { socket: socket.clone(), kind: err.kind() };
+                anyhow!(err).context(context)
+            })?;
+            peer.local_pid = s.peer_cred().ok().and_then(|c| c.pid()).filter(|&pid| pid > 0).map(|pid| pid as u32);
+            peer.local_socket = local_socket_identity(&s);
+            // Over a Unix socket the server accepts any host name.
+            (Box::new(s), format!("ws://localhost{path}"))
+        }
+        Target::Net { tls, host, port } => {
+            let s = TcpStream::connect((host.as_str(), *port)).await.with_context(|| format!("connect {server}"))?;
+            // Keystrokes go out one small message at a time.
+            s.set_nodelay(true)?;
+            let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
+            (Box::new(s), format!("{}://{host}:{port}{path}", if *tls { "wss" } else { "ws" }))
+        }
+    };
+    let mut req = url.into_client_request()?;
+    req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(subprotocol)?);
+    let io = if terminal_read_ahead { Box::new(terminal_read::TerminalRead::new(io)) } else { io };
+    match client_async_tls_with_config(req, io, config, None).await {
+        Ok((ws, _)) => Ok((ws, peer)),
+        Err(tungstenite::Error::Http(resp)) => {
+            let status = resp.status().as_u16();
+            let body = resp.body().as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+            let reason = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| body.trim().to_owned());
+            Err(anyhow!(HttpRefusal {
+                status,
+                message: format!("{server} refused the connection ({}): {reason}", resp.status()),
+            }))
+        }
+        Err(e) if let Target::Ssh(t) = &target => Err(crate::ssh::no_server(t, anyhow!(e))),
+        Err(e) => Err(anyhow!(e).context(format!("connect {server}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(tls: bool, host: &str, port: u16) -> Target {
+        Target::Net { tls, host: host.into(), port }
+    }
+
+    #[test]
+    fn addresses_parse_like_rex_dash_s() {
+        let unix = |p: &str| Target::Unix(p.into());
+        assert_eq!(Target::parse("/run/user/1000/rex/server.sock").unwrap(), unix("/run/user/1000/rex/server.sock"));
+        assert_eq!(Target::parse("unix:///tmp/rex.sock").unwrap(), unix("/tmp/rex.sock"));
+        assert_eq!(Target::parse("rex.tail1234.ts.net").unwrap(), net(true, "rex.tail1234.ts.net", 443));
+        assert_eq!(Target::parse("https://rex.tail1234.ts.net/").unwrap(), net(true, "rex.tail1234.ts.net", 443));
+        assert_eq!(Target::parse("http://studio:8080").unwrap(), net(false, "studio", 8080));
+        assert_eq!(Target::parse("[fd7a::1]:9000").unwrap(), net(true, "fd7a::1", 9000));
+        assert!(Target::parse("ftp://x").is_err());
+        assert!(Target::parse("host/path").is_err());
+        assert!(Target::parse("host:port").is_err());
+    }
+
+    #[test]
+    fn check_address_accepts_what_parse_does() {
+        for ok in [
+            "rex.tail1234.ts.net",
+            "https://studio:8443",
+            "https://127.0.0.1:443",
+            "https://[::1]:443",
+            "/run/user/1000/rex/server.sock",
+        ] {
+            assert!(check_address(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "ftp://x", "https://a/b", "https://:443", "http://:80", "wss://[]:443"] {
+            assert!(check_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn host_part_parses_remote_addresses_without_resolving_them() {
+        for (address, host) in [
+            ("studio.example.test", "studio.example.test"),
+            (" https://Studio.Example.Test.:8443/ ", "Studio.Example.Test."),
+            ("http://127.0.0.1:8080", "127.0.0.1"),
+            ("wss://[fd7a::1]:443", "fd7a::1"),
+            ("ssh://operator@studio.example.test:2222/run/rex.sock", "studio.example.test"),
+            ("ssh://operator@[fd7a::1]/run/rex.sock", "fd7a::1"),
+            ("ssh://operator@[fd7a::1]:2222/run/rex.sock", "fd7a::1"),
+        ] {
+            assert_eq!(host_part(address).as_deref(), Some(host));
+        }
+        for address in
+            ["unix:///run/rex.sock", "./rex.sock", "ftp://studio", "studio:bad", "https://studio/path", ":80"]
+        {
+            assert_eq!(host_part(address), None);
+        }
+    }
+
+    #[test]
+    fn canonical_address_normalizes_sockets_and_urls() {
+        assert_eq!(canonical_address("unix:///var/tmp/a.sock"), "/var/tmp/a.sock");
+        assert_eq!(canonical_address("  /var/tmp/a.sock  "), "/var/tmp/a.sock");
+        assert!(same_server("unix:///var/tmp/a.sock", "/var/tmp/a.sock"));
+        assert!(same_server(" https://studio:8443/ ", "https://studio:8443"));
+        assert!(!same_server("/var/tmp/a.sock", "/var/tmp/b.sock"));
+    }
+
+    #[test]
+    fn permission_endpoints_keep_transports_distinct() {
+        let cases = [
+            (" /lab/rex.sock ", "unix:///lab/rex.sock"),
+            ("unix:///lab/rex.sock", "unix:///lab/rex.sock"),
+            ("build", "https://build"),
+            ("wss://BUILD:443/", "https://build"),
+            ("ws://BUILD:80/", "http://build"),
+            ("https://[::1]:7297", "https://[::1]:7297"),
+            ("ssh://User@BUILD:2222/lab/rex.sock", "ssh://User@BUILD:2222/lab/rex.sock"),
+            ("ssh://build", "ssh://build"),
+            ("ssh://build:22", "ssh://build:22"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(permission_endpoint(raw).as_deref(), Some(expected), "{raw}");
+        }
+        for raw in ["unix://build", "unix://https://build", "./rex.sock", "../rex.sock", "unix://", "ftp://build"] {
+            assert_eq!(permission_endpoint(raw), None, "{raw}");
+        }
+        assert_ne!(permission_endpoint("/lab/rex.sock"), permission_endpoint("/lab/other.sock"));
+        assert_ne!(permission_endpoint("ssh://build/lab/rex.sock"), permission_endpoint("/lab/rex.sock"));
+        assert_ne!(permission_endpoint("ssh://build"), permission_endpoint("ssh://BUILD"));
+    }
+
+    #[test]
+    fn canonical_address_compares_parsed_targets() {
+        assert!(same_server("studio.ts.net", "https://studio.ts.net"));
+        assert!(same_server("https://Studio.TS.net:443/", "wss://studio.ts.net"));
+        assert!(same_server("http://studio:80", "ws://STUDIO"));
+        assert!(!same_server("http://studio", "https://studio"));
+        assert!(!same_server("https://studio:8443", "https://studio"));
+        assert!(same_server("ssh://Studio", "ssh://studio/"));
+        assert!(!same_server("ssh://studio:2222", "ssh://studio"));
+        assert!(!same_server("ssh://Alice@studio", "ssh://alice@studio"));
+        assert_eq!(canonical_address("[::1]:7297"), "https://[::1]:7297");
+        assert_eq!(canonical_address("ftp://x/"), "ftp://x");
+    }
+}

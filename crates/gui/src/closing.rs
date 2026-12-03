@@ -1,0 +1,493 @@
+//! Close a session explicitly, or when this window removes its last tab.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{prelude::*, *};
+use rex_core::session;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::{
+    attachments::Socket,
+    theme::{Theme, alpha, color},
+    workspace::{Command, Msg, Workspace},
+};
+
+#[cfg(test)]
+mod close_tab_tests;
+
+/// How long after the last key typed into a pane its program ending counts
+/// as the typist's doing, as `exit` or Ctrl+D in a shell does.
+const TYPED_WAIT: Duration = Duration::from_secs(5);
+
+/// Evidence that this window emptied the shown session. Revisions are only
+/// comparable within that session, so this is reset when switching away.
+#[derive(Debug, Default)]
+pub struct Ends {
+    exited: bool,
+    typed: Option<(String, Instant)>,
+    checked: Option<u64>,
+}
+
+impl Ends {
+    pub fn child_exited(&mut self, block: &str) {
+        if self.typed.as_ref().is_some_and(|(b, _)| b == block) {
+            self.exited = true;
+        }
+    }
+
+    pub fn typed(&mut self, block: &str, now: Instant) {
+        self.exited = false;
+        match &mut self.typed {
+            Some((b, at)) if b == block => *at = now,
+            typed => *typed = Some((block.to_owned(), now)),
+        }
+    }
+
+    /// A fresh read can skip revisions. An exit can only explain an adjacent
+    /// transition from the one tab containing just that block to no tabs.
+    fn exited_here(&self, previous: &Value, session: &str, revision: u64, now: Instant) -> bool {
+        self.exited
+            && previous["session_id"].as_str() == Some(session)
+            && previous["revision"].as_u64().and_then(|r| r.checked_add(1)) == Some(revision)
+            && self.typed.as_ref().is_some_and(|(block, at)| {
+                if now.saturating_duration_since(*at) >= TYPED_WAIT {
+                    return false;
+                }
+                let mut windows = session::windows(previous);
+                let Some(window) = windows.next() else { return false };
+                let mut blocks = session::window_blocks(window);
+                window["window_id"].is_string()
+                    && windows.next().is_none()
+                    && blocks.next().is_some_and(|b| b["block_id"].as_str() == Some(block.as_str()))
+                    && blocks.next().is_none()
+            })
+    }
+
+    /// Only check an empty revision once, even if cleanup cannot proceed.
+    pub fn cleanup_revision(&mut self, session: &str, view: &Value, previous: &Value, now: Instant) -> Option<u64> {
+        let revision = empty_revision(view, session)?;
+        if self.checked == Some(revision) || !self.exited_here(previous, session, revision, now) {
+            return None;
+        }
+        self.checked = Some(revision);
+        Some(revision)
+    }
+}
+
+/// The tab whose removal would empty this session. A pane close must not
+/// take a sibling pane, even if both belong to the only tab.
+fn sole_target_tab<'a>(view: &'a Value, method: &str, payload: &Value) -> Option<&'a str> {
+    if view["session_id"].as_str()? != payload["session_id"].as_str()? {
+        return None;
+    }
+    let [tab] = view["windows"].as_array()?.as_slice() else { return None };
+    let id = tab["window_id"].as_str()?;
+    match method {
+        "session.close_window" if payload["window_id"].as_str()? == id => Some(id),
+        "block.close" => {
+            let mut panes = session::window_blocks(tab);
+            (panes.next()?["block_id"].as_str()? == payload["block_id"].as_str()? && panes.next().is_none())
+                .then_some(id)
+        }
+        _ => None,
+    }
+}
+
+impl Socket {
+    async fn still_empty_at(&self, session: &str, revision: u64) -> bool {
+        self.call("session.view", json!({"session_id": session}))
+            .await
+            .is_ok_and(|v| empty_revision(&session::unwrap_view(v), session) == Some(revision))
+    }
+
+    async fn only_close_targets(&self, session: &str, tab: &str, pane: Option<&str>) -> bool {
+        // Ending the session would also close detached programs, which aren't in the view.
+        self.call("session.list_blocks", json!({"session_id": session})).await.is_ok_and(|list| {
+            match (pane, list.get("blocks")) {
+                (Some(id), Some(Value::Array(blocks))) => {
+                    matches!(blocks.as_slice(), [block] if block["block_id"].as_str() == Some(id))
+                }
+                (None, Some(Value::Null)) => true,
+                (None, Some(Value::Array(blocks))) => blocks.iter().all(|b| b["window_id"].as_str() == Some(tab)),
+                _ => false,
+            }
+        })
+    }
+
+    pub(crate) async fn has_other_session(&self, session: &str) -> bool {
+        self.call("session.list", json!({})).await.is_ok_and(|list| {
+            list["sessions"]
+                .as_array()
+                .is_some_and(|entries| entries.iter().filter_map(|s| s["session_id"].as_str()).any(|id| id != session))
+        })
+    }
+}
+
+/// A locally attributed empty view, not a standing instruction to destroy
+/// this session the next time it happens to be empty.
+pub(crate) struct EmptyCleanup {
+    revision: u64,
+    replies: mpsc::UnboundedSender<Msg>,
+}
+
+impl EmptyCleanup {
+    pub(crate) fn new(revision: u64, replies: mpsc::UnboundedSender<Msg>) -> Self {
+        Self { revision, replies }
+    }
+
+    pub(crate) async fn run(self, socket: &Socket, session: &str, connection: u64) {
+        let payload = json!({"session_id": session});
+        if socket.has_other_session(session).await
+            // A detached program has no tab and doesn't advance the view
+            // revision. A plain destroy would permanently kill it, too.
+            && socket.call("session.list_blocks", payload.clone()).await.is_ok_and(|v| no_live_blocks(&v))
+            && socket.still_empty_at(session, self.revision).await
+        {
+            let _ = self.replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
+            if let Err(e) = socket.call("session.destroy", payload).await {
+                let _ = self.replies.send(Msg::Status(format!("session.destroy: {e:#}")));
+                let _ = self.replies.send(Msg::SessionKept { connection, session: session.to_owned() });
+            }
+        }
+    }
+}
+
+pub(crate) fn needs_session_confirmation(tabs: Option<usize>) -> bool {
+    // A session with no tabs, or whose tabs haven't been read yet, can hold
+    // panes that closing discards for good.
+    matches!(tabs, None | Some(0))
+}
+
+/// What the palette asks before closing the session.
+pub fn close_question(label: &str, tabs: Option<usize>) -> Option<String> {
+    needs_session_confirmation(tabs).then(|| format!("Close “{label}” and discard any held panes?"))
+}
+
+fn no_live_blocks(list: &Value) -> bool {
+    matches!(list.get("blocks"), Some(Value::Null)) || list["blocks"].as_array().is_some_and(Vec::is_empty)
+}
+
+fn empty_revision(view: &Value, session: &str) -> Option<u64> {
+    // The wire view may represent no windows as null rather than an empty array.
+    let empty = view["windows"].is_null() || view["windows"].as_array().is_some_and(Vec::is_empty);
+    if view["session_id"].as_str() == Some(session) && empty { view["revision"].as_u64() } else { None }
+}
+
+pub(crate) enum EmptyAfter {
+    Shown(u64),
+}
+
+pub(crate) struct UndoableClose {
+    method: &'static str,
+    payload: Value,
+    connection: u64,
+    empty_confirmed: bool,
+}
+
+impl UndoableClose {
+    pub(crate) fn new(method: &'static str, payload: Value, connection: u64) -> Self {
+        Self { method, payload: session::close::undoable(payload), connection, empty_confirmed: false }
+    }
+
+    fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
+        Self { empty_confirmed: confirmed, ..Self::new("session.destroy", payload, connection) }
+    }
+
+    pub(crate) async fn run(self, replies: &mpsc::UnboundedSender<Msg>, attachments: &crate::attachments::Attachments) {
+        let (method, connection) = (self.method, self.connection);
+        let session = self.payload["session_id"].as_str().unwrap().to_owned();
+        if let Err(e) = self.request(attachments, &session, replies).await {
+            let _ = replies.send(Msg::Status(format!("{method}: {e:#}")));
+            if method == "session.destroy" {
+                let _ = replies.send(Msg::SessionKept { connection, session });
+            }
+        }
+    }
+
+    async fn request(
+        self,
+        attachments: &crate::attachments::Attachments,
+        session: &str,
+        replies: &mpsc::UnboundedSender<Msg>,
+    ) -> anyhow::Result<()> {
+        let mut attach = attachments.begin(self.connection).await?;
+        let view = attach.attach_without_ownership(session).await?;
+        if self.method == "session.destroy" {
+            // An earlier close on this queue may have emptied the session.
+            if !self.empty_confirmed && session::windows(&view).next().is_none() {
+                attach.release_idle(session).await;
+                anyhow::bail!(
+                    "The session has no tabs. Choose Close Session again to confirm discarding any held panes."
+                );
+            }
+            return attach.close(self.method, session, self.payload).await.map(|_| ());
+        }
+        let target = sole_target_tab(&view, self.method, &self.payload);
+        if let Some(tab) = target
+            && attach.socket.has_other_session(session).await
+            && attach.socket.only_close_targets(session, tab, self.payload["block_id"].as_str()).await
+            && let Ok(fresh) = attach.socket.call("session.view", json!({"session_id": session})).await
+            && let fresh = session::unwrap_view(fresh)
+            && sole_target_tab(&fresh, self.method, &self.payload) == Some(tab)
+            && fresh["revision"].as_u64().is_some_and(|r| view["revision"].as_u64() == Some(r))
+        {
+            // Destroy has no revision guard, so keep the final view read next to it.
+            let connection = self.connection;
+            let _ = replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
+            let result = attach
+                .close("session.destroy", session, session::close::undoable(json!({"session_id": session})))
+                .await;
+            if result.is_err() {
+                let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
+            }
+            return result.map(|_| ());
+        }
+        let reply = attach.close(self.method, session, self.payload).await?;
+        // A last-tab or last-pane close that did not pass the guard must not
+        // turn into a deferred destroy. For other closes, a peer may have
+        // removed the other tab after our preflight; use only our close's revision.
+        if target.is_none()
+            && let Some(revision) = reply["revision"].as_u64()
+            && let Some(before) = view["revision"].as_u64()
+            && revision > before.saturating_add(1)
+            && attach.socket.still_empty_at(session, revision).await
+        {
+            attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone())).await;
+        }
+        Ok(())
+    }
+}
+
+impl Workspace {
+    pub(crate) fn needs_session_close_confirmation(&self, session: &str) -> bool {
+        needs_session_confirmation(self.session_tab_count(session))
+    }
+
+    /// How many tabs `session` has, as far as this window knows.
+    pub fn session_tab_count(&self, session: &str) -> Option<usize> {
+        if session == self.session_id {
+            Some(session::windows(&self.view).count())
+        } else {
+            self.sidebar_state.tab_count(session)
+        }
+    }
+
+    /// Closes `session` and everything in it. The shown session hands the
+    /// window over as it does when anything else closes it.
+    pub fn close_session(&mut self, session: &str, confirmed: bool) {
+        let Some(connection) = self.close_connection() else { return };
+        if !self.ending.insert(session.to_owned()) {
+            return;
+        }
+        let payload = json!({"session_id": session});
+        if !self.queue_close(UndoableClose::session(payload, connection, confirmed)) {
+            self.ending.remove(session);
+        }
+    }
+
+    /// A newer empty view can be the result of a transfer rather than this
+    /// close. Keep the session if the revisions differ or if it's the only one.
+    pub(crate) fn close_if_emptied(&mut self, session: String, EmptyAfter::Shown(revision): EmptyAfter) {
+        let (Some(connection), Some(attachments)) = (self.close_connection(), self.attachments.clone()) else { return };
+        if !self.sessions.entries.iter().any(|entry| entry.id != session) {
+            return;
+        }
+        let cleanup = EmptyCleanup::new(revision, self.msg_tx.clone());
+        self.rt.spawn(async move {
+            if let Ok(mut tx) = attachments.begin(connection).await {
+                tx.cleanup_after_hold(&session, cleanup).await;
+            }
+        });
+    }
+
+    /// Makes a tab in `session` and shows it there.
+    pub fn new_tab_in(&mut self, session: String, cx: &mut Context<Self>) {
+        if session == self.session_id {
+            self.command(Command::NewTab, cx);
+            return;
+        }
+        let navigation = self.choose_switch_target();
+        let connected = self.ctl.clone().and_then(|ctl| {
+            let connection = ctl.connection();
+            self.current_control(connection).then_some((ctl, connection))
+        });
+        let Some((ctl, connection)) = connected else {
+            self.toast(format!("Not connected to {}", self.current_host_name()), true);
+            cx.notify();
+            return;
+        };
+        let (tx, control_id) = (self.msg_tx.clone(), self.control_incarnation);
+        let argv = self.startup_argv(&self.server);
+        self.rt.spawn(async move {
+            let result = session::new_tab_in(&ctl, connection, &session, argv.as_deref()).await.map_err(|e| {
+                use session::create::{Create, NewWindow};
+                if session::create::is_create_unconfirmed(&e) {
+                    e
+                } else {
+                    crate::workspace::shell_creation_error(NewWindow::METHOD, argv.is_some(), e)
+                }
+            });
+            let _ = tx.send(Msg::NewTabIn { control_id, connection, navigation, session, result });
+        });
+    }
+
+    /// The shown session has no tabs and nothing here is about to close or
+    /// leave it.
+    pub fn shows_empty_session(&self) -> bool {
+        !self.is_switching()
+            && !self.session_id.is_empty()
+            && self.view["session_id"].as_str() == Some(self.session_id.as_str())
+            && session::windows(&self.view).next().is_none()
+            && !self.ending.contains(&self.session_id)
+    }
+
+    /// The stage of a session with no tabs: it says so, and offers a tab or
+    /// the session's end.
+    pub fn empty_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let on_accent = theme.on_accent();
+        let hover_bg = alpha(theme.text, if theme.dark { 0.12 } else { 0.10 });
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .h(px(30.0))
+                .px(px(14.0))
+                .rounded(px(7.0))
+                .text_size(px(12.5))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+        };
+        div()
+            .id("empty-session")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(color(theme.muted))
+                    .child(format!("“{}” has no tabs", self.session_label())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        button("empty-session-new-tab")
+                            .bg(color(theme.accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(on_accent)
+                            .hover(|s| s.opacity(0.9))
+                            .on_click(cx.listener(|ws, _, _, cx| ws.command(Command::NewTab, cx)))
+                            .child("New Tab"),
+                    )
+                    .child(
+                        button("empty-session-close")
+                            .bg(alpha(theme.text, if theme.dark { 0.08 } else { 0.06 }))
+                            .border_1()
+                            .border_color(alpha(theme.faint, 0.25))
+                            .text_color(color(theme.text))
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(|ws, _, window, cx| {
+                                ws.command_in(Command::CloseSession, window, cx);
+                                cx.notify();
+                            }))
+                            .child("Close Session"),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(revision: u64, windows: Vec<Value>) -> Value {
+        json!({"session_id": "work", "revision": revision, "windows": windows})
+    }
+
+    fn tab(id: &str, panes: &[&str]) -> Value {
+        let blocks: Vec<_> = panes.iter().map(|id| json!({"block_id": id})).collect();
+        json!({"window_id": id, "layers": [{"blocks": blocks}]})
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_an_adjacent_exit_of_the_sole_block_can_explain_an_empty_view() {
+        let now = Instant::now();
+        let single = view(10, vec![tab("tab-a", &["pane-a"])]);
+        let empty = view(11, vec![]);
+        let mut ends = Ends::default();
+        ends.typed("pane-a", now);
+        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None, "a transfer isn't an exit");
+        ends.child_exited("pane-b");
+        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None);
+        ends.child_exited("pane-a");
+
+        let two_tabs = view(9, vec![tab("tab-a", &["pane-a"]), tab("tab-b", &["pane-b"])]);
+        assert_eq!(ends.cleanup_revision("work", &empty, &two_tabs, now), None, "exit and transfer coalesced");
+        let jumped = view(12, vec![]);
+        assert_eq!(ends.cleanup_revision("work", &jumped, &single, now), None, "a revision gap is ambiguous");
+        let two_panes = view(10, vec![tab("tab-a", &["pane-a", "pane-b"])]);
+        assert_eq!(ends.cleanup_revision("work", &empty, &two_panes, now), None);
+        assert_eq!(ends.cleanup_revision("work", &empty, &single, now + TYPED_WAIT), None);
+        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), Some(11));
+        assert_eq!(ends.cleanup_revision("work", &empty, &single, now), None, "matched once");
+    }
+
+    #[::core::prelude::v1::test]
+    fn close_session_only_asks_when_the_session_may_be_empty() {
+        for tabs in [Some(0), None] {
+            assert_eq!(close_question("work", tabs).as_deref(), Some("Close “work” and discard any held panes?"));
+        }
+        assert_eq!(close_question("work", Some(1)), None);
+        assert_eq!(close_question("work", Some(3)), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn permanent_cleanup_requires_an_empty_block_inventory_as_well_as_the_same_empty_view() {
+        assert!(no_live_blocks(&json!({"blocks":[]})));
+        assert!(no_live_blocks(&json!({"blocks":null})));
+        assert!(!no_live_blocks(&json!({})));
+        assert!(!no_live_blocks(&json!({"blocks":[{"block_id":"helper","placement":"detached"}]})));
+        assert_eq!(empty_revision(&view(2, vec![tab("restored", &["pane"])]), "work"), None);
+        assert_ne!(empty_revision(&view(3, vec![]), "work"), Some(2));
+    }
+
+    #[::core::prelude::v1::test]
+    fn session_close_can_only_stand_in_for_the_exact_last_target() {
+        let pane = json!({"session_id":"work", "block_id":"left"});
+        let window = json!({"session_id":"work", "window_id":"a"});
+        let sole = view(1, vec![tab("a", &["left"])]);
+        let split = view(2, vec![tab("a", &["left", "right"])]);
+        let peer = view(2, vec![tab("a", &["left"]), tab("b", &["right"])]);
+        let replaced = view(2, vec![tab("b", &["left"])]);
+        assert_eq!(sole_target_tab(&sole, "block.close", &pane), Some("a"));
+        assert_eq!(sole_target_tab(&split, "block.close", &pane), None);
+        assert_eq!(sole_target_tab(&split, "session.close_window", &window), Some("a"));
+        assert_eq!(sole_target_tab(&peer, "session.close_window", &window), None);
+        assert_eq!(sole_target_tab(&replaced, "session.close_window", &window), None);
+        assert_ne!(sole_target_tab(&replaced, "block.close", &pane), sole_target_tab(&sole, "block.close", &pane));
+    }
+
+    #[::core::prelude::v1::test]
+    fn undoable_closes_preserve_the_original_target_and_connection() {
+        for (method, key) in [("block.close", "block_id"), ("session.close_window", "window_id")] {
+            let close = UndoableClose::new(method, json!({"session_id": "work", (key): "target"}), 4);
+            assert_eq!(close.method, method);
+            assert_eq!(close.connection, 4);
+            assert_eq!(close.payload, json!({"session_id": "work", (key): "target", "undoable": true}));
+        }
+        let session = UndoableClose::session(json!({"session_id": "work"}), 4, true);
+        assert_eq!(session.method, "session.destroy");
+        assert!(session.empty_confirmed);
+        assert_eq!(session.payload, json!({"session_id": "work", "undoable": true}));
+    }
+}

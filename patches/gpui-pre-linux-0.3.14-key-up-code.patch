@@ -1,0 +1,118 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index e576aa1..9b9d31d 100755
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -10,6 +10,7 @@ pub use linux::activate_wayland_window;
+ #[cfg(feature = "x11")]
+ pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+-    current_platform, current_platform_with_startup_token, last_key_altgr, last_key_altgr_text,
+-    last_key_code, last_key_held, last_key_info, last_key_shift, linux_platform,
++    current_platform, current_platform_with_startup_token, key_up_info,
++    last_key_altgr, last_key_altgr_text, last_key_code, last_key_held, last_key_info,
++    last_key_shift, linux_platform,
+ };
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index 5a92245..89a4509 100755
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -24,7 +24,8 @@ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
+ pub(crate) use platform::*;
+ pub use platform::{
+-    last_key_altgr, last_key_altgr_text, last_key_code, last_key_held, last_key_info, last_key_shift,
++    key_up_info, last_key_altgr, last_key_altgr_text, last_key_code, last_key_held,
++    last_key_info, last_key_shift,
+ };
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 2d5fa30..6855498 100755
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -1479,6 +1479,15 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
+ /// so they can read these details while handling that event.
+ static LAST_KEY_INFO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+ 
++thread_local! {
++    static KEY_UP_INFO: std::cell::Cell<Option<(u32, gpui::Modifiers)>> = const { std::cell::Cell::new(None) };
++}
++
++/// The xkb keycode and raw modifiers of the nonmodifier key-up being dispatched.
++pub fn key_up_info() -> Option<(u32, gpui::Modifiers)> {
++    KEY_UP_INFO.with(std::cell::Cell::get)
++}
++
+ /// The xkb keycode (evdev code plus 8) and unshifted Unicode codepoint of the
+ /// key-down event being handled.
+ pub fn last_key_info() -> Option<(u32, u32)> {
+@@ -1550,6 +1559,18 @@ pub(super) fn record_key_down(
+     LAST_KEY_INFO.store(packed, std::sync::atomic::Ordering::Relaxed);
+ }
+ 
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(super) fn record_key_up(code: u32, modifiers: gpui::Modifiers, dispatch: impl FnOnce()) {
++    struct Reset(Option<(u32, gpui::Modifiers)>);
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            KEY_UP_INFO.with(|slot| slot.set(self.0));
++        }
++    }
++    let _reset = Reset(KEY_UP_INFO.with(|slot| slot.replace(Some((code, modifiers)))));
++    dispatch();
++}
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn clear_last_key_down() {
+     LAST_KEY_INFO.store(0, std::sync::atomic::Ordering::Relaxed);
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index bd0c9dd..09d0db8 100755
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -2282,8 +2282,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         focused_window.handle_input(input);
+                     }
+                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+-                        let (keystroke, _) =
+-                            keystroke_from_xkb(keymap_state, state.modifiers, keycode);
++                        let modifiers = state.modifiers;
++                        let (keystroke, _) = keystroke_from_xkb(keymap_state, modifiers, keycode);
+                         let input = PlatformInput::KeyUp(KeyUpEvent { keystroke });
+ 
+                         if state.repeat.current_keycode == Some(keycode) {
+@@ -2291,7 +2291,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         }
+ 
+                         drop(state);
+-                        focused_window.handle_input(input);
++                        crate::linux::record_key_up(keycode.raw(), modifiers, || {
++                            focused_window.handle_input(input);
++                        });
+                     }
+                     _ => {}
+                 }
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 3f6089f..2785016 100755
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -1346,8 +1346,8 @@ impl X11Client {
+                 state.modifiers = modifiers;
+                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+ 
++                let code = event.detail.into();
+                 let keystroke = {
+-                    let code = event.detail.into();
+                     let (keystroke, _) = keystroke_from_xkb(&key_event_state, modifiers, code);
+                     let keysym = key_event_state.key_get_one_sym(code);
+ 
+@@ -1358,7 +1358,9 @@ impl X11Client {
+                     keystroke
+                 };
+                 drop(state);
+-                window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
++                crate::linux::record_key_up(code.raw(), modifiers, || {
++                    window.handle_input(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
++                });
+             }
+             Event::XinputButtonPress(event) => {
+                 let window = self.get_window(event.event)?;

@@ -1,0 +1,46 @@
+"""Generate weight-test.ttf with fonttools==4.59.2; no external font data."""
+
+from io import BytesIO
+from pathlib import Path
+
+from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, SourceDescriptor
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.varLib import build
+
+
+def master(weight, ink, advance):
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder([".notdef", "m"])
+    fb.setupCharacterMap({ord("m"): "m"})
+    pen = TTGlyphPen(None)
+    pen.moveTo((64, 0))
+    pen.lineTo((64, 750))
+    pen.lineTo((64 + ink, 750))
+    pen.lineTo((64 + ink, 0))
+    pen.closePath()
+    fb.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "m": pen.glyph()})
+    fb.setupHorizontalMetrics({".notdef": (advance, 0), "m": (advance, 64)})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Weight Test", "styleName": "Regular", "psName": "WeightTest-Regular"})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWeightClass=weight)
+    fb.setupPost(isFixedPitch=1)
+    # The device-independent advance and visible ink vary separately.
+    fb.font["head"].created = fb.font["head"].modified = 2082844800
+    fb.font.recalcTimestamp = False
+    return fb.font
+
+
+def main():
+    design = DesignSpaceDocument()
+    design.addAxis(AxisDescriptor(tag="wght", name="Weight", minimum=100, default=400, maximum=900))
+    for weight, ink, advance in [(100, 40, 480), (400, 140, 600), (900, 330, 780)]:
+        design.addSource(SourceDescriptor(name=str(weight), location={"Weight": weight}, font=master(weight, ink, advance)))
+    var_font, _, _ = build(design)
+    data = BytesIO()
+    var_font.save(data)
+    Path(__file__).with_name("weight-test.ttf").write_bytes(data.getvalue())
+
+
+if __name__ == "__main__":
+    main()

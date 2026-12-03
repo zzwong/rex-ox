@@ -1,0 +1,21 @@
+# Kache's policy here, which `scripts/build-cache.sh ensure --kache` selects.
+# The script copies it into the cache with ~/.cache replaced by
+# $XDG_CACHE_HOME when that is set: Kache expands only a leading ~/.
+[cache]
+# The environment cannot change the policy, so KACHE_* variables a shell
+# keeps for another project do not apply here.
+ignore_env = true
+# No remote store or planner, whatever the host config names.
+local_only = true
+# A fresh worktree's build, clippy and test build store about 3 GiB, so
+# this holds two dependency sets, such as both sides of a lockfile update.
+local_max_size = "8GiB"
+local_store = '~/.cache/rex-ox/kache/store'
+# Let Cargo schedule jobs. Kache's scheduler queues misses by crate name and
+# output kind, so unrelated builds can wait for one another across worktrees.
+# Kache still coalesces misses that have the same full cache key.
+scheduler = false
+# One runtime for every worktree, so they share one daemon.
+runtime_dir = '~/.cache/rex-ox/kache/runtime'
+# Kache's daemon otherwise runs until it is stopped.
+daemon_idle_timeout_secs = 900

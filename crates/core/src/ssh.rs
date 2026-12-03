@@ -1,0 +1,1081 @@
+//! Rex servers reached over SSH, written `ssh://[USER@]HOST[:PORT][/SOCKET]`.
+//!
+//! The system `ssh` forwards a private local socket to the server's socket
+//! on the host, and connections go through that. So `~/.ssh/config`, the
+//! SSH agent and known hosts all apply as they do in a terminal, and the
+//! host needs no network listener for Rex. ssh refuses a host key it doesn't
+//! already know. It asks for a password or passphrase only through an app
+//! that has registered to answer with [`set_askpass`]; otherwise it runs in
+//! batch mode and never asks.
+
+use std::{
+    collections::HashMap,
+    fmt,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
+
+/// How long ssh may take to log in and set up the forward.
+pub const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshTarget {
+    /// What `ssh` is given: a host or `~/.ssh/config` alias, with any user.
+    pub dest: String,
+    pub port: Option<u16>,
+    /// The server's socket on the host. Without one, the default socket
+    /// of the user ssh logs in as.
+    pub socket: Option<String>,
+}
+
+impl SshTarget {
+    /// Reads what follows `ssh://`.
+    pub fn parse(rest: &str) -> Result<Self> {
+        let (authority, socket) = match rest.find('/') {
+            Some(at) => (&rest[..at], Some(&rest[at..]).filter(|p| *p != "/")),
+            None => (rest, None),
+        };
+        let (host_part, user) = match authority.rsplit_once('@') {
+            Some((user, host)) => (host, Some(user)),
+            None => (authority, None),
+        };
+        let (host, port) = match host_part.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => {
+                (h, Some(p.parse::<u16>().with_context(|| format!("ssh://{rest}: bad port {p}"))?))
+            }
+            _ => (host_part, None),
+        };
+        let bad = |c: char| c.is_whitespace() || c.is_control() || "'\"`$;&|<>\\".contains(c);
+        if host.is_empty()
+            || host.starts_with('-')
+            || host.contains(bad)
+            || user.is_some_and(|u| u.is_empty() || u.contains(bad))
+        {
+            bail!("ssh://{rest}: expected ssh://[user@]host[:port][/socket]");
+        }
+        if let Some(path) = socket
+            && path.contains(|c: char| c.is_control() || c == '\'')
+        {
+            bail!("ssh://{rest}: the socket path has characters ssh can't forward");
+        }
+        let dest = match user {
+            Some(u) => format!("{u}@{host}"),
+            None => host.to_owned(),
+        };
+        Ok(Self { dest, port, socket: socket.map(str::to_owned) })
+    }
+
+    /// The host, for messages.
+    pub fn host(&self) -> &str {
+        self.dest.rsplit('@').next().unwrap_or(&self.dest)
+    }
+
+    fn base_args(&self) -> Vec<String> {
+        let asks = if ASKPASS.get().is_some() {
+            ["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes"].as_slice()
+        } else {
+            // With no review UI, use existing trust and require a fresh check
+            // even if the user's ssh config enables connection multiplexing.
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UpdateHostKeys=no",
+                "-o",
+                "ControlPath=none",
+            ]
+            .as_slice()
+        };
+        let mut args: Vec<String> = asks.iter().chain(&["-o", "ConnectTimeout=10"]).map(|s| (*s).to_owned()).collect();
+        if let Some(port) = self.port {
+            args.push("-p".into());
+            args.push(port.to_string());
+        }
+        args
+    }
+
+    /// The arguments for the long-running forward of `local` to `remote`.
+    pub fn forward_args(&self, local: &str, remote: &str) -> Vec<String> {
+        let mut args = self.base_args();
+        for opt in
+            ["ExitOnForwardFailure=yes", "StreamLocalBindUnlink=yes", "ServerAliveInterval=15", "ServerAliveCountMax=3"]
+        {
+            args.push("-o".into());
+            args.push(opt.into());
+        }
+        args.extend(["-N".into(), "-L".into(), format!("{local}:{remote}"), "--".into(), self.dest.clone()]);
+        args
+    }
+}
+
+/// What went wrong reaching a host over SSH, worded for the user who has
+/// to fix it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshProblem {
+    UnknownHostKey,
+    ChangedHostKey,
+    RevokedHostKey,
+    AuthFailed,
+    Unresolved,
+    Refused,
+    TimedOut,
+    NoSsh,
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshError {
+    pub host: String,
+    pub problem: SshProblem,
+}
+
+impl fmt::Display for SshError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let h = &self.host;
+        match &self.problem {
+            SshProblem::UnknownHostKey => {
+                write!(f, "{h}'s host key isn't known yet. Run ssh {h} in a terminal once to check and accept it.")
+            }
+            SshProblem::ChangedHostKey => {
+                write!(f, "{h}'s host key has changed. Check why it changed before correcting the known-hosts entry.")
+            }
+            SshProblem::RevokedHostKey => {
+                write!(f, "{h}'s host key is revoked. Check it with ssh in a terminal.")
+            }
+            SshProblem::AuthFailed => {
+                write!(
+                    f,
+                    "ssh couldn't log in to {h}. Check the user name and your key, or add the key to the SSH agent."
+                )
+            }
+            SshProblem::Unresolved => write!(f, "ssh couldn't find the host {h}."),
+            SshProblem::Refused => write!(f, "{h} refused the SSH connection."),
+            SshProblem::TimedOut => write!(f, "{h} didn't answer over SSH in time."),
+            SshProblem::NoSsh => f.write_str("The ssh command isn't installed."),
+            SshProblem::Other(line) => write!(f, "ssh to {h} failed: {line}"),
+        }
+    }
+}
+
+impl std::error::Error for SshError {}
+
+/// Reads what ssh wrote to stderr when it gave up.
+pub fn classify(stderr: &str) -> SshProblem {
+    let has = |s: &str| stderr.contains(s);
+    if has("REVOKED HOST KEY DETECTED") {
+        SshProblem::RevokedHostKey
+    } else if has("REMOTE HOST IDENTIFICATION HAS CHANGED") || has("Host key for") && has("has changed") {
+        SshProblem::ChangedHostKey
+    } else if has("Host key verification failed.")
+        && !has("in revoked keys file")
+        && stderr.lines().any(|line| {
+            line.strip_prefix("No ").and_then(|line| line.split_once(" host key is known for ")).is_some_and(
+                |(kind, rest)| {
+                    !kind.is_empty()
+                        && !kind.contains(char::is_whitespace)
+                        && rest.ends_with(" and you have requested strict checking.")
+                },
+            )
+        })
+    {
+        SshProblem::UnknownHostKey
+    } else if has("Permission denied") || has("Too many authentication failures") {
+        SshProblem::AuthFailed
+    } else if has("Could not resolve hostname") || has("Name or service not known") {
+        SshProblem::Unresolved
+    } else if has("Connection refused") {
+        SshProblem::Refused
+    } else if has("timed out") {
+        SshProblem::TimedOut
+    } else {
+        let line = stderr.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("Warning:")).unwrap_or("");
+        SshProblem::Other(line.chars().take(160).collect())
+    }
+}
+
+/// The ssh program, which `REX_SSH_COMMAND` can replace, such as with a
+/// wrapper that passes `-F` for a test host.
+fn program() -> String {
+    std::env::var("REX_SSH_COMMAND").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "ssh".to_owned())
+}
+
+/// The program ssh runs to ask a question, and the socket it relays the
+/// question over to the app that shows it.
+struct Askpass {
+    program: PathBuf,
+    socket: PathBuf,
+}
+
+static ASKPASS: OnceLock<Askpass> = OnceLock::new();
+
+/// The environment variable that tells a program ssh started as its askpass
+/// where to relay the question.
+pub const ASKPASS_SOCKET_ENV: &str = "REX_ASKPASS_SOCKET";
+const ASKPASS_CONTEXT_ENV: &str = "REX_ASKPASS_CONTEXT";
+
+tokio::task_local! {
+    static ASKPASS_CONTEXT: String;
+}
+
+/// Tags questions so the UI can drop them when their originating request ends.
+pub async fn with_askpass_context<T>(context: String, work: impl std::future::Future<Output = T>) -> T {
+    ASKPASS_CONTEXT.scope(context, work).await
+}
+
+/// Lets ssh ask for passwords and passphrases: it runs `program` with the
+/// question, which relays it over `socket` to the app (see [`ask`]).
+pub fn set_askpass(program: PathBuf, socket: PathBuf) {
+    let _ = ASKPASS.set(Askpass { program, socket });
+}
+
+/// The askpass side: sends ssh's `prompt` over the socket in
+/// [`ASKPASS_SOCKET_ENV`] and returns the answer, or `None` when the user
+/// cancelled or no app answered.
+pub fn ask(prompt: &str) -> Option<String> {
+    use std::io::{BufRead, BufReader, Write};
+    let socket = std::env::var_os(ASKPASS_SOCKET_ENV)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    let context = std::env::var(ASKPASS_CONTEXT_ENV).ok();
+    let request = serde_json::json!({"prompt": prompt, "context": context});
+    writeln!(stream, "{request}").ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let reply: serde_json::Value = serde_json::from_str(&line).ok()?;
+    reply["answer"].as_str().map(str::to_owned)
+}
+
+/// The agent socket the user chose, over the inherited SSH_AUTH_SOCK.
+static AGENT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Points ssh at the agent socket `path` for keys, or back at the agent in
+/// SSH_AUTH_SOCK with `None`. An `IdentityAgent` in ssh's config still
+/// wins, as it does over SSH_AUTH_SOCK in a terminal.
+pub fn set_agent_socket(path: Option<PathBuf>) {
+    *AGENT.write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+fn agent_socket() -> Option<PathBuf> {
+    AGENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether an SSH agent answers, and with how many keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentStatus {
+    Keys(usize),
+    /// It answers but holds no keys.
+    Empty,
+    /// The socket doesn't answer.
+    Unreachable,
+    /// No socket is chosen and SSH_AUTH_SOCK isn't set.
+    NoAgent,
+}
+
+/// Asks the agent at `socket`, else the one in SSH_AUTH_SOCK, with
+/// `ssh-add -l`.
+pub async fn agent_status(socket: Option<&std::path::Path>) -> AgentStatus {
+    let path = match socket {
+        Some(p) => p.to_path_buf(),
+        None => match std::env::var_os("SSH_AUTH_SOCK") {
+            Some(p) if !p.is_empty() => PathBuf::from(p),
+            _ => return AgentStatus::NoAgent,
+        },
+    };
+    let out = Command::new("ssh-add")
+        .arg("-l")
+        .env("SSH_AUTH_SOCK", &path)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await;
+    match out.map(|o| (o.status.code(), o.stdout)) {
+        Ok((Some(0), stdout)) => {
+            AgentStatus::Keys(String::from_utf8_lossy(&stdout).lines().filter(|l| !l.trim().is_empty()).count())
+        }
+        Ok((Some(1), _)) => AgentStatus::Empty,
+        _ => AgentStatus::Unreachable,
+    }
+}
+
+fn command(args: &[String]) -> Command {
+    let mut cmd = Command::new(program());
+    cmd.args(args).stdin(Stdio::null()).kill_on_drop(true);
+    if let Some(agent) = agent_socket() {
+        cmd.env("SSH_AUTH_SOCK", agent);
+    }
+    if let Some(a) = ASKPASS.get() {
+        cmd.env("SSH_ASKPASS", &a.program).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_SOCKET_ENV, &a.socket);
+        if ASKPASS_CONTEXT
+            .try_with(|context| {
+                cmd.env(ASKPASS_CONTEXT_ENV, context);
+            })
+            .is_err()
+        {
+            cmd.env_remove(ASKPASS_CONTEXT_ENV);
+        }
+    }
+    // ssh gets SIGTERM when the thread that started it ends, however it
+    // ends. The app starts forwards from its runtime's worker threads,
+    // which live as long as it does, so no forward outlives the app.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd
+}
+
+fn failed(t: &SshTarget, err: std::io::Error) -> anyhow::Error {
+    let problem =
+        if err.kind() == std::io::ErrorKind::NotFound { SshProblem::NoSsh } else { SshProblem::Other(err.to_string()) };
+    SshError { host: t.host().to_owned(), problem }.into()
+}
+
+/// Prints the login user's runtime directory. Only single quotes, which
+/// every common shell passes through untouched.
+const REMOTE_RUNTIME_DIR: &str = r#"sh -c 'printf %s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"'"#;
+
+/// The server's socket on the host: the one the address names, else
+/// `rex/server.sock` in the login user's runtime directory.
+fn runtime_lookup_args(t: &SshTarget) -> Vec<String> {
+    let mut args = t.base_args();
+    // ssh hands the command to the login shell, which may not be POSIX,
+    // such as fish; sh runs the part that needs POSIX syntax.
+    args.extend(["--".into(), t.dest.clone(), REMOTE_RUNTIME_DIR.into()]);
+    args
+}
+
+async fn remote_socket(t: &SshTarget) -> Result<String> {
+    if let Some(s) = &t.socket {
+        return Ok(s.clone());
+    }
+    let out = tokio::time::timeout(SETUP_TIMEOUT, command(&runtime_lookup_args(t)).output())
+        .await
+        .map_err(|_| SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut })?
+        .map_err(|e| failed(t, e))?;
+    if !out.status.success() {
+        let problem = classify(&String::from_utf8_lossy(&out.stderr));
+        return Err(SshError { host: t.host().to_owned(), problem }.into());
+    }
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if !dir.starts_with('/') {
+        bail!("{}: couldn't find the runtime directory to look for the Rex server in", t.host());
+    }
+    Ok(format!("{dir}/rex/server.sock"))
+}
+
+struct Tunnel {
+    child: tokio::process::Child,
+    local: PathBuf,
+}
+
+/// One slot per address, each with its own lock, so setting up a slow
+/// host's forward doesn't hold up connections to the others.
+type Slot = std::sync::Arc<Mutex<Option<Tunnel>>>;
+
+fn tunnels() -> &'static std::sync::Mutex<HashMap<String, Slot>> {
+    static TUNNELS: OnceLock<std::sync::Mutex<HashMap<String, Slot>>> = OnceLock::new();
+    TUNNELS.get_or_init(Default::default)
+}
+
+fn slot(address: &str) -> Slot {
+    let mut map = tunnels().lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(address.to_owned()).or_default().clone()
+}
+
+/// Looks up a ready app-owned forward without starting SSH or waiting for setup.
+pub fn existing_local_socket(address: &str) -> Option<PathBuf> {
+    let slot = tunnels().lock().unwrap_or_else(|e| e.into_inner()).get(address.trim()).cloned()?;
+    let mut held = slot.try_lock().ok()?;
+    let tunnel = held.as_mut()?;
+    use std::os::unix::fs::FileTypeExt;
+    (matches!(tunnel.child.try_wait(), Ok(None))
+        && std::fs::metadata(&tunnel.local).is_ok_and(|metadata| metadata.file_type().is_socket()))
+    .then(|| tunnel.local.clone())
+}
+
+fn local_path() -> Result<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("rex-gui-ssh");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    sweep(&dir);
+    // A replacement must not reuse a socket name while another task is
+    // closing the old forward, or look identical to passive consumers.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    Ok(dir.join(format!("{}-{id:016x}.sock", std::process::id())))
+}
+
+/// Compare two forwards created by this process without locking their slots.
+pub fn older_forward(candidate: &std::path::Path, previous: &std::path::Path) -> bool {
+    let generation = |path: &std::path::Path| {
+        let (pid, id) = path.file_stem()?.to_str()?.split_once('-')?;
+        if pid.parse::<u32>().ok()? != std::process::id() {
+            return None;
+        }
+        u64::from_str_radix(id, 16).ok()
+    };
+    matches!((generation(candidate), generation(previous)), (Some(a), Some(b)) if a < b)
+}
+
+/// Removes sockets left by processes that have ended: ssh doesn't remove
+/// its end of a forward when it exits. Each name starts with the pid of
+/// the process that made it.
+fn sweep(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let pid = name.to_str().and_then(|n| n.split('-').next()).and_then(|p| p.parse::<u32>().ok());
+        if pid.is_some_and(|p| !std::path::Path::new(&format!("/proc/{p}")).exists()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The local socket that reaches the server at `address`, starting the
+/// forward if it isn't running. Connections share one forward per address.
+pub async fn local_socket(address: &str, t: &SshTarget) -> Result<PathBuf> {
+    let slot = slot(address);
+    let mut held = slot.lock().await;
+    if let Some(tun) = held.as_mut() {
+        if matches!(tun.child.try_wait(), Ok(None)) && tun.local.exists() {
+            return Ok(tun.local.clone());
+        }
+        let _ = std::fs::remove_file(&tun.local);
+        *held = None;
+    }
+    let remote = remote_socket(t).await?;
+    let local = local_path()?;
+    let _ = std::fs::remove_file(&local);
+    let args = t.forward_args(&local.to_string_lossy(), &remote);
+    let mut child = command(&args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| failed(t, e))?;
+    let started = Instant::now();
+    loop {
+        if local.exists() {
+            break;
+        }
+        if let Some(_status) = child.try_wait()? {
+            let mut err = String::new();
+            if let Some(mut s) = child.stderr.take() {
+                let _ = s.read_to_string(&mut err).await;
+            }
+            return Err(SshError { host: t.host().to_owned(), problem: classify(&err) }.into());
+        }
+        if started.elapsed() > SETUP_TIMEOUT {
+            return Err(SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut }.into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // ssh keeps writing to stderr, such as when a channel can't open; a
+    // pipe nobody reads would fill and stall it.
+    if let Some(mut err) = child.stderr.take() {
+        tokio::spawn(async move {
+            let mut sink = tokio::io::sink();
+            let _ = tokio::io::copy(&mut err, &mut sink).await;
+        });
+    }
+    *held = Some(Tunnel { child, local: local.clone() });
+    Ok(local)
+}
+
+/// Ends every forward but those for the addresses in `keep`, such as the
+/// ones a window still shows after another switches hosts.
+pub async fn close_others(keep: &[String]) {
+    let gone: Vec<Slot> = {
+        let mut map = tunnels().lock().unwrap_or_else(|e| e.into_inner());
+        let addresses: Vec<String> = map.keys().filter(|a| !keep.contains(a)).cloned().collect();
+        addresses.iter().filter_map(|a| map.remove(a)).collect()
+    };
+    for slot in gone {
+        if let Some(mut tun) = slot.lock().await.take() {
+            let _ = tun.child.kill().await;
+            let _ = std::fs::remove_file(&tun.local);
+        }
+    }
+}
+
+/// A host key `ssh-keyscan` read, to show before trusting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScannedKey {
+    /// The `known_hosts` line, written as is on trust.
+    pub line: String,
+    /// Such as `SHA256:…`, as ssh shows it.
+    pub fingerprint: String,
+    /// Such as `ED25519`.
+    pub kind: String,
+}
+
+/// The keys a host offers and where ssh would look for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeys {
+    pub keys: Vec<ScannedKey>,
+    pub known_hosts: PathBuf,
+    resolved: Resolved,
+}
+
+/// What `ssh -G` resolves for the host: where to scan and where ssh reads
+/// known keys from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Resolved {
+    hostname: String,
+    port: u16,
+    known_hosts: PathBuf,
+    known_hosts2: Option<PathBuf>,
+    hash: bool,
+}
+
+fn parse_resolved(text: &str, (known_hosts, known_hosts2): (PathBuf, Option<PathBuf>)) -> Option<Resolved> {
+    for key in [
+        "hostkeyalias",
+        "proxycommand",
+        "proxyjump",
+        "knownhostscommand",
+        "checkhostip",
+        "hostname",
+        "port",
+        "hashknownhosts",
+    ] {
+        if text
+            .split('\n')
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(key))
+            .take(2)
+            .count()
+            > 1
+        {
+            return None;
+        }
+    }
+    let field = |key: &str| {
+        text.split('\n').find_map(|l| l.split_once(' ').filter(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v))
+    };
+    // keyscan connects directly and emits names for the actual endpoint. Don't
+    // substitute those for a proxy route or a different known-hosts identity.
+    if ["hostkeyalias", "proxycommand", "proxyjump", "knownhostscommand"]
+        .iter()
+        .any(|key| field(key).is_some_and(|v| !v.is_empty() && v != "none"))
+        || field("checkhostip") == Some("yes")
+    {
+        return None;
+    }
+    Some(Resolved {
+        hostname: field("hostname")?.to_owned(),
+        port: field("port")?.parse().ok()?,
+        known_hosts,
+        known_hosts2,
+        hash: field("hashknownhosts") == Some("yes"),
+    })
+}
+
+fn review_known_hosts(files: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    use std::path::Path;
+
+    if files.contains(['%', '$']) || files.chars().any(char::is_control) {
+        return None;
+    }
+    let single = |file: &str| {
+        let path = Path::new(file);
+        (path.is_absolute() && path != Path::new("/dev/null") && !file.contains(char::is_whitespace))
+            .then(|| path.to_owned())
+    };
+    if let Some((first, second)) = files.split_once(' ') {
+        // Only consider the standard pair, and confirm its boundaries in the
+        // strict probe: ssh -G flattens quoted paths into the same string.
+        let first = single(first)?;
+        let second = single(second)?;
+        let dir = first.parent()?;
+        (first.ends_with(".ssh/known_hosts") && second == dir.join("known_hosts2")).then_some((first, Some(second)))
+    } else {
+        Some((single(files)?, None))
+    }
+}
+
+fn review_args(t: &SshTarget) -> Vec<String> {
+    let mut args = vec!["-N".to_owned(), "-T".to_owned(), "-S".to_owned(), "none".to_owned()];
+    for opt in [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "UpdateHostKeys=no",
+        "ControlMaster=no",
+        "ControlPersist=no",
+        "ConnectTimeout=10",
+        "PreferredAuthentications=none",
+        "PubkeyAuthentication=no",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+        "HostbasedAuthentication=no",
+        "GSSAPIAuthentication=no",
+        "IgnoreUnknown=GSSAPIKeyExchange",
+        "GSSAPIKeyExchange=no",
+        "IdentityAgent=none",
+        "ClearAllForwardings=yes",
+        "Tunnel=no",
+        "PermitLocalCommand=no",
+        "ForkAfterAuthentication=no",
+        "NoHostAuthenticationForLocalhost=no",
+        "FingerprintHash=sha256",
+        "LogLevel=DEBUG3",
+    ] {
+        args.extend(["-o".to_owned(), opt.to_owned()]);
+    }
+    if let Some(port) = t.port {
+        args.extend(["-p".to_owned(), port.to_string()]);
+    }
+    args.extend(["--".to_owned(), t.dest.clone()]);
+    args
+}
+
+async fn review_ssh(t: &SshTarget, args: &[String]) -> Result<std::process::Output> {
+    tokio::time::timeout(SETUP_TIMEOUT, command(args).env("LC_ALL", "C").env("SSH_ASKPASS_REQUIRE", "never").output())
+        .await
+        .map_err(|_| SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut })?
+        .map_err(|e| failed(t, e))
+}
+
+fn checked_review_config(dump: &str, without_file: &str) -> Option<Resolved> {
+    // Check record boundaries against a dump with a fixed value. Expanding an
+    // environment variable into a filename can insert a newline into ssh -G.
+    let record = |text: &str| text.split('\n').filter(|line| line.starts_with("userknownhostsfile ")).take(2).count();
+    if record(dump) != 1 || record(without_file) != 1 {
+        return None;
+    }
+    let (before, after) = without_file.split_once("\nuserknownhostsfile none\n")?;
+    let field = dump.strip_prefix(before)?.strip_suffix(after)?;
+    let value = field.strip_prefix("\nuserknownhostsfile ")?.strip_suffix('\n')?;
+    parse_resolved(dump, review_known_hosts(value)?)
+}
+
+async fn resolve_config(t: &SshTarget, args: &[String]) -> Result<Resolved> {
+    // OpenSSH derives UpdateHostKeys from UserKnownHostsFile by default.
+    // Pin it in both dumps so only the filename record can differ.
+    let dump_args = |overrides: &[&str]| {
+        ["-G", "-o", "UpdateHostKeys=no", "-o", "LogLevel=DEBUG3"]
+            .into_iter()
+            .chain(overrides.iter().copied())
+            .map(str::to_owned)
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>()
+    };
+    let args = dump_args(&[]);
+    let reference = dump_args(&["-o", "UserKnownHostsFile=none"]);
+    let (out, without_file) = tokio::try_join!(review_ssh(t, &args), review_ssh(t, &reference))?;
+    if out.status.success()
+        && without_file.status.success()
+        && let Ok(config) = std::str::from_utf8(&out.stdout)
+        && let Ok(reference) = std::str::from_utf8(&without_file.stdout)
+        && let Some(resolved) = checked_review_config(config, reference)
+        && confirms_known_hosts_pair(&String::from_utf8_lossy(&out.stderr), &resolved)
+    {
+        return Ok(resolved);
+    }
+    bail!("Couldn't use this SSH configuration to review {}. Check the key with ssh in a terminal.", t.host());
+}
+
+async fn resolve_review(t: &SshTarget) -> Result<Resolved> {
+    resolve_review_with(t, resolve_config).await
+}
+
+async fn resolve_review_with(
+    t: &SshTarget,
+    resolve: impl AsyncFn(&SshTarget, &[String]) -> Result<Resolved>,
+) -> Result<Resolved> {
+    let probe = review_args(t);
+    // The forwarding socket names don't affect ssh -G. Match the real session
+    // types and command, including the lookup when no remote socket was given.
+    let forward = t.forward_args("/local.sock", t.socket.as_deref().unwrap_or("/remote.sock"));
+    let (probe, forward) = tokio::try_join!(resolve(t, &probe), resolve(t, &forward))?;
+    let lookup = if t.socket.is_none() { Some(resolve(t, &runtime_lookup_args(t)).await?) } else { None };
+    if probe != forward || lookup.is_some_and(|lookup| lookup != forward) {
+        bail!("SSH uses different configurations to reach {}. Check the key with ssh in a terminal.", t.host());
+    }
+    Ok(probe)
+}
+
+fn confirms_known_hosts_pair(stderr: &str, resolved: &Resolved) -> bool {
+    let Some(second) = &resolved.known_hosts2 else { return true };
+    let paths = stderr.lines().filter_map(|line| {
+        line.strip_prefix("debug3: expanded UserKnownHostsFile '")?
+            .strip_suffix('\'')?
+            .rsplit_once("' -> '")
+            .map(|(_, path)| std::path::Path::new(path))
+    });
+    paths.eq([resolved.known_hosts.as_path(), second.as_path()])
+}
+
+fn unknown_host_key(code: Option<i32>, stderr: &str) -> Option<(&str, &str)> {
+    if code != Some(255)
+        || classify(stderr) != SshProblem::UnknownHostKey
+        || stderr.lines().any(|line| {
+            line.starts_with("debug1: load_hostkeys: fopen ") && !line.ends_with(": No such file or directory")
+        })
+    {
+        return None;
+    }
+    let mut offered = stderr.lines().filter_map(|line| line.strip_prefix("debug1: Server host key: "));
+    let (algorithm, fingerprint) = offered.next()?.split_once(' ')?;
+    (offered.next().is_none() && fingerprint.starts_with("SHA256:")).then_some((algorithm, fingerprint))
+}
+
+fn strict_probe_args(t: &SshTarget) -> Vec<String> {
+    // CheckHostIP can append an IP entry even with strict checking. A
+    // proxy or helper can invoke its own ssh with different options.
+    let mut args: Vec<String> = ["CheckHostIP=no", "ProxyCommand=none", "ProxyJump=none", "KnownHostsCommand=none"]
+        .into_iter()
+        .flat_map(|opt| ["-o".to_owned(), opt.to_owned()])
+        .collect();
+    args.extend(review_args(t));
+    args
+}
+
+async fn require_unknown_host_key(t: &SshTarget, keys: &[ScannedKey], resolved: &Resolved) -> Result<usize> {
+    let out = review_ssh(t, &strict_probe_args(t)).await?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if let Some((algorithm, fingerprint)) = unknown_host_key(out.status.code(), &stderr)
+        && confirms_known_hosts_pair(&stderr, resolved)
+    {
+        return keys
+            .iter()
+            .position(|key| key.fingerprint == fingerprint && key.line.split_whitespace().nth(1) == Some(algorithm))
+            .ok_or_else(|| {
+                anyhow!("{} didn't offer the same host key to ssh and ssh-keyscan. Check it in a terminal.", t.host())
+            });
+    }
+    let problem = classify(&stderr);
+    if matches!(
+        problem,
+        SshProblem::ChangedHostKey
+            | SshProblem::RevokedHostKey
+            | SshProblem::Unresolved
+            | SshProblem::Refused
+            | SshProblem::TimedOut
+    ) {
+        return Err(SshError { host: t.host().to_owned(), problem }.into());
+    }
+    bail!("Couldn't confirm that {} has an unknown host key. Check it with ssh in a terminal.", t.host());
+}
+
+/// Reads `ssh-keygen -l` output: `256 SHA256:abc… host (ED25519)`.
+fn parse_fingerprint(text: &str) -> Option<(String, String)> {
+    let line = text.lines().next()?;
+    let fp = line.split_whitespace().nth(1)?.to_owned();
+    let kind = line.rsplit_once('(')?.1.trim_end_matches(')').to_owned();
+    Some((fp, kind))
+}
+
+/// Reads the key from keyscan but only shows it if strict ssh rejected that
+/// same key as unknown. Other keys offered by keyscan weren't checked.
+pub async fn scan_host_keys(t: &SshTarget) -> Result<HostKeys> {
+    let r = resolve_review(t).await?;
+    let mut scan = Command::new("ssh-keyscan");
+    if r.hash {
+        scan.arg("-H");
+    }
+    scan.args(["-T", "5", "-p", &r.port.to_string(), "--", &r.hostname]).stdin(Stdio::null()).kill_on_drop(true);
+    let out = scan.output().await.context("running ssh-keyscan")?;
+    let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    let mut keys = Vec::new();
+    for line in lines {
+        let mut keygen = Command::new("ssh-keygen");
+        keygen.args(["-l", "-E", "sha256", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true);
+        let mut child = keygen.spawn().context("running ssh-keygen")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            stdin.write_all(format!("{line}\n").as_bytes()).await?;
+        }
+        let out = child.wait_with_output().await?;
+        if let Some((fingerprint, kind)) = parse_fingerprint(&String::from_utf8_lossy(&out.stdout)) {
+            keys.push(ScannedKey { line, fingerprint, kind });
+        }
+    }
+    if keys.is_empty() {
+        bail!("{} didn't offer any host keys to check", t.host());
+    }
+    let checked = require_unknown_host_key(t, &keys, &r).await?;
+    Ok(HostKeys { keys: vec![keys.swap_remove(checked)], known_hosts: r.known_hosts.clone(), resolved: r })
+}
+
+/// The displayed key, confirmed still unknown after the user clicked Trust.
+pub struct CheckedHostKeys {
+    key: ScannedKey,
+    known_hosts: PathBuf,
+}
+
+pub async fn recheck_host_keys(t: &SshTarget, mut keys: HostKeys) -> Result<CheckedHostKeys> {
+    if resolve_review(t).await? != keys.resolved {
+        bail!("The SSH configuration for {} changed. Review the key again.", t.host());
+    }
+    let checked = require_unknown_host_key(t, &keys.keys, &keys.resolved).await?;
+    Ok(CheckedHostKeys { key: keys.keys.swap_remove(checked), known_hosts: keys.resolved.known_hosts })
+}
+
+/// Adds only the key shown. The caller must still check that the form hasn't
+/// changed or been cancelled while the recheck was running.
+pub fn trust(checked: CheckedHostKeys) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    if let Some(dir) = checked.known_hosts.parent()
+        && !dir.exists()
+    {
+        std::fs::create_dir_all(dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&checked.known_hosts)
+        .with_context(|| format!("opening {}", checked.known_hosts.display()))?;
+    writeln!(f, "{}", checked.key.line)?;
+    Ok(())
+}
+
+/// Explains a connection through a working forward that the server never
+/// answered: most often there's no server at that socket.
+pub fn no_server(t: &SshTarget, err: anyhow::Error) -> anyhow::Error {
+    let at = t.socket.as_deref().unwrap_or("its default socket");
+    err.context(anyhow!("No Rex server answered at {at} on {}. Start one there with rex server start.", t.host()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_does_not_create_a_slot_or_wait_for_a_forward_in_setup() {
+        let address = "ssh://observer-lookup.example";
+        assert_eq!(existing_local_socket(address), None);
+        assert!(!tunnels().lock().unwrap().contains_key(address));
+
+        let pending = slot(address);
+        let _setup = pending.try_lock().unwrap();
+        assert_eq!(existing_local_socket(address), None);
+        tunnels().lock().unwrap().remove(address);
+    }
+
+    #[test]
+    fn reads_ssh_addresses() {
+        let t = SshTarget::parse("studio").unwrap();
+        assert_eq!((t.dest.as_str(), t.port, t.socket.as_deref()), ("studio", None, None));
+        let t = SshTarget::parse("me@studio.lan:2222/run/user/501/rex/server.sock").unwrap();
+        assert_eq!(t.dest, "me@studio.lan");
+        assert_eq!(t.port, Some(2222));
+        assert_eq!(t.socket.as_deref(), Some("/run/user/501/rex/server.sock"));
+        assert_eq!(t.host(), "studio.lan");
+        assert_eq!(SshTarget::parse("studio/").unwrap().socket, None);
+        for bad in ["", "-oProxyCommand=x", "a b", "me@", "h;rm", "h:notaport", "h/with'quote"] {
+            assert!(SshTarget::parse(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn the_forward_never_prompts_and_ends_options_before_the_host() {
+        let t = SshTarget::parse("me@studio:2222").unwrap();
+        let args = t.forward_args("/l.sock", "/r.sock");
+        assert!(args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "StrictHostKeyChecking=yes"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "UpdateHostKeys=no"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "ControlPath=none"]));
+        assert!(args.windows(2).any(|w| w == ["-o", "ExitOnForwardFailure=yes"]));
+        assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
+        assert!(args.windows(2).any(|w| w == ["-L", "/l.sock:/r.sock"]));
+        assert_eq!(&args[args.len() - 2..], ["--", "me@studio"]);
+    }
+
+    #[test]
+    fn reads_what_ssh_resolves_and_keygen_prints() {
+        let g = "user me\nhostname 127.0.0.1\nport 2222\nhashknownhosts yes\nuserknownhostsfile /h/.ssh/known_hosts\n";
+        let reference = g.replace("/h/.ssh/known_hosts", "none");
+        let r = checked_review_config(g, &reference).unwrap();
+        assert_eq!((r.hostname.as_str(), r.port, r.hash), ("127.0.0.1", 2222, true));
+        assert_eq!(r.known_hosts, PathBuf::from("/h/.ssh/known_hosts"));
+        for unsupported in [
+            "hostkeyalias studio",
+            "proxyjump jump",
+            "proxycommand ssh -W %h:%p jump",
+            "knownhostscommand print-keys",
+            "checkhostip yes",
+        ] {
+            assert!(
+                checked_review_config(&format!("{g}{unsupported}\n"), &format!("{reference}{unsupported}\n")).is_none(),
+                "{unsupported}"
+            );
+        }
+        assert!(review_known_hosts("none").is_none());
+        assert_eq!(
+            parse_fingerprint("256 SHA256:Zb6u2Yy0rx [127.0.0.1]:2222 (ED25519)\n"),
+            Some(("SHA256:Zb6u2Yy0rx".to_owned(), "ED25519".to_owned()))
+        );
+        assert_eq!(parse_fingerprint(""), None);
+    }
+
+    #[test]
+    fn review_does_not_use_a_prefix_of_a_quoted_known_hosts_file_name() {
+        for value in [
+            "/h/.ssh/config backup",
+            "/h/.ssh/config ",
+            "/h/.ssh/config\tbackup",
+            "/h/.ssh/config\r",
+            "/h/.ssh/%h.keys",
+            "/h/.ssh/${KEYS}",
+        ] {
+            assert!(review_known_hosts(value).is_none(), "{value:?}");
+        }
+        assert_eq!(review_known_hosts("/h/.ssh/custom_hosts"), Some((PathBuf::from("/h/.ssh/custom_hosts"), None)));
+        assert!(review_known_hosts("/h/.ssh/custom_hosts /h/.ssh/custom_hosts2").is_none());
+        let output =
+            |value: &str| format!("hostname localhost\nport 22\nuserknownhostsfile {value}\nhashknownhosts no\n");
+        let reference = output("none");
+        assert!(checked_review_config(&output("/h/.ssh/custom_hosts"), &reference).is_some());
+        assert!(checked_review_config(&output("/h/.ssh/config\nother suffix"), &reference).is_none());
+        for injected in ["userknownhostsfile /unexpected", "hostname unexpected", "port 443"] {
+            let dump = format!("revokedhostkeys /h/.ssh/revoked\n{injected}\n{}", output("/h/.ssh/custom_hosts"));
+            let reference = format!("revokedhostkeys /h/.ssh/revoked\n{injected}\n{reference}");
+            assert!(checked_review_config(&dump, &reference).is_none(), "{injected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn match_command_can_make_the_socket_lookup_unsafe_to_review() {
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/match-command.conf");
+        let lookup = SshTarget::parse("review.invalid").unwrap();
+        let forward_only = SshTarget::parse("review.invalid/socket").unwrap();
+        let check = review_ssh(&lookup, &["-G".into(), "-F".into(), config.into(), lookup.dest.clone()]).await.unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        // Older OpenSSH clients cannot express this configuration.
+        if !check.status.success() && stderr.contains("Unsupported Match attribute command") {
+            return;
+        }
+        assert!(check.status.success(), "{stderr}");
+
+        let resolve = async |target: &SshTarget, args: &[String]| {
+            let args = ["-F".to_owned(), config.to_owned()].into_iter().chain(args.iter().cloned()).collect::<Vec<_>>();
+            resolve_config(target, &args).await
+        };
+        let explicit = resolve_review_with(&forward_only, resolve).await.unwrap();
+        assert_eq!(explicit.known_hosts, PathBuf::from("/fixture/forward"));
+        let error = resolve_review_with(&lookup, resolve).await.unwrap_err();
+        assert!(error.to_string().contains("different configurations"), "{error}");
+    }
+
+    #[test]
+    fn stock_known_hosts_pair_requires_two_paths_in_the_strict_probe() {
+        let dump = "hostname localhost\nport 22\nuserknownhostsfile /h/.ssh/known_hosts /h/.ssh/known_hosts2\n";
+        let reference = "hostname localhost\nport 22\nuserknownhostsfile none\n";
+        let resolved = checked_review_config(dump, reference).expect("stock OpenSSH setup is reviewable");
+        assert_eq!(resolved.known_hosts, PathBuf::from("/h/.ssh/known_hosts"));
+        assert!(confirms_known_hosts_pair(
+            concat!(
+                "debug3: expanded UserKnownHostsFile '~/.ssh/known_hosts' -> '/h/.ssh/known_hosts'\r\n",
+                "debug3: expanded UserKnownHostsFile '~/.ssh/known_hosts2' -> '/h/.ssh/known_hosts2'\r\n",
+            ),
+            &resolved
+        ));
+        assert!(!confirms_known_hosts_pair(
+            "debug3: expanded UserKnownHostsFile '/h/.ssh/known_hosts /h/.ssh/known_hosts2' -> '/h/.ssh/known_hosts /h/.ssh/known_hosts2'\n",
+            &resolved,
+        ));
+    }
+
+    #[test]
+    fn strict_key_probe_disables_sessions_authentication_mux_and_writes() {
+        let t = SshTarget::parse("me@studio:2222").unwrap();
+        let args = strict_probe_args(&t);
+        assert!(args.contains(&"-N".to_owned()));
+        assert!(args.contains(&"-T".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["-S", "none"]));
+        assert!(args.ends_with(&["-p".to_owned(), "2222".to_owned(), "--".to_owned(), t.dest]));
+        for opt in [
+            "StrictHostKeyChecking=yes",
+            "BatchMode=yes",
+            "PreferredAuthentications=none",
+            "PubkeyAuthentication=no",
+            "PasswordAuthentication=no",
+            "KbdInteractiveAuthentication=no",
+            "HostbasedAuthentication=no",
+            "GSSAPIAuthentication=no",
+            "ControlMaster=no",
+            "ControlPersist=no",
+            "UpdateHostKeys=no",
+            "CheckHostIP=no",
+            "ClearAllForwardings=yes",
+        ] {
+            assert!(args.windows(2).any(|w| w == ["-o", opt]), "{opt}");
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_unknown_key_with_a_negotiated_fingerprint_is_reviewable() {
+        let offered = "debug1: Server host key: ssh-ed25519 SHA256:abc\r\n";
+        let unknown = "No ED25519 host key is known for x and you have requested strict checking.\r\nHost key verification failed.\r\n";
+        let log = |prefix: &str| format!("{offered}{prefix}{unknown}");
+        assert_eq!(unknown_host_key(Some(255), &log("")), Some(("ssh-ed25519", "SHA256:abc")));
+        assert_eq!(unknown_host_key(Some(0), &log("")), None);
+        assert_eq!(unknown_host_key(Some(255), unknown), None);
+        assert_eq!(unknown_host_key(Some(255), &format!("{offered}Host key verification failed.\n")), None);
+        for prefix in [
+            "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n",
+            "WARNING: REVOKED HOST KEY DETECTED!\n",
+            "Error checking host key ED25519 SHA256:abc in revoked keys file /fixture: Permission denied\n",
+            "debug1: load_hostkeys: fopen /fixture: Permission denied\n",
+            offered,
+        ] {
+            assert_eq!(unknown_host_key(Some(255), &log(prefix)), None, "{prefix}");
+        }
+        assert!(matches!(classify("Host key verification failed."), SshProblem::Other(_)));
+    }
+
+    #[test]
+    fn the_runtime_dir_lookup_runs_under_sh() {
+        // A non-POSIX login shell, such as fish, passes single-quoted text
+        // through untouched and never sees the ${...} expansion.
+        assert!(REMOTE_RUNTIME_DIR.starts_with("sh -c '"));
+        assert!(REMOTE_RUNTIME_DIR.ends_with('\''));
+        assert_eq!(REMOTE_RUNTIME_DIR.matches('\'').count(), 2);
+        assert!(!REMOTE_RUNTIME_DIR.contains('\\'));
+    }
+
+    #[test]
+    fn ssh_failures_say_what_to_do() {
+        assert_eq!(
+            classify(
+                "No ED25519 host key is known for [x]:22 and you have requested strict checking.\nHost key verification failed.\n"
+            ),
+            SshProblem::UnknownHostKey
+        );
+        assert_eq!(
+            classify("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed."),
+            SshProblem::ChangedHostKey
+        );
+        assert_eq!(
+            classify("WARNING: REVOKED HOST KEY DETECTED!\nHost key verification failed."),
+            SshProblem::RevokedHostKey
+        );
+        assert_eq!(classify("me@x: Permission denied (publickey)."), SshProblem::AuthFailed);
+        assert_eq!(classify("ssh: Could not resolve hostname nope: Name or service not known"), SshProblem::Unresolved);
+        assert_eq!(classify("ssh: connect to host x port 22: Connection refused"), SshProblem::Refused);
+        assert_eq!(classify("ssh: connect to host x port 22: Connection timed out"), SshProblem::TimedOut);
+        assert_eq!(
+            classify("Warning: something\nkex_exchange_identification: read: reset\n"),
+            SshProblem::Other("kex_exchange_identification: read: reset".into())
+        );
+        let e = SshError { host: "studio".into(), problem: SshProblem::AuthFailed };
+        assert!(e.to_string().contains("SSH agent"));
+    }
+}

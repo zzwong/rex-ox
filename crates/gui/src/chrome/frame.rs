@@ -1,0 +1,292 @@
+use gpui_kit::{prelude::*, *};
+
+use crate::{
+    icons::{IconName, compact},
+    theme::{Theme, alpha, color},
+    workspace::Workspace,
+};
+
+/// Makes `bar` a window drag area: a press arms a move, a second press
+/// maximizes, and a right press opens the window menu. The move starts on the
+/// first motion after a press, so a press on a button inside still clicks it.
+pub(super) fn window_drag(bar: Stateful<Div>, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    bar.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|ws, _: &MouseDownEvent, window, _| {
+                // A press on a chip or tab is theirs.
+                if ws.tiled_pointer_captured() || ws.toolbar.claim.is_some() {
+                    return;
+                }
+                if ws.double_click("titlebar") {
+                    ws.title_press = false;
+                    window.zoom_window();
+                } else {
+                    ws.title_press = true;
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(|ws, _, window, _| {
+            if std::mem::take(&mut ws.title_press) {
+                window.start_window_move();
+            }
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(|ws, _, _, _| ws.title_press = false))
+        // Empty space in the row is the toolbar's, in every layout: real
+        // space beside the pills, or the run between the controls in the
+        // sidebar layouts' title row.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|ws, ev: &MouseDownEvent, _, cx| ws.open_toolbar_menu(ev.position, cx)),
+        )
+}
+
+pub fn window_controls(theme: &Theme, window: &Window) -> impl IntoElement + use<> {
+    let maximized = window.is_maximized();
+    let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
+        let hover = if danger { theme.danger } else { theme.raised };
+        let text = theme.text;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(match area {
+                WindowControlArea::Min => "Minimize",
+                WindowControlArea::Max => "Maximize",
+                WindowControlArea::Close => "Close",
+                WindowControlArea::Drag => unreachable!("a drag area is not a window button"),
+            })
+            .when(area == WindowControlArea::Max, |d| d.aria_toggled(maximized.into()))
+            .size(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_color(color(theme.muted))
+            .window_control_area(area)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .hover(move |s| s.bg(color(hover)).text_color(color(if danger { 0xffffff } else { text })))
+            .child(compact(glyph))
+            .map(|d| crate::bounds::watching(d, id))
+    };
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .gap(px(6.0))
+        .ml(px(6.0))
+        .child(button("min", WindowControlArea::Min, IconName::Minus, false).on_click(|_, w, _| w.minimize_window()))
+        .child(
+            button("max", WindowControlArea::Max, if maximized { IconName::Copy } else { IconName::Square }, false)
+                .on_click(|_, w, _| w.zoom_window()),
+        )
+        .child(button("close", WindowControlArea::Close, IconName::X, true).on_click(|_, window, cx| {
+            let deferred = window
+                .root::<Workspace>()
+                .flatten()
+                .is_some_and(|root| root.update(cx, |ws, cx| ws.defer_transfer_close(window, cx)));
+            if !deferred {
+                window.remove_window();
+            }
+        }))
+}
+
+/// Corner radius of the outer window when the client draws its own frame.
+const WINDOW_RADIUS: f32 = 12.0;
+/// Margin reserved around an untiled CSD window for its drop shadow.
+pub(crate) const WINDOW_SHADOW: f32 = 20.0;
+/// Hairline rim on untiled CSD edges.
+pub(super) const WINDOW_BORDER: f32 = 1.0;
+/// How far outside and inside the visible CSD edge a press resizes the window.
+const RESIZE_OUTER: f32 = 6.0;
+const RESIZE_INNER: f32 = 4.0;
+
+pub(super) fn top_resize_inner(pane_strip: Option<f32>) -> f32 {
+    // The top edge can use the shadow and rim without covering a compact drag strip.
+    if pane_strip.is_some_and(|height| height + WINDOW_BORDER <= RESIZE_INNER) { WINDOW_BORDER } else { RESIZE_INNER }
+}
+
+pub fn client_frame_insets(decorations: Decorations) -> Edges<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Edges::all(px(0.0));
+    };
+    if tiling.top && tiling.bottom && tiling.left && tiling.right {
+        return Edges::all(px(0.0));
+    }
+    Edges {
+        top: if tiling.top { px(0.0) } else { px(WINDOW_SHADOW) },
+        bottom: if tiling.bottom { px(0.0) } else { px(WINDOW_SHADOW) },
+        left: if tiling.left { px(0.0) } else { px(WINDOW_SHADOW) },
+        right: if tiling.right { px(0.0) } else { px(WINDOW_SHADOW) },
+    }
+}
+
+pub fn frame_corner_radii(decorations: Decorations) -> Corners<Pixels> {
+    let Decorations::Client { tiling } = decorations else {
+        return Corners::all(px(0.0));
+    };
+    Corners {
+        top_left: if tiling.top || tiling.left { px(0.0) } else { px(WINDOW_RADIUS) },
+        top_right: if tiling.top || tiling.right { px(0.0) } else { px(WINDOW_RADIUS) },
+        bottom_right: if tiling.bottom || tiling.right { px(0.0) } else { px(WINDOW_RADIUS) },
+        bottom_left: if tiling.bottom || tiling.left { px(0.0) } else { px(WINDOW_RADIUS) },
+    }
+}
+
+pub fn frame_viewport(window: &Window) -> Size<Pixels> {
+    let vp = window.viewport_size();
+    let insets = client_frame_insets(window.window_decorations());
+    size((vp.width - insets.left - insets.right).max(px(0.0)), (vp.height - insets.top - insets.bottom).max(px(0.0)))
+}
+
+/// Wraps the app root in client-side window border, drop shadow, and resize
+/// edges when running with client decorations; returns `content` directly under
+/// server-side decorations.
+pub fn window_frame(
+    content: Stateful<Div>,
+    theme: &Theme,
+    decorations: Decorations,
+    insets: Edges<Pixels>,
+    window: &mut Window,
+) -> AnyElement {
+    window_frame_with_top_resize(content, theme, decorations, insets, RESIZE_INNER, window)
+}
+
+pub(super) fn window_frame_with_top_resize(
+    content: Stateful<Div>,
+    theme: &Theme,
+    decorations: Decorations,
+    insets: Edges<Pixels>,
+    top_resize_inner: f32,
+    window: &mut Window,
+) -> AnyElement {
+    let Decorations::Client { tiling } = decorations else {
+        return content.into_any_element();
+    };
+    // Keep the platform client inset stable even when maximized so
+    // unmaximizing never double-counts the shadow in Wayland geometry.
+    window.set_client_inset(px(WINDOW_SHADOW));
+    let border_color = if theme.dark { alpha(0xffffff, 0.08) } else { alpha(0x000000, 0.12) };
+    let content = content
+        .border_color(border_color)
+        .when(!tiling.top, |d| d.border_t(px(WINDOW_BORDER)))
+        .when(!tiling.bottom, |d| d.border_b(px(WINDOW_BORDER)))
+        .when(!tiling.left, |d| d.border_l(px(WINDOW_BORDER)))
+        .when(!tiling.right, |d| d.border_r(px(WINDOW_BORDER)))
+        .when(!tiling.is_tiled(), |d| {
+            let active = if window.is_window_active() { 1.0 } else { 0.6 };
+            d.shadow(vec![
+                BoxShadow {
+                    color: alpha(0x000000, 0.24 * active),
+                    offset: point(px(0.0), px(3.0)),
+                    blur_radius: px(12.0),
+                    spread_radius: px(-1.0),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: alpha(0x000000, 0.20 * active),
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(3.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ])
+        });
+
+    let out = px(RESIZE_OUTER);
+    let inn = px(RESIZE_INNER);
+    let band = out + inn;
+    let corner_out = px(RESIZE_OUTER + 2.0);
+    let corner_inn = px(RESIZE_INNER);
+    let corner_sz = corner_out + corner_inn;
+    let edge = |id: &'static str, which: ResizeEdge, cursor: CursorStyle| {
+        div().id(id).absolute().cursor(cursor).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(which);
+        })
+    };
+    let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
+    div()
+        .id("window-backdrop")
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .bg(transparent_black())
+        .pt(insets.top)
+        .pb(insets.bottom)
+        .pl(insets.left)
+        .pr(insets.right)
+        .child(content)
+        .when(top, |d| {
+            d.child(
+                edge("edge-t", ResizeEdge::Top, CursorStyle::ResizeUpDown)
+                    .top(insets.top - out)
+                    .left(insets.left + corner_inn)
+                    .right(insets.right + corner_inn)
+                    .h(out + px(top_resize_inner)),
+            )
+        })
+        .when(bottom, |d| {
+            d.child(
+                edge("edge-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown)
+                    .bottom(insets.bottom - out)
+                    .left(insets.left + corner_inn)
+                    .right(insets.right + corner_inn)
+                    .h(band),
+            )
+        })
+        .when(left, |d| {
+            d.child(
+                edge("edge-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight)
+                    .left(insets.left - out)
+                    .top(insets.top + corner_inn)
+                    .bottom(insets.bottom + corner_inn)
+                    .w(band),
+            )
+        })
+        .when(right, |d| {
+            d.child(
+                edge("edge-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight)
+                    .right(insets.right - out)
+                    .top(insets.top + corner_inn)
+                    .bottom(insets.bottom + corner_inn)
+                    .w(band),
+            )
+        })
+        .when(top && left, |d| {
+            d.child(
+                edge("edge-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight)
+                    .top(insets.top - corner_out)
+                    .left(insets.left - corner_out)
+                    .size(corner_sz),
+            )
+        })
+        .when(top && right, |d| {
+            d.child(
+                edge("edge-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft)
+                    .top(insets.top - corner_out)
+                    .right(insets.right - corner_out)
+                    .size(corner_sz),
+            )
+        })
+        .when(bottom && left, |d| {
+            d.child(
+                edge("edge-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft)
+                    .bottom(insets.bottom - corner_out)
+                    .left(insets.left - corner_out)
+                    .size(corner_sz),
+            )
+        })
+        .when(bottom && right, |d| {
+            d.child(
+                edge("edge-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight)
+                    .bottom(insets.bottom - corner_out)
+                    .right(insets.right - corner_out)
+                    .size(corner_sz),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests;

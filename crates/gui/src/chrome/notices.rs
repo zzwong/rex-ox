@@ -1,0 +1,254 @@
+use std::time::{Duration, Instant};
+
+use gpui_kit::{prelude::*, *};
+
+use crate::{
+    icons::{IconName, compact, sized},
+    motion::ease_out_cubic,
+    settings::NotificationPosition,
+    theme::{Theme, alpha, color},
+    workspace::Workspace,
+};
+
+const CHIP: Duration = Duration::from_millis(1100);
+const TOAST: Duration = Duration::from_millis(3600);
+
+impl Workspace {
+    pub(super) fn chip_overlay(
+        &mut self,
+        theme: &Theme,
+        frame_origin: Point<Pixels>,
+        now: Instant,
+        animating: &mut bool,
+    ) -> Option<AnyElement> {
+        let chip = self.chip.as_ref()?;
+        let t = now.duration_since(chip.start);
+        if t > CHIP {
+            self.chip = None;
+            return None;
+        }
+        *animating = true;
+        let p = t.as_secs_f32() / CHIP.as_secs_f32();
+        let rise = ease_out_cubic((p * 2.5).min(1.0)) * 22.0;
+        let fade = 1.0 - ease_out_cubic(((p - 0.55) / 0.45).max(0.0));
+        let pop = ease_out_cubic((p * 6.0).min(1.0));
+        let mut ink = theme.on_accent();
+        ink.a *= fade;
+        Some(
+            div()
+                .absolute()
+                .left(chip.at.x - frame_origin.x - px(60.0))
+                .top(chip.at.y - frame_origin.y - px(34.0 + rise))
+                .w(px(120.0))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .h(px(24.0 * (0.85 + 0.15 * pop)))
+                        .rounded_full()
+                        .bg(alpha(theme.accent, 0.95 * fade))
+                        .text_color(ink)
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .shadow(vec![BoxShadow {
+                            color: alpha(theme.accent, 0.35 * fade),
+                            offset: point(px(0.0), px(4.0)),
+                            blur_radius: px(14.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
+                        .child(compact(chip.icon))
+                        .child(chip.text.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// `bars` are the heights the toolbar takes along the top and the
+    /// bottom of the window.
+    pub(super) fn toast_overlay(
+        &mut self,
+        theme: &Theme,
+        bars: (f32, f32),
+        now: Instant,
+        animating: &mut bool,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let max_w = (viewport.width.as_f32() - 36.0).clamp(160.0, 640.0);
+        let card = self.transfer_card(theme, now, animating, max_w, cx);
+        let remote = self.remote_control_notices(theme, max_w);
+        self.prune_toast(now, TOAST);
+        let Some(toast) = self.question_notices.toast.as_ref().or(self.toast.as_ref()) else {
+            // A transfer's card on its own sits where a settled toast does.
+            let (v_anchor, h_align) = toast_anchor(self.settings.notification_position, bars, 1.0);
+            return (card.is_some() || !remote.is_empty())
+                .then(|| notices(v_anchor, h_align).children(card).children(remote).into_any_element());
+        };
+        let t = now.duration_since(toast.start);
+        *animating = true;
+        let enter = ease_out_cubic((t.as_secs_f32() / 0.28).min(1.0));
+        let exit = ease_out_cubic(((t.as_secs_f32() - (TOAST.as_secs_f32() - 0.35)) / 0.35).max(0.0));
+        let shown = enter * (1.0 - exit);
+        let tone = if toast.danger { theme.danger } else { theme.accent };
+        let question_grant = toast.question_grant.clone();
+        let go = match (&toast.session, &toast.block) {
+            (Some(s), Some(b)) => Some(Go::Program { session: s.clone(), block: b.clone() }),
+            (Some(s), None) => Some(Go::Session(s.clone())),
+            (None, Some(b)) => Some(Go::Block(b.clone())),
+            (None, None) => None,
+        };
+        // Beside a transfer's card the toast only fades: the card keeps its
+        // place, and the toast takes the next one in from the edge.
+        let (v_anchor, h_align) =
+            toast_anchor(self.settings.notification_position, bars, if card.is_some() { 1.0 } else { shown });
+        let container = notices(v_anchor, h_align).children(card).children(remote);
+        Some(
+            container
+                .child(
+                    div()
+                        .occlude()
+                        .max_w(px(max_w))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .bg(alpha(theme.raised, 0.97 * shown))
+                        .border_1()
+                        .border_color(alpha(tone, 0.45 * shown))
+                        .text_color(alpha(theme.text, shown))
+                        .shadow(vec![BoxShadow {
+                            color: alpha(0x000000, 0.3 * shown),
+                            offset: point(px(0.0), px(6.0)),
+                            blur_radius: px(20.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }])
+                        .child(if toast.copied {
+                            sized(IconName::Check, 15.0).text_color(alpha(theme.ok, shown)).into_any_element()
+                        } else {
+                            div().flex_shrink_0().size(px(7.0)).rounded_full().bg(alpha(tone, shown)).into_any_element()
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(div().when(!toast.wrap, |d| d.truncate()).child(toast.text.clone()))
+                                .children(toast.detail.clone().map(|detail| {
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(alpha(theme.muted, shown))
+                                        .child(detail)
+                                })),
+                        )
+                        .when(toast.copied, |d| {
+                            d.child(
+                                div()
+                                    .id("toast-close")
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(18.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(alpha(theme.muted, 0.16 * shown)))
+                                    .on_click(cx.listener(|ws, _, _, cx| ws.dismiss_toast(cx)))
+                                    .child(compact(IconName::X).text_color(alpha(theme.muted, shown))),
+                            )
+                        })
+                        .id("toast")
+                        .when_some(question_grant, |d, grant| {
+                            crate::bounds::watching(
+                                d.cursor_pointer()
+                                    .hover(|d| d.border_color(color(theme.accent)))
+                                    .on_click(cx.listener(move |ws, _, _, cx| ws.grant_script_questions(&grant, cx))),
+                                "allow-script-questions-toast",
+                            )
+                        })
+                        .when_some(go, |d, go| {
+                            d.cursor_pointer().on_click(cx.listener(move |ws, _, _, cx| {
+                                match &go {
+                                    Go::Program { session, block } => ws.go_to_program(session, block, cx),
+                                    Go::Session(s) => ws.switch_to(s.clone()),
+                                    Go::Block(b) => ws.go_to_block(b, cx),
+                                }
+                                ws.dismiss_toast(cx);
+                            }))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// Where toasts and a transfer's card stack, the first nearest the edge
+/// they are anchored to.
+fn notices(v_anchor: VerticalAnchor, h_align: HorizontalAlign) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .px(px(18.0))
+        .flex()
+        .gap(px(8.0))
+        .map(|d| match v_anchor {
+            VerticalAnchor::Top(y) => d.top(px(y)).flex_col(),
+            VerticalAnchor::Bottom(y) => d.bottom(px(y)).flex_col_reverse(),
+        })
+        .map(|d| match h_align {
+            HorizontalAlign::Left => d.items_start(),
+            HorizontalAlign::Center => d.items_center(),
+            HorizontalAlign::Right => d.items_end(),
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HorizontalAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum VerticalAnchor {
+    Top(f32),
+    Bottom(f32),
+}
+
+fn toast_anchor(pos: NotificationPosition, (top, bottom): (f32, f32), shown: f32) -> (VerticalAnchor, HorizontalAlign) {
+    let v = match pos {
+        NotificationPosition::TopLeft | NotificationPosition::TopCenter | NotificationPosition::TopRight => {
+            VerticalAnchor::Top(top + 8.0 + 10.0 * shown)
+        }
+        NotificationPosition::BottomLeft | NotificationPosition::BottomCenter | NotificationPosition::BottomRight => {
+            VerticalAnchor::Bottom(bottom + 18.0 + 14.0 * shown)
+        }
+    };
+    let h = match pos {
+        NotificationPosition::TopLeft | NotificationPosition::BottomLeft => HorizontalAlign::Left,
+        NotificationPosition::TopCenter | NotificationPosition::BottomCenter => HorizontalAlign::Center,
+        NotificationPosition::TopRight | NotificationPosition::BottomRight => HorizontalAlign::Right,
+    };
+    (v, h)
+}
+
+/// Where clicking a toast goes.
+enum Go {
+    Program { session: String, block: String },
+    Session(String),
+    Block(String),
+}
+
+#[cfg(test)]
+mod tests;

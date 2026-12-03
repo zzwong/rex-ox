@@ -1,0 +1,1136 @@
+diff --git a/vendor/gpui-pre-linux/src/gpui_linux.rs b/vendor/gpui-pre-linux/src/gpui_linux.rs
+index 9b9d31d..26f6196 100644
+--- a/vendor/gpui-pre-linux/src/gpui_linux.rs
++++ b/vendor/gpui-pre-linux/src/gpui_linux.rs
+@@ -10,7 +10,9 @@ pub use linux::activate_wayland_window;
+ #[cfg(feature = "x11")]
+ pub use linux::{with_x11_window_activation, x11_user_event_time};
+ pub use linux::{
+-    current_platform, current_platform_with_startup_token, key_up_info,
++    PaneClipboardError, PaneClipboardOffer, PaneClipboardRead, PaneClipboardReader,
++    PaneClipboardSource, PaneClipboardValidation, current_platform,
++    current_platform_with_pane_clipboard, current_platform_with_startup_token, key_up_info,
+     last_key_altgr, last_key_altgr_text, last_key_code, last_key_held, last_key_info,
+     last_key_shift, linux_platform,
+ };
+diff --git a/vendor/gpui-pre-linux/src/linux.rs b/vendor/gpui-pre-linux/src/linux.rs
+index 89a4509..9823a9f 100644
+--- a/vendor/gpui-pre-linux/src/linux.rs
++++ b/vendor/gpui-pre-linux/src/linux.rs
+@@ -4,6 +4,7 @@ mod dispatcher;
+ mod display_connection;
+ mod headless;
+ mod keyboard;
++mod pane_clipboard;
+ mod platform;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ mod power;
+@@ -22,6 +23,7 @@ pub use dispatcher::*;
+ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
+ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
++pub use pane_clipboard::*;
+ pub(crate) use platform::*;
+ pub use platform::{
+     key_up_info, last_key_altgr, last_key_altgr_text, last_key_code, last_key_held,
+@@ -67,6 +69,23 @@ pub unsafe fn current_platform_with_startup_token(
+     ))
+ }
+ 
++/// Like [`current_platform_with_startup_token`], with a pane-specific clipboard reader.
++///
++/// # Safety
++/// Call during single-threaded startup: the platform still takes any inherited
++/// `WAYLAND_SOCKET` from the environment.
++pub unsafe fn current_platform_with_pane_clipboard(
++    headless: bool,
++    activation_token: Option<String>,
++) -> (Rc<dyn gpui::Platform>, PaneClipboardReader) {
++    let platform = Rc::new(LinuxPlatform::with_startup_token(
++        default_windowing_modes(headless),
++        activation_token,
++    ));
++    let reader = PaneClipboardReader(Rc::downgrade(&platform));
++    (platform, reader)
++}
++
+ fn default_windowing_modes(headless: bool) -> WindowingModes {
+     if headless || std::env::var_os("ZED_HEADLESS").is_some() {
+         WindowingModes::HEADLESS
+diff --git a/vendor/gpui-pre-linux/src/linux/display_connection.rs b/vendor/gpui-pre-linux/src/linux/display_connection.rs
+index d7849d0..019104f 100644
+--- a/vendor/gpui-pre-linux/src/linux/display_connection.rs
++++ b/vendor/gpui-pre-linux/src/linux/display_connection.rs
+@@ -9,7 +9,7 @@ use gpui::{
+ use super::WaylandConnection;
+ #[cfg(feature = "x11")]
+ use super::X11Connection;
+-use super::{HeadlessConnection, LinuxKeyboardLayout};
++use super::{HeadlessConnection, LinuxKeyboardLayout, PaneClipboardOffer};
+ 
+ /// Returns the display server `environment` selects among the windowed modes in `modes`:
+ /// Wayland, then X11.
+@@ -190,6 +190,19 @@ impl DisplayConnection {
+         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
+     }
+ 
++    pub(crate) fn begin_pane_clipboard(
++        &self,
++        #[cfg_attr(not(feature = "wayland"), allow(unused_variables))] limit: usize,
++    ) -> PaneClipboardOffer {
++        match self {
++            Self::Headless(_) => PaneClipboardOffer::Empty,
++            #[cfg(feature = "wayland")]
++            Self::Wayland(connection) => connection.begin_pane_clipboard(limit),
++            #[cfg(feature = "x11")]
++            Self::X11(_) => PaneClipboardOffer::Legacy,
++        }
++    }
++
+     #[cfg(any(feature = "wayland", feature = "x11"))]
+     pub(crate) fn window_identifier(
+         &self,
+diff --git a/vendor/gpui-pre-linux/src/linux/platform.rs b/vendor/gpui-pre-linux/src/linux/platform.rs
+index 6855498..cf19ebb 100644
+--- a/vendor/gpui-pre-linux/src/linux/platform.rs
++++ b/vendor/gpui-pre-linux/src/linux/platform.rs
+@@ -32,8 +32,8 @@ use gpui_util::{ResultExt as _, new_std_command};
+ use xkbcommon::xkb::{self, Keycode, Keysym, State};
+ 
+ use crate::linux::{
+-    Backend, DisplayConnection, HeadlessConnection, LinuxDispatcher, PriorityQueueCalloopReceiver,
+-    select_backend,
++    Backend, DisplayConnection, HeadlessConnection, LinuxDispatcher, PaneClipboardOffer,
++    PriorityQueueCalloopReceiver, select_backend,
+ };
+ use gpui::{
+     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
+@@ -453,6 +453,10 @@ impl LinuxPlatform {
+         }
+     }
+ 
++    pub(crate) fn begin_pane_clipboard(&self, limit: usize) -> PaneClipboardOffer {
++        self.connection.borrow().begin_pane_clipboard(limit)
++    }
++
+     /// Installs `connection`, then drops the previous one outside the borrow, since dropping a
+     /// connection can call back into the platform.
+     fn replace_connection(&self, connection: DisplayConnection) {
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index 09d0db8..dd8e637 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -1516,6 +1516,8 @@ impl WaylandConnection {
+                 data_source.offer(mime_type.to_string());
+             }
+             data_source.offer(state.clipboard.self_mime());
++            let owned_mime = state.clipboard.set_owned_source(data_source.clone());
++            data_source.offer(owned_mime);
+             data_device.set_selection(Some(&data_source), serial.as_raw());
+         }
+     }
+@@ -1528,6 +1530,13 @@ impl WaylandConnection {
+         self.0.borrow_mut().clipboard.read()
+     }
+ 
++    pub(crate) fn begin_pane_clipboard(&self, limit: usize) -> crate::linux::PaneClipboardOffer {
++        let state = self.0.borrow();
++        state
++            .clipboard
++            .begin_pane_read(limit, state.keyboard_focused_window.is_some())
++    }
++
+     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
+         self.0
+             .borrow_mut()
+@@ -2108,6 +2117,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+             wl_keyboard::Event::Leave { surface, .. } => {
+                 let keyboard_focused_window = get_window(&mut state, &surface.id());
+                 state.keyboard_focused_window = None;
++                state.clipboard.keyboard_focus_lost();
+                 state.enter_token.take();
+                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
+                 state.repeat.current_id += 1;
+@@ -3100,6 +3110,7 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+                 state.clipboard.send(mime_type, fd);
+             }
+             (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
++                state.clipboard.cancel_owned_source(data_source);
+                 data_source.destroy();
+             }
+             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs b/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
+index ca1687d..bb62358 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/clipboard.rs
+@@ -1,16 +1,28 @@
+ use std::{
++    cell::Cell,
+     fs::File,
+     io::{ErrorKind, Write},
+     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
++    rc::Rc,
++    time::{Duration, Instant},
+ };
+ 
+ use calloop::{LoopHandle, PostAction};
+ use filedescriptor::Pipe;
+ use strum::IntoEnumIterator;
+-use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
++use wayland_client::{
++    Connection, Proxy,
++    protocol::{
++        wl_data_offer::{self, WlDataOffer},
++        wl_data_source::WlDataSource,
++    },
++};
+ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+ 
+-use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
++use crate::linux::{
++    PaneClipboardError, PaneClipboardOffer, PaneClipboardRead, PaneClipboardSource,
++    platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout},
++};
+ use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
+ 
+ /// Text mime types that we'll offer to other programs.
+@@ -21,14 +33,27 @@ pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
+ /// Text mime types that we'll accept from other programs.
+ pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
+ 
++const PANE_READ_TIMEOUT: Duration = Duration::from_secs(15);
++const PANE_IMAGE_FORMATS: [ImageFormat; 4] = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp, ImageFormat::Gif];
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum PaneSelection {
++    Empty,
++    Owned,
++    External,
++}
++
+ pub(crate) struct Clipboard {
+     connection: Connection,
+     loop_handle: LoopHandle<'static, ()>,
+     self_mime: String,
+ 
+     // Internal clipboard
+-    contents: Option<ClipboardItem>,
++    contents: Option<Rc<ClipboardItem>>,
+     primary_contents: Option<ClipboardItem>,
++    owned_source: Option<(WlDataSource, String)>,
++    pane_selection: PaneSelection,
++    pane_generation: Rc<Cell<u64>>,
+ 
+     // External clipboard
+     cached_read: Option<ClipboardItem>,
+@@ -117,6 +142,37 @@ impl<T: ReceiveData> DataOffer<T> {
+         Some(ClipboardItem::new_string(result))
+     }
+ 
++    fn begin_pane_read(
++        &self,
++        limit: usize,
++        deadline: Instant,
++        generation: &Rc<Cell<u64>>,
++        receive: impl FnOnce(String, BorrowedFd<'_>) -> Result<(), PaneClipboardError> + 'static,
++    ) -> PaneClipboardOffer {
++        let (mime, image_format) = match pane_mime(&self.mime_types) {
++            PaneMime::Image(format, mime) => (mime, Some(format)),
++            PaneMime::Text(mime) => (mime, None),
++            PaneMime::UnsupportedImage => return PaneClipboardOffer::UnsupportedImage,
++            PaneMime::Empty => return PaneClipboardOffer::Empty,
++        };
++        let mime = mime.to_owned();
++        let source = PaneClipboardSource::new(generation, move || {
++            if Instant::now() >= deadline {
++                return Err(PaneClipboardError::Read);
++            }
++            let mut pipe = Pipe::new().map_err(|_| PaneClipboardError::Read)?;
++            pipe.read.set_non_blocking(true).map_err(|_| PaneClipboardError::Read)?;
++            // Keep the writer blocking for the owner; only our read end is nonblocking.
++            receive(mime, unsafe { BorrowedFd::borrow_raw(pipe.write.as_raw_fd()) })?;
++            drop(pipe.write);
++            Ok(PaneClipboardRead::pipe(pipe.read, limit, deadline, image_format.is_none()))
++        });
++        match image_format {
++            Some(format) => PaneClipboardOffer::Image(format, source),
++            None => PaneClipboardOffer::Text(source),
++        }
++    }
++
+     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
+         for format in ImageFormat::iter() {
+             let mime_type = format.mime_type();
+@@ -135,6 +191,110 @@ impl<T: ReceiveData> DataOffer<T> {
+     }
+ }
+ 
++impl DataOffer<WlDataOffer> {
++    fn begin_external_pane_read(
++        &self,
++        limit: usize,
++        deadline: Instant,
++        generation: &Rc<Cell<u64>>,
++    ) -> PaneClipboardOffer {
++        let offer = self.inner.clone();
++        self.begin_pane_read(limit, deadline, generation, move |mime_type, fd| {
++            let backend = offer.backend().upgrade().ok_or(PaneClipboardError::Changed)?;
++            // Check the request because the proxy may have been retired after selection.
++            offer.send_request(wl_data_offer::Request::Receive { mime_type, fd })
++                .map_err(|_| PaneClipboardError::Changed)?;
++            Connection::from_backend(backend).flush().map_err(|_| PaneClipboardError::Read)
++        })
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum PaneMime<'a> {
++    Image(ImageFormat, &'a str),
++    Text(&'a str),
++    UnsupportedImage,
++    Empty,
++}
++
++fn pane_mime(mime_types: &[String]) -> PaneMime<'_> {
++    for format in PANE_IMAGE_FORMATS {
++        if let Some(mime) = mime_types
++            .iter()
++            .find(|mime| mime.eq_ignore_ascii_case(format.mime_type()))
++        {
++            return PaneMime::Image(format, mime);
++        }
++    }
++    let text = mime_types
++        .iter()
++        .find(|mime| *mime == "UTF8_STRING" || mime.eq_ignore_ascii_case("text/plain;charset=utf-8"))
++        .or_else(|| mime_types.iter().find(|mime| *mime == "text/plain"));
++    if let Some(mime) = text {
++        PaneMime::Text(mime)
++    } else if mime_types.iter().any(|mime| mime.starts_with("image/")) {
++        PaneMime::UnsupportedImage
++    } else {
++        PaneMime::Empty
++    }
++}
++
++fn begin_owned_pane_read(item: &Rc<ClipboardItem>, limit: usize, generation: &Rc<Cell<u64>>) -> PaneClipboardOffer {
++    let mut has_image = false;
++    let mut image = None;
++    for (index, entry) in item.entries.iter().enumerate() {
++        if let ClipboardEntry::Image(entry) = entry {
++            has_image = true;
++            if let Some(rank) = PANE_IMAGE_FORMATS.iter().position(|&format| format == entry.format)
++                && image.is_none_or(|(best_rank, _, _)| rank < best_rank)
++            {
++                image = Some((rank, index, entry.format));
++            }
++        }
++    }
++    if let Some((_, index, format)) = image {
++        let item = Rc::downgrade(item);
++        return PaneClipboardOffer::Image(
++            format,
++            PaneClipboardSource::new(generation, move || {
++                let item = item.upgrade().ok_or(PaneClipboardError::Changed)?;
++                let ClipboardEntry::Image(image) = &item.entries[index] else { unreachable!() };
++                if image.bytes.len() > limit {
++                    return Err(PaneClipboardError::TooLarge);
++                }
++                Ok(PaneClipboardRead::owned(image.bytes.clone(), false))
++            }),
++        );
++    }
++
++    if owned_text(item).any(|part| !part.is_empty()) {
++        let item = Rc::downgrade(item);
++        PaneClipboardOffer::Text(PaneClipboardSource::new(generation, move || {
++            let item = item.upgrade().ok_or(PaneClipboardError::Changed)?;
++            let len = owned_text(&item).try_fold(0usize, |len, part| {
++                len.checked_add(part.len()).filter(|&len| len <= limit).ok_or(PaneClipboardError::TooLarge)
++            })?;
++            let mut bytes = Vec::with_capacity(len);
++            for part in owned_text(&item) {
++                bytes.extend_from_slice(part);
++            }
++            Ok(PaneClipboardRead::owned(bytes, true))
++        }))
++    } else if has_image {
++        PaneClipboardOffer::UnsupportedImage
++    } else {
++        PaneClipboardOffer::Empty
++    }
++}
++
++fn owned_text(item: &ClipboardItem) -> impl Iterator<Item = &[u8]> {
++    // ClipboardItem::text() can synthesize text from file paths. Pane paste only uses real text.
++    item.entries.iter().filter_map(|entry| match entry {
++        ClipboardEntry::String(entry) => Some(entry.text().as_bytes()),
++        _ => None,
++    })
++}
++
+ impl Clipboard {
+     pub fn new(connection: Connection, loop_handle: LoopHandle<'static, ()>) -> Self {
+         Self {
+@@ -144,6 +304,9 @@ impl Clipboard {
+ 
+             contents: None,
+             primary_contents: None,
++            owned_source: None,
++            pane_selection: PaneSelection::Empty,
++            pane_generation: Rc::new(Cell::new(0)),
+ 
+             cached_read: None,
+             current_offer: None,
+@@ -153,7 +316,31 @@ impl Clipboard {
+     }
+ 
+     pub fn set(&mut self, item: ClipboardItem) {
+-        self.contents = Some(item);
++        self.contents = Some(Rc::new(item));
++        self.advance_pane_generation();
++    }
++
++    pub(super) fn set_owned_source(&mut self, source: WlDataSource) -> String {
++        // A selection offer has a different object ID than its source. A per-write MIME
++        // distinguishes the current owned item from a queued echo of an earlier write.
++        let mime = format!("{}/{}", self.self_mime, self.pane_generation.get());
++        self.owned_source = Some((source, mime.clone()));
++        self.pane_selection = PaneSelection::Owned;
++        mime
++    }
++
++    pub(super) fn cancel_owned_source(&mut self, source: &WlDataSource) {
++        if self.owned_source.as_ref().is_some_and(|(owned, _)| owned == source) {
++            self.owned_source = None;
++            if self.pane_selection == PaneSelection::Owned {
++                self.pane_selection = PaneSelection::Empty;
++                self.advance_pane_generation();
++            }
++        }
++    }
++
++    fn advance_pane_generation(&self) {
++        self.pane_generation.set(self.pane_generation.get().wrapping_add(1));
+     }
+ 
+     pub fn set_primary(&mut self, item: ClipboardItem) {
+@@ -161,10 +348,47 @@ impl Clipboard {
+     }
+ 
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
++        let selection = match &data_offer {
++            Some(offer) => match &self.owned_source {
++                Some((_, mime)) if offer.has_mime_type(mime) => PaneSelection::Owned,
++                Some(_) if offer.has_mime_type(&self.self_mime) => PaneSelection::Empty,
++                _ => PaneSelection::External,
++            },
++            None => PaneSelection::Empty,
++        };
++        if selection != PaneSelection::Owned || self.pane_selection != PaneSelection::Owned {
++            self.advance_pane_generation();
++        }
++        self.pane_selection = selection;
+         self.cached_read = None;
+         self.current_offer = data_offer;
+     }
+ 
++    pub(super) fn keyboard_focus_lost(&self) {
++        if self.pane_selection == PaneSelection::External {
++            self.advance_pane_generation();
++        }
++    }
++
++    pub(super) fn begin_pane_read(&self, limit: usize, has_keyboard_focus: bool) -> PaneClipboardOffer {
++        let deadline = Instant::now() + PANE_READ_TIMEOUT;
++        match self.pane_selection {
++            PaneSelection::Owned => self
++                .contents
++                .as_ref()
++                .map_or(PaneClipboardOffer::Empty, |item| begin_owned_pane_read(item, limit, &self.pane_generation)),
++            // Selection precedes Enter from another client, but a surface switch
++            // within this client can reuse the offer once keyboard focus returns.
++            PaneSelection::External if has_keyboard_focus => self
++                .current_offer
++                .as_ref()
++                .map_or(PaneClipboardOffer::Empty, |offer| {
++                    offer.begin_external_pane_read(limit, deadline, &self.pane_generation)
++                }),
++            PaneSelection::External | PaneSelection::Empty => PaneClipboardOffer::Empty,
++        }
++    }
++
+     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
+         self.cached_primary_read = None;
+         self.current_primary_offer = data_offer;
+@@ -197,7 +421,7 @@ impl Clipboard {
+         }
+ 
+         if offer.has_mime_type(&self.self_mime) {
+-            return self.contents.clone();
++            return self.contents.as_deref().cloned();
+         }
+ 
+         let item = offer
+@@ -255,3 +479,380 @@ impl Clipboard {
+             .unwrap();
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::{cell::RefCell, os::unix::net::UnixStream, sync::mpsc, thread};
++    use wayland_client::protocol::{wl_data_device_manager, wl_registry};
++
++    #[derive(Clone, Default)]
++    struct FakeOffer {
++        bytes: Vec<u8>,
++        requests: Rc<RefCell<Vec<String>>>,
++    }
++
++    impl ReceiveData for FakeOffer {
++        fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>) {
++            let bytes = if mime_type.starts_with("image/") { b"image" } else { self.bytes.as_slice() };
++            self.requests.borrow_mut().push(mime_type);
++            File::from(fd.try_clone_to_owned().unwrap()).write_all(bytes).unwrap();
++        }
++    }
++
++    fn fake_offer(mime_types: &[&str], bytes: &[u8]) -> DataOffer<FakeOffer> {
++        DataOffer {
++            inner: FakeOffer { bytes: bytes.to_vec(), ..Default::default() },
++            mime_types: mime_types.iter().map(|&mime| mime.to_owned()).collect(),
++        }
++    }
++
++    fn test_connection() -> (Connection, UnixStream) {
++        let (socket, peer) = UnixStream::pair().unwrap();
++        (Connection::from_socket(socket).unwrap(), peer)
++    }
++
++    fn picked(types: &[&str]) -> Option<ImageFormat> {
++        match pane_mime(&types.iter().map(|&s| s.to_owned()).collect::<Vec<_>>()) {
++            PaneMime::Image(format, _) => Some(format),
++            _ => None,
++        }
++    }
++
++    #[test]
++    fn pane_image_mime_order_does_not_depend_on_offer_order() {
++        let mut mixed = ["image/png", "text/plain;charset=utf-8", "text/html"];
++        assert_eq!(picked(&mixed), Some(ImageFormat::Png));
++        mixed.reverse();
++        assert_eq!(picked(&mixed), Some(ImageFormat::Png));
++        assert_eq!(picked(&["image/jpeg", "image/png"]), Some(ImageFormat::Png));
++        assert_eq!(picked(&["image/gif", "image/webp", "image/jpeg"]), Some(ImageFormat::Jpeg));
++        assert_eq!(picked(&["image/gif", "image/webp"]), Some(ImageFormat::Webp));
++        assert_eq!(picked(&["image/gif"]), Some(ImageFormat::Gif));
++    }
++
++    fn select_pane(
++        offer: &DataOffer<FakeOffer>,
++        generation: &Rc<Cell<u64>>,
++        limit: usize,
++        deadline: Instant,
++    ) -> PaneClipboardOffer {
++        let inner = offer.inner.clone();
++        offer.begin_pane_read(limit, deadline, generation, move |mime, fd| {
++            inner.receive_data(mime, fd);
++            Ok(())
++        })
++    }
++
++    fn select_pane_with_timeout(offer: &DataOffer<FakeOffer>, generation: &Rc<Cell<u64>>) -> PaneClipboardOffer {
++        select_pane(offer, generation, 1024, Instant::now() + PANE_READ_TIMEOUT)
++    }
++
++    #[test]
++    fn pane_text_is_strict_utf8_and_normalizes_crlf() {
++        let (connection, _peer) = test_connection();
++        let generation = Rc::new(Cell::new(0));
++        for mime in ["text/plain", "text/plain;charset=UTF-8", "UTF8_STRING"] {
++            let offer = fake_offer(&[mime, "text/uri-list"], b"hello\r\nworld\r");
++            let PaneClipboardOffer::Text(source) = select_pane_with_timeout(&offer, &generation) else {
++                panic!("expected text");
++            };
++            assert_eq!(source.start().unwrap().0.read().unwrap(), b"hello\nworld\r");
++            assert_eq!(*offer.inner.requests.borrow(), [mime]);
++        }
++        let offer = fake_offer(&["text/plain"], b"\xff");
++        let PaneClipboardOffer::Text(source) = select_pane_with_timeout(&offer, &generation) else {
++            panic!("expected text");
++        };
++        assert_eq!(source.start().unwrap().0.read(), Err(PaneClipboardError::Read));
++        assert!(offer.read_text(&connection).is_none());
++    }
++
++    #[test]
++    fn pane_ignores_html_and_files_and_reports_unsupported_image_only_offer() {
++        let generation = Rc::new(Cell::new(0));
++        let files = fake_offer(&["text/uri-list", "text/html"], b"ignored");
++        assert!(matches!(select_pane_with_timeout(&files, &generation), PaneClipboardOffer::Empty));
++        assert!(files.inner.requests.borrow().is_empty());
++        let svg = fake_offer(&["image/svg+xml", "text/html"], b"ignored");
++        assert!(matches!(select_pane_with_timeout(&svg, &generation), PaneClipboardOffer::UnsupportedImage));
++        assert!(svg.inner.requests.borrow().is_empty());
++        let with_text = fake_offer(&["text/uri-list", "image/svg+xml", "UTF8_STRING"], b"text");
++        let PaneClipboardOffer::Text(source) = select_pane_with_timeout(&with_text, &generation) else {
++            panic!("expected text");
++        };
++        assert_eq!(source.start().unwrap().0.read().unwrap(), b"text");
++        assert_eq!(*with_text.inner.requests.borrow(), ["UTF8_STRING"]);
++    }
++
++    #[test]
++    fn pane_and_ordinary_reads_request_only_their_own_representation_in_both_orders() {
++        let (connection, _peer) = test_connection();
++        let generation = Rc::new(Cell::new(0));
++        for pane_first in [false, true] {
++            let offer = fake_offer(&["text/plain;charset=utf-8", "text/html", "image/png"], b"url");
++            let read_text = || {
++                assert_eq!(offer.read_text(&connection).unwrap().text().as_deref(), Some("url"));
++            };
++            if !pane_first {
++                read_text();
++            }
++            let PaneClipboardOffer::Image(ImageFormat::Png, source) = select_pane_with_timeout(&offer, &generation)
++            else {
++                panic!("expected PNG");
++            };
++            assert_eq!(source.start().unwrap().0.read().unwrap(), b"image");
++            if pane_first {
++                read_text();
++            }
++            let mut wanted = ["image/png", "text/plain;charset=utf-8"];
++            if !pane_first {
++                wanted.reverse();
++            }
++            assert_eq!(*offer.inner.requests.borrow(), wanted);
++        }
++    }
++
++    #[test]
++    fn pane_prefers_mixed_case_png_and_requests_the_offered_spelling() {
++        let generation = Rc::new(Cell::new(0));
++        let offer = fake_offer(&["text/plain", "image/PNG"], b"url");
++        let PaneClipboardOffer::Image(ImageFormat::Png, source) = select_pane_with_timeout(&offer, &generation)
++        else {
++            panic!("expected PNG");
++        };
++        assert_eq!(source.start().unwrap().0.read().unwrap(), b"image");
++        assert_eq!(*offer.inner.requests.borrow(), ["image/PNG"]);
++    }
++
++    #[test]
++    fn pane_requests_nothing_if_the_selected_source_is_not_started_or_has_changed() {
++        let generation = Rc::new(Cell::new(0));
++        let offer = fake_offer(&["image/png", "UTF8_STRING"], b"url");
++        let selected = select_pane_with_timeout(&offer, &generation);
++        assert!(matches!(selected, PaneClipboardOffer::Image(ImageFormat::Png, _)));
++        drop(selected);
++        let PaneClipboardOffer::Image(_, source) = select_pane_with_timeout(&offer, &generation) else {
++            panic!("expected PNG");
++        };
++        generation.set(1);
++        assert!(matches!(source.start(), Err(PaneClipboardError::Changed)));
++        assert!(offer.inner.requests.borrow().is_empty());
++    }
++
++    #[test]
++    fn pane_requests_nothing_if_start_misses_the_deadline() {
++        let generation = Rc::new(Cell::new(0));
++        let offer = fake_offer(&["image/png"], b"");
++        let PaneClipboardOffer::Image(_, source) = select_pane(&offer, &generation, 1024, Instant::now()) else {
++            panic!("expected PNG");
++        };
++        assert!(matches!(source.start(), Err(PaneClipboardError::Read)));
++        assert!(offer.inner.requests.borrow().is_empty());
++    }
++
++    #[test]
++    fn pane_rejects_a_retired_wayland_offer_when_starting() {
++        let (connection, _peer) = test_connection();
++        let generation = Rc::new(Cell::new(0));
++        let mut offer = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
++        offer.add_mime_type("image/png".to_owned());
++        let PaneClipboardOffer::Image(_, source) =
++            offer.begin_external_pane_read(1024, Instant::now() + PANE_READ_TIMEOUT, &generation)
++        else {
++            panic!("expected PNG");
++        };
++        assert!(matches!(source.start(), Err(PaneClipboardError::Changed)));
++    }
++
++    #[test]
++    fn pane_does_not_try_text_after_the_chosen_image_fails() {
++        let offer = fake_offer(&["text/plain", "image/png"], b"text");
++        let generation = Rc::new(Cell::new(0));
++        let PaneClipboardOffer::Image(ImageFormat::Png, source) =
++            select_pane(&offer, &generation, 4, Instant::now() + PANE_READ_TIMEOUT)
++        else {
++            panic!("expected PNG");
++        };
++        assert_eq!(source.start().unwrap().0.read(), Err(PaneClipboardError::TooLarge));
++        assert_eq!(*offer.inner.requests.borrow(), ["image/png"]);
++    }
++
++    fn owned_item() -> ClipboardItem {
++        ClipboardItem {
++            entries: vec![
++                "longer text that must not be copied".to_owned().into(),
++                Image { format: ImageFormat::Jpeg, bytes: vec![2; 20], id: 0 }.into(),
++                Image { format: ImageFormat::Png, bytes: vec![1; 4], id: 0 }.into(),
++            ],
++        }
++    }
++
++    #[test]
++    fn pane_selects_and_bounds_owned_image_and_text_without_fallback() {
++        let generation = Rc::new(Cell::new(0));
++        let item = Rc::new(owned_item());
++        let PaneClipboardOffer::Image(ImageFormat::Png, source) = begin_owned_pane_read(&item, 4, &generation) else {
++            panic!("expected PNG");
++        };
++        let (read, validation) = source.start().unwrap();
++        assert_eq!(read.read().unwrap(), vec![1; 4]);
++        assert_eq!(validation.validate(), Ok(()));
++        let PaneClipboardOffer::Image(ImageFormat::Png, source) = begin_owned_pane_read(&item, 3, &generation) else {
++            panic!("expected PNG");
++        };
++        assert!(matches!(source.start(), Err(PaneClipboardError::TooLarge)));
++        let text = Rc::new(ClipboardItem { entries: vec!["a\r".to_owned().into(), "\nb".to_owned().into()] });
++        let PaneClipboardOffer::Text(source) = begin_owned_pane_read(&text, 3, &generation) else {
++            panic!("expected text");
++        };
++        assert!(matches!(source.start(), Err(PaneClipboardError::TooLarge)));
++        let PaneClipboardOffer::Text(source) = begin_owned_pane_read(&text, 4, &generation) else {
++            panic!("expected text");
++        };
++        assert_eq!(source.start().unwrap().0.read().unwrap(), b"a\nb");
++    }
++
++    struct TestState;
++    wayland_client::delegate_noop!(TestState: ignore wl_registry::WlRegistry);
++    wayland_client::delegate_noop!(TestState: ignore wl_data_device_manager::WlDataDeviceManager);
++    wayland_client::delegate_noop!(TestState: ignore WlDataSource);
++
++    #[test]
++    fn pane_owned_write_echo_and_cancel_track_the_active_source_without_changing_the_cache() {
++        let (connection, _peer) = test_connection();
++        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
++        let qh = connection.new_event_queue::<TestState>().handle();
++        let registry = connection.display().get_registry(&qh, ());
++        let manager: wl_data_device_manager::WlDataDeviceManager = registry.bind(1, 3, &qh, ());
++        let first = manager.create_data_source(&qh, ());
++        let second = manager.create_data_source(&qh, ());
++        let mut clipboard = Clipboard::new(connection.clone(), event_loop.handle());
++        let test_echo = |mimes: &[String]| DataOffer {
++            inner: WlDataOffer::inert(connection.backend().downgrade()),
++            mime_types: mimes.to_vec(),
++        };
++        let read_image = |clipboard: &Clipboard| {
++            let PaneClipboardOffer::Image(ImageFormat::Png, source) = clipboard.begin_pane_read(4, false) else {
++                panic!("expected PNG");
++            };
++            assert_eq!(source.start().unwrap().0.read().unwrap(), vec![1; 4]);
++        };
++
++        clipboard.set(owned_item());
++        let marker = clipboard.set_owned_source(first.clone());
++        clipboard.set_offer(Some(test_echo(&[clipboard.self_mime(), marker])));
++        clipboard.cached_read = Some(ClipboardItem::new_string("cached URL".to_owned()));
++        assert_eq!(clipboard.read().unwrap().text().as_deref(), Some("cached URL"));
++        read_image(&clipboard);
++        assert_eq!(clipboard.read().unwrap().text().as_deref(), Some("cached URL"));
++
++        let PaneClipboardOffer::Image(_, source) = clipboard.begin_pane_read(4, true) else {
++            panic!("expected PNG");
++        };
++        let (_, first_validation) = source.start().unwrap();
++        clipboard.set(owned_item());
++        let marker = clipboard.set_owned_source(second.clone());
++        assert_eq!(first_validation.validate(), Err(PaneClipboardError::Changed));
++        let PaneClipboardOffer::Image(_, source) = clipboard.begin_pane_read(4, true) else {
++            panic!("expected PNG");
++        };
++        let (_, second_validation) = source.start().unwrap();
++        clipboard.keyboard_focus_lost();
++        clipboard.cancel_owned_source(&first);
++        clipboard.set_offer(Some(test_echo(&[clipboard.self_mime(), marker])));
++        assert_eq!(second_validation.validate(), Ok(()));
++        read_image(&clipboard);
++        assert_eq!(clipboard.read().unwrap(), owned_item());
++
++        let PaneClipboardOffer::Image(_, source) = clipboard.begin_pane_read(4, true) else {
++            panic!("expected PNG");
++        };
++        let (_, cancelled_validation) = source.start().unwrap();
++        clipboard.cancel_owned_source(&second);
++        assert_eq!(cancelled_validation.validate(), Err(PaneClipboardError::Changed));
++        assert!(matches!(clipboard.begin_pane_read(4, true), PaneClipboardOffer::Empty));
++    }
++
++    #[test]
++    fn pane_reuses_external_offer_after_same_client_keyboard_switch() {
++        let (connection, _peer) = test_connection();
++        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
++        let mut clipboard = Clipboard::new(connection.clone(), event_loop.handle());
++        let mut offer = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
++        offer.add_mime_type("image/png".into());
++        offer.add_mime_type("text/plain".into());
++        clipboard.set_offer(Some(offer));
++        let fake = fake_offer(&["text/plain"], b"before keyboard leave");
++        let PaneClipboardOffer::Text(started) = select_pane_with_timeout(&fake, &clipboard.pane_generation) else {
++            panic!("expected text");
++        };
++        let (read, validation) = started.start().unwrap();
++        let PaneClipboardOffer::Text(queued) = select_pane_with_timeout(&fake, &clipboard.pane_generation) else {
++            panic!("expected text");
++        };
++
++        clipboard.keyboard_focus_lost();
++        assert!(matches!(clipboard.begin_pane_read(32, false), PaneClipboardOffer::Empty));
++
++        // Enter for another surface of this client need not send Selection again.
++        assert!(matches!(clipboard.begin_pane_read(32, true), PaneClipboardOffer::Image(ImageFormat::Png, _)));
++        assert!(matches!(queued.start(), Err(PaneClipboardError::Changed)));
++        assert_eq!(read.read().unwrap(), b"before keyboard leave");
++        assert_eq!(validation.validate(), Err(PaneClipboardError::Changed));
++    }
++
++    #[test]
++    fn pane_uses_fresh_selection_on_keyboard_return_from_another_client() {
++        let (connection, _peer) = test_connection();
++        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
++        let mut clipboard = Clipboard::new(connection.clone(), event_loop.handle());
++        let mut offer = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
++        offer.add_mime_type("text/plain".into());
++        clipboard.set_offer(Some(offer));
++        assert!(matches!(clipboard.begin_pane_read(32, true), PaneClipboardOffer::Text(_)));
++        clipboard.cached_read = Some(ClipboardItem::new_string("ordinary text".into()));
++
++        clipboard.keyboard_focus_lost();
++        assert!(matches!(clipboard.begin_pane_read(32, false), PaneClipboardOffer::Empty));
++        assert_eq!(clipboard.read().unwrap().text().as_deref(), Some("ordinary text"));
++
++        // An inter-client Enter is preceded by Selection, including when it is null.
++        let mut replacement = DataOffer::new(WlDataOffer::inert(connection.backend().downgrade()));
++        replacement.add_mime_type("image/png".into());
++        clipboard.set_offer(Some(replacement));
++        assert!(matches!(clipboard.begin_pane_read(32, false), PaneClipboardOffer::Empty));
++        assert!(matches!(clipboard.begin_pane_read(32, true), PaneClipboardOffer::Image(ImageFormat::Png, _)));
++
++        clipboard.keyboard_focus_lost();
++        clipboard.set_offer(None);
++        assert!(matches!(clipboard.begin_pane_read(32, true), PaneClipboardOffer::Empty));
++    }
++
++    #[test]
++    fn pane_rejects_result_when_selection_is_replaced_mid_read() {
++        let (connection, _peer) = test_connection();
++        let event_loop = calloop::EventLoop::<()>::try_new().unwrap();
++        let offer = WlDataOffer::inert(connection.backend().downgrade());
++        let mut clipboard = Clipboard::new(connection, event_loop.handle());
++        clipboard.set_offer(Some(DataOffer::new(offer)));
++        let mut pipe = Pipe::new().unwrap();
++        pipe.read.set_non_blocking(true).unwrap();
++        pipe.write.write_all(b"data").unwrap();
++        let (read, validation) = PaneClipboardSource::new(&clipboard.pane_generation, move || {
++            Ok(PaneClipboardRead::pipe(pipe.read, 4, Instant::now() + Duration::from_secs(5), false))
++        })
++        .start()
++        .unwrap();
++        let (started, wait_started) = mpsc::channel();
++        let worker = thread::spawn(move || {
++            started.send(()).unwrap();
++            read.read()
++        });
++        wait_started.recv().unwrap();
++        clipboard.set_offer(None);
++        drop(pipe.write);
++        assert_eq!(worker.join().unwrap().unwrap(), b"data");
++        assert_eq!(validation.validate(), Err(PaneClipboardError::Changed));
++    }
++}
+diff --git a/vendor/gpui-pre-linux/src/linux/pane_clipboard.rs b/vendor/gpui-pre-linux/src/linux/pane_clipboard.rs
+new file mode 100644
+index 0000000..cd13233
+--- /dev/null
++++ b/vendor/gpui-pre-linux/src/linux/pane_clipboard.rs
+@@ -0,0 +1,275 @@
++use std::{cell::Cell, rc::Weak};
++
++#[cfg(feature = "wayland")]
++use std::{
++    io::{ErrorKind, Read as _},
++    os::fd::AsRawFd as _,
++    rc::Rc,
++    time::{Duration, Instant},
++};
++
++#[cfg(feature = "wayland")]
++use filedescriptor::FileDescriptor;
++use gpui::ImageFormat;
++
++use super::LinuxPlatform;
++
++/// A pane-specific reader for the platform's current clipboard (not PRIMARY).
++#[derive(Clone)]
++pub struct PaneClipboardReader(pub(super) Weak<LinuxPlatform>);
++
++impl PaneClipboardReader {
++    /// Selects one representation without requesting its bytes.
++    /// `limit` is the maximum byte length before text normalization.
++    pub fn begin(&self, limit: usize) -> PaneClipboardOffer {
++        self.0.upgrade().map_or(PaneClipboardOffer::Empty, |platform| platform.begin_pane_clipboard(limit))
++    }
++}
++
++/// The selected pane paste representation. A failed transfer has no fallback.
++pub enum PaneClipboardOffer {
++    Empty,
++    /// Use the existing clipboard read on X11.
++    Legacy,
++    UnsupportedImage,
++    /// Strict UTF-8, with CRLF converted to LF by the read worker.
++    Text(PaneClipboardSource),
++    Image(ImageFormat, PaneClipboardSource),
++    Error(PaneClipboardError),
++}
++
++/// Clipboard failures, without any clipboard content in the error.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum PaneClipboardError {
++    TooLarge,
++    Changed,
++    Read,
++}
++
++/// A selected representation. Dropping it without starting it requests no bytes.
++pub struct PaneClipboardSource {
++    start: Box<dyn FnOnce() -> Result<PaneClipboardRead, PaneClipboardError>>,
++    validation: PaneClipboardValidation,
++}
++
++impl PaneClipboardSource {
++    /// Starts the selected transfer on the display thread. Validate again before using the result.
++    pub fn start(self) -> Result<(PaneClipboardRead, PaneClipboardValidation), PaneClipboardError> {
++        self.validation.validate()?;
++        Ok(((self.start)()?, self.validation))
++    }
++
++    #[cfg(feature = "wayland")]
++    pub(super) fn new(
++        generation: &Rc<Cell<u64>>,
++        start: impl FnOnce() -> Result<PaneClipboardRead, PaneClipboardError> + 'static,
++    ) -> Self {
++        Self {
++            start: Box::new(start),
++            validation: PaneClipboardValidation { generation: Rc::downgrade(generation), expected: generation.get() },
++        }
++    }
++}
++
++/// The `Send` half of a pane clipboard transfer. Run it on a background worker.
++pub struct PaneClipboardRead {
++    #[cfg(feature = "wayland")]
++    data: PaneClipboardData,
++    #[cfg(feature = "wayland")]
++    text: bool,
++}
++
++#[cfg(feature = "wayland")]
++enum PaneClipboardData {
++    Owned(Vec<u8>),
++    Pipe { fd: FileDescriptor, limit: usize, deadline: Instant },
++}
++
++impl PaneClipboardRead {
++    #[cfg(feature = "wayland")]
++    pub(super) fn owned(bytes: Vec<u8>, text: bool) -> Self {
++        Self { data: PaneClipboardData::Owned(bytes), text }
++    }
++
++    #[cfg(feature = "wayland")]
++    pub(super) fn pipe(fd: FileDescriptor, limit: usize, deadline: Instant, text: bool) -> Self {
++        Self { data: PaneClipboardData::Pipe { fd, limit, deadline }, text }
++    }
++
++    /// Drains the selected representation. Use the validation token before delivering the bytes.
++    pub fn read(self) -> Result<Vec<u8>, PaneClipboardError> {
++        #[cfg(feature = "wayland")]
++        {
++            let bytes = match self.data {
++                PaneClipboardData::Owned(bytes) => bytes,
++                PaneClipboardData::Pipe { fd, limit, deadline } => read_pipe(fd, limit, deadline)?,
++            };
++            if self.text {
++                let text = String::from_utf8(bytes).map_err(|_| PaneClipboardError::Read)?;
++                return Ok(if text.contains("\r\n") {
++                    text.replace("\r\n", "\n").into_bytes()
++                } else {
++                    text.into_bytes()
++                });
++            }
++            Ok(bytes)
++        }
++        #[cfg(not(feature = "wayland"))]
++        Err(PaneClipboardError::Read)
++    }
++}
++
++/// The foreground half of a pane clipboard transfer.
++pub struct PaneClipboardValidation {
++    generation: Weak<Cell<u64>>,
++    expected: u64,
++}
++
++impl PaneClipboardValidation {
++    /// Rejects the result when the selection is no longer current.
++    pub fn validate(&self) -> Result<(), PaneClipboardError> {
++        match self.generation.upgrade() {
++            Some(generation) if generation.get() == self.expected => Ok(()),
++            _ => Err(PaneClipboardError::Changed),
++        }
++    }
++}
++
++#[cfg(feature = "wayland")]
++fn read_pipe(mut fd: FileDescriptor, limit: usize, deadline: Instant) -> Result<Vec<u8>, PaneClipboardError> {
++    let mut bytes = Vec::new();
++    let mut chunk = [0; 8192];
++    loop {
++        let remaining = deadline.saturating_duration_since(Instant::now());
++        if remaining.is_zero() {
++            return Err(PaneClipboardError::Read);
++        }
++        let mut poll_fds = [filedescriptor::pollfd { fd: fd.as_raw_fd(), events: filedescriptor::POLLIN, revents: 0 }];
++        // HUP also makes the pipe readable: there may be bytes left before EOF.
++        match filedescriptor::poll(&mut poll_fds, Some(remaining.max(Duration::from_millis(1)))) {
++            Ok(0) => continue,
++            Ok(_) => {}
++            Err(filedescriptor::Error::Poll(err)) if err.kind() == ErrorKind::Interrupted => {
++                continue;
++            }
++            Err(_) => return Err(PaneClipboardError::Read),
++        }
++        if Instant::now() >= deadline {
++            return Err(PaneClipboardError::Read);
++        }
++        // At the limit, read one more byte to distinguish exact length plus EOF from overflow.
++        let budget = limit - bytes.len();
++        let n = chunk.len().min(budget.saturating_add(1));
++        match fd.read(&mut chunk[..n]) {
++            Ok(0) => return Ok(bytes),
++            Ok(len) if len > budget => return Err(PaneClipboardError::TooLarge),
++            Ok(len) => bytes.extend_from_slice(&chunk[..len]),
++            Err(err) if matches!(err.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
++            Err(_) => return Err(PaneClipboardError::Read),
++        }
++    }
++}
++
++#[cfg(all(test, feature = "wayland"))]
++mod tests {
++    use super::*;
++    use filedescriptor::Pipe;
++    use std::{io::Write as _, thread};
++
++    fn read_with_writer(
++        limit: usize,
++        write: impl FnOnce(FileDescriptor) + Send + 'static,
++    ) -> Result<Vec<u8>, PaneClipboardError> {
++        let mut pipe = Pipe::new().unwrap();
++        pipe.read.set_non_blocking(true).unwrap();
++        let writer = thread::spawn(move || write(pipe.write));
++        let bytes = read_pipe(pipe.read, limit, Instant::now() + Duration::from_secs(5));
++        writer.join().unwrap();
++        bytes
++    }
++
++    #[test]
++    fn pane_pipe_joins_short_reads() {
++        let bytes = read_with_writer(8, |mut fd| {
++            fd.write_all(b"abc").unwrap();
++            thread::sleep(Duration::from_millis(15));
++            fd.write_all(b"defgh").unwrap();
++        });
++        assert_eq!(bytes.unwrap(), b"abcdefgh");
++    }
++
++    #[test]
++    fn pane_pipe_checks_limit_minus_one_exact_and_plus_one() {
++        const LIMIT: usize = 16 * 1024 * 1024;
++        for len in [LIMIT - 1, LIMIT, LIMIT + 1] {
++            let result = read_with_writer(LIMIT, move |mut fd| {
++                fd.write_all(&vec![42; len]).unwrap();
++            });
++            if len <= LIMIT {
++                let bytes = result.unwrap();
++                assert_eq!(bytes.len(), len);
++                assert!(bytes.iter().all(|&byte| byte == 42));
++            } else {
++                assert_eq!(result, Err(PaneClipboardError::TooLarge));
++            }
++        }
++    }
++
++    #[test]
++    fn pane_pipe_empty_closed_writer_is_eof_but_unreadable_fd_is_an_error() {
++        assert_eq!(read_with_writer(0, drop).unwrap(), b"");
++        let mut pipe = Pipe::new().unwrap();
++        drop(pipe.read);
++        pipe.write.set_non_blocking(true).unwrap();
++        assert_eq!(read_pipe(pipe.write, 0, Instant::now() + Duration::from_secs(1)), Err(PaneClipboardError::Read));
++    }
++
++    #[test]
++    fn pane_pipe_waits_for_eof_even_at_exact_limit() {
++        let mut pipe = Pipe::new().unwrap();
++        pipe.read.set_non_blocking(true).unwrap();
++        pipe.write.write_all(b"abcd").unwrap();
++        let deadline = Instant::now() + Duration::from_millis(50);
++        assert_eq!(read_pipe(pipe.read, 4, deadline), Err(PaneClipboardError::Read));
++        assert!(Instant::now() >= deadline);
++        drop(pipe.write);
++    }
++
++    #[test]
++    fn pane_pipe_trickling_does_not_extend_deadline() {
++        let mut pipe = Pipe::new().unwrap();
++        pipe.read.set_non_blocking(true).unwrap();
++        let writer = thread::spawn(move || {
++            let mut fd = pipe.write;
++            for _ in 0..40 {
++                if fd.write_all(b"x").is_err() {
++                    return;
++                }
++                thread::sleep(Duration::from_millis(15));
++            }
++        });
++        let deadline = Instant::now() + Duration::from_millis(100);
++        let result = read_pipe(pipe.read, 64, deadline);
++        writer.join().unwrap();
++        assert_eq!(result, Err(PaneClipboardError::Read));
++    }
++
++    #[test]
++    fn pane_pipe_uses_deadline_from_begin_even_if_worker_starts_late() {
++        let mut pipe = Pipe::new().unwrap();
++        pipe.read.set_non_blocking(true).unwrap();
++        pipe.write.write_all(b"data").unwrap();
++        drop(pipe.write);
++        let read = PaneClipboardRead::pipe(pipe.read, 4, Instant::now(), false);
++        assert_eq!(read.read(), Err(PaneClipboardError::Read));
++    }
++
++    #[test]
++    fn pane_validation_does_not_keep_display_alive() {
++        let generation = Rc::new(Cell::new(0));
++        let (_, validation) =
++            PaneClipboardSource::new(&generation, || Ok(PaneClipboardRead::owned(vec![], false))).start().unwrap();
++        drop(generation);
++        assert_eq!(validation.validate(), Err(PaneClipboardError::Changed));
++    }
++}

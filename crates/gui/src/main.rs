@@ -1,0 +1,355 @@
+//! rex-gui: a desktop client for Rex.
+
+mod a11y;
+mod about;
+mod actions;
+mod activity;
+mod activity_panel;
+mod agents;
+mod anything;
+mod askpass;
+mod attachments;
+mod attention;
+mod autobalance;
+mod badge;
+mod block_view;
+mod bounds;
+mod chrome;
+mod closing;
+mod commands;
+mod contextmenu;
+mod contrast;
+mod copy_keys;
+mod desktop_text;
+mod desktop_theme;
+mod diagnostics;
+mod diagnostics_window;
+mod dirs;
+mod drag_resize;
+mod find;
+mod float_resize;
+mod float_shelf;
+mod forward;
+mod fuzzy;
+mod ghostty_config;
+mod global_shortcut;
+mod glyphs;
+mod header;
+mod hints;
+mod history;
+mod home_sync;
+mod host_link;
+mod host_picker;
+mod hover_focus;
+mod icons;
+mod images;
+mod keybind;
+mod keymap;
+mod keys;
+mod known_agents;
+mod last_session;
+mod link_hint;
+mod links;
+mod marks;
+mod match_paint;
+mod motion;
+mod notify;
+mod onboarding;
+mod open_download;
+mod palette;
+mod pane_decor;
+mod popover;
+mod qr;
+mod remote;
+mod rename;
+mod resize_preview;
+mod selection_paint;
+mod server_keymap;
+mod server_restart;
+mod setting_actions;
+mod settings;
+mod settings_window;
+mod shell_command;
+mod sidebar;
+mod sidebar_hosts;
+mod sidebar_ssh;
+mod split;
+mod sprites;
+mod stage;
+mod startup;
+mod status_motion;
+mod switcher;
+mod tab_card;
+mod tab_menu;
+mod tab_status;
+mod tailnet;
+mod term;
+#[cfg(feature = "terminal-bench")]
+mod terminal_bench;
+mod text_field_chrome;
+mod theme;
+mod themes;
+mod toolbar;
+mod toolbar_menu;
+mod tooltip;
+mod trusted_links;
+mod typeset;
+mod window_open;
+mod workspace;
+
+use std::{cell::Cell, process::ExitCode, rc::Rc};
+
+use anyhow::{Result, bail};
+use rex_core::{copy_mode as copymode, server};
+
+pub(crate) const DESKTOP_APP_ID: &str = "io.github.zzwong.RexOx";
+
+const USAGE: &str = "\
+usage: rex-gui [-S SERVER] [SESSION]
+       rex-gui --settings [SECTION]
+       rex-gui --version
+
+Opens a window on a Rex session (label, ID, or ID suffix). Without one, it
+opens the host and session last on screen, if that host is This Computer or
+a configured remote host and the session is still there; otherwise the
+first session, or a new one named main. Settings > General > Reopen the
+last session on launch turns the reopening off.
+
+--settings opens standalone Settings instead of a workspace, defaulting to
+General; for example, rex-gui --settings themes. Also accepts --settings=SECTION.
+-S, --server, and --socket select the server.
+SERVER is a socket path, unix://PATH, or a host such as rex.your-tailnet.ts.net,
+reached over HTTPS (http://HOST:PORT for plain HTTP), or
+ssh://[USER@]HOST[:PORT][/SOCKET], reached through ssh. It defaults to
+$REX_SERVER, then $REX_SOCKET, then This Computer's socket:
+$REX_RUNTIME_DIR/server.sock when absolute, else /run/user/$UID/rex/server.sock. A SERVER
+given is used even when the last session was elsewhere; if it is the last
+session's host, that session opens.
+
+REX_GUI_MOTION=snappy|natural|off picks how things move.
+REX_GUI_OPEN_LOG=PATH appends links to PATH instead of opening them.
+REX_GUI_BOUNDS=PATH appends the bounds of named controls to PATH as they move,
+for tools/lab/smoke.py.";
+
+fn main() -> Result<ExitCode> {
+    // SAFETY: No other threads exist at entry to main.
+    let activation_token = unsafe { startup::take_activation_token() };
+
+    // ssh runs this program to ask a question, with the question as its
+    // argument; the answer goes to stdout.
+    if std::env::var_os(rex_core::ssh::ASKPASS_SOCKET_ENV).is_some()
+        && let Some(prompt) = std::env::args().nth(1)
+    {
+        match rex_core::ssh::ask(&prompt) {
+            Some(answer) => {
+                println!("{answer}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            None => return Ok(ExitCode::FAILURE),
+        }
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if rex_core::version::requested(&args) {
+        println!("rex-gui {}", rex_core::build_version!());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut explicit_server = server::env_server();
+    let mut target = None;
+    let mut settings_section = None;
+    let mut args = args.into_iter().peekable();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            "-S" | "--server" | "--socket" => match args.next() {
+                Some(s) => explicit_server = Some(s),
+                None => bail!("{a} needs a server address\n\n{USAGE}"),
+            },
+            "--settings" => {
+                settings_section = Some(match args.peek() {
+                    Some(s) if !s.starts_with('-') => {
+                        let s = args.next().expect("peeked arg");
+                        settings_window::Section::parse(&s)
+                            .ok_or_else(|| anyhow::anyhow!("unknown settings section {s}\n\n{USAGE}"))?
+                    }
+                    _ => settings_window::Section::General,
+                });
+            }
+            _ if a.starts_with("--settings=") => {
+                let s = &a["--settings=".len()..];
+                let sec = settings_window::Section::parse(s)
+                    .ok_or_else(|| anyhow::anyhow!("unknown settings section {s}\n\n{USAGE}"))?;
+                settings_section = Some(sec);
+            }
+            _ if a.starts_with('-') => bail!("unknown option {a}\n\n{USAGE}"),
+            _ if target.is_none() => target = Some(a),
+            _ => bail!("too many arguments\n\n{USAGE}"),
+        }
+    }
+
+    if let Some(path) = settings::Settings::settings_path()
+        && let Err(err) = settings::Settings::migrate_script_questions(&path)
+    {
+        eprintln!("rex-gui: could not migrate script question permissions: {err}");
+    }
+
+    let initial_settings = settings::Settings::load();
+    let default_local = server::local_socket();
+    let env_socket = std::env::var("REX_SOCKET").ok();
+    let local_server = launch_local_server(&initial_settings, env_socket.as_deref(), &default_local).to_owned();
+    let remote_control_migrated = settings::Settings::settings_path().is_some_and(|path| {
+        settings::remote_control::migrate(&path, &local_server).unwrap_or_else(|err| {
+            eprintln!("rex-gui: could not migrate Remote Control grants: {err}");
+            false
+        })
+    });
+
+    #[cfg(feature = "terminal-bench-atlas")]
+    terminal_bench::install_atlas_observer();
+
+    // The platform also takes any inherited WAYLAND_SOCKET before starting its threads.
+    // SAFETY: Neither the Tokio runtime nor any other threads have started.
+    let (platform, pane_clipboard) =
+        unsafe { gpui_linux::current_platform_with_pane_clipboard(false, activation_token) };
+    let application = gpui_kit::Application::with_platform(platform);
+
+    // The network side runs on tokio; GPUI runs its own executor on the
+    // main thread and talks to it through channels.
+    let rt =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("rex-net").enable_all().build()?;
+    let handle = rt.handle().clone();
+    if settings_section.is_none() {
+        attention::initialize();
+    }
+    let (desired, badge_shutdown) = if settings_section.is_none() {
+        let (desired, updates) = tokio::sync::watch::channel(0);
+        let (shutdown, quitting) = tokio::sync::oneshot::channel();
+        let worker = rt.spawn(badge::run_publisher(updates, quitting));
+        (Some(desired), Some((shutdown, worker)))
+    } else {
+        (None, None)
+    };
+
+    let (_theme_reader, desktop_theme) = desktop_theme::start();
+    let exit_code = Rc::new(Cell::new(ExitCode::SUCCESS));
+    let launch_exit_code = exit_code.clone();
+    application.with_assets(icons::AppIcons).run(move |cx| {
+        gpui_kit::init(cx);
+        desktop_theme.install(cx);
+        desktop_text::install_motion(&handle, cx);
+        workspace::install_pane_clipboard(pane_clipboard, cx);
+        workspace::bind_keys(cx);
+        // The SSH Agent palette may open before the first frame; find the
+        // documented sockets off the UI thread now rather than on its click.
+        known_agents::refresh_async();
+        if let Some(asks) = askpass::listen(&handle) {
+            askpass::route(asks, cx);
+        }
+        let initial_settings = settings::Settings::load();
+        if let Some(section) = settings_section {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let server = explicit_server.unwrap_or(default_local);
+            let report = diagnostics::local(&server, false, true);
+            match settings_window::open_window(section, initial_settings, Some(server), local_server, report, cx) {
+                Ok(window) if remote_control_migrated => {
+                    let _ = window.update(cx, |sw, _, cx| sw.toast(settings::remote_control::MIGRATION_NOTICE, cx));
+                }
+                Ok(_) => {}
+                Err(error) => window_open::fail_launch("Settings", &error, &launch_exit_code, cx),
+            }
+            return;
+        }
+        if let Some(desired) = desired {
+            badge::BadgeController::install(desired, cx);
+            attention::watch(cx);
+        }
+        global_shortcut::install(&handle, cx);
+        desktop_text::install(&handle, cx);
+        // A first run has the walkthrough to open, whatever an earlier
+        // install left behind.
+        let last = settings::Settings::file_exists().then(last_session::load).flatten();
+        let last_session::Launch { server, opening } =
+            last_session::launch(explicit_server.as_deref(), target, last.as_ref(), &default_local, &initial_settings);
+        // A reopened remote host behaves as one the window switched to.
+        let started_via_cli_server =
+            explicit_server.is_some() && !(server::is_local(&server) && server::same_server(&server, &local_server));
+        if let Err(error) =
+            workspace::open_workspace(handle.clone(), local_server.clone(), server, opening, started_via_cli_server, cx)
+        {
+            window_open::fail_launch("the Rex window", &error, &launch_exit_code, cx);
+            return;
+        }
+        // The local notification watcher signs in even when no workspace can open.
+        notify::Notifier::install(&handle, local_server, &initial_settings, cx);
+        if remote_control_migrated && let Some(window) = workspace::workspace_windows(cx).first() {
+            let _ = window.update(cx, |ws, _, cx| {
+                ws.show_remote_control_notice(settings::remote_control::MIGRATION_NOTICE.into(), cx)
+            });
+        }
+        // Closing the source during a transfer can leave no windows until its reply arrives.
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        cx.on_window_closed(|cx, _| {
+            badge::refresh_badge(cx);
+            workspace::quit_if_idle(cx);
+        })
+        .detach();
+        cx.activate(true);
+    });
+    // Release retained sockets without holding up quit for a pending login.
+    // SSH also exits with its runtime thread, including on abrupt shutdown.
+    rt.block_on(async {
+        if let Some((shutdown, worker)) = badge_shutdown {
+            attention::finish();
+            let _ = shutdown.send(());
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), worker).await;
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), rex_core::ssh::close_others(&[])).await;
+    });
+    drop(rt);
+    Ok(exit_code.get())
+}
+
+fn launch_local_server<'a>(settings: &settings::Settings, env_socket: Option<&'a str>, default: &'a str) -> &'a str {
+    // -S selects a connection, not which socket inherits This Computer's settings.
+    env_socket
+        .filter(|s| {
+            server::is_local(s)
+                && !settings
+                    .remote_hosts
+                    .iter()
+                    .any(|h| server::is_local(&h.address) && server::same_server(&h.address, s))
+        })
+        .unwrap_or(default)
+}
+
+#[cfg(test)]
+#[path = "../../test_support/property.rs"]
+mod property;
+#[cfg(test)]
+mod test_bus;
+#[cfg(test)]
+mod test_socket;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_computer_uses_the_default_or_an_unlisted_rex_socket() {
+        let settings = settings::Settings::parse(
+            r#"{"remote_hosts":[{"id":"saved","name":"Saved","address":"/lab/saved.sock"}]}"#,
+        );
+        let default = "/lab/server.sock";
+        assert_eq!(launch_local_server(&settings, None, default), default);
+        assert_eq!(launch_local_server(&settings, Some("unix:///lab/saved.sock"), default), default);
+        assert_eq!(launch_local_server(&settings, Some("https://rex.example.test"), default), default);
+        assert_eq!(launch_local_server(&settings, Some("/lab/alternate.sock"), default), "/lab/alternate.sock");
+    }
+}

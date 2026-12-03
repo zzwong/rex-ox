@@ -1,0 +1,729 @@
+//! Everything around the panes: the titlebar, the sidebar of sessions and
+//! tabs, and the notes that rise over the window.
+
+mod badges;
+mod connection_stage;
+mod find_bar;
+mod frame;
+mod hover;
+mod notices;
+mod sidebar_list;
+pub(crate) mod sidebar_resize;
+mod sidebar_ui;
+pub(crate) mod tab_drag;
+mod title_strip;
+
+pub use badges::{activity_badge, pie_svg, progress_pie};
+pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
+use connection_stage::HostAway;
+pub use find_bar::{FIND_BAR_H, FIND_INSET};
+pub(crate) use frame::WINDOW_SHADOW;
+pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_controls, window_frame};
+pub use hover::hover_tracker;
+#[cfg(test)]
+pub(crate) use hover::tip_text;
+pub(crate) use hover::{command_tip, hint_tip, plain_tip};
+pub use title_strip::TITLE_H;
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{component::input::Input, prelude::*, *};
+use rex_core::view::SessionView;
+
+use crate::{
+    motion::ease_out_cubic,
+    popover::Hang,
+    settings::ToolbarBehavior,
+    stage,
+    status_motion::STATUS_FRAME,
+    theme::{Theme, alpha, color},
+    toolbar::{Claim, TOOLBAR_H},
+    workspace::{Command, LEADER_WAIT, Link, Workspace},
+};
+
+/// How close together two clicks on the same row make a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// How long a close button waits for its second click.
+pub const ARMED_CLOSE: Duration = Duration::from_millis(2500);
+/// How often spinners and other long-running motion redraw.
+const AMBIENT_FRAME: Duration = Duration::from_millis(66);
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.run_pending(window, cx);
+        self.settle_probe_ask(window, cx);
+        self.settle_terminal_link(window, cx);
+        for cmd in std::mem::take(&mut self.queued) {
+            self.command_in(cmd, window, cx);
+        }
+        self.settle_probe_ask(window, cx);
+        self.settle_prompts(window, cx);
+        if self.sidebar_swipe.in_progress() && self.sidebar_swipe_obscured(window, cx) {
+            self.sidebar_swipe.reset();
+        }
+        // A leader left waiting gives up rather than eating a later key.
+        if self.leader.is_some_and(|at| at.elapsed() > LEADER_WAIT) {
+            self.leader = None;
+        }
+        self.ambient = std::mem::take(&mut self.stage_ambient);
+        self.status_interval = None;
+        self.activity_sidebar_labels = false;
+        // A tab being renamed can vanish: closed elsewhere, or its session left.
+        let gone = match self.rename.as_ref().map(|r| &r.target) {
+            Some(crate::rename::Target::Tab(w)) => SessionView::of(&self.view).window(w).is_none(),
+            Some(crate::rename::Target::Pane(b)) => SessionView::of(&self.view).block(b).is_none(),
+            _ => false,
+        };
+        if gone {
+            self.rename = None;
+            self.focus.focus(window, cx);
+        }
+        // A menu outlives neither its pane nor the tab it was opened in.
+        if let Some(b) = self.menu.as_ref().and_then(|m| m.target.as_deref())
+            && !self.placement.panes.iter().any(|(p, _)| p == b)
+        {
+            self.close_context_menu(cx);
+        }
+        self.mark_seen(window);
+        if self.tab_drag_obscured() {
+            self.tab_reorder.cancel();
+        }
+        if self.tiled_drag_obscured() {
+            self.cancel_tiled_drag();
+        }
+        let now = Instant::now();
+        self.sync_hover_tip(window, cx);
+        let mut animating = false;
+        let interface = self.interface_theme();
+        let decorations = window.window_decorations();
+        let insets = client_frame_insets(decorations);
+        let radii = frame_corner_radii(decorations);
+        let frame_origin = point(insets.left, insets.top);
+        let viewport = frame_viewport(window);
+        let narrow_changed = self.sync_narrow_sidebar(viewport.width.as_f32());
+        self.sync_sidebar_share(viewport.width.as_f32());
+        self.reconcile_sidebar_hosts();
+        self.tab_reorder.begin_frame(self.tab_transfer_allowed(window, cx), window);
+        let layout = self.settings.toolbar_layout;
+        let above = !layout.has_sidebar();
+        let content_width = self.sidebar_content_width(viewport.width.as_f32());
+        let target = if self.sidebar_open && !above { content_width } else { 0.0 };
+        if target == 0.0 || !window.is_visible() || self.sidebar_resize.is_some_and(|drag| drag.layout != layout) {
+            self.sidebar_resize = None;
+        }
+        let snap_sidebar_layout = std::mem::take(&mut self.toolbar.snap_sidebar_layout);
+        if self.sidebar_resize.is_some() {
+            self.sidebar.snap(content_width);
+        } else if snap_sidebar_layout || (narrow_changed && self.stage_window.is_none()) {
+            self.sidebar.snap(target);
+        } else if target != self.sidebar.target()
+            && (target > 0.0) == (self.sidebar.target() > 0.0)
+            && self.sidebar.settled()
+        {
+            // A new width while it stays out comes from the window or its
+            // share changing; the edge keeps up instead of trailing behind.
+            self.sidebar.snap(target);
+        } else if target != self.sidebar.target() {
+            let hiding = target < self.sidebar.value();
+            self.sidebar.set_feel(if hiding { crate::motion::SIDEBAR_HIDE } else { crate::motion::SIDEBAR_SHOW });
+            self.sidebar.set(target);
+        }
+        if (!self.sidebar_open || above)
+            && (self.sidebar_filter_focused(window, cx)
+                || self.sidebar_filter_button.is_focused(window)
+                || self.activity_focus.is_focused(window))
+        {
+            self.focus.focus(window, cx);
+        }
+        let sidebar_w =
+            self.sidebar.step(self.motion, now).min(sidebar_resize::available_width(viewport.width.as_f32()));
+        let sidebar_sliding = !self.sidebar.settled();
+        let layout_t = self.toolbar.layout.step(self.motion, now).clamp(0.0, 1.0);
+        let toolbar_layout_moving = !self.toolbar.layout.settled();
+        animating |= sidebar_sliding || toolbar_layout_moving;
+        // The toolbar's reveal overlays the panes; only its reserved slot can resize them.
+        let stage_bounds_moving = (sidebar_sliding && window.is_visible())
+            || self.sidebar_resize.is_some()
+            || (above && toolbar_layout_moving);
+        // The toolbar takes a whole row, or folds into a strip that the
+        // toolbar slides back out of over the panes. In the sidebar layouts
+        // the same reveal folds the sidebar's own top row.
+        let bar_slot = crate::toolbar::bar_slot_height(self.settings.toolbar_behavior, layout_t);
+        let folds = self.settings.toolbar_behavior != ToolbarBehavior::AlwaysShow;
+        let reveal = if folds {
+            let target = self.toolbar_reveal_target(now, window, cx);
+            self.toolbar.reveal.set(target);
+            let v = self.toolbar.reveal.step(self.motion, now).clamp(0.0, 1.0);
+            // Either way it is moving, a spring left without frames would stop
+            // halfway and leave the toolbar hanging over the panes.
+            animating |= !self.toolbar.reveal.settled();
+            v
+        } else {
+            self.toolbar.reveal.snap(1.0);
+            1.0
+        };
+        // How far the bar reaches in from its edge of the window, which is
+        // where overlays it opens hang from: the strip's edge while the
+        // toolbar is away, or the sidebar's top row while it is out.
+        let bar_h = if layout.has_sidebar() {
+            TITLE_H * reveal
+        } else if folds {
+            crate::toolbar::TOOLBAR_STRIP + TOOLBAR_H * reveal
+        } else {
+            bar_slot
+        };
+        let below = layout.is_below();
+        let hang = if below { Hang::Up(bar_h) } else { Hang::Down(bar_h) };
+        let (top_bar, bottom_bar) = if below { (0.0, bar_h) } else { (bar_h, 0.0) };
+        let client_side = matches!(decorations, Decorations::Client { .. });
+        let bar = if layout.has_sidebar() {
+            div().into_any_element()
+        } else {
+            self.titlebar(&interface, now, &mut animating, decorations, layout_t, bar_slot, viewport, window, cx)
+                .into_any_element()
+        };
+        let sidebar = if sidebar_w > 0.0 && window.is_visible() {
+            self.sidebar(&interface, sidebar_w, now, &mut animating, reveal, window, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let stage = match &self.link {
+            Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, &interface, cx),
+            Link::Disconnected { host_name, .. } => {
+                self.paused_stage(host_name, HostAway::Disconnected, &interface, cx)
+            }
+            Link::StartupFailed(_) => self.startup_failure_stage(&interface, cx),
+            _ if self.shows_empty_session() => self.empty_stage(&interface, cx),
+            _ => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
+        };
+        let pane_strip = layout.has_sidebar().then(|| stage::pane_area_insets(layout, self.settings.pane_style).top);
+        let top_resize = frame::top_resize_inner(pane_strip);
+        let strip_start = if insets.top > px(0.0) { top_resize - frame::WINDOW_BORDER } else { 0.0 };
+        let stage = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(stage)
+            .children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
+            .on_drop(cx.listener(Self::drop_on_stage))
+            .into_any_element();
+        let (first, last) = if layout.is_right() { (stage, sidebar) } else { (sidebar, stage) };
+        let body = div().flex().flex_row().flex_1().min_h_0().child(first).child(last);
+
+        // The chrome gives way to the desktop when the window is translucent;
+        // overlays on top of it stay solid so their text stays readable.
+        let opacity = self.settings.opacity;
+        let terminal_tab = self.focus.is_focused(window)
+            && self.ssh_ask.is_none()
+            && self.menu.is_none()
+            && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
+            && SessionView::of(&self.view)
+                .active_window()
+                .and_then(|w| w.focused_block_id())
+                .is_some_and(|block| self.is_terminal_block(block));
+        let copy_tab = self.copy.is_some() && self.focus.is_focused(window);
+        let root = div()
+            .id("rex")
+            .key_context(if terminal_tab || copy_tab { "Rex TerminalTab" } else { "Rex" })
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
+                // Child fields and overlays may take the press before the workspace sees it.
+                if !ev.is_held {
+                    ws.forget_held_terminal_key();
+                    ws.clear_key_repeat();
+                } else if ws.key_repeat_precedes_overlay(ev, window, cx) {
+                    // A shortcut that opened an overlay is not a key the field typed.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                // The link prompt's interceptor answered the key already.
+                if ws.pending_terminal_link.is_some() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && ws.escape_tiled_drag() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && ws.tab_reorder.cancel() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                let mods = ev.keystroke.modifiers;
+                if (terminal_tab || copy_tab)
+                    && ev.keystroke.key == "tab"
+                    && mods.number_of_modifiers() == u8::from(mods.shift)
+                {
+                    ws.tab_key(mods.shift, Some(ev), window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|ws, _: &KeyUpEvent, _, _| ws.release_terminal_key()))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(|ws, ev: &ModifiersChangedEvent, _, cx| {
+                if !ws.sidebar_swipe.enabled(ws.settings.sidebar_swipe, ev.modifiers) {
+                    ws.sidebar_swipe.reset();
+                }
+                ws.hover_link(ws.pointer, ev.modifiers.control, cx);
+                // A layout, lock key or LevelThree can change the preview without changing GPUI's flags.
+                cx.notify();
+            }))
+            .on_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
+                ws.press_elsewhere(ev, window, cx);
+            }))
+            .on_action(cx.listener(|ws, _: &crate::workspace::SendTab, window, cx| {
+                ws.tab_key(false, None, window, cx);
+            }))
+            .on_action(cx.listener(|ws, _: &crate::workspace::SendBackTab, window, cx| {
+                ws.tab_key(true, None, window, cx);
+            }))
+            .relative()
+            .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_br(radii.bottom_right)
+            .rounded_bl(radii.bottom_left)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(alpha(interface.chrome, opacity))
+            .text_color(color(interface.text))
+            .font_family(".SystemUIFont")
+            .text_size(px(13.0))
+            .child(title_strip::window_drag_input(cx))
+            .child(self.pane_drop_geometry_start())
+            .map(|d| if below { d.child(body).child(bar) } else { d.child(bar).child(body) });
+
+        let root = root.children(self.folding_toolbar(
+            &interface,
+            now,
+            &mut animating,
+            reveal,
+            viewport,
+            client_side,
+            window,
+            cx,
+        ));
+        // With the sidebar away, the window buttons stay over the first
+        // pane's header as the Mac app's traffic lights do.
+        let window_buttons = (layout.has_sidebar() && sidebar_w <= 1.0 && client_side).then(|| {
+            let insets = stage::pane_area_insets(layout, self.settings.pane_style);
+            div()
+                .absolute()
+                .top(px(insets.top))
+                .left_0()
+                .h(px(crate::header::HEADER))
+                .occlude()
+                .pl(px(crate::toolbar::PAD_X))
+                .flex()
+                .items_center()
+                .child(window_controls(&interface, window))
+                .into_any_element()
+        });
+        let root = root.children(window_buttons);
+        let root = root.children(self.onboarding_overlay(&interface, frame_origin, cx));
+        let root = root.children(self.chip_overlay(&interface, frame_origin, now, &mut animating));
+        let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
+        self.sync_switcher_shortcuts(window, cx);
+        let (right, left) = if layout.has_sidebar() {
+            (
+                crate::toolbar::sidebar_eye_right_inset(layout, viewport.width.as_f32(), sidebar_w),
+                crate::toolbar::sidebar_eye_left(layout, sidebar_w),
+            )
+        } else {
+            (crate::toolbar::eye_right_inset(client_side, layout), None)
+        };
+        let root = root.children(self.activity_overlay(
+            &interface,
+            now,
+            &mut animating,
+            hang.inset(4.0),
+            right,
+            left,
+            viewport,
+            cx,
+        ));
+        let root = root.children(self.tab_menu_overlay(&interface, now, &mut animating, viewport, window, cx));
+        let hints = self.hints_overlay_in(&interface, now, &mut animating, viewport, cx);
+        let root = root.children(above_bottom_bar(hints, bottom_bar));
+        let root = root.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar));
+        let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
+        let floating_question =
+            self.palette.is_some() || self.popover_has_keys() || (layout.has_sidebar() && !self.sidebar_open);
+        let question = floating_question.then(|| self.question_chip(&interface, 250.0, cx)).flatten().map(|chip| {
+            div().absolute().right(px(12.0)).map(|d| if below { d.bottom(px(5.0)) } else { d.top(px(5.0)) }).child(chip)
+        });
+        let root = root.children(question);
+        let resume_card = self.resume_card_overlay(&interface, frame_origin, viewport, window, cx);
+        let resume_open = resume_card.is_some();
+        let root = root.children(resume_card);
+        let root = root.children(self.pane_rename_overlay(&interface, frame_origin, viewport, cx));
+        let root = root.children(self.find_overlay(&interface, frame_origin, now, &mut animating, viewport, cx));
+        let root =
+            root.children(self.toast_overlay(&interface, (top_bar, bottom_bar), now, &mut animating, viewport, cx));
+        let root = root.children(self.ssh_ask_overlay(&interface, cx));
+        let root =
+            root.children(self.context_menu_overlay(&interface, frame_origin, viewport, now, &mut animating, cx));
+        let consent = self.link_consent_overlay(&interface, viewport, cx);
+        let consent_open = consent.is_some();
+        let root = root.children(consent);
+        // The Activity popover's filter holds the keys, but its rows still
+        // show their cards; every other popup takes every tooltip down.
+        let activity_open = self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing);
+        let activity_card = activity_open
+            && self
+                .hover_tip
+                .as_ref()
+                .is_some_and(|shown| matches!(shown.hover.body, crate::tooltip::Body::Activity(_)));
+        let popup_open = self.tiled_pointer_captured()
+            || resume_open
+            || consent_open
+            || self.menu.is_some()
+            || self.palette.is_some()
+            || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
+            || (self.popover_has_keys() && !activity_card);
+        let tooltip =
+            if popup_open { None } else { self.tooltip_overlay(&interface, now, viewport, &mut animating, window) };
+        let root = root
+            .children(tooltip)
+            .child(tab_drag::input(cx))
+            .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
+            .when(self.tiled_pointer_captured(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
+            .child(crate::workspace::tiled_drag::cancelled_release_input(cx));
+        self.tab_reorder.end_frame(now);
+        if animating {
+            window.request_animation_frame();
+        }
+        let ambient = if animating || !window.is_visible() { None } else { self.ambient_interval() };
+        self.schedule_ambient(ambient, window, cx);
+        // Session, tab and program IDs can disappear between polls. Keep animation
+        // state only for rows drawn in this frame, not for every ID ever observed.
+        self.row_springs.retain(|_, (frame, _)| *frame >= now);
+        self.session_folds.retain(|_, (frame, _)| *frame >= now);
+        #[cfg(feature = "terminal-bench")]
+        crate::terminal_bench::finish_ui();
+        frame::window_frame_with_top_resize(
+            crate::bounds::frames(root),
+            &interface,
+            decorations,
+            insets,
+            top_resize,
+            window,
+        )
+    }
+}
+
+impl Workspace {
+    pub(crate) fn tab_drag_obscured(&self) -> bool {
+        self.activity_sidebar || self.drag_obscured_by_overlay()
+    }
+
+    pub(crate) fn drag_obscured_by_overlay(&self) -> bool {
+        self.palette.is_some()
+            || self.ssh_ask.is_some()
+            || self.pending_terminal_link.is_some()
+            || self.menu.is_some()
+            || self.host_filter_menu
+            || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
+            || self.popover_has_keys()
+    }
+
+    /// Requests a slow redraw for status motion drawn in this frame.
+    pub fn status_tick(&mut self) {
+        self.request_status_frame(STATUS_FRAME);
+    }
+
+    pub(crate) fn request_status_frame(&mut self, after: Duration) {
+        if self.motion != crate::motion::Style::Off {
+            self.status_interval = Some(self.status_interval.map_or(after, |current| current.min(after)));
+        }
+    }
+
+    fn ambient_interval(&self) -> Option<Duration> {
+        // Elapsed times still advance with reduced motion or only finished programs.
+        let elapsed =
+            self.activity_panel.as_ref().is_some_and(|p| p.has_elapsed_labels) || self.activity_sidebar_labels;
+        [self.ambient.then_some(AMBIENT_FRAME), self.status_interval, elapsed.then_some(Duration::from_secs(1))]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    fn schedule_ambient(&mut self, interval: Option<Duration>, window: &Window, cx: &Context<Self>) {
+        if self.ambient_tick.as_ref().map(|(pending, _)| *pending) == interval {
+            return;
+        }
+        // Cancel the old timer when the window goes idle or needs a different cadence.
+        self.ambient_tick = interval.map(|interval| {
+            let task = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(interval).await;
+                let _ = this.update_in(cx, |ws, window, cx| {
+                    ws.ambient_tick = None;
+                    if window.is_visible() && ws.ambient_interval() == Some(interval) {
+                        cx.notify();
+                    }
+                });
+            });
+            (interval, task)
+        });
+    }
+
+    /// A row's label, or the field renaming it. A name just saved gets an
+    /// underline that sweeps across and fades.
+    #[allow(clippy::too_many_arguments)]
+    pub fn label_or_editor(
+        &mut self,
+        key: &str,
+        label: Div,
+        editable: bool,
+        theme: &Theme,
+        surface: [u32; 3],
+        now: Instant,
+        animating: &mut bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(r) = self.rename.as_ref().filter(|_| editable)
+            && r.target.row_key() == key
+        {
+            let text = crate::desktop_text::DesktopTextSize::resolve(self.settings.sidebar_text_size, cx);
+            let (text, height) = crate::rename::field_metrics(self.settings.toolbar_layout, text);
+            let radius = px(6.0);
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h(px(height))
+                .flex()
+                .items_center()
+                .rounded(radius)
+                .border_1()
+                .border_color(alpha(theme.faint, 0.22))
+                .bg(color(theme.bg))
+                // Clicks in the field edit the name; they aren't clicks on the row.
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(Self::rename_key))
+                .child(
+                    Input::new(&r.input)
+                        .appearance(false)
+                        .bordered(false)
+                        .h(px(height - 2.0))
+                        .px(px(6.0))
+                        .text_size(px(text)),
+                )
+                .map(|d| crate::bounds::watching(d, "inline-rename"))
+                .map(|frame| {
+                    crate::text_field_chrome::field_frame(frame, r.input.clone(), radius, theme, surface, true)
+                })
+                .into_any_element();
+        }
+        let sweep = match &self.renamed {
+            Some((k, at)) if k == key => {
+                let t = now.duration_since(*at).as_secs_f32() / 0.9;
+                if t >= 1.0 {
+                    self.renamed = None;
+                    None
+                } else {
+                    *animating = true;
+                    Some(t)
+                }
+            }
+            _ => None,
+        };
+        let label = label.relative();
+        match sweep {
+            Some(t) => label
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(1.0))
+                        .left_0()
+                        .h(px(2.0))
+                        .w(relative(ease_out_cubic((t * 2.5).min(1.0))))
+                        .rounded_full()
+                        .bg(alpha(theme.accent, 1.0 - ease_out_cubic(((t - 0.4) / 0.6).max(0.0)))),
+                )
+                .into_any_element(),
+            None => label.into_any_element(),
+        }
+    }
+
+    /// A close button asks before it closes: the first click arms it, a
+    /// second within a moment closes the tab and the programs in it.
+    pub fn close_tab_clicked(&mut self, window_id: &str, cx: &mut Context<Self>) {
+        if self.confirm_tab_close(window_id, cx) {
+            self.command(Command::CloseTab(window_id.to_owned()), cx);
+        }
+    }
+
+    fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let armed = matches!(&self.armed_close, Some((w, at)) if w == key && now.duration_since(*at) < ARMED_CLOSE);
+        if armed {
+            self.armed_close = None;
+        } else {
+            self.armed_close = Some((key.to_owned(), now));
+            // Disarms by itself when the moment passes.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARMED_CLOSE).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.armed_close.as_ref().is_some_and(|(_, at)| *at == now) {
+                        ws.armed_close = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+        armed
+    }
+
+    /// A press anywhere that nothing else claimed: it settles what was left
+    /// open, a rename being typed, an armed tab close, or a leader waiting for its key.
+    pub fn press_elsewhere(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.chrome_press(ev, false, window, cx);
+    }
+
+    fn chrome_press(&mut self, ev: &MouseDownEvent, pane_strip: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A press takes down a tab's card, even a press on the tab itself.
+        if self.dismiss_card() {
+            cx.notify();
+        }
+        // A press on the chip or the eye is left to their clicks, which
+        // close what they opened.
+        let claim = self.toolbar.claim.take();
+        if claim.is_none() && (pane_strip || self.sidebar_top_row_at(ev.position, window)) {
+            match ev.button {
+                // Empty space at the top belongs to the toolbar in every layout.
+                MouseButton::Right => {
+                    self.open_toolbar_menu(ev.position, cx);
+                    return;
+                }
+                MouseButton::Left => {
+                    let target = if pane_strip { "pane-strip" } else { "sidebar-top" };
+                    if self.record_click(target, ev.click_count == 2) {
+                        window.zoom_window();
+                    } else {
+                        self.sidebar_top_press = Some(ev.position);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if claim != Some(Claim::Chip) {
+            self.close_switcher(window, cx);
+        }
+        // The Activity list in the sidebar is part of it: the eye, Esc and a
+        // layout change take it away, a press elsewhere doesn't.
+        if claim != Some(Claim::Eye) && !self.activity_sidebar {
+            self.close_activity(window, cx);
+        }
+        self.close_tab_menu(cx);
+        self.settle_open(window, cx);
+        if self.sidebar_filter_focused(window, cx) || self.sidebar_filter_button.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        if self.armed_close.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Saves a rename being typed and dismisses a waiting leader.
+    pub fn settle_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_some() {
+            self.finish_rename(true, window, cx);
+        }
+        if self.leader.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether a click on this row completes a double click. GPUI counts
+    /// clicks across the whole window, so a click on one row and then
+    /// another would count as a double click on the second.
+    pub fn double_click(&mut self, key: &str) -> bool {
+        self.record_click(key, true)
+    }
+
+    fn record_click(&mut self, key: &str, can_double: bool) -> bool {
+        let now = Instant::now();
+        let double = can_double
+            && matches!(&self.last_click, Some((k, at)) if k == key && now.duration_since(*at) < DOUBLE_CLICK);
+        self.last_click = if double { None } else { Some((key.to_owned(), now)) };
+        double
+    }
+
+    /// The tab in front has been seen as it is now, while the window is.
+    fn mark_seen(&mut self, window: &Window) {
+        self.window_active = window.is_window_active();
+        let front = SessionView::of(&self.view).active_window_id().map(str::to_owned);
+        self.release_unread_hold(front.as_deref());
+        if !self.front_tab_counts_as_seen() {
+            return;
+        }
+        let Some(id) = front else { return };
+        self.outcomes.remove(&id);
+        self.remember_seen(&id);
+        self.look_at_tab(&id);
+    }
+
+    pub fn go_to_block(&mut self, block: &str, cx: &mut Context<Self>) {
+        if let Some(w) = SessionView::of(&self.view).window_of(block).and_then(|w| w.id()) {
+            self.command(Command::GoToTab(w.to_owned()), cx);
+        }
+        self.command(Command::FocusBlock(block.to_owned()), cx);
+    }
+}
+
+impl Workspace {
+    /// Moves a tab to just before another, or to the end.
+    pub fn move_tab(&self, id: &str, before: Option<&str>) {
+        let mut payload = serde_json::json!({"session_id": self.session_id, "window_id": id});
+        if let Some(b) = before {
+            payload["before_window_id"] = serde_json::json!(b);
+        }
+        self.call("session.move_window", payload);
+    }
+
+    /// Moves `session` one place up or down in the order `session.list`
+    /// returns for this window's host. The sidebar reorders itself from the
+    /// `session_moved` events the server sends back.
+    pub(crate) fn move_session(&self, session: &str, forward: bool) {
+        let ids: Vec<&str> = self.sessions.entries.iter().map(|s| s.id.as_str()).collect();
+        let Some(payload) = crate::workspace::move_session_payload(&ids, session, forward) else { return };
+        self.call("session.move", payload);
+    }
+}
+
+/// Lifts an overlay anchored to the window's bottom edge clear of a toolbar
+/// `bar` high along that edge.
+fn above_bottom_bar(overlay: Option<AnyElement>, bar: f32) -> Option<AnyElement> {
+    let overlay = overlay?;
+    if bar <= 0.0 {
+        return Some(overlay);
+    }
+    Some(div().absolute().top_0().left_0().right_0().bottom(px(bar)).child(overlay).into_any_element())
+}
+
+pub(crate) fn icon_button(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    crate::bounds::watching(
+        div()
+            .id(id)
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .text_color(color(theme.muted))
+            .cursor_pointer()
+            .hover(|s| s.bg(color(theme.raised)).text_color(color(theme.text)))
+            .active(|s| s.bg(alpha(theme.accent, 0.25)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+        id,
+    )
+}

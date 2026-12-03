@@ -1,0 +1,175 @@
+use std::{future::pending, time::Duration};
+
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::{
+    app::test_peer::Peer,
+    input::{Input, KeyInfo, Received},
+};
+
+#[test]
+fn paths_keep_spaces_and_reject_traversal() {
+    assert_eq!(local_path(Direction::Upload, "/local/a b ").unwrap(), PathBuf::from("/local/a b "));
+    assert!(local_path(Direction::Download, "relative/folder").is_err());
+    assert!(local_path(Direction::Upload, "/").is_err());
+    assert!(local_path(Direction::Upload, "/local/../elsewhere").is_err());
+    assert!(local_path(Direction::Upload, "/local/bad\nname").is_err());
+    assert_eq!(remote_path("./artifacts", Some("/server/project")).unwrap(), "/server/project/artifacts");
+    assert_eq!(remote_path(".", Some("/server/project")).unwrap(), "/server/project");
+    assert_eq!(remote_path("/server//build", Some("/wrong")).unwrap(), "/server/build");
+    assert!(remote_path("artifact", None).is_err());
+    assert!(remote_path("../artifact", Some("/server/project")).is_err());
+    assert!(remote_path("/server/../artifact", None).is_err());
+    assert!(remote_path(r"/server/..\artifact", None).is_err());
+}
+
+#[test]
+fn uploads_refuse_conflicts_and_inconclusive_listings() {
+    let listing = |entries, truncated| json!({"status":"ok", "entries":entries, "truncated":truncated});
+    assert!(check_conflict(&listing(json!([{"name":"Artifact"}]), false), "artifact").is_err());
+    assert!(check_conflict(&listing(json!([{"name":"artifact-old"}]), false), "artifact").is_ok());
+    assert!(check_conflict(&listing(json!([]), true), "artifact").is_err());
+    assert!(check_conflict(&listing(json!([{}]), false), "artifact").is_err());
+    assert!(check_conflict(&json!({"status":"denied","entries":[],"truncated":false}), "artifact").is_err());
+}
+
+fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+    app.on_input(Received {
+        input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
+        workspace: app.workspace,
+        target: app.painted_input.get(),
+    });
+}
+
+fn paste(app: &mut App, text: &str) {
+    app.on_input(Received {
+        input: Input::Event(crossterm::event::Event::Paste(text.into())),
+        workspace: app.workspace,
+        target: app.painted_input.get(),
+    });
+}
+
+async fn confirmation() -> (App, Peer) {
+    let (listener, endpoint) = Peer::listen().await;
+    let (connected, mut peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+    let (ctl, _events) = connected.unwrap();
+    let (data_tx, _data) = rex_core::stream::bounded_channel();
+    let (msg_tx, _msgs) = mpsc::unbounded_channel();
+    let view = json!({"session_id":"alloc", "label":"fixture", "active_window_id":"win",
+    "windows":[{"window_id":"win","focused_block_id":"left","layers":[{"blocks":[
+        {"block_id":"left","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"},
+        {"block_id":"right","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"}
+    ]}]}]});
+    let mut app = App::new(endpoint, ctl, "alloc".into(), (1, view), (88, 24), data_tx, msg_tx);
+    app.render_to(&mut Vec::new()).unwrap();
+    press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Char('D'), KeyModifiers::SHIFT);
+    paste(&mut app, "/local/downloads");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    // A view update may move focus even while the path form is open.
+    app.view["windows"][0]["focused_block_id"] = json!("right");
+    paste(&mut app, "build/item");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+
+    let request = peer.next().await;
+    assert_eq!(request["method"], "block_creator.list");
+    peer.answer(&request, json!({"creators":[{"flavors":[{"flavor":fs_transfer::FLAVOR}]}]})).await;
+    let request = peer.next().await;
+    assert_eq!(request["method"], "com.superlogical.terminal.process");
+    assert_eq!(request["payload"]["block_id"], "left");
+    peer.answer(&request, json!({"child":{"name":"sh","cwd":"/server/left"}})).await;
+    while !matches!(app.overlay, Some(Overlay::Transfer(Panel::Confirm(..)))) {
+        app.poll_transfer().await;
+        tokio::task::yield_now().await;
+    }
+    if let Some(Overlay::Transfer(Panel::Confirm(offer, _))) = &app.overlay {
+        assert_eq!(offer.remote_path(), "/server/left/build/item");
+    }
+    (app, peer)
+}
+
+#[tokio::test]
+async fn a_transfer_needs_confirmation_on_the_painted_panel() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut app, mut peer) = confirmation().await;
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(!app.transfer.running());
+        app.render_to(&mut Vec::new()).unwrap();
+        paste(&mut app, "y");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!app.transfer.running());
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert!(app.transfer.running());
+        press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE);
+        assert!(app.host_picker.is_none());
+        assert!(matches!(app.overlay, Some(Overlay::Transfer(Panel::Details(_)))));
+        let request = peer.next().await;
+        assert_eq!(request["method"], "block_creator.list");
+        peer.answer(&request, json!({"creators":[]})).await;
+        while app.transfer.running() {
+            app.poll_transfer().await;
+            tokio::task::yield_now().await;
+        }
+        assert!(app.transfer.report.as_ref().unwrap().text().contains("doesn't offer file copying"));
+        app.ctl.close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_or_losing_connection_before_confirmation_sends_no_mutation() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for disconnect in [false, true] {
+            let (mut app, mut peer) = confirmation().await;
+            app.render_to(&mut Vec::new()).unwrap();
+            if disconnect {
+                app.on_lost("fixture connection lost".into());
+            } else {
+                press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            }
+            assert!(app.overlay.is_none());
+            assert!(!app.transfer.running());
+            assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
+            app.ctl.close();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_before_commit_cancels_the_stream() {
+    for (stop, expected) in [(Stop::Cancel, "cancelled"), (Stop::Disconnect, "stopped: disconnected")] {
+        let commit = TransferCommit::default();
+        let (tx, rx) = oneshot::channel();
+        tx.send(stop).unwrap();
+        let outcome = settle(pending(), rx, Direction::Upload, &commit).await;
+        assert!(commit.cancelled());
+        let report = Report { direction: Direction::Upload, outcome, destination: "/server/artifact".into() };
+        assert_eq!(report.summary(), format!("Upload {expected}"));
+    }
+}
+
+#[test]
+fn results_distinguish_success_refusal_before_commit_and_uncertain_or_partial_writes() {
+    let report = |result, committed| Report {
+        direction: Direction::Upload,
+        outcome: classify(Some(result), None, Direction::Upload, committed),
+        destination: "/server/artifact".into(),
+    };
+    assert_eq!(
+        report(Ok("Saved to /server/artifact.".into()), true).text(),
+        "Upload complete. Saved to /server/artifact."
+    );
+    let refused = report(Err(anyhow!("destination exists")), false).text();
+    assert!(refused.starts_with("Upload failed. destination exists"));
+    let partial = report(Err(anyhow!("disk full")), true).text();
+    assert!(partial.contains("disk full"));
+    assert!(partial.contains("Check /server/artifact for partial changes"));
+    let unknown = report(Err(fs_transfer::OutcomeUnknown("lost".into()).into()), true).text();
+    assert!(unknown.starts_with("Upload outcome unknown."));
+    assert!(unknown.contains("Rex may have written to /server/artifact"));
+}

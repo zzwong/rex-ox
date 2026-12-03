@@ -1,0 +1,180 @@
+[
+  {
+    "type": "event",
+    "seq": 4,
+    "payload": {
+      "payload": {
+        "event": {
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "report",
+              "records": [
+                {
+                  "chosen": true,
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 100
+                  },
+                  "program": "fixture-first",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "no_rule"
+                }
+              ]
+            }
+          },
+          "type": "block_event"
+        },
+        "session_id": "session:00000000-0000-7000-8000-000000000001"
+      },
+      "type": "session_event"
+    }
+  },
+  {
+    "type": "event",
+    "seq": 5,
+    "payload": {
+      "payload": {
+        "event": {
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "report",
+              "records": [
+                {
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 100
+                  },
+                  "program": "fixture-second",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "wrapped"
+                },
+                {
+                  "chosen": true,
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 101
+                  },
+                  "program": "fixture-first",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "no_rule"
+                }
+              ]
+            }
+          },
+          "type": "block_event"
+        },
+        "session_id": "session:00000000-0000-7000-8000-000000000001"
+      },
+      "type": "session_event"
+    }
+  },
+  {
+    "type": "event",
+    "seq": 6,
+    "payload": {
+      "payload": {
+        "event": {
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "report",
+              "records": [
+                {
+                  "chosen": true,
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 100
+                  },
+                  "program": "fixture-updated",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "no_rule"
+                },
+                {
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 101
+                  },
+                  "program": "fixture-second",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "wrapped"
+                }
+              ]
+            }
+          },
+          "type": "block_event"
+        },
+        "session_id": "session:00000000-0000-7000-8000-000000000001"
+      },
+      "type": "session_event"
+    }
+  },
+  {
+    "type": "event",
+    "seq": 7,
+    "payload": {
+      "payload": {
+        "event": {
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "clear",
+              "records": [
+                {
+                  "chosen": true,
+                  "cwd": "/",
+                  "owner": {
+                    "name": "fixture-name",
+                    "pid": 100
+                  },
+                  "program": "fixture-updated",
+                  "reported_at": "2000-01-01T00:00:00Z",
+                  "untrusted_reason": "no_rule"
+                }
+              ]
+            }
+          },
+          "type": "block_event"
+        },
+        "session_id": "session:00000000-0000-7000-8000-000000000001"
+      },
+      "type": "session_event"
+    }
+  },
+  {
+    "type": "event",
+    "seq": 8,
+    "payload": {
+      "payload": {
+        "event": {
+          "payload": {
+            "block_id": "block:00000000-0000-7000-8000-000000000001",
+            "creator_name": "com.superlogical.terminal",
+            "name": "program_resume_changed",
+            "payload": {
+              "reason": "clear",
+              "records": []
+            }
+          },
+          "type": "block_event"
+        },
+        "session_id": "session:00000000-0000-7000-8000-000000000001"
+      },
+      "type": "session_event"
+    }
+  }
+]

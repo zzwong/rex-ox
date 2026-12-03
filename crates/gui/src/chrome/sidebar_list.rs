@@ -1,0 +1,1299 @@
+use std::time::Instant;
+
+use gpui_kit::{component::input::Input, prelude::*, *};
+use rex_core::view::SessionView;
+
+use super::{
+    TITLE_H, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui, tab_shortcut_badge,
+    tab_title_width,
+};
+use crate::{
+    icons::{IconName, compact, icon, sized},
+    motion::{Feel, Spring},
+    settings::ToolbarLayout,
+    settings_window::kit,
+    theme::{Theme, alpha, color},
+    toolbar::TAB_ICON,
+    workspace::{Command, Workspace},
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The sidebar's grid: rows sit this far in from its outer edge, and their
+/// content `ROW_PAD` in from the row's. The pane-facing edge gets the same
+/// space from the stage gutter.
+const SIDE_INSET: f32 = 8.0;
+pub(super) const ROW_PAD: f32 = 10.0;
+pub(super) const ROW_GAP: f32 = 8.0;
+pub(crate) const ROW_INSET_Y: f32 = 2.0;
+/// Space above the sidebar's first row. The rows sit below it in the flow;
+/// the highlight, placed absolutely, adds it itself.
+const LIST_TOP: f32 = ROW_INSET_Y;
+const GROUP_GAP: f32 = 8.0;
+const HOST_GAP: f32 = 16.0;
+pub(super) const CHEVRON_ICON: f32 = 14.0;
+/// The sidebar's header row, and its rows at the interface's text size.
+const ROW_H: f32 = 30.0;
+pub(super) const TAB_CLOSE_SIDE: f32 = 18.0;
+
+/// A sidebar row's left and right margins in `layout`.
+pub(super) fn sidebar_row_insets(layout: ToolbarLayout) -> (Pixels, Pixels) {
+    let (outer, inner) = (px(SIDE_INSET), px(0.0));
+    if layout.is_right() { (inner, outer) } else { (outer, inner) }
+}
+
+/// A sidebar row's height for titles `text` high: the room the titles have
+/// above and below them stays as it is at the interface's size.
+pub(super) fn sidebar_row_h(text: f32) -> f32 {
+    // The chevron and the inline editor still need room at small desktop text sizes.
+    (ROW_H + 2.0 * (text - crate::settings::SidebarTextSize::BASE_PX)).max(24.0)
+}
+
+/// A length in device pixels as the layout engine will draw it: GPUI snaps
+/// every length to whole device pixels on its own, rounding a half toward
+/// zero. Offsets added up from unsnapped lengths drift away from the rows
+/// they describe at a fractional display scale, by half a device pixel a row
+/// at 125%, so the list's offsets are counted in these.
+fn drawn_px(logical: f32, scale: f32) -> f32 {
+    let device = logical * scale;
+    if (device - device.trunc()).abs() == 0.5 { device.trunc() } else { device.round() }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarRowKind {
+    HostHeader,
+    Session,
+}
+
+#[derive(Clone, Copy)]
+enum SidebarGap {
+    Group,
+    Host,
+}
+
+impl SidebarGap {
+    fn height(self) -> f32 {
+        match self {
+            Self::Group => GROUP_GAP,
+            Self::Host => HOST_GAP,
+        }
+    }
+
+    fn separator(self, scale: f32) -> Option<(f32, f32)> {
+        match self {
+            Self::Group => None,
+            Self::Host => {
+                // Center the line in the space the gap and line actually draw at this scale.
+                let height = drawn_px(1.0, scale);
+                let top = drawn_px((drawn_px(self.height(), scale) - height) / 2.0, 1.0);
+                Some((top / scale, height / scale))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SidebarGaps(Option<SidebarRowKind>);
+
+impl SidebarGaps {
+    fn before(&mut self, row: SidebarRowKind) -> Option<SidebarGap> {
+        use SidebarRowKind::{HostHeader, Session};
+        match (self.0.replace(row), row) {
+            (None, _) | (Some(HostHeader), Session) => None,
+            (_, HostHeader) => Some(SidebarGap::Host),
+            (Some(Session), Session) => Some(SidebarGap::Group),
+        }
+    }
+
+    fn push_before(
+        &mut self,
+        row: SidebarRowKind,
+        rows: &mut Vec<AnyElement>,
+        y: &mut f32,
+        scale: f32,
+        (left, right): (Pixels, Pixels),
+        theme: &Theme,
+    ) {
+        if let Some(gap) = self.before(row) {
+            let spacer = div().h(px(gap.height())).when_some(gap.separator(scale), |d, (top, height)| {
+                d.relative()
+                    .child(div().absolute().top(px(top)).left(left).right(right).h(px(height)).bg(kit::hairline(theme)))
+            });
+            rows.push(spacer.into_any_element());
+            *y += drawn_px(gap.height(), scale);
+        }
+    }
+}
+
+impl Workspace {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sidebar(
+        &mut self,
+        theme: &Theme,
+        width: f32,
+        now: Instant,
+        animating: &mut bool,
+        reveal: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut active_y = None;
+        let mut active_row_ix = None;
+        let mut active_session_open = false;
+        let mut layout_moving = !self.sidebar.settled() || !self.toolbar.reveal.settled();
+        let mut loading_above = !self.sessions.is_loaded() && self.is_connected();
+        let mut y = 0.0;
+        let scale = window.scale_factor();
+        let text_size = crate::desktop_text::DesktopTextSize::resolve(self.settings.sidebar_text_size, cx);
+        let row_h = sidebar_row_h(text_size);
+        // Rows down to the active tab, in device pixels.
+        let row_step = drawn_px(row_h, scale);
+        // Names are edited where they show, and without a sidebar that's the toolbar.
+        let in_sidebar = self.settings.toolbar_layout.has_sidebar();
+        let insets @ (left, right) = sidebar_row_insets(self.settings.toolbar_layout);
+        let filter_focused = self.sidebar_filter_focused(window, cx);
+        let has_query = !self.sidebar_state.filter_query().is_empty();
+        let host_filter = self.sidebar_state.host_filter().clone();
+        let host_filter_active = !host_filter.is_all();
+        let filter_label = sidebar_ui::host_filter_label(&host_filter, &self.sidebar_hosts());
+
+        let viewport = frame_viewport(window).width.as_f32();
+        let content_width = px(self.sidebar_content_width(viewport));
+        // The row holds the window's controls at the sidebar's outer edge and
+        // the actions at its inner one, mirrored in the Right layout.
+        let client_side = matches!(window.window_decorations(), Decorations::Client { .. });
+        let top = crate::toolbar::sidebar_top_row(
+            self.settings.toolbar_layout,
+            true,
+            client_side,
+            self.settings.show_back_forward_buttons,
+        );
+        let top = crate::toolbar::fit_sidebar_top_row(top, content_width.as_f32());
+        let leading = self.sidebar_row_group(&top.leading, true, theme, window, cx);
+        let trailing = self.sidebar_row_group(&top.trailing, true, theme, window, cx);
+        let top_row = (reveal > 0.001).then(|| {
+            let row = div()
+                .h(px(TITLE_H))
+                .w_full()
+                .px(px(crate::toolbar::PAD_X))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(leading)
+                .child(trailing);
+            div()
+                .id("sidebar-top")
+                .w(content_width)
+                .h(px(TITLE_H * reveal))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .child(div().mt(px(-TITLE_H * (1.0 - reveal))).child(row))
+        });
+        let filter_button = icon_button("show-tab-filter", theme)
+            .role(Role::Button)
+            .aria_label(filter_label.clone())
+            .when(host_filter_active, |d| d.bg(alpha(theme.accent, 0.16)).text_color(color(theme.accent)))
+            .track_focus(&self.sidebar_filter_button)
+            .focus_visible(|s| s.bg(color(theme.raised)).text_color(color(theme.accent)))
+            .on_key_down(cx.listener(Self::sidebar_filter_button_key))
+            .child(icon(IconName::ListFilter))
+            // The click goes on the button, not on the tooltip's wrapper: the
+            // button keeps its press from reaching anything around it.
+            .on_click(cx.listener(|ws, _, window, cx| {
+                ws.open_sidebar_host_filter_menu(window.mouse_position(), window, cx);
+            }))
+            .map(|d| {
+                hint_tip(d, "show-tab-filter", filter_label, self.keys.hint(&Command::FocusTabFilter), false, theme)
+            });
+
+        let radius = px(7.0);
+        let filter_field = div()
+            .id("sidebar-filter-box")
+            .flex_1()
+            .min_w_0()
+            .on_any_mouse_down(cx.listener(|ws, _, window, cx| {
+                let had_popover = ws.switcher.is_some() || ws.activity_panel.is_some();
+                ws.settle_open(window, cx);
+                ws.close_switcher(window, cx);
+                ws.close_activity(window, cx);
+                ws.close_tab_menu(cx);
+                if had_popover {
+                    ws.sidebar_filter.update(cx, |i, cx| i.focus(window, cx));
+                }
+                cx.stop_propagation();
+            }))
+            .capture_key_down(cx.listener(Self::sidebar_filter_key))
+            .child(
+                crate::popover::field_box(theme)
+                    .h(px(28.0))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(alpha(theme.faint, 0.22))
+                    .child(compact(IconName::Search).text_color(if filter_focused {
+                        color(theme.accent)
+                    } else {
+                        color(theme.faint)
+                    }))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.sidebar_filter)
+                                .role(Role::SearchInput)
+                                .aria_label("Filter Tabs")
+                                .appearance(false)
+                                .bordered(false)
+                                .h(px(24.0))
+                                .px(px(0.0))
+                                .text_size(px(12.5)),
+                        ),
+                    )
+                    .when(has_query, |d| {
+                        d.child(
+                            div()
+                                .id("clear-sidebar-filter")
+                                .role(Role::Button)
+                                .aria_label(CLEAR_FILTER)
+                                .size(px(18.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.0))
+                                .text_size(px(13.0))
+                                .text_color(color(theme.muted))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color(theme.raised)).text_color(color(theme.text)))
+                                .child(compact(IconName::X))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|ws, _, window, cx| ws.clear_sidebar_filter(window, cx))),
+                        )
+                    })
+                    .map(|frame| {
+                        crate::text_field_chrome::field_frame(
+                            frame,
+                            self.sidebar_filter.clone(),
+                            radius,
+                            theme,
+                            theme.chrome,
+                            true,
+                        )
+                    }),
+            )
+            .map(|d| crate::bounds::watching(d, "sidebar-filter-box"));
+
+        // The bottom row holds the filter at its outer edge and what makes
+        // new things at its inner one.
+        const NEW_SESSION: &str = "New Session";
+        const ADD_REMOTE_HOST: &str = "Add Remote Host";
+        const CLEAR_FILTER: &str = "Clear filter";
+        const RETRY: &str = "Retry";
+        let bottom_buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                icon_button("sidebar-new-session", theme)
+                    .role(Role::Button)
+                    .aria_label(NEW_SESSION)
+                    .child(icon(IconName::Plus))
+                    .on_click(cx.listener(|ws, _, window, cx| {
+                        ws.command_in(Command::NewSession, window, cx);
+                    }))
+                    .map(|d| {
+                        hint_tip(
+                            d,
+                            "sidebar-new-session",
+                            NEW_SESSION,
+                            self.keys.hint(&Command::NewSession),
+                            true,
+                            theme,
+                        )
+                    }),
+            )
+            .child(
+                icon_button("sidebar-add-host", theme)
+                    .role(Role::Button)
+                    .aria_label(ADD_REMOTE_HOST)
+                    .child(icon(IconName::Globe))
+                    .on_click(cx.listener(|ws, _, window, cx| {
+                        ws.open_palette(crate::palette::Mode::AddHost, window, cx);
+                    }))
+                    .map(|d| hint_tip(d, "sidebar-add-host", ADD_REMOTE_HOST, None, true, theme)),
+            );
+        let bottom_row = div()
+            .id("sidebar-bottom")
+            .w(content_width)
+            .flex_shrink_0()
+            .px(px(SIDE_INSET))
+            .pt(px(2.0))
+            .pb(px(6.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(if filter_focused || has_query || self.host_filter_menu {
+                filter_field.into_any_element()
+            } else {
+                filter_button.into_any_element()
+            })
+            .child(bottom_buttons);
+
+        use sidebar_ui::{SidebarGroup, TabLane, row_key};
+        let mut active_reordering = false;
+        let mut lifted_tab = None;
+
+        // The eye swaps the session list for the Activity list in place.
+        let activity_open = self.activity_sidebar;
+        let tab_shortcuts = if activity_open { Default::default() } else { self.tab_shortcut_hints(window, cx) };
+        let mut groups = if activity_open { Vec::new() } else { self.sidebar_groups() };
+        let multi_host = groups.len() > 1;
+        let selected_key = if filter_focused {
+            let count = groups.iter().map(|g| g.tree.navigable.len()).sum();
+            self.sidebar_state.clamped_selection(count).and_then(|ix| {
+                groups
+                    .iter()
+                    .flat_map(SidebarGroup::navigable)
+                    .nth(ix)
+                    .map(|(host, sid, wid)| (host.canonical.clone(), sid.clone(), wid.clone()))
+            })
+        } else {
+            None
+        };
+        let mut selected_row_ix = None;
+        let filtering = !activity_open && self.sidebar_state.is_filtering();
+        let loading_sessions: usize =
+            groups.iter().filter(|g| self.sidebar_host_loading(&g.host)).map(|g| g.tree.loading_sessions).sum();
+        let unavailable_sessions: usize = groups.iter().map(|g| g.tree.unavailable_sessions).sum();
+        let can_retry = groups.iter().any(|g| g.host.is_current && g.tree.unavailable_sessions > 0);
+        // Notes that stand in for a session's tabs start where tab titles do.
+        let title_x = ROW_PAD + if self.settings.show_tab_icons > 0 { TAB_ICON + ROW_GAP } else { 0.0 };
+
+        let view_h = self.sidebar_scroll.bounds().size.height.as_f32();
+        let offset_y = LIST_TOP + self.sidebar_scroll.offset().y.as_f32();
+        let row_visible = |y: f32, height: f32| {
+            let top = y / scale + offset_y;
+            width > 1.0 && (view_h == 0.0 || (top < view_h && top + height > 0.0))
+        };
+        // A session fold moves the rows under it, so the active row's
+        // highlight has to move with them rather than trail on its spring.
+        let mut fold_running = false;
+        let mut gaps = SidebarGaps::default();
+        #[cfg(feature = "terminal-bench")]
+        let mut tab_ordinal = 0;
+        for (host, session) in groups.iter_mut().flat_map(|group| group.rows(multi_host)) {
+            let Some(s) = session else {
+                gaps.push_before(SidebarRowKind::HostHeader, &mut rows, &mut y, scale, insets, theme);
+                rows.push(self.sidebar_host_header(host, theme, now, animating, width > 1.0, cx));
+                #[cfg(feature = "terminal-bench")]
+                {
+                    tab_ordinal = 0;
+                }
+                y += row_step;
+                continue;
+            };
+            let current = host.is_current && s.current;
+            active_session_open |= current && !s.collapsed;
+            let leaving = s.leaving;
+            let key = format!("s:{}", s.id);
+            let skey = row_key(host, multi_host, &key);
+            let hover = if leaving { 0.0 } else { self.hover_amount(&skey, now, animating) };
+            // Grown in, 0 to 1: rows of sessions made or moved elsewhere
+            // open into place, and rows of closed ones fold shut.
+            let shown = match host.is_current.then(|| self.session_rows.get_mut(&s.id)).flatten() {
+                Some(row) => {
+                    let v = row.step(self.motion, now).clamp(0.0, 1.0);
+                    *animating |= !row.settled();
+                    layout_moving |= !row.settled();
+                    if row.settled() && row.target() == 1.0 {
+                        self.session_rows.remove(&s.id);
+                    }
+                    v
+                }
+                None => 1.0,
+            };
+            if leaving && shown <= 0.0 {
+                self.leaving.retain(|(_, l)| l.id != s.id);
+                self.session_rows.remove(&s.id);
+                continue;
+            }
+            let id = s.id.clone();
+            let menu_id = s.id.clone();
+            let toggle_host = host.clone();
+            let chevron_color = if filtering {
+                color(theme.faint)
+            } else if current {
+                color(theme.muted)
+            } else {
+                alpha(theme.muted, 0.72)
+            };
+            let open = if filtering || !s.collapsed { 1.0 } else { 0.0 };
+            // How far open the session is while it folds, 0 to 1; its tab
+            // rows and its chevron both follow it.
+            let mut folding = None;
+            if !self.session_folds.is_empty() {
+                let fold_key =
+                    crate::workspace::session_fold_key((!host.is_current).then_some(host.canonical.as_str()), &s.id);
+                if let Some((frame, fold)) = self.session_folds.get_mut(&fold_key) {
+                    *frame = now;
+                    let v = fold.step(self.motion, now).clamp(0.0, 1.0);
+                    let done = fold.settled() || filtering;
+                    if done {
+                        // The rows were listed for this frame, so they still
+                        // draw, at the final height; the next frame lists
+                        // them as the session now is.
+                        self.session_folds.remove(&fold_key);
+                    }
+                    fold_running |= !filtering;
+                    *animating = true;
+                    folding = (!filtering).then_some(v);
+                }
+            }
+            let turned = folding.unwrap_or(open);
+            // Settled, the chevron is Lucide's own down or right; turning, it
+            // is the right one rotated, which matches the down one at 90°.
+            let glyph = match turned {
+                t if t >= 1.0 => sized(IconName::ChevronDown, CHEVRON_ICON),
+                t if t <= 0.0 => sized(IconName::ChevronRight, CHEVRON_ICON),
+                t => sized(IconName::ChevronRight, CHEVRON_ICON).rotate(radians(t * std::f32::consts::FRAC_PI_2)),
+            };
+            let chevron = div()
+                .id(SharedString::from(row_key(host, multi_host, &format!("toggle-session:{}", s.id))))
+                .w(px(18.0))
+                .h(px(22.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .text_color(chevron_color)
+                .opacity(hover)
+                .child(glyph);
+            let renaming = host.is_current && self.rename.as_ref().is_some_and(|r| r.target.row_key() == key);
+            let new_tab =
+                (!leaving && !renaming).then(|| self.new_tab_button(host.clone(), s.id.clone(), theme, hover, cx));
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(text_size - 1.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(theme.muted))
+                .child(s.name.clone());
+            let label = if host.is_current {
+                self.label_or_editor(
+                    &key,
+                    label,
+                    in_sidebar && !filtering,
+                    theme,
+                    [row_fill(theme, hover), theme.chrome, theme.chrome],
+                    now,
+                    animating,
+                    cx,
+                )
+            } else {
+                label.into_any_element()
+            };
+            let label = if in_sidebar
+                && !leaving
+                && !renaming
+                && !activity_open
+                && !(host.is_current && self.ending.contains(&s.id))
+            {
+                self.tab_reorder.session_label(label, &host.canonical, &s.id, alpha(theme.accent, 0.30))
+            } else {
+                label
+            };
+            let row = self
+                .row(&skey, theme, hover, row_h)
+                .when(!leaving, |row| {
+                    row.role(Role::TreeItem)
+                        .aria_label(s.name.clone())
+                        .aria_selected(current)
+                        .aria_expanded(open > 0.0)
+                        .aria_level(if multi_host { 2 } else { 1 })
+                })
+                .gap(px(4.0))
+                .child(label)
+                .children(new_tab)
+                .when(!filtering && !leaving, |d| d.child(chevron))
+                .when(!leaving, |row| {
+                    // A session on another host opens the same menu, with the
+                    // rows that host can't take shown disabled.
+                    let menu_host = host.clone();
+                    row.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            ws.settle_open(window, cx);
+                            ws.open_sidebar_session_menu(&menu_host, &menu_id, ev.position, window, cx);
+                        }),
+                    )
+                })
+                .when(!leaving && !filtering && !renaming, |row| {
+                    row.on_click(cx.listener(move |ws, ev, _, cx| {
+                        if !ws.tab_reorder.suppress_click(ev) {
+                            ws.toggle_host_session_collapsed(&toggle_host, &id, cx);
+                        }
+                    }))
+                });
+            gaps.push_before(SidebarRowKind::Session, &mut rows, &mut y, scale, insets, theme);
+            rows.push(if shown < 1.0 {
+                div().h(px(row_h * shown)).overflow_hidden().opacity(shown).child(row).into_any_element()
+            } else {
+                row.into_any_element()
+            });
+            y += drawn_px(row_h * shown, scale);
+            if leaving || shown < 1.0 {
+                continue;
+            }
+            let (tabs_from, tabs_y) = (rows.len(), y);
+            match s.status {
+                crate::sidebar::FilteredSessionStatus::Collapsed => {}
+                crate::sidebar::FilteredSessionStatus::Loading => {
+                    loading_above |= active_row_ix.is_none() && self.sidebar_host_loading(host);
+                    let key = row_key(host, multi_host, &format!("loading:{}", s.id));
+                    rows.push(quiet_sidebar_row(key, "Loading tabs…", title_x, row_h, insets, theme));
+                    y += row_step;
+                }
+                crate::sidebar::FilteredSessionStatus::Unavailable(_) => {
+                    let retry_id = s.id.clone();
+                    rows.push(
+                        div()
+                            .id(SharedString::from(row_key(host, multi_host, &format!("unavailable:{}", s.id))))
+                            .h(px(row_h))
+                            .ml(left)
+                            .mr(right)
+                            .pl(px(title_x))
+                            .pr(px(ROW_PAD))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(color(theme.faint))
+                            .child(div().min_w_0().truncate().child("Tabs unavailable"))
+                            .when(host.is_current, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("retry:{}", s.id)))
+                                        .role(Role::Button)
+                                        .aria_label(RETRY)
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(5.0))
+                                        .text_size(px(11.0))
+                                        .text_color(color(theme.muted))
+                                        .cursor_pointer()
+                                        .hover(|st| st.bg(color(theme.raised)).text_color(color(theme.text)))
+                                        .child(RETRY)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(move |ws, _, _, cx| {
+                                            cx.stop_propagation();
+                                            ws.retry_session_tabs(&retry_id, cx);
+                                        })),
+                                )
+                            })
+                            .into_any_element(),
+                    );
+                    y += row_step;
+                }
+                crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) if !current => {
+                    if matched_tabs.is_empty() {
+                        let key = row_key(host, multi_host, &format!("empty:{}", s.id));
+                        rows.push(quiet_sidebar_row(key, "No tabs", title_x, row_h, insets, theme));
+                        y += row_step;
+                    } else {
+                        let step = row_step / scale;
+                        let lane =
+                            TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
+                        for (i, m) in matched_tabs.into_iter().enumerate() {
+                            let wid = m.tab.window_id.clone();
+                            let (position, lifted, _) = lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
+                                lane.position(self, i, &wid, now, animating)
+                            });
+                            let tkey = row_key(host, multi_host, &format!("w:{wid}"));
+                            let thover = self.hover_amount(&tkey, now, animating);
+                            let is_kbd_selected = selected_key
+                                .as_ref()
+                                .is_some_and(|(h, sid, kwid)| h == &host.canonical && sid == &s.id && kwid == &wid);
+                            if is_kbd_selected {
+                                selected_row_ix = Some(rows.len());
+                            }
+                            let base_color = if host.is_current && m.tab.is_active {
+                                alpha(theme.text, 0.85)
+                            } else {
+                                color(theme.muted)
+                            };
+                            let (close, _) = self.sidebar_close_button(host, &s.id, &wid, thover, theme, cx);
+                            let (sid, go_wid) = (s.id.clone(), wid.clone());
+                            let (menu_sid, menu_wid) = (sid.clone(), go_wid.clone());
+                            let other_host = (!host.is_current).then(|| host.clone());
+                            let menu_open = host.is_current
+                                && self.tab_menu.as_ref().is_some_and(|m| {
+                                    m.session == sid && m.window.as_ref() == Some(&go_wid) && !m.reveal.closing
+                                });
+                            // No tab of a session off screen is in front, so
+                            // none takes the active tab's icon.
+                            let clock = row_visible(y, row_h).then_some(now);
+                            let status = if width <= 1.0 {
+                                Default::default()
+                            } else if host.is_current {
+                                self.cached_tab_status(&s.id, &go_wid)
+                            } else {
+                                self.host_tab_status(host, &s.id, &go_wid, m.tab.index)
+                            };
+                            #[cfg(feature = "terminal-bench")]
+                            if clock.is_some() {
+                                crate::terminal_bench::tab(host.is_local, tab_ordinal, &m.tab.name, status.mark);
+                                tab_ordinal += 1;
+                            }
+                            let icons = self.tab_icon_group(&m.tab.icons, false, status.mark, theme);
+                            let label = sidebar_tab_label(&m.tab.name, &m.match_positions, base_color, theme);
+                            let label = self.status_title(&m.tab.name, label, &status, clock).text_color(base_color);
+                            let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                            let card_source = if host.is_current {
+                                crate::tab_card::Source::Session {
+                                    session: s.id.clone().into(),
+                                    window: go_wid.clone().into(),
+                                }
+                            } else {
+                                crate::tab_card::Source::Host {
+                                    host: host.canonical.clone().into(),
+                                    session: s.id.clone().into(),
+                                    window: go_wid.clone().into(),
+                                }
+                            };
+                            rows.push(
+                                self.row(&tkey, theme, thover, row_h)
+                                    .role(Role::TreeItem)
+                                    .aria_label(m.tab.name.clone())
+                                    .aria_selected(is_kbd_selected)
+                                    .aria_level(if multi_host { 3 } else { 2 })
+                                    .when(lifted, |d| d.bg(color(theme.raised)))
+                                    .when(is_kbd_selected, |d| {
+                                        d.bg(alpha(theme.accent, 0.16))
+                                            .border_1()
+                                            .border_color(alpha(theme.accent, 0.55))
+                                    })
+                                    .children(icons)
+                                    .child(label)
+                                    .child(close)
+                                    .when(host.is_current, |d| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                ws.settle_open(window, cx);
+                                                ws.open_session_tab_menu(
+                                                    &menu_sid,
+                                                    &menu_wid,
+                                                    crate::tab_menu::Place::Sidebar,
+                                                    ev.position,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
+                                        if ws.tab_reorder.suppress_click(ev) {
+                                            return;
+                                        }
+                                        if let Some(host) = &other_host {
+                                            ws.choose_sidebar_host_target(
+                                                host,
+                                                sid.clone(),
+                                                Some(go_wid.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        } else {
+                                            ws.switch_to_tab(sid.clone(), Some(go_wid.clone()));
+                                        }
+                                        if ws.sidebar_filter_focused(window, cx) {
+                                            ws.focus.focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .map(|d| {
+                                        if menu_open {
+                                            d
+                                        } else {
+                                            crate::tooltip::anchor_tab(
+                                                d,
+                                                tkey.clone(),
+                                                crate::tab_card::Tab {
+                                                    title: m.tab.name.clone().into(),
+                                                    source: card_source.clone(),
+                                                },
+                                                crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
+                                                theme,
+                                            )
+                                        }
+                                    })
+                                    .map(|row| match &lane {
+                                        Some(lane) => {
+                                            let top = (drawn_px(LIST_TOP, scale) + y - i as f32 * row_step) / scale
+                                                + position;
+                                            lane.row(
+                                                row,
+                                                i,
+                                                &wid,
+                                                position,
+                                                lifted.then_some((&mut lifted_tab, top)),
+                                                cx,
+                                            )
+                                        }
+                                        None => row.into_any_element(),
+                                    }),
+                            );
+                            y += row_step;
+                        }
+                    }
+                }
+                crate::sidebar::FilteredSessionStatus::Loaded(matched_tabs) => {
+                    let step = row_step / scale;
+                    let lane = TabLane::new(self, host, &s.id, filtering || filter_focused, &matched_tabs, step, row_h);
+                    for (i, m) in matched_tabs.into_iter().enumerate() {
+                        let wid = m.tab.window_id.clone();
+                        let (position, lifted, moving) =
+                            lane.as_ref().map_or((i as f32 * step, false, false), |lane| {
+                                lane.position(self, i, &wid, now, animating)
+                            });
+                        let is_active = m.tab.is_active;
+                        // The shared highlight can't be clipped with the rows,
+                        // so a folding session's active row draws its own; a
+                        // lifted one is drawn under the pointer instead.
+                        if is_active && folding.is_none() {
+                            active_y = (!lifted).then_some(y + (position - i as f32 * step) * scale);
+                            active_reordering = moving;
+                            if !s.collapsed && !moving {
+                                active_row_ix = Some(rows.len());
+                            }
+                        }
+                        let is_kbd_selected = selected_key
+                            .as_ref()
+                            .is_some_and(|(h, sid, kwid)| h == &host.canonical && sid == &s.id && kwid == &wid);
+                        if is_kbd_selected {
+                            selected_row_ix = Some(rows.len());
+                        }
+                        let key = format!("w:{wid}");
+                        let tkey = row_key(host, multi_host, &key);
+                        let hover = self.hover_amount(&tkey, now, animating);
+                        let go = wid.clone();
+                        let (close, close_width) = self.sidebar_close_button(host, &s.id, &wid, hover, theme, cx);
+                        let clock = row_visible(y, row_h).then_some(now);
+                        let status = SessionView::of(&self.view)
+                            .window(&wid)
+                            .filter(|_| width > 1.0)
+                            .map(|w| self.tab_status(w.raw()))
+                            .unwrap_or_default();
+                        #[cfg(feature = "terminal-bench")]
+                        if clock.is_some() {
+                            crate::terminal_bench::tab(host.is_local, tab_ordinal, &m.tab.name, status.mark);
+                            tab_ordinal += 1;
+                        }
+                        let menu = wid.clone();
+                        // The menu opens over the row, so its tooltip would cover the menu.
+                        let menu_open = self
+                            .tab_menu
+                            .as_ref()
+                            .is_some_and(|m| m.window.as_ref() == Some(&wid) && !m.reveal.closing);
+                        let base_color = color(if is_active { theme.text } else { theme.muted });
+                        let label = sidebar_tab_label(&m.tab.name, &m.match_positions, base_color, theme);
+                        let label = self.status_title(&m.tab.name, label, &status, clock).text_color(base_color);
+                        let surface = if is_kbd_selected {
+                            let base = if is_active && folding.is_none() { theme.raised } else { theme.chrome };
+                            crate::themes::mix(base, theme.accent, 0.16)
+                        } else if is_active || lifted {
+                            theme.raised
+                        } else {
+                            row_fill(theme, hover)
+                        };
+                        let label = self.label_or_editor(
+                            &key,
+                            label,
+                            in_sidebar && !filtering,
+                            theme,
+                            [surface, theme.chrome, surface],
+                            now,
+                            animating,
+                            cx,
+                        );
+                        let label = self.with_status_trail(label, &status, m.tab.icons.is_empty(), clock, theme);
+                        let hint = tab_shortcuts.get(&wid).and_then(|key| {
+                            let reserved = ROW_PAD + close_width + ROW_GAP;
+                            let trail = crate::tab_status::trail_width(&status, m.tab.icons.is_empty());
+                            let trail_space = if trail > 0.0 { trail + crate::tab_status::TRAIL_GAP } else { 0.0 };
+                            let badge_right = if hover > 0.0 { reserved + trail_space } else { ROW_PAD };
+                            let title = tab_title_width(
+                                &m.tab.name,
+                                status.message.as_deref().filter(|_| self.settings.animate_blocked_tabs),
+                                text_size,
+                                if m.match_positions.is_empty() { FontWeight::NORMAL } else { FontWeight::BOLD },
+                                window,
+                            )?;
+                            let lead = ROW_PAD
+                                + crate::toolbar::tab_icons_width(m.tab.icons.len())
+                                + if m.tab.icons.is_empty() { 0.0 } else { ROW_GAP };
+                            let title_column = (content_width - left - right).as_f32() - lead - reserved;
+                            let slack = title_column - title - ROW_GAP;
+                            let free = if hover > 0.0 {
+                                slack - trail_space
+                            } else {
+                                // A trail sits at the end of the title column, next to the idle close slot.
+                                reserved - badge_right + if trail > 0.0 { 0.0 } else { slack.max(0.0) }
+                            };
+                            tab_shortcut_badge(key, free, badge_right, row_h, theme, window)
+                        });
+                        rows.push(
+                            self.row(&tkey, theme, if is_active { 0.0 } else { hover }, row_h)
+                                .role(Role::TreeItem)
+                                .aria_label(m.tab.name.clone())
+                                // While the filter owns the keys, selection describes what Enter will open.
+                                .aria_selected(if filter_focused { is_kbd_selected } else { is_active })
+                                .aria_level(if multi_host { 3 } else { 2 })
+                                .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
+                                .when(lifted, |d| d.bg(color(theme.raised)))
+                                .when(is_kbd_selected, |d| {
+                                    d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
+                                })
+                                .children(self.tab_icon_group(&m.tab.icons, is_active, status.mark, theme))
+                                .child(label)
+                                .children(hint)
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |ws, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        ws.settle_open(window, cx);
+                                        ws.open_tab_menu(
+                                            &menu,
+                                            crate::tab_menu::Place::Sidebar,
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(close)
+                                .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
+                                    if ws.tab_reorder.suppress_click(ev) {
+                                        return;
+                                    }
+                                    if !filtering && ws.double_click(&format!("w:{go}")) {
+                                        ws.start_rename(crate::rename::Target::Tab(go.clone()), window, cx);
+                                    } else {
+                                        ws.command(Command::GoToTab(go.clone()), cx);
+                                        if ws.sidebar_filter_focused(window, cx) {
+                                            ws.focus.focus(window, cx);
+                                        }
+                                    }
+                                }))
+                                .map(|d| {
+                                    if menu_open {
+                                        d
+                                    } else {
+                                        crate::tooltip::anchor_tab(
+                                            d,
+                                            tkey.clone(),
+                                            crate::tab_card::Tab {
+                                                title: m.tab.name.clone().into(),
+                                                source: crate::tab_card::Source::Live { window: wid.clone().into() },
+                                            },
+                                            crate::toolbar::sidebar_card_side(self.settings.toolbar_layout),
+                                            theme,
+                                        )
+                                    }
+                                })
+                                .map(|row| match &lane {
+                                    Some(lane) => {
+                                        let top =
+                                            (drawn_px(LIST_TOP, scale) + y - i as f32 * row_step) / scale + position;
+                                        lane.row(row, i, &wid, position, lifted.then_some((&mut lifted_tab, top)), cx)
+                                    }
+                                    None => row.into_any_element(),
+                                }),
+                        );
+                        y += row_step;
+                    }
+                }
+            }
+            if let Some(open) = folding {
+                // The rows shrink out under the session's row: clipped from
+                // below, with everything after them following the edge up.
+                let tabs = rows.split_off(tabs_from);
+                if selected_row_ix.is_some_and(|ix| ix >= tabs_from) {
+                    selected_row_ix = Some(tabs_from);
+                }
+                let height = (y - tabs_y) * open;
+                rows.push(
+                    div().flex_shrink_0().h(px(height / scale)).overflow_hidden().children(tabs).into_any_element(),
+                );
+                y = tabs_y + height;
+            }
+        }
+
+        if activity_open {
+            rows = self.sidebar_activity_rows(theme, now, cx);
+        }
+
+        if filtering && rows.is_empty() {
+            rows.push(
+                div()
+                    .id("sidebar-no-matches")
+                    .ml(left)
+                    .mr(right)
+                    .px(px(ROW_PAD))
+                    .py(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(div().text_size(px(12.5)).text_color(color(theme.muted)).child("No matching tabs"))
+                    .child(
+                        div()
+                            .id("clear-sidebar-filter-empty")
+                            .role(Role::Button)
+                            .aria_label(CLEAR_FILTER)
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(alpha(theme.raised, 0.8))
+                            .text_size(px(11.5))
+                            .text_color(color(theme.text))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(color(theme.raised)))
+                            .child(CLEAR_FILTER)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|ws, _, window, cx| ws.clear_sidebar_filter(window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        if filtering && (loading_sessions > 0 || unavailable_sessions > 0) {
+            let note = match (loading_sessions, unavailable_sessions) {
+                (l, 0) => format!("{l} {} still loading…", if l == 1 { "session" } else { "sessions" }),
+                (0, u) => format!("{u} {} unavailable", if u == 1 { "session" } else { "sessions" }),
+                (l, u) => format!("{l} loading · {u} unavailable"),
+            };
+            rows.push(
+                div()
+                    .id("sidebar-filter-partial")
+                    .h(px(row_h))
+                    .ml(left)
+                    .mr(right)
+                    .px(px(ROW_PAD))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(color(theme.faint))
+                    .child(div().min_w_0().truncate().child(note))
+                    .when(can_retry, |d| {
+                        d.child(
+                            div()
+                                .id("retry-sidebar-filter")
+                                .role(Role::Button)
+                                .aria_label(RETRY)
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(color(theme.muted))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(color(theme.raised)).text_color(color(theme.text)))
+                                .child(RETRY)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ws.refresh_other_session_tabs();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        // Use one highlight so Natural can slide it between rows.
+        let highlight = if let Some(target) = active_y {
+            let s = self.tab_highlight.get_or_insert_with(|| Spring::pixels(target, Feel::Quick));
+            if fold_running || active_reordering {
+                s.snap(target);
+            } else {
+                s.set(target);
+            }
+            let y = s.step(self.motion.natural_only(), now);
+            *animating |= !s.settled();
+            // Match the bounds of the tab's hit area, including at fractional scale.
+            Some(
+                div()
+                    .absolute()
+                    .top(px((drawn_px(LIST_TOP, scale) + y) / scale))
+                    .left(left)
+                    .right(right)
+                    .h(px(row_h))
+                    .rounded_full()
+                    .bg(color(theme.raised)),
+            )
+        } else {
+            self.tab_highlight = None;
+            None
+        };
+
+        let filter_scroll = self.sidebar_state.take_scroll_to_selected().then_some(selected_row_ix).flatten();
+        let sidebar_shown = in_sidebar && self.sidebar_open && width > 1.0;
+        let changed = sidebar_shown && self.sidebar_active_tab_changed();
+        self.sidebar_reveal_pending = sidebar_shown
+            && active_session_open
+            && !activity_open
+            && !filter_focused
+            && !filtering
+            && !self.tab_reorder.carrying()
+            && (changed || self.sidebar_reveal_pending);
+        if changed || !self.sidebar_reveal_pending {
+            self.sidebar_reveal_layout = None;
+        }
+        let child_ix = |ix| ix + usize::from(highlight.is_some());
+        let active_ix = self.sidebar_reveal_pending.then_some(active_row_ix).flatten().map(child_ix);
+        if let Some(ix) = filter_scroll.map(child_ix).or(active_ix) {
+            self.sidebar_scroll.scroll_to_item(ix);
+            // GPUI applies the offset in prepaint. Re-evaluate which tab clocks are visible afterwards.
+            if filter_scroll.is_some() {
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+        layout_moving |= fold_running || active_reordering;
+
+        div()
+            .id("sidebar")
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            // Folding away, its contents ride on its inner edge and slide off
+            // past the outer one, so they and the panes move as one piece.
+            .when(!self.settings.toolbar_layout.is_right(), |d| d.items_end())
+            .children(top_row)
+            .children(
+                (in_sidebar && self.sidebar_open && self.palette.is_none() && !self.popover_has_keys())
+                    .then(|| {
+                        self.question_chip(theme, (content_width - left - right).as_f32().max(1.0), cx)
+                            .map(|chip| div().flex_shrink_0().pl(left).pr(right).py(px(3.0)).child(chip))
+                    })
+                    .flatten(),
+            )
+            .child(
+                div()
+                    .when(self.sidebar_reveal_pending || crate::bounds::enabled(), |d| {
+                        let ws = cx.weak_entity();
+                        let track_reveal = self.sidebar_reveal_pending;
+                        let scroll = self.sidebar_scroll.clone();
+                        let offset = scroll.offset();
+                        d.on_children_prepainted(move |_, window, cx| {
+                            if crate::bounds::enabled() {
+                                crate::bounds::painted("sidebar-rows", scroll.bounds(), window);
+                            }
+                            if track_reveal {
+                                let _ = ws.update(cx, |ws, cx| {
+                                    // Compare unscrolled bounds so the reveal itself cannot extend the wait.
+                                    // Loading already sends a redraw when its rows arrive.
+                                    if layout_moving || loading_above {
+                                        ws.sidebar_reveal_layout = None;
+                                    } else {
+                                        let layout = active_ix
+                                            .and_then(|ix| scroll.bounds_for_item(ix))
+                                            .map(|row| (scroll.bounds(), row));
+                                        ws.sidebar_reveal_pending =
+                                            layout.is_some() && layout != ws.sidebar_reveal_layout;
+                                        ws.sidebar_reveal_layout = layout;
+                                    }
+                                    if (!layout_moving && !loading_above && ws.sidebar_reveal_pending)
+                                        || offset != scroll.offset()
+                                    {
+                                        cx.on_next_frame(window, |_, _, cx| cx.notify());
+                                    }
+                                });
+                            }
+                        })
+                    })
+                    .id("sidebar-rows")
+                    .when(!activity_open, |d| d.role(Role::Tree).aria_label("Sessions and tabs"))
+                    .relative()
+                    .w(content_width)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .when(self.sidebar_reveal_pending, |d| {
+                        d.on_scroll(cx.listener(|ws, event: &ScrollEvent, _, _| {
+                            if event.delta.pixel_delta(px(1.0)) != Point::default() {
+                                ws.sidebar_reveal_pending = false;
+                            }
+                        }))
+                    })
+                    .when(activity_open, |d| {
+                        // Esc swaps the sessions back; a press in the list is
+                        // not a press elsewhere, which would take it away.
+                        d.track_focus(&self.activity_focus)
+                            .on_key_down(cx.listener(Self::sidebar_activity_key))
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    })
+                    .pt(px(LIST_TOP))
+                    .pb(px(SIDE_INSET))
+                    .text_size(px(text_size))
+                    .children(highlight)
+                    .children(rows)
+                    .children(lifted_tab.map(|row| div().absolute().top_0().left_0().w_full().h(px(0.0)).child(row))),
+            )
+            .when(!activity_open, |d| d.child(bottom_row))
+            .children(
+                (in_sidebar && self.sidebar_open && self.sidebar.settled())
+                    .then(|| sidebar_resize::handle(self.settings.toolbar_layout, viewport, cx)),
+            )
+    }
+
+    fn sidebar_active_tab_changed(&mut self) -> bool {
+        let shown = SessionView::of(&self.view)
+            .active_window_id()
+            .map(|tab| [self.server.as_str(), self.session_id.as_str(), tab]);
+        if shown == self.sidebar_shown_tab.as_ref().map(|tab| tab.each_ref().map(String::as_str)) {
+            return false;
+        }
+        // Remember even hidden selections so leaving a filter or a fold
+        // doesn't replay a switch made while its row was absent.
+        self.sidebar_shown_tab = shown.map(|tab| tab.map(str::to_owned));
+        true
+    }
+
+    fn new_tab_button(
+        &self,
+        host: crate::sidebar_hosts::SidebarHost,
+        session: String,
+        theme: &Theme,
+        row_hover: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if row_hover == 0.0 {
+            return div().size(px(18.0)).flex_shrink_0().into_any_element();
+        }
+        let id = SharedString::from(format!("new-tab:{}:{session}", host.canonical));
+        div()
+            .id(id.clone())
+            .role(Role::Button)
+            .aria_label(crate::toolbar::NEW_TAB)
+            .size(px(18.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.0))
+            .opacity(row_hover)
+            .text_color(color(theme.muted))
+            // The row under it is already lit with the raised colour, so the
+            // button's own wash is ink, which shows on light themes too.
+            .hover(|s| s.bg(alpha(theme.text, 0.08)).text_color(color(theme.text)))
+            .child(compact(IconName::Plus))
+            .map(|d| hint_tip(d, id.clone(), crate::toolbar::NEW_TAB, self.keys.hint(&Command::NewTab), false, theme))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ws, _, window, cx| {
+                    // Don't also collapse the row beneath the button.
+                    cx.stop_propagation();
+                    ws.settle_open(window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                cx.stop_propagation();
+                ws.sidebar_row_action(&host, session.clone(), None, window, cx);
+            }))
+            .map(|d| crate::bounds::watching(d, id))
+            .into_any_element()
+    }
+
+    fn row(&self, key: &str, theme: &Theme, hover: f32, height: f32) -> Stateful<Div> {
+        let key_owned = key.to_owned();
+        let probed = key_owned.clone();
+        let (left, right) = sidebar_row_insets(self.settings.toolbar_layout);
+        crate::bounds::watching(
+            div()
+                .id(SharedString::from(key.to_owned()))
+                .relative()
+                .h(px(height))
+                .ml(left)
+                .mr(right)
+                .px(px(ROW_PAD))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(ROW_GAP))
+                .rounded(px(7.0))
+                .bg(alpha(theme.raised, 0.7 * hover))
+                .cursor_pointer()
+                .on_hover(hover_tracker(key_owned))
+                .active(|s| s.bg(alpha(theme.raised, 1.0))),
+            probed,
+        )
+    }
+}
+
+fn row_fill(theme: &Theme, hover: f32) -> u32 {
+    crate::themes::mix(theme.chrome, theme.raised, 0.7 * hover)
+}
+
+fn quiet_sidebar_row(
+    id: String,
+    text: &'static str,
+    x: f32,
+    row_h: f32,
+    (left, right): (Pixels, Pixels),
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(id))
+        .h(px(row_h))
+        .ml(left)
+        .mr(right)
+        .pl(px(x))
+        .pr(px(ROW_PAD))
+        .flex()
+        .items_center()
+        .text_size(px(12.0))
+        .text_color(color(theme.faint))
+        .child(text)
+        .into_any_element()
+}
+
+fn sidebar_tab_label(title: &str, positions: &[usize], base_color: Hsla, theme: &Theme) -> Div {
+    if positions.is_empty() {
+        return div().flex_1().min_w_0().truncate().text_color(base_color).child(title.to_owned());
+    }
+    let hit_color = color(theme.accent);
+    let mut runs = Vec::new();
+    let mut run = String::new();
+    let mut on = false;
+    for (i, ch) in title.chars().enumerate() {
+        let hit = positions.contains(&i);
+        if hit != on && !run.is_empty() {
+            runs.push((std::mem::take(&mut run), on));
+        }
+        on = hit;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        runs.push((run, on));
+    }
+    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().flex().flex_row().children(runs.into_iter().map(
+        move |(text, hit)| {
+            div()
+                .text_color(if hit { hit_color } else { base_color })
+                .when(hit, |d| d.font_weight(FontWeight::BOLD))
+                .child(text)
+        },
+    ))
+}

@@ -1,0 +1,5096 @@
+//! The attach client: shows one Rex session in the host terminal and sends
+//! typing back to it.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::{Write, stdout},
+    mem::Discriminant,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use crossterm::{
+    cursor::SetCursorStyle,
+    event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    style::Color,
+};
+use serde_json::{Value, json};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
+
+use rex_core::{
+    control::{self, Control},
+    copy_mode::Outcome,
+    input::{KEY_NOT_SENT, KEY_UNCONFIRMED, KeyHold, TerminalInput},
+    pane::{Pane, PanePoint, Wheel},
+    program_resume::{Inspection, Record, Refusal, Source, State},
+    prompt::Answer,
+    session::{
+        self, LaunchTarget, attach_on_connection, checked_list_sessions_on_connection,
+        create::{Create, CreateAction, CreateSession, Direction, NewSplit, NewWindow, Side, is_create_unconfirmed},
+        create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
+    },
+    stream::{self, DataMsg, QueuedData},
+    view::{Announced, SessionView},
+};
+
+use crate::{
+    activity::{self, Activity},
+    activity_picker::{Choice, Picker as ActivityPicker},
+    command_menu::Menu,
+    commands::{Bindings, Command},
+    copy_mode::{self, CopySession},
+    draw::{draw_copy_mode, draw_pane, draw_window},
+    frame::{self, Cell, CursorState, Frame},
+    host::{self, HostTerminal, Termination},
+    host_picker::{Destination, HostPicker, RetiredControls, Step},
+    input::{self, Input, InputTarget, KeyInfo, PaintedConnection, Received},
+    keys,
+    layout::{Border, Placement, Rect, place_window},
+    status_line::{StatusTabs, Tab, columns},
+    ui,
+};
+
+mod clipboard;
+mod closing;
+mod floats;
+mod forwarding;
+mod navigation;
+mod open_offer;
+mod pane_resize;
+mod pointer;
+mod rearrange;
+mod script_questions;
+mod session_picker;
+mod transfer;
+
+use open_offer::Offer;
+use script_questions::ScriptQuestions;
+use session_picker::Picker as SessionPicker;
+
+/// The host's colors are asked for at most this often on focus.
+const THEME_RECHECK: Duration = Duration::from_secs(1);
+/// How long a color query waits for its answer.
+const THEME_ANSWER: Duration = Duration::from_secs(5);
+
+const CONNECTION_CHANGED: &str = "Connection changed; check the session and try again";
+const SESSION_NOT_REOPENED: &str = "Could not reopen the session.";
+const KEY_SESSION_NOT_REOPENED: &str = "Key not sent. Session unavailable.";
+const KEY_INPUT_RESTORED: &str = "Key not sent. You can type again.";
+const KEY_UNCONFIRMED_SHORT: &str = "Key outcome uncertain. Check the pane.";
+const SESSION_NOT_OPENED: &str = "Could not open the session. Check the session list.";
+const TARGET_NOT_OPENED: &str = "Could not confirm the target. Reopen the picker to check.";
+const ACTIVITY_NOT_OPENED: &str = "Could not confirm the activity pane. Reopen Activity to check.";
+const SESSION_CREATED_NOT_OPENED: &str = "Session created, but it couldn't be opened. Check the session list.";
+const DETACH_UNRESOLVED: &str = "Previous detach unconfirmed. Reopen rex-tui to switch now.";
+const ATTACHMENT_UNCONFIRMED: &str = "An extra session may still be attached.";
+
+/// Results of work done off the main task.
+enum AppMsg {
+    CloseFinished {
+        connection: u64,
+        action: closing::Action,
+        reply: Result<Value>,
+    },
+    FloatDone(floats::Reply),
+    Navigation(navigation::Reply),
+    Rearranged(rearrange::Completion),
+    Resume {
+        id: u64,
+        records: Option<Vec<Record>>,
+    },
+    View {
+        connection: u64,
+        session_id: String,
+        view: Option<Value>,
+    },
+    ClosedStreamView {
+        connection: u64,
+        block: String,
+        stream: u64,
+        view: Value,
+    },
+    PaneResized {
+        connection: u64,
+        epoch: u64,
+        result: Result<Value>,
+    },
+    ProgramStatus {
+        connection: u64,
+        block: String,
+        read: u64,
+        sample: Option<(Value, u64)>,
+    },
+    PointerFocus(pointer::FocusReply),
+    PointerPasteFinished(u64),
+    MouseMode(pointer::ModeReply),
+    OpenStaged {
+        id: u64,
+        result: Result<rex_core::open_request::file::StagedFile>,
+    },
+    OpenForwardPrepared {
+        id: u64,
+        result: Result<rex_core::tunnel::PreparedForward>,
+    },
+    OpenAccepted {
+        id: u64,
+        accepted: bool,
+    },
+    Ports(forwarding::Reply),
+    SessionCreated {
+        connection: u64,
+        seq: u64,
+        session_id: String,
+    },
+    /// The result of opening an existing or newly created session.
+    SessionOpened {
+        connection: u64,
+        seq: u64,
+        session_id: String,
+        created: bool,
+        view: Result<Value>,
+    },
+    SwitchFailed {
+        seq: u64,
+        status: String,
+        report_if_stale: bool,
+    },
+    SwitchAfterDetachCheck {
+        connection: u64,
+        seq: u64,
+        session_id: String,
+        attached: Option<bool>,
+        choice: Option<OpenTarget>,
+    },
+    AttachmentChecked {
+        connection: u64,
+        seq: u64,
+        session_id: String,
+        attached: Option<bool>,
+    },
+    AttachmentDetached {
+        connection: u64,
+        seq: u64,
+        session_id: String,
+        result: Result<Value>,
+    },
+    ScriptQuestionReplyFailed(u64),
+    Status(String),
+}
+
+struct AttachmentCleanup {
+    original: u64,
+    seq: u64,
+    check_started_on: Option<u64>,
+    checking_on: Option<u64>,
+    awaiting_join: bool,
+    detach: DetachState,
+}
+
+struct Opening {
+    connection: u64,
+    session_id: String,
+    destroyed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetachState {
+    Idle,
+    Pending,
+    TimedOut,
+}
+
+enum Overlay {
+    CloseSession(closing::ConfirmSession),
+    Float(floats::Adjust),
+    Commands { menu: Menu, context: CommandContext },
+    PanePicker(rearrange::Picker),
+    Prompt { kind: PromptKind, text: String },
+    Sessions(Box<SessionPicker>),
+    Activity(ActivityPicker),
+    TargetOpening { seq: u64, kind: OpeningKind },
+    Ports(forwarding::Picker),
+    Resume(ResumeView),
+    Transfer(transfer::Panel),
+    Open,
+}
+
+enum OpenTarget {
+    Activity(Choice),
+    Search { choice: session_picker::Choice, picker: u64 },
+}
+
+#[derive(Clone, Copy)]
+enum OpeningKind {
+    Activity,
+    Search(u64),
+}
+
+impl OpeningKind {
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Activity => ACTIVITY_NOT_OPENED,
+            Self::Search(_) => TARGET_NOT_OPENED,
+        }
+    }
+}
+
+struct ResumeView {
+    id: u64,
+    connection: u64,
+    session: String,
+    block: String,
+    inspection: Option<Inspection>,
+    lines: Vec<String>,
+    scroll: usize,
+}
+
+enum PromptKind {
+    WindowLabel(String),
+    SessionLabel,
+    NewSession(u64),
+}
+
+#[derive(Clone, Copy)]
+struct CommandContext {
+    connection: Option<u64>,
+    layout_epoch: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalKeyTarget {
+    ScriptQuestion(u64),
+    SessionPicker(u64),
+    PanePicker(u64),
+    Ports(u64),
+    HostPicker,
+    Overlay(Discriminant<Overlay>),
+    CopyMode,
+    Scrollback,
+}
+
+enum KeyPress {
+    Local(LocalKeyTarget),
+    Terminal { hold: KeyHold, block: String, name: String, unshifted: u32 },
+}
+
+impl PromptKind {
+    fn title(&self) -> &'static str {
+        match self {
+            PromptKind::WindowLabel(_) => "name window",
+            PromptKind::SessionLabel => "name session",
+            PromptKind::NewSession(_) => "new session",
+        }
+    }
+}
+
+enum Drag {
+    /// Moving a split border. `sent` is the last position sent, so motion
+    /// within one cell sends nothing.
+    Border { border: Border, sent: Option<u16> },
+    /// Selecting text in `block`. `at` is where the pointer last was, which
+    /// the autoscroll timer keeps extending the selection to.
+    Select { block: String, at: PanePoint },
+}
+
+struct TerminalStream {
+    id: u64,
+    _cancel: watch::Sender<()>,
+}
+
+struct App {
+    server: String,
+    launch_server: String,
+    workspace: u64,
+    host_name: Option<String>,
+    host_picker: Option<HostPicker>,
+    retired: RetiredControls,
+    tasks: JoinSet<()>,
+    ctl: Control,
+    input: TerminalInput,
+    session_id: String,
+    view: Value,
+    revision: u64,
+    /// Changes to either the session view or the host grid invalidate the paint stamp.
+    layout_epoch: u64,
+    resize_pending: Option<u64>,
+    /// Back, the view reply and a successful paint are separate milestones.
+    connection: u64,
+    view_connection: Option<u64>,
+    reopen_failed: bool,
+    displayed_connection: Option<u64>,
+    rearrangement_serial: u64,
+    rearrangement: Option<(u64, tokio::task::AbortHandle)>,
+    painted_input: PaintedConnection,
+    switches: Switches,
+    closing: closing::Closing,
+    navigation: navigation::Navigation,
+    opening: HashMap<u64, Opening>,
+    extra_attachments: HashMap<String, AttachmentCleanup>,
+    /// The newest revision each attached session has announced, which the
+    /// view a switch brings may already be behind.
+    announced: Announced,
+    panes: HashMap<String, Pane>,
+    /// One per block being followed; dropping the sender ends its stream.
+    streams: HashMap<String, TerminalStream>,
+    next_stream: u64,
+    requested_size: HashMap<String, (u16, u16)>,
+    /// The host terminal's colors, which programs in the session's
+    /// terminals see as theirs while this client owns them.
+    theme: Option<Value>,
+    /// Blocks already given `theme`.
+    themed: HashSet<String>,
+    /// Color replies so far to a query that's still out.
+    theme_replies: Option<Vec<String>>,
+    /// The host reported a theme change while a query was out, whose
+    /// replies may describe the theme before it.
+    theme_again: bool,
+    theme_checked: Instant,
+    paste_refused_until: Option<Instant>,
+    data_tx: mpsc::Sender<QueuedData>,
+    msg_tx: mpsc::UnboundedSender<AppMsg>,
+    /// Where the last frame put each pane and border, for mouse hit tests.
+    placement: Placement,
+    painted_tabs: StatusTabs,
+    drag: Option<Drag>,
+    pointer: pointer::Pointer,
+    /// The pane holding a selection. The selection itself lives in the
+    /// pane's terminal, which keeps it on the same text as output arrives.
+    selection: Option<String>,
+    overlay: Option<Overlay>,
+    float_pending: bool,
+    open_offer: Option<Offer>,
+    open_preparation: Option<open_offer::OpenWork>,
+    open_offer_id: u64,
+    open_reply: Option<open_offer::OpenReply>,
+    open_tunnel: Option<open_offer::OpenTunnel>,
+    resume_id: u64,
+    forwarding: forwarding::Forwarding,
+    picker_request: u64,
+    script_questions: ScriptQuestions,
+    clipboard: clipboard::Clipboard,
+    transfer: transfer::Transfer,
+    /// Windows, other than the active one, where a program rang the bell.
+    bells: HashSet<String>,
+    activity: Activity,
+    host_key_events: bool,
+    held_keys: HashMap<u32, KeyPress>,
+    bindings: Bindings,
+    prefix: Option<CommandContext>,
+    copy_leader: bool,
+    copy_mode: Option<CopySession>,
+    status: Option<String>,
+    /// The clock that click times are measured on, for double clicks.
+    clock: Instant,
+    /// Why the control connection is down, while it reconnects.
+    offline: Option<String>,
+    size: (u16, u16),
+    prev: Option<Frame>,
+    dirty: bool,
+}
+
+pub enum Launch<'a> {
+    Default(Option<&'a str>),
+    Attach(&'a str),
+    Create(&'a str),
+}
+
+async fn launch_session(ctl: &Control, connection: u64, launch: Launch<'_>) -> Result<(String, &'static str)> {
+    match launch {
+        Launch::Default(target) => Ok((pick_session_on_connection(ctl, connection, target).await?, SESSION_NOT_OPENED)),
+        Launch::Attach(target) => {
+            let sessions =
+                checked_list_sessions_on_connection(ctl, connection).await.context("Could not list sessions")?;
+            match pick_launch_target(&sessions, target) {
+                LaunchTarget::Session(id) => Ok((id.to_owned(), SESSION_NOT_OPENED)),
+                LaunchTarget::Missing => anyhow::bail!("no session matches {target:?}"),
+                LaunchTarget::Ambiguous => anyhow::bail!("multiple sessions match {target:?}. Use a full session ID."),
+            }
+        }
+        Launch::Create(label) => {
+            Ok((create_session_on_connection(ctl, connection, Some(label)).await?, SESSION_CREATED_NOT_OPENED))
+        }
+    }
+}
+
+pub async fn run(server: String, launch: Launch<'_>) -> Result<()> {
+    let bindings = Bindings::load()?;
+    let (ctl, mut events) = Control::connect_as(&server, "rex-tui").await.context("connecting to the Rex server")?;
+    let connection = ctl.connection();
+    let (session_id, open_error) = launch_session(&ctl, connection, launch).await?;
+    let view = attach_on_connection(&ctl, connection, &session_id).await.context(open_error)?;
+    anyhow::ensure!(view.is_object(), "{open_error}");
+
+    let terminal = HostTerminal::new().context(open_error)?;
+    let mut termination = Termination::listen()?;
+    let size = crossterm::terminal::size().context(open_error)?;
+    let (mut app, mut inbox) = workspace(server, ctl, session_id, (connection, view), size);
+    app.bindings = bindings;
+    let outcome = tokio::select! {
+        biased;
+        number = termination.recv() => Err(number),
+        result = drive(&mut app, &mut inbox, &mut events, &terminal, open_error) => Ok(result),
+    };
+    let restored = terminal.restore();
+    drop(terminal);
+    let transfer_at_exit = tokio::select! {
+        biased;
+        number = termination.recv() => Termination::exit(number),
+        report = async {
+            app.cancel_open();
+            app.cancel_script_question_before_close().await;
+            app.streams.clear();
+            app.close_forwards().await;
+            let report = app.transfer.shutdown().await;
+            let retired = app.retired.clone();
+            drop(app);
+            retired.wait().await;
+            rex_core::ssh::close_others(&[]).await;
+            report
+        } => report,
+    };
+    if let Some(report) = transfer_at_exit {
+        println!("{}", report.text());
+    }
+    let outcome = outcome.unwrap_or_else(|number| Termination::exit(number));
+    let reason = outcome?;
+    restored?;
+    println!("[detached: {reason}]");
+    Ok(())
+}
+
+async fn drive(
+    app: &mut App,
+    inbox: &mut Inbox,
+    events: &mut mpsc::UnboundedReceiver<control::Event>,
+    terminal: &HostTerminal,
+    open_error: &'static str,
+) -> Result<String> {
+    let mut winch = signal(SignalKind::window_change())?;
+    let mut suspend = signal(SignalKind::from_raw(libc::SIGTSTP))?;
+    let mut continued = signal(SignalKind::from_raw(libc::SIGCONT))?;
+    let host = terminal.activate().context(open_error)?;
+    let mut synchronized = host.synchronized;
+    let rich_output = host.rich_output;
+    app.theme = host.theme;
+    app.host_key_events = host.key_events;
+    app.send_theme();
+    app.sync_activity(app.connection, false);
+    let mut input = app.start_input(terminal, rich_output, synchronized)?;
+    let initial_session = app.session_id.clone();
+    let initial_connection = app.connection;
+    let initial_focus = app.focused_block();
+    let mut first_snapshot = true;
+    let mut tick = tokio::time::interval(Duration::from_millis(16));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Rows per second a selection scrolls when dragged past a pane's edge.
+    let mut autoscroll = tokio::time::interval(Duration::from_millis(50));
+    autoscroll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    'run: loop {
+        if app.session_id != initial_session
+            || app.connection != initial_connection
+            || app.focused_block() != initial_focus
+            || app.overlay.is_some()
+            || app.host_picker.is_some()
+        {
+            first_snapshot = false;
+        }
+        tokio::select! {
+            ev = input.recv() => {
+                let Some(ev) = ev else { break Ok("host terminal input closed".into()) };
+                let resizing = app.prefix.is_some()
+                    && matches!(&ev.input, Input::Key(key, _) if matches!(app.bindings.lookup(*key), Some(Command::ResizePane(_))))
+                    || matches!(
+                        (&app.overlay, &ev.input),
+                        (Some(Overlay::Commands { menu, .. }), Input::Key(key, _))
+                            if key.code == KeyCode::Enter && matches!(menu.chosen(), Some(Command::ResizePane(_)))
+                    );
+                if (resizing || matches!(ev.target, InputTarget::ScriptQuestion(_) | InputTarget::Ports { .. } | InputTarget::OpenReview { .. }))
+                    && let Some(reason) = app.drain_control(events)
+                {
+                    break Ok(reason);
+                }
+                let before = app.pending_host().map(str::to_owned);
+                if let Some(reason) = app.on_input(ev) { break Ok(reason) }
+                if before.as_deref().is_some_and(|address| Some(address) != app.pending_host()) {
+                    app.close_unused_ssh().await;
+                }
+            }
+            reply = HostPicker::next(&mut app.host_picker) => {
+                if let Some(mut destination) = app.host_picker.as_mut().unwrap().complete(reply) {
+                    let early_events = std::mem::take(&mut destination.early_events);
+                    app.cancel_script_question_before_close().await;
+                    app.close_forwards().await;
+                    let (next, next_inbox, next_events) = app.switch_host(destination);
+                    *app = next;
+                    *inbox = next_inbox;
+                    *events = next_events;
+                    for event in early_events {
+                        if let Some(reason) = app.on_control(event) { break 'run Ok(reason) }
+                    }
+                    app.send_theme();
+                    app.render(rich_output, synchronized)?;
+                }
+                app.dirty = true;
+                app.close_unused_ssh().await;
+            }
+            _ = winch.recv() => {
+                if let Ok((w, h)) = crossterm::terminal::size() {
+                    app.on_resize(w, h);
+                }
+            }
+            _ = suspend.recv() => {
+                drop(input);
+                app.clipboard.clear_view();
+                let host = terminal.suspend(&mut continued).await?;
+                synchronized = host.synchronized;
+                app.host_key_events = host.key_events;
+                if !host.key_events {
+                    app.held_keys.clear();
+                }
+                if let Some(reason) = app.drain_control(events) {
+                    break Ok(reason);
+                }
+                let connection = app.connection;
+                if app.view_connection == Some(connection) && app.accepts(connection) {
+                    // Input after resume must use the current pane, even if the
+                    // server's view changes took effect while we were stopped.
+                    let view = read_view(&app.ctl, connection, &app.session_id).await;
+                    if let Some(reason) = app.drain_control(events) {
+                        break Ok(reason);
+                    }
+                    if app.accepts(connection) {
+                        let view = session::unwrap_view(view.context("refreshing the Rex session after resume")?);
+                        anyhow::ensure!(
+                            view.is_object() && SessionView::of(&view).supersedes(&app.session_id, app.revision),
+                            "Could not refresh the Rex session after resume."
+                        );
+                        app.on_view(connection, view);
+                    }
+                }
+                app.theme_replies = None;
+                app.theme_again = false;
+                app.update_theme(host.theme);
+                let (w, h) = crossterm::terminal::size()?;
+                app.on_resize(w, h);
+                input = app.start_input(terminal, rich_output, synchronized)?;
+            }
+            event = events.recv() => {
+                let Some(event) = event else { break Ok("the Rex server closed the connection".into()) };
+                if let Some(reason) = app.on_control(event) { break Ok(reason) }
+            }
+            Some(msg) = inbox.data.recv() => {
+                app.on_data(msg);
+                if first_snapshot {
+                    for _ in 0..inbox.data.len() {
+                        if let Ok(data) = inbox.data.try_recv() { app.on_data(data); }
+                    }
+                    if let Some(reason) = app.drain_control(events) { break Ok(reason) }
+                    if app.session_id != initial_session || app.connection != initial_connection
+                        || app.focused_block() != initial_focus
+                        || app.overlay.is_some() || app.host_picker.is_some()
+                    {
+                        first_snapshot = false;
+                    } else if app.first_snapshot_ready() {
+                        first_snapshot = false;
+                        app.render(rich_output, synchronized)?;
+                    }
+                }
+            },
+            result = app.forwarding.next() => {
+                let ended = app.drain_control(events);
+                if ended.is_some() {
+                    app.overlay = None;
+                }
+                app.forward_started(result);
+                if let Some(reason) = ended { break Ok(reason) }
+            }
+            result = open_offer::OpenTunnel::next(&mut app.open_tunnel) => {
+                let ended = app.drain_control(events);
+                if ended.is_some() {
+                    app.cancel_open_for_context_change();
+                }
+                app.open_tunnel_started(result);
+                if let Some(reason) = ended { break Ok(reason) }
+            }
+            Some(msg) = inbox.messages.recv() => {
+                // A snapshot may invalidate the stream a queued reply refers to.
+                if matches!(msg, AppMsg::PointerFocus(_) | AppMsg::MouseMode(_)) {
+                    for _ in 0..inbox.data.len() {
+                        if let Ok(data) = inbox.data.try_recv() {
+                            app.on_data(data);
+                        }
+                    }
+                }
+                if let Some(reason) = app.deliver_msg(msg, events) { break Ok(reason) }
+            }
+            (copy, reply) = app.clipboard.next() => {
+                if let Some(reason) = app.drain_control(events) { break Ok(reason) }
+                if let Some(text) = app.on_clipboard_chunk(copy, reply) {
+                    app.copy(&text);
+                }
+            }
+            _ = autoscroll.tick() => app.autoscroll(),
+            _ = tick.tick() => {
+                app.check_resume();
+                app.expire_script_question();
+                app.check_open_offer();
+                if app.paste_refused_until.is_some_and(|until| Instant::now() >= until) {
+                    app.paste_refused_until = None;
+                    app.dirty = true;
+                }
+                while app.tasks.try_join_next().is_some() {}
+                app.forwarding.reap_cleanup();
+                if let Some(Overlay::Activity(picker)) = &mut app.overlay {
+                    app.dirty |= picker.changed();
+                }
+                app.poll_session_picker();
+                app.poll_transfer().await;
+                if first_snapshot && app.first_snapshot_ready() {
+                    first_snapshot = false;
+                }
+                if app.dirty && let Err(error) = app.render(rich_output, synchronized) {
+                    break Err(error);
+                }
+            }
+        }
+    }
+}
+
+struct Inbox {
+    data: mpsc::Receiver<QueuedData>,
+    messages: mpsc::UnboundedReceiver<AppMsg>,
+}
+
+fn workspace(server: String, ctl: Control, session_id: String, view: (u64, Value), size: (u16, u16)) -> (App, Inbox) {
+    let (data_tx, data) = stream::bounded_channel();
+    let (msg_tx, messages) = mpsc::unbounded_channel();
+    let mut app = App::new(server, ctl, session_id, view, size, data_tx, msg_tx);
+    app.script_questions = ScriptQuestions::load(&app.server);
+    (app, Inbox { data, messages })
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.cancel_open();
+        self.retire_active_forwards();
+        self.clean_retired_forwards();
+        self.tasks.abort_all();
+        self.input.close();
+        self.streams.clear();
+        self.retired.close(self.ctl.clone());
+    }
+}
+
+fn connection_status(ctl: &Control, connection: u64, failed: &'static str) -> String {
+    if ctl.connection() != connection || !ctl.is_up() { CONNECTION_CHANGED } else { failed }.into()
+}
+
+fn create_failure(ctl: &Control, connection: u64, failed: &'static str, error: &anyhow::Error) -> String {
+    match control::creation_refusal(error) {
+        Some((code, reason)) => format!("{code}: {}", reason.replace(char::is_control, " ")),
+        None => connection_status(ctl, connection, failed),
+    }
+}
+
+async fn read_view(ctl: &Control, connection: u64, session_id: &str) -> Result<Value> {
+    ctl.call_on_connection(connection, "session.view", json!({"session_id": session_id})).await
+}
+
+async fn focus_activity_pane(ctl: &Control, connection: u64, choice: Choice, attach: bool) -> Result<Value> {
+    let target = choice.target.clone();
+    let fresh = choice.resolve().await.map_err(|_| anyhow::anyhow!("activity pane unavailable"))?;
+    let view = if attach { attach_on_connection(ctl, connection, &target.session).await? } else { fresh };
+    let confirmed = async {
+        anyhow::ensure!(
+            session::select_attached_pane(ctl, connection, &target.session, &target.block, &view).await?,
+            "activity pane closed"
+        );
+        session::confirmed_pane_view(ctl, connection, &target.session, &target.block)
+            .await?
+            .context("activity pane was not focused")
+    };
+    // A focus failure can leave an attachment to reconcile, but only an
+    // unanswered attach can still join after the inventory is read.
+    confirmed.await.map_err(|_| anyhow::anyhow!("activity focus unconfirmed"))
+}
+
+async fn client_has_session(ctl: &Control, connection: u64, session_id: &str) -> Option<bool> {
+    let client_id = ctl.client_on_connection(connection)?;
+    let list = ctl.call_on_connection(connection, "client.list", json!({})).await.ok()?;
+    let client = list["clients"].as_array()?.iter().find(|client| client["client_id"] == client_id)?;
+    match client.get("session_ids") {
+        // Rex omits the field for a client that isn't attached anywhere.
+        None => Some(false),
+        Some(ids) => {
+            let mut found = false;
+            for id in ids.as_array()? {
+                found |= id.as_str()? == session_id;
+            }
+            Some(found)
+        }
+    }
+}
+
+async fn check_attachment(ctl: &Control, connection: u64, session_id: &str) -> Option<bool> {
+    if let Some(attached) = client_has_session(ctl, connection, session_id).await {
+        return Some(attached);
+    }
+    // An unanswered inventory read says nothing about the attachment. Retry
+    // just the read, on the same connection, and don't keep polling forever.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    client_has_session(ctl, connection, session_id).await
+}
+
+fn draw_status_message(f: &mut Frame, y: u16, tabs_end: u16, text: &str, fg: Color, bg: Color) {
+    let x = usize::from(f.cols).saturating_sub(columns(text));
+    if x > usize::from(tabs_end) {
+        f.put_clipped(x as u16, y, f.cols - x as u16, text, &Cell { fg, bg, ..Cell::default() });
+    }
+}
+
+impl App {
+    fn first_snapshot_ready(&self) -> bool {
+        let Some(block) = self.focused_block() else { return false };
+        self.displayed_connection == Some(self.connection)
+            && !self.announced.newer_than(&self.session_id, self.revision)
+            && !self.navigation.pending()
+            && self.overlay.is_none()
+            && self.host_picker.is_none()
+            && self.placement.panes().any(|(id, _)| id == &block)
+            && self.panes.get(&block).is_some_and(Pane::ready)
+            && self.placement.panes().all(|(id, _)| {
+                self.panes
+                    .get(id)
+                    .and_then(Pane::terminal)
+                    .is_none_or(|term| !term.mode(ghostty_vt::terminal::Mode::SYNC_OUTPUT).unwrap_or(true))
+            })
+    }
+
+    fn start_input(&mut self, terminal: &HostTerminal, rich_output: bool, synchronized: bool) -> Result<input::Reader> {
+        self.painted_input = PaintedConnection::with_input(terminal.input()?)?;
+        self.render(rich_output, synchronized)?;
+        Ok(input::Reader::spawn(self.painted_input.clone())?)
+    }
+
+    fn new(
+        server: String,
+        ctl: Control,
+        session_id: String,
+        (connection, view): (u64, Value),
+        size: (u16, u16),
+        data_tx: mpsc::Sender<QueuedData>,
+        msg_tx: mpsc::UnboundedSender<AppMsg>,
+    ) -> Self {
+        let dropped = msg_tx.clone();
+        let input = TerminalInput::new(ctl.clone(), tokio::runtime::Handle::current(), move |why| {
+            let _ = dropped.send(AppMsg::Status(why));
+        });
+        Self {
+            launch_server: server.clone(),
+            server,
+            workspace: 0,
+            host_name: None,
+            host_picker: None,
+            retired: RetiredControls::default(),
+            tasks: JoinSet::new(),
+            ctl,
+            input,
+            session_id,
+            revision: SessionView::of(&view).revision(),
+            layout_epoch: 0,
+            resize_pending: None,
+            view,
+            connection,
+            view_connection: Some(connection),
+            reopen_failed: false,
+            displayed_connection: None,
+            rearrangement_serial: 0,
+            rearrangement: None,
+            painted_input: PaintedConnection::default(),
+            switches: Switches::default(),
+            closing: closing::Closing::default(),
+            navigation: navigation::Navigation::default(),
+            opening: HashMap::new(),
+            extra_attachments: HashMap::new(),
+            announced: Announced::default(),
+            panes: HashMap::new(),
+            streams: HashMap::new(),
+            next_stream: 0,
+            requested_size: HashMap::new(),
+            theme: None,
+            themed: HashSet::new(),
+            theme_replies: None,
+            paste_refused_until: None,
+            theme_again: false,
+            theme_checked: Instant::now(),
+            data_tx,
+            msg_tx,
+            placement: Placement::default(),
+            painted_tabs: StatusTabs::default(),
+            drag: None,
+            pointer: pointer::Pointer::default(),
+            selection: None,
+            overlay: None,
+            float_pending: false,
+            open_offer: None,
+            open_preparation: None,
+            open_offer_id: 0,
+            open_reply: None,
+            open_tunnel: None,
+            resume_id: 0,
+            forwarding: forwarding::Forwarding::default(),
+            picker_request: 0,
+            script_questions: ScriptQuestions::default(),
+            clipboard: clipboard::Clipboard::default(),
+            transfer: transfer::Transfer::default(),
+            bells: HashSet::new(),
+            activity: Activity::default(),
+            host_key_events: false,
+            held_keys: HashMap::new(),
+            bindings: Bindings::default(),
+            prefix: None,
+            copy_leader: false,
+            copy_mode: None,
+            status: None,
+            clock: Instant::now(),
+            offline: None,
+            size,
+            prev: None,
+            dirty: true,
+        }
+    }
+
+    fn pending_host(&self) -> Option<&str> {
+        self.host_picker.as_ref().and_then(HostPicker::pending_address)
+    }
+
+    async fn close_unused_ssh(&self) {
+        self.retired.wait().await;
+        let keep = std::iter::once(self.server.as_str())
+            .chain(self.pending_host())
+            .map(|address| address.trim().to_owned())
+            .collect::<Vec<_>>();
+        rex_core::ssh::close_others(&keep).await;
+    }
+
+    fn open_hosts(&mut self) {
+        if self.transfer.running() {
+            self.transfer_details();
+            return;
+        }
+        self.cancel_open_for_context_change();
+        self.overlay = None;
+        self.drag = None;
+        self.host_picker = Some(HostPicker::open(&self.launch_server, &self.server, self.retired.clone()));
+    }
+
+    fn switch_host(&self, destination: Destination) -> (Self, Inbox, mpsc::UnboundedReceiver<control::Event>) {
+        let Destination { host, candidate, session_id, view, .. } = destination;
+        let (ctl, events, connection) = candidate.take();
+        // Separate channels keep queued pane bytes and task replies from
+        // following a session into a different server with the same IDs.
+        let (mut next, inbox) = workspace(host.address, ctl, session_id, (connection, view), self.size);
+        next.launch_server = self.launch_server.clone();
+        next.retired = self.retired.clone();
+        next.workspace = self.workspace + 1;
+        next.host_name = Some(host.name);
+        next.painted_input = self.painted_input.clone();
+        next.bindings.clone_from(&self.bindings);
+        next.theme.clone_from(&self.theme);
+        next.host_key_events = self.host_key_events;
+        next.sync_activity(connection, false);
+        (next, inbox, events)
+    }
+
+    fn active_window(&self) -> Option<&Value> {
+        session::active_window(&self.view)
+    }
+
+    fn focused_block(&self) -> Option<String> {
+        session::focused_block(&self.view)
+    }
+
+    fn pane_area(&self) -> Rect {
+        // A one-row terminal has room for the layout or the status line, not both.
+        let (w, h) = self.size;
+        Rect { x: 0, y: 0, w, h: h - u16::from(h > 1) }
+    }
+
+    fn on_resize(&mut self, w: u16, h: u16) {
+        if let Some(Overlay::Commands { menu, .. }) = &mut self.overlay {
+            menu.invalidate();
+        }
+        if matches!(&self.overlay, Some(Overlay::Transfer(panel)) if panel.can_confirm()) {
+            self.painted_input.clear();
+        }
+        if self.size != (w, h) {
+            self.layout_epoch += 1;
+            if let Some(Overlay::PanePicker(picker)) = &mut self.overlay {
+                picker.invalidate(&mut self.rearrangement_serial);
+            }
+        }
+        self.size = (w, h);
+        if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
+            picker.unpaint();
+        }
+        let area = self.pane_area();
+        if let Some(Overlay::Resume(view)) = &mut self.overlay
+            && view.scroll != 0
+            && let Some(limit) = view.scroll_limit(area)
+        {
+            view.scroll = view.scroll.min(limit);
+        }
+        self.prev = None;
+        self.dirty = true;
+    }
+
+    fn on_input(&mut self, received: Received) -> Option<String> {
+        // Focus reports describe the outer terminal, even over a modal or
+        // while input stamped for the previous workspace is still queued.
+        match received.input {
+            Input::Event(Event::FocusLost) => {
+                self.cancel_ineligible_clipboard();
+                return None;
+            }
+            Input::Event(Event::FocusGained) => {
+                self.ask_theme(false);
+                return None;
+            }
+            _ => {}
+        }
+        let result = self.on_workspace_input(received);
+        self.cancel_ineligible_clipboard();
+        result
+    }
+
+    fn on_workspace_input(&mut self, received: Received) -> Option<String> {
+        if received.workspace != self.workspace {
+            return None;
+        }
+        if matches!(received.input, Input::PasteTooLarge) {
+            self.paste_refused_until = Some(Instant::now() + Duration::from_secs(3));
+            self.dirty = true;
+            return None;
+        }
+        if let Input::Event(Event::Mouse(m)) = &received.input {
+            self.release_reported_button(*m);
+        }
+        self.expire_script_question();
+        if let Input::Key(k, info) = &received.input
+            && let Some(code) = self.kitty_code(info)
+            && !self.route_key_event(code, k, info, received.target)
+        {
+            return None;
+        }
+        if let Some(stamp) = self.script_questions.open_stamp() {
+            if received.target == InputTarget::ScriptQuestion(stamp) {
+                match received.input {
+                    Input::Key(k, info) if k.kind != KeyEventKind::Release => {
+                        self.script_question_key(k, info.text.as_deref());
+                    }
+                    Input::Event(Event::Paste(text)) => self.script_question_paste(&text),
+                    _ => {}
+                }
+            }
+            return None;
+        }
+        let current = match received.target {
+            InputTarget::PanePicker { id, .. }
+                if matches!(received.input, Input::Key(..) | Input::Event(Event::Paste(_) | Event::Mouse(_))) =>
+            {
+                matches!(&self.overlay, Some(Overlay::PanePicker(picker)) if picker.id == id)
+            }
+            InputTarget::PanePicker { .. } => true,
+            InputTarget::CloseSession(id) => {
+                matches!(&self.overlay, Some(Overlay::CloseSession(confirm)) if confirm.id == id)
+            }
+            InputTarget::SessionPicker { id, .. } => match &self.overlay {
+                Some(Overlay::Sessions(picker)) => picker.id == id,
+                Some(Overlay::TargetOpening { kind: OpeningKind::Search(picker), .. }) => *picker == id,
+                Some(Overlay::Prompt { kind: PromptKind::NewSession(_), .. }) => self.picker_request == id,
+                _ => false,
+            },
+            InputTarget::Ports { .. }
+                if matches!(received.input, Input::Key(..) | Input::Event(Event::Paste(_) | Event::Mouse(_))) =>
+            {
+                matches!(&self.overlay, Some(Overlay::Ports(picker)) if picker.accepts_input(&received))
+            }
+            InputTarget::Ports { .. } => true,
+            target => target.is_pane(),
+        };
+        if !current {
+            return None;
+        }
+        let ev = match received.input {
+            Input::Key(k, info) if k.kind != KeyEventKind::Release => {
+                return self.on_key(k, &info, received.target);
+            }
+            Input::Key(..) => return None,
+            Input::Event(ev) => ev,
+            Input::PasteTooLarge => unreachable!(),
+            Input::Osc(body) => {
+                if let Some(replies) = self.theme_replies.as_mut()
+                    && replies.len() < host::MAX_COLOR_REPLIES
+                {
+                    replies.push(body);
+                }
+                return None;
+            }
+            Input::Attributes => {
+                if let Some(replies) = self.theme_replies.take() {
+                    self.update_theme(host::theme_from(replies.iter().map(String::as_str)));
+                    if std::mem::take(&mut self.theme_again) {
+                        self.ask_theme(true);
+                    }
+                }
+                return None;
+            }
+            Input::SchemeChanged => {
+                self.ask_theme(true);
+                return None;
+            }
+        };
+        match ev {
+            Event::Paste(text) if self.host_picker.is_none() => {
+                if let Some(copy) = &mut self.copy_mode {
+                    if let Some(pane) = self.panes.get(&copy.mode.block) {
+                        copy.paste(&text, pane);
+                        self.dirty = true;
+                    }
+                } else if let Some(Overlay::Prompt { text: t, .. }) = self.overlay.as_mut() {
+                    t.extend(text.chars().filter(|c| !c.is_control()));
+                    self.dirty = true;
+                } else if let Some(Overlay::Sessions(picker)) = self.overlay.as_mut() {
+                    picker.paste(&text);
+                    self.dirty = true;
+                } else if let Some(Overlay::Activity(picker)) = self.overlay.as_mut() {
+                    picker.paste(&text);
+                    self.dirty = true;
+                } else if let Some(Overlay::Commands { menu, .. }) = self.overlay.as_mut() {
+                    menu.paste(&text);
+                    self.dirty = true;
+                } else if let Some(Overlay::PanePicker(picker)) = self.overlay.as_mut() {
+                    if matches!(received.target, InputTarget::PanePicker { .. }) {
+                        picker.paste(&text, &mut self.rearrangement_serial);
+                        self.dirty = true;
+                    }
+                } else if let Some(Overlay::Transfer(panel)) = self.overlay.as_mut() {
+                    panel.paste(&text);
+                    self.dirty = true;
+                } else if self.overlay.is_none() {
+                    self.follow_focused();
+                    self.paste(text);
+                }
+            }
+            Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
+                self.on_mouse(m)
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn kitty_code(&self, info: &KeyInfo) -> Option<u32> {
+        info.kitty_code.filter(|_| self.host_key_events)
+    }
+
+    fn local_key_target(&mut self, target: InputTarget, k: &KeyEvent) -> Option<LocalKeyTarget> {
+        if let Some(stamp) = self.script_questions.open_stamp() {
+            return (target == InputTarget::ScriptQuestion(stamp)).then_some(LocalKeyTarget::ScriptQuestion(stamp));
+        }
+        if let Some(Overlay::Sessions(picker)) = &self.overlay {
+            return matches!(target, InputTarget::SessionPicker { id, .. } if id == picker.id)
+                .then_some(LocalKeyTarget::SessionPicker(picker.id));
+        }
+        if let Some(Overlay::PanePicker(picker)) = &self.overlay {
+            return matches!(target, InputTarget::PanePicker { id, .. } if id == picker.id)
+                .then_some(LocalKeyTarget::PanePicker(picker.id));
+        }
+        if let Some(Overlay::Ports(picker)) = &self.overlay
+            && let InputTarget::Ports { picker: id, .. } = target
+            && picker.input_target() == target
+        {
+            return Some(LocalKeyTarget::Ports(id));
+        }
+        if !target.is_pane() {
+            return None;
+        }
+        if self.host_picker.is_some() {
+            return Some(LocalKeyTarget::HostPicker);
+        }
+        if let Some(overlay) = &self.overlay {
+            return Some(LocalKeyTarget::Overlay(std::mem::discriminant(overlay)));
+        }
+        self.check_copy_mode();
+        if self.copy_mode.is_some() {
+            return Some(LocalKeyTarget::CopyMode);
+        }
+        (self.prefix.is_none() && !self.copy_leader && self.scrollback_page(k).is_some())
+            .then_some(LocalKeyTarget::Scrollback)
+    }
+
+    /// A held key stays on the press's route even if focus or a local mode changes.
+    /// The return value allows presses and local repeats to continue through normal dispatch.
+    fn route_key_event(&mut self, code: u32, k: &KeyEvent, info: &KeyInfo, target: InputTarget) -> bool {
+        match k.kind {
+            KeyEventKind::Press => {
+                self.held_keys.remove(&code);
+                if let Some(local) = self.local_key_target(target, k) {
+                    self.held_keys.insert(code, KeyPress::Local(local));
+                }
+                true
+            }
+            KeyEventKind::Repeat => match self.held_keys.get(&code) {
+                Some(KeyPress::Local(original)) => {
+                    let original = *original;
+                    Some(original) == self.local_key_target(target, k)
+                }
+                Some(KeyPress::Terminal { hold, name, unshifted, .. }) => {
+                    if let Some(mut key) = keys::to_rex(k, info) {
+                        key.key.clone_from(name);
+                        key.unshifted = *unshifted;
+                        hold.repeat(key.to_json(), &[]);
+                    }
+                    false
+                }
+                None => false,
+            },
+            KeyEventKind::Release => {
+                if let Some(KeyPress::Terminal { hold, name, unshifted, .. }) = self.held_keys.remove(&code)
+                    && let Some(mut key) = keys::to_rex(k, info)
+                {
+                    key.key = name;
+                    key.unshifted = unshifted;
+                    hold.release(key.to_json());
+                }
+                false
+            }
+        }
+    }
+
+    fn on_key(&mut self, k: KeyEvent, info: &KeyInfo, target: InputTarget) -> Option<String> {
+        if self.status.take().is_some() {
+            self.dirty = true;
+        }
+        if let Some(picker) = &mut self.host_picker {
+            match picker.key(k, &self.server) {
+                Step::Stay => {}
+                Step::Close => {
+                    self.host_picker = None;
+                }
+                Step::CurrentSessions => {
+                    self.host_picker = None;
+                    self.open_sessions();
+                }
+            }
+            self.dirty = true;
+            return None;
+        }
+        if self.overlay.is_some() {
+            self.dirty = true;
+            return self.on_overlay_key(k, target);
+        }
+        self.check_copy_mode();
+        if self.copy_mode.is_some() {
+            self.on_copy_key(k, info);
+            return None;
+        }
+        if std::mem::take(&mut self.copy_leader) {
+            if k.code == KeyCode::Char('[') && k.modifiers.is_empty() {
+                self.enter_copy_mode();
+            }
+            self.dirty = true;
+            return None;
+        }
+        if self.prefix.is_none() && copy_mode::is_gui_leader(&k) {
+            self.copy_leader = true;
+            self.dirty = true;
+            return None;
+        }
+        let is_prefix = self.bindings.is_prefix(k);
+        let connection = target.connection();
+        if let Some(mut context) = self.prefix.take() {
+            self.dirty = true;
+            context.connection = context.connection.filter(|&prefix| Some(prefix) == connection);
+            context.layout_epoch = context.layout_epoch.filter(|&prefix| Some(prefix) == target.layout_epoch());
+            if let Some(command) = self.bindings.lookup(k) {
+                return self.command(command, context, k.kind);
+            }
+            if k.code != KeyCode::Esc {
+                self.status = Some(format!("Unknown command · {} help", self.bindings.shortcut(Command::Help)));
+            }
+            return None;
+        }
+        if is_prefix {
+            self.prefix = Some(CommandContext { connection, layout_epoch: target.layout_epoch() });
+            self.dirty = true;
+            return None;
+        }
+        if let Some((block, up)) = self.scrollback_page(&k) {
+            self.scroll_page(&block, up);
+            return None;
+        }
+        self.follow_focused();
+        self.send_key(&k, info, connection);
+        None
+    }
+
+    fn enter_copy_mode(&mut self) {
+        self.clear_selection();
+        self.drag = None;
+        self.copy_mode = self
+            .focused_block()
+            .and_then(|block| self.panes.get_mut(&block).and_then(|pane| CopySession::new(&block, pane)));
+        self.dirty = true;
+    }
+
+    fn leave_copy_mode(&mut self) {
+        if let Some(copy) = self.copy_mode.take() {
+            if let Some(pane) = self.panes.get_mut(&copy.mode.block) {
+                copy.restore(pane);
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn check_copy_mode(&mut self) {
+        if let Some(copy) = &self.copy_mode
+            && (self.focused_block().as_deref() != Some(copy.mode.block.as_str())
+                || !self.panes.get(&copy.mode.block).is_some_and(|pane| copy.same_screen(pane)))
+        {
+            self.leave_copy_mode();
+        }
+    }
+
+    fn on_copy_key(&mut self, k: KeyEvent, info: &KeyInfo) {
+        let Some(copy) = &mut self.copy_mode else { return };
+        let Some(pane) = self.panes.get_mut(&copy.mode.block) else { return };
+        match copy.key(k, info, pane) {
+            Outcome::Stay => {}
+            Outcome::Leave => self.leave_copy_mode(),
+            Outcome::Copy(text) => {
+                self.leave_copy_mode();
+                self.copy(&text);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn on_overlay_key(&mut self, k: KeyEvent, target: InputTarget) -> Option<String> {
+        self.poll_session_picker();
+        let overlay = self.overlay.take()?;
+        let received = target.connection();
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match overlay {
+            Overlay::CloseSession(confirm) => self.confirm_close(confirm, k, target),
+            Overlay::Float(adjust) => self.float_key(adjust, k, received),
+            Overlay::Commands { mut menu, context } => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter if k.modifiers.is_empty() && k.kind == KeyEventKind::Press => {
+                    if let Some(command) = menu.chosen() {
+                        if !matches!(command, Command::Detach | Command::Help)
+                            && !context.connection.is_some_and(|connection| {
+                                received == Some(connection)
+                                    && self.displayed_connection == received
+                                    && self.accepts(connection)
+                            })
+                        {
+                            self.connection_changed();
+                            return None;
+                        }
+                        return self.command(
+                            command,
+                            CommandContext { layout_epoch: target.layout_epoch(), ..context },
+                            k.kind,
+                        );
+                    }
+                    self.overlay = Some(Overlay::Commands { menu, context });
+                }
+                _ => {
+                    menu.key(k, &self.bindings);
+                    self.overlay = Some(Overlay::Commands { menu, context });
+                }
+            },
+            Overlay::PanePicker(picker) => self.rearrangement_key(picker, k, target),
+            Overlay::Transfer(panel) => self.transfer_key(panel, k, received),
+            Overlay::Prompt { kind, mut text } => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => self.submit_prompt(kind, text.trim().to_owned(), received),
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.overlay = Some(Overlay::Prompt { kind, text });
+                }
+                KeyCode::Char('u') if ctrl => self.overlay = Some(Overlay::Prompt { kind, text: String::new() }),
+                KeyCode::Char('c') if ctrl => {}
+                KeyCode::Char(c) if !ctrl => {
+                    text.push(c);
+                    self.overlay = Some(Overlay::Prompt { kind, text });
+                }
+                _ => self.overlay = Some(Overlay::Prompt { kind, text }),
+            },
+            Overlay::Resume(mut resume) => {
+                match k.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return None,
+                    KeyCode::Char('c') if ctrl => return None,
+                    KeyCode::Up | KeyCode::Char('k') => resume.scroll = resume.scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if let Some(limit) = resume.scroll_limit(self.pane_area()) {
+                            resume.scroll = (resume.scroll + 1).min(limit);
+                        }
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Resume(resume));
+            }
+            Overlay::Ports(picker) => self.ports_key(picker, k, target),
+            Overlay::Sessions(picker) => self.session_picker_key(picker, k, target),
+            Overlay::Activity(mut picker) => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Char('c') if ctrl => {}
+                KeyCode::Enter if k.modifiers.is_empty() => {
+                    if let Some((connection, choice)) = picker.chosen() {
+                        self.switch_from_target(
+                            choice.target.session.clone(),
+                            Some(OpenTarget::Activity(choice)),
+                            connection,
+                            received,
+                        );
+                    } else {
+                        self.overlay = Some(Overlay::Activity(picker));
+                    }
+                }
+                _ => {
+                    picker.key(k);
+                    self.overlay = Some(Overlay::Activity(picker));
+                }
+            },
+            opening @ Overlay::TargetOpening { .. } => self.overlay = Some(opening),
+            Overlay::Open => {
+                self.overlay = Some(Overlay::Open);
+                self.on_open_key(k, target);
+            }
+        }
+        None
+    }
+
+    fn submit_prompt(&mut self, kind: PromptKind, text: String, received: Option<u64>) {
+        let s = self.session_id.clone();
+        match kind {
+            // An empty label restores the one Rex made up, which is a fine way to clear a name.
+            PromptKind::WindowLabel(window) => {
+                self.call("session.set_window_label", json!({"session_id": s, "window_id": window, "label": text}));
+            }
+            PromptKind::SessionLabel => self.call("session.set_label", json!({"session_id": s, "label": text})),
+            PromptKind::NewSession(connection) => {
+                let failed = "Could not create the session. Check the session list and try again.";
+                if !self.painted_picker(connection, received) {
+                    return;
+                }
+                let Some(action) = self.prepare_creation(connection, failed) else { return };
+                let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+                let label = (!text.is_empty()).then_some(text.as_str());
+                let create = action.with(CreateSession::shell(label, None));
+                self.reset_navigation();
+                // A new session has no ID to head for until it exists.
+                let seq = self.switches.begin(None);
+                self.tasks.spawn(async move {
+                    let mut reconcile = false;
+                    let msg = match create.session_id().await {
+                        Ok(session_id) => AppMsg::SessionCreated { connection, seq, session_id },
+                        Err(e) => {
+                            let unconfirmed = is_create_unconfirmed(&e);
+                            let status = if unconfirmed {
+                                reconcile = true;
+                                "Session not confirmed. Check the session list.".into()
+                            } else {
+                                create_failure(&ctl, connection, failed, &e)
+                            };
+                            AppMsg::SwitchFailed {
+                                seq,
+                                report_if_stale: unconfirmed || status == CONNECTION_CHANGED,
+                                status,
+                            }
+                        }
+                    };
+                    let _ = tx.send(msg);
+                    if reconcile {
+                        session::reconcile_session_list(&ctl, connection).await;
+                    }
+                });
+            }
+        }
+    }
+
+    /// Programs that take over scrolling get Shift+Page Up and Down themselves.
+    fn scrollback_page(&self, k: &KeyEvent) -> Option<(String, bool)> {
+        let up = match (k.modifiers, k.code) {
+            (KeyModifiers::SHIFT, KeyCode::PageUp) => true,
+            (KeyModifiers::SHIFT, KeyCode::PageDown) => false,
+            _ => return None,
+        };
+        let block = self.focused_block()?;
+        matches!(self.panes.get(&block)?.wheel(), Wheel::Scrollback).then_some((block, up))
+    }
+
+    fn scroll_page(&mut self, block: &str, up: bool) {
+        let rows = self.placement.panes().find(|(b, _)| *b == block).map_or(1, |(_, r)| r.h.max(2) - 1);
+        if let Some(pane) = self.panes.get_mut(block) {
+            pane.scroll(if up { -(rows as isize) } else { rows as isize });
+            self.dirty = true;
+        }
+    }
+
+    /// Typing goes to the bottom of the focused pane, where the program is.
+    fn follow_focused(&mut self) {
+        self.clear_selection();
+        if let Some(block) = self.focused_block()
+            && let Some(p) = self.panes.get_mut(&block)
+            && p.scrolled().is_some()
+        {
+            p.scroll_to_bottom();
+            self.dirty = true;
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        if let Some(block) = self.selection.take() {
+            if let Some(p) = self.panes.get_mut(&block) {
+                p.clear_selection();
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Keeps a selection drag held past a pane's edge scrolling.
+    fn autoscroll(&mut self) {
+        if let Some(Drag::Select { block, at }) = &self.drag
+            && let Some(pane) = self.panes.get_mut(block)
+            && pane.select_autoscroll(*at)
+        {
+            self.dirty = true;
+        }
+    }
+
+    fn pane_at(&self, x: u16, y: u16) -> Option<(String, Rect)> {
+        // Floating layers come later in draw order, so search back to front.
+        self.placement.pane_at(x, y).cloned()
+    }
+
+    /// A click on a window tab switches to that window; one on the session
+    /// name opens the session list.
+    fn click_status(&mut self, x: u16) {
+        let tabs = &self.painted_tabs;
+        self.dirty |= self.status.take().is_some();
+        if x < tabs.session_end {
+            self.open_sessions();
+        } else if let Some(tab) = tabs.windows.iter().find(|tab| tab.span.contains(&x)) {
+            self.focus_pointer_window(tab.id.clone());
+        }
+    }
+
+    /// Calls a method in the background. Its effect comes back as events,
+    /// and a failure shows in the status line.
+    fn call(&mut self, method: &str, payload: Value) {
+        if method.starts_with("session.focus_") {
+            self.reset_navigation();
+        }
+        let response = self.ctl.request(method, payload);
+        let (tx, method) = (self.msg_tx.clone(), method.to_owned());
+        self.tasks.spawn(async move {
+            if let Err(e) = response.await {
+                let _ = tx.send(AppMsg::Status(format!("{method}: {e:#}")));
+            }
+        });
+    }
+
+    fn copy(&mut self, text: &str) {
+        self.clipboard.cancel();
+        host::copy_to_clipboard(text);
+        self.status = Some(format!("copied {} characters", text.chars().count()));
+        self.dirty = true;
+    }
+
+    fn terminal_input_block(&self) -> Option<String> {
+        if self.navigation.holds_input() {
+            return None;
+        }
+        let block = if let Some(block) = self.pending_pointer_focus() {
+            block.to_owned()
+        } else if let Some(target) = &self.navigation.painted_target {
+            // A peer can move Rex focus before the updated view is painted.
+            if target.session != self.session_id || !self.displayed_connection.is_some_and(|c| self.accepts(c)) {
+                return None;
+            }
+            target.pane.clone()
+        } else {
+            self.focused_block()?
+        };
+        self.is_terminal(&block).then_some(block)
+    }
+
+    fn send_key(&mut self, k: &KeyEvent, info: &KeyInfo, connection: Option<u64>) {
+        let Some(key) = keys::to_rex(k, info) else { return };
+        let Some(connection) = connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c)) else {
+            self.status = Some(KEY_NOT_SENT.into());
+            self.dirty = true;
+            return;
+        };
+        let Some(block) = self.terminal_input_block() else { return };
+        if let Some(code) = self.kitty_code(info) {
+            if let Some(hold) =
+                self.input.hold_key_on_connection(connection, &self.session_id, &block, key.to_json(), code)
+            {
+                self.held_keys
+                    .insert(code, KeyPress::Terminal { hold, block, name: key.key, unshifted: key.unshifted });
+            }
+        } else if self.pending_pointer_focus().is_some() || self.navigation.painted_target.is_some() {
+            self.input.key_to_block_on_connection(connection, &self.session_id, &block, key.to_json(), &[]);
+        } else {
+            self.input.focused_key_on_connection(connection, &self.session_id, &block, key.to_json(), &[]);
+        }
+    }
+
+    fn forget_held_keys(&mut self, block: &str) {
+        self.held_keys.retain(|_, press| !matches!(press, KeyPress::Terminal { block: held, .. } if held == block));
+    }
+
+    fn accepts(&self, connection: u64) -> bool {
+        self.offline.is_none()
+            && self.connection == connection
+            && self.ctl.connection() == connection
+            && self.ctl.is_up()
+    }
+
+    fn current_input_view(&self) -> Option<u64> {
+        self.view_connection.filter(|&connection| self.accepts(connection))
+    }
+
+    fn connection_changed(&mut self) {
+        self.status = Some(CONNECTION_CHANGED.into());
+        self.dirty = true;
+    }
+
+    fn painted_picker(&mut self, connection: u64, received: Option<u64>) -> bool {
+        if received == Some(connection) && self.painted_input.get().connection() == received && self.accepts(connection)
+        {
+            return true;
+        }
+        self.connection_changed();
+        false
+    }
+
+    fn prepare_creation(&mut self, connection: u64, failed: &'static str) -> Option<CreateAction> {
+        match self.ctl.prepare_creation(connection) {
+            Ok(action) => Some(action),
+            Err(_) => {
+                self.status = Some(connection_status(&self.ctl, connection, failed));
+                self.dirty = true;
+                None
+            }
+        }
+    }
+
+    fn create_in_session<T: Create + 'static>(
+        &mut self,
+        context: CommandContext,
+        input: T,
+        unconfirmed: &'static str,
+        failed: &'static str,
+    ) {
+        let Some(connection) = context
+            .connection
+            .filter(|&connection| self.displayed_connection == Some(connection) && self.accepts(connection))
+        else {
+            self.connection_changed();
+            return;
+        };
+        let Some(action) = self.prepare_creation(connection, failed) else { return };
+        self.reset_navigation();
+        let (ctl, tx, session_id) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+        let create = action.with(input);
+        self.tasks.spawn(async move {
+            if let Err(error) = create.acknowledge().await {
+                let unknown = is_create_unconfirmed(&error);
+                let status =
+                    if unknown { unconfirmed.into() } else { create_failure(&ctl, connection, failed, &error) };
+                let _ = tx.send(AppMsg::Status(status));
+                if unknown && let Ok(view) = read_view(&ctl, connection, &session_id).await {
+                    let _ = tx.send(AppMsg::View { connection, session_id, view: Some(view) });
+                }
+            }
+        });
+    }
+
+    fn command(&mut self, command: Command, context: CommandContext, kind: KeyEventKind) -> Option<String> {
+        if self.closing.closed
+            && !matches!(
+                command,
+                Command::Detach
+                    | Command::Sessions
+                    | Command::Hosts
+                    | Command::Activity
+                    | Command::UndoClose
+                    | Command::Help
+            )
+        {
+            self.status = Some(format!(
+                "Press {} to undo or {} to choose a session.",
+                self.bindings.shortcut(Command::UndoClose),
+                self.bindings.shortcut(Command::Sessions),
+            ));
+            return None;
+        }
+        let s = json!(self.session_id);
+        let dir = |d: &str| json!({"session_id": s, "direction": d, "wrap": true});
+        let (method, payload) = match command {
+            Command::Detach => {
+                if !self.transfer.running() {
+                    return Some("detached".into());
+                }
+                self.transfer_details();
+                return None;
+            }
+            Command::Upload => {
+                self.open_transfer(transfer::Direction::Upload, context.connection);
+                return None;
+            }
+            Command::Download => {
+                self.open_transfer(transfer::Direction::Download, context.connection);
+                return None;
+            }
+            Command::TransferStatus => {
+                self.transfer_details();
+                return None;
+            }
+            Command::ScriptQuestion => {
+                self.open_script_question(context.connection);
+                return None;
+            }
+            Command::Navigate(direction) => {
+                self.navigate(direction, context);
+                return None;
+            }
+            Command::ResizePane(direction) => {
+                self.resize_pane(context, direction);
+                return None;
+            }
+            Command::NewFloat => {
+                self.new_float(context);
+                return None;
+            }
+            Command::FocusFloat => {
+                self.focus_float(context);
+                return None;
+            }
+            Command::AdjustFloat => {
+                self.adjust_float(context);
+                return None;
+            }
+            Command::SwapPanes => {
+                self.open_rearrangement(rearrange::Action::Swap, context);
+                return None;
+            }
+            Command::MovePane => {
+                self.open_rearrangement(rearrange::Action::Move, context);
+                return None;
+            }
+            Command::BalanceSplits => {
+                self.open_rearrangement(rearrange::Action::Balance, context);
+                return None;
+            }
+            Command::CopyMode => {
+                self.enter_copy_mode();
+                return None;
+            }
+            Command::FocusLeft => ("session.focus_direction", dir("left")),
+            Command::FocusRight => ("session.focus_direction", dir("right")),
+            Command::FocusUp => ("session.focus_direction", dir("up")),
+            Command::FocusDown => ("session.focus_direction", dir("down")),
+            Command::NextPane => ("session.focus_next_pane", json!({"session_id": s, "wrap": true})),
+            Command::NextWindow => ("session.focus_next_window", json!({"session_id": s, "wrap": true})),
+            Command::PreviousWindow => ("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
+            Command::Window(index) => {
+                let windows = self.view["windows"].as_array()?;
+                let id = windows.get(index)?["window_id"].as_str()?;
+                self.focus_pointer_window(id.to_owned());
+                return None;
+            }
+            Command::NewWindow => {
+                self.create_in_session(
+                    context,
+                    NewWindow::new(&self.session_id, session::shell_layout(None)),
+                    "Window not confirmed. Check the window list.",
+                    "Could not open a window. Check the session and try again.",
+                );
+                return None;
+            }
+            Command::SplitRight | Command::SplitDown => {
+                let direction =
+                    if command == Command::SplitRight { Direction::Horizontal } else { Direction::Vertical };
+                let mut split = NewSplit::new(&self.session_id, session::shell_layout(None), direction, Side::After);
+                split.focus = Some(true);
+                self.create_in_session(
+                    context,
+                    split,
+                    "Rex did not confirm the new pane. Check the tab.",
+                    "Could not split the pane. Check the tab and try again.",
+                );
+                return None;
+            }
+            Command::Zoom => ("session.zoom_block", json!({"session_id": s})),
+            Command::ClosePane | Command::CloseWindow | Command::CloseSession => {
+                if kind == KeyEventKind::Press {
+                    let target = match command {
+                        Command::ClosePane => closing::CloseTarget::Pane,
+                        Command::CloseWindow => closing::CloseTarget::Window,
+                        _ => closing::CloseTarget::Session,
+                    };
+                    self.close_target(target, context);
+                }
+                return None;
+            }
+            Command::UndoClose => {
+                if kind == KeyEventKind::Press {
+                    self.undo_close(context);
+                }
+                return None;
+            }
+            Command::NameWindow => {
+                let win = self.active_window()?;
+                let text = if ui::has_default_label(win) { String::new() } else { win["label"].as_str()?.to_owned() };
+                let kind = PromptKind::WindowLabel(win["window_id"].as_str()?.to_owned());
+                self.overlay = Some(Overlay::Prompt { kind, text });
+                return None;
+            }
+            Command::NameSession => {
+                let text = self.view["label"].as_str().unwrap_or_default().to_owned();
+                self.overlay = Some(Overlay::Prompt { kind: PromptKind::SessionLabel, text });
+                return None;
+            }
+            Command::ProgramResume => {
+                self.open_resume(context);
+                return None;
+            }
+            Command::Listeners => {
+                self.open_ports(context);
+                return None;
+            }
+            Command::ReviewLink => {
+                self.review_open_offer();
+                return None;
+            }
+            Command::Sessions => {
+                self.open_sessions();
+                return None;
+            }
+            Command::Hosts => {
+                self.open_hosts();
+                return None;
+            }
+            Command::Activity => {
+                self.open_activity();
+                return None;
+            }
+            Command::Help => {
+                self.drag = None;
+                self.overlay = Some(Overlay::Commands { menu: Menu::default(), context });
+                return None;
+            }
+            Command::SendPrefix => {
+                self.follow_focused();
+                self.send_key(&self.bindings.prefix_event(), &KeyInfo::default(), context.connection);
+                return None;
+            }
+        };
+        if method.starts_with("session.focus_") {
+            self.supersede_pointer_focus();
+        }
+        self.call(method, payload);
+        None
+    }
+
+    fn open_resume(&mut self, context: CommandContext) {
+        let Some(connection) = context.connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c))
+        else {
+            self.connection_changed();
+            return;
+        };
+        let Some(block) = self.focused_block() else { return };
+        self.resume_id = self.resume_id.wrapping_add(1);
+        let id = self.resume_id;
+        let session = self.session_id.clone();
+        let model = self.ctl.program_resume();
+        let unsupported = matches!(model.state(&session, &block), State::Unsupported);
+        let inspection = (!unsupported).then(|| model.inspect(&session, &block));
+        let mut lines =
+            vec![if unsupported { "Program Resume is unavailable on this server revision" } else { "Loading…" }.into()];
+        if !unsupported {
+            if let Some(reply) = self.ctl.request_program_resume(connection, &session, &block) {
+                let tx = self.msg_tx.clone();
+                tokio::spawn(async move {
+                    let records = reply.await.map(|details| details.records);
+                    let _ = tx.send(AppMsg::Resume { id, records });
+                });
+            } else {
+                lines = vec!["Program Resume lookup unavailable".into()];
+            }
+        }
+        self.overlay =
+            Some(Overlay::Resume(ResumeView { id, connection, session, block, inspection, lines, scroll: 0 }));
+        self.dirty = true;
+    }
+
+    fn check_resume(&mut self) {
+        let invalid = match &self.overlay {
+            Some(Overlay::Resume(r)) => {
+                !self.accepts(r.connection)
+                    || self.session_id != r.session
+                    || self.focused_block().as_deref() != Some(&r.block)
+                    || r.inspection.as_ref().is_some_and(|i| !i.is_current())
+            }
+            _ => false,
+        };
+        if invalid {
+            self.overlay = None;
+            self.status = Some("Program Resume view expired; open it again".into());
+            self.dirty = true;
+        }
+    }
+
+    fn open_sessions(&mut self) {
+        if self.transfer.running() {
+            self.transfer_details();
+            return;
+        }
+        let connection = self.connection;
+        // A healthy control connection can list sessions before the old workspace recovers.
+        if !self.accepts(connection) {
+            self.connection_changed();
+            return;
+        }
+        self.picker_request += 1;
+        let mut picker = SessionPicker::new(self.picker_request, connection);
+        picker.load(self.ctl.clone());
+        self.overlay = Some(Overlay::Sessions(Box::new(picker)));
+        self.dirty = true;
+    }
+
+    fn poll_session_picker(&mut self) {
+        if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
+            let view = (self.view_connection == Some(picker.connection)).then(|| SessionView::of(&self.view));
+            self.dirty |= picker.poll(&self.server, &self.session_id, view, &self.announced);
+        }
+    }
+
+    fn session_picker_key(&mut self, mut picker: Box<SessionPicker>, key: KeyEvent, target: InputTarget) {
+        let connection = picker.connection;
+        let painted = InputTarget::SessionPicker { id: picker.id, paint: picker.paint, connection: Some(connection) };
+        let confirm = picker.visible() && target == painted;
+        let received = confirm.then_some(connection);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Char('c') && ctrl {
+            return;
+        }
+        if picker.searching() {
+            if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
+                match key.code {
+                    KeyCode::Esc => picker.stop_search(&self.session_id),
+                    KeyCode::Enter if confirm => {
+                        if let Some(choice) = picker.chosen() {
+                            let id = choice.target.session.clone();
+                            let choice = OpenTarget::Search { choice, picker: picker.id };
+                            self.switch_from_target(id, Some(choice), connection, received);
+                            return;
+                        }
+                    }
+                    KeyCode::Backspace => picker.backspace(),
+                    KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => picker.move_selection(key.code),
+                    KeyCode::Char(c) => picker.paste(&c.to_string()),
+                    _ => {}
+                }
+            }
+        } else {
+            match key.code {
+                KeyCode::Tab => {
+                    self.open_activity();
+                    return;
+                }
+                KeyCode::Esc | KeyCode::Char('q') => return,
+                KeyCode::Char('/') => picker.start_search(),
+                KeyCode::Enter if confirm => {
+                    if let Some(choice) = picker.chosen() {
+                        self.switch_from_picker(choice.target.session, connection, received);
+                        return;
+                    }
+                }
+                KeyCode::Char('g') => {
+                    self.open_hosts();
+                    return;
+                }
+                KeyCode::Char('n') if confirm => {
+                    if self.painted_picker(connection, received) {
+                        self.overlay =
+                            Some(Overlay::Prompt { kind: PromptKind::NewSession(connection), text: String::new() });
+                    }
+                    return;
+                }
+                KeyCode::Char(c @ '1'..='9') if confirm => {
+                    if let Some(id) = picker.numbered(c as usize - '1' as usize) {
+                        self.switch_from_picker(id, connection, received);
+                        return;
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => picker.move_selection(KeyCode::Up),
+                KeyCode::Down | KeyCode::Char('j') => picker.move_selection(KeyCode::Down),
+                _ => {}
+            }
+        }
+        self.overlay = Some(Overlay::Sessions(picker));
+    }
+
+    fn open_activity(&mut self) {
+        self.overlay = Some(Overlay::Activity(ActivityPicker::new(self.server.clone(), self.session_id.clone())));
+    }
+
+    fn switch_from_picker(&mut self, id: String, connection: u64, received: Option<u64>) {
+        self.switch_from_target(id, None, connection, received);
+    }
+
+    fn switch_from_target(&mut self, id: String, choice: Option<OpenTarget>, connection: u64, received: Option<u64>) {
+        if !self.painted_picker(connection, received)
+            || (!self.navigation.pending() && self.switches.target() == Some(id.as_str()))
+        {
+            return;
+        }
+        if self.transfer.running() && id != self.session_id {
+            self.transfer_details();
+            return;
+        }
+        self.switch_to_session(id, choice, connection);
+    }
+
+    fn switch_to_session(&mut self, id: String, choice: Option<OpenTarget>, connection: u64) {
+        self.reset_navigation();
+        if choice.is_none() && id == self.session_id && self.view_connection == Some(connection) && !self.closing.closed
+        {
+            self.switches.cancel();
+            return;
+        }
+        let detach = self.extra_attachments.get(&id).map(|cleanup| cleanup.detach);
+        if detach == Some(DetachState::Pending) {
+            self.status = Some("Still closing the previous attachment. Try again in a moment.".into());
+            return;
+        }
+        let seq = self.switches.begin(Some(&id));
+        if let Some(choice) = &choice {
+            let kind = match choice {
+                OpenTarget::Activity(_) => OpeningKind::Activity,
+                OpenTarget::Search { picker, .. } => OpeningKind::Search(*picker),
+            };
+            self.overlay = Some(Overlay::TargetOpening { seq, kind });
+        }
+        if detach == Some(DetachState::TimedOut) {
+            // A late detach could undo a new attach to the same session.
+            let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+            self.tasks.spawn(async move {
+                let attached = client_has_session(&ctl, connection, &id).await;
+                let _ = tx.send(AppMsg::SwitchAfterDetachCheck { connection, seq, session_id: id, attached, choice });
+            });
+            return;
+        }
+        self.extra_attachments.remove(&id);
+        self.open_session_target(connection, seq, id, false, choice);
+    }
+
+    fn open_session(&mut self, connection: u64, seq: u64, id: String, created: bool) {
+        self.open_session_target(connection, seq, id, created, None);
+    }
+
+    fn open_session_target(
+        &mut self,
+        connection: u64,
+        seq: u64,
+        id: String,
+        created: bool,
+        choice: Option<OpenTarget>,
+    ) {
+        self.opening.insert(seq, Opening { connection, session_id: id.clone(), destroyed: false });
+        let attach = id != self.session_id || self.view_connection != Some(connection);
+        let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+        self.tasks.spawn(async move {
+            let view = match choice {
+                Some(OpenTarget::Activity(choice)) => focus_activity_pane(&ctl, connection, choice, attach).await,
+                Some(OpenTarget::Search { choice, .. }) => choice.open(&ctl, connection, attach).await,
+                None => attach_on_connection(&ctl, connection, &id).await,
+            };
+            let _ = tx.send(AppMsg::SessionOpened { connection, seq, session_id: id, created, view });
+        });
+    }
+
+    fn finish_target_open(&mut self, seq: u64) -> Option<OpeningKind> {
+        if let Some(Overlay::TargetOpening { seq: pending, kind }) = self.overlay
+            && pending == seq
+        {
+            self.overlay = None;
+            self.dirty = true;
+            Some(kind)
+        } else {
+            None
+        }
+    }
+
+    fn opening_session(&self, id: &str) -> bool {
+        self.opening
+            .values()
+            .any(|open| open.session_id == id && self.ctl.same_client_on_connection(open.connection, self.connection))
+    }
+
+    fn detach_extra_session(&mut self, connection: u64, seq: u64, session_id: String) {
+        self.extra_attachments.insert(
+            session_id.clone(),
+            AttachmentCleanup {
+                original: connection,
+                seq,
+                check_started_on: Some(connection),
+                checking_on: None,
+                awaiting_join: false,
+                detach: DetachState::Pending,
+            },
+        );
+        let response = self.ctl.request_on_connection(connection, "session.detach", json!({"session_id": session_id}));
+        let tx = self.msg_tx.clone();
+        self.tasks.spawn(async move {
+            let _ = tx.send(AppMsg::AttachmentDetached { connection, seq, session_id, result: response.await });
+        });
+    }
+
+    fn track_unopened_session(&mut self, connection: u64, seq: u64, id: String, uncertain: bool) {
+        if !self.ctl.same_client_on_connection(connection, self.connection) && self.accepts(self.connection) {
+            return;
+        }
+        let in_use = id == self.session_id || self.switches.target() == Some(id.as_str()) || self.opening_session(&id);
+        if in_use && !uncertain {
+            return;
+        }
+        let cleanup = self.extra_attachments.entry(id).or_insert(AttachmentCleanup {
+            original: connection,
+            seq,
+            check_started_on: None,
+            checking_on: None,
+            awaiting_join: false,
+            detach: DetachState::Idle,
+        });
+        cleanup.awaiting_join |= uncertain;
+        // An attach can complete after an earlier inventory or detach.
+        // Wait for any outstanding reply, then check the new evidence.
+        cleanup.check_started_on = None;
+        if !in_use {
+            self.reconcile_extra_attachments();
+        }
+    }
+
+    fn reconcile_extra_attachments(&mut self) {
+        let connection = self.connection;
+        if !self.accepts(connection) {
+            return;
+        }
+        let (ctl, tx, tasks) = (&self.ctl, &self.msg_tx, &mut self.tasks);
+        self.extra_attachments.retain(|id, cleanup| {
+            if !ctl.same_client_on_connection(cleanup.original, connection) {
+                // Keep the record if another loss raced this check. A genuinely
+                // new client cannot have inherited the attachment.
+                return ctl.connection() != connection || !ctl.is_up();
+            }
+            if cleanup.detach != DetachState::Pending
+                && cleanup.check_started_on != Some(connection)
+                && cleanup.checking_on != Some(connection)
+            {
+                cleanup.check_started_on = Some(connection);
+                cleanup.checking_on = Some(connection);
+                let (ctl, tx, session_id, seq) = (ctl.clone(), tx.clone(), id.clone(), cleanup.seq);
+                tasks.spawn(async move {
+                    let attached = check_attachment(&ctl, connection, &session_id).await;
+                    let _ = tx.send(AppMsg::AttachmentChecked { connection, seq, session_id, attached });
+                });
+            }
+            true
+        });
+    }
+
+    fn on_attachment_checked(&mut self, connection: u64, seq: u64, session_id: String, attached: Option<bool>) {
+        if !self.accepts(connection) {
+            return;
+        }
+        let opening = self.opening_session(&session_id);
+        let Some(cleanup) = self.extra_attachments.get_mut(&session_id).filter(|cleanup| cleanup.seq == seq) else {
+            return;
+        };
+        cleanup.checking_on = None;
+        if opening || session_id == self.session_id || self.switches.target() == Some(&session_id) {
+            return;
+        }
+        if cleanup.check_started_on != Some(connection) {
+            self.reconcile_extra_attachments();
+            return;
+        }
+        match attached {
+            Some(false) if !cleanup.awaiting_join => {
+                self.extra_attachments.remove(&session_id);
+            }
+            Some(false) => {}
+            Some(true) if cleanup.detach == DetachState::Idle => {
+                self.detach_extra_session(connection, seq, session_id);
+            }
+            Some(true) | None => {
+                // Keep the record so a later resume can try again.
+                self.status = Some(ATTACHMENT_UNCONFIRMED.into());
+            }
+        }
+    }
+
+    fn on_control(&mut self, event: control::Event) -> Option<String> {
+        match event {
+            control::Event::Server { connection, seq, event, received_at } => match event["type"].as_str() {
+                Some("client_prompt_requested") => {
+                    self.request_script_question(connection, &event["payload"], received_at)
+                }
+                Some("client_prompt_ended") => self.end_script_question(connection, &event["payload"]),
+                Some("client_perform_requested") if event["payload"]["action"] == rex_core::open_request::ACTION => {
+                    self.on_open_requested(connection, &event["payload"], received_at)
+                }
+                _ => return self.on_server_event(connection, seq, &event),
+            },
+            control::Event::Lost(why) => self.on_lost(why),
+            control::Event::Back { resumed, connection } => self.on_back(connection, resumed),
+            control::Event::Gone(why) => return Some(why),
+        }
+        None
+    }
+
+    fn drain_control(&mut self, events: &mut mpsc::UnboundedReceiver<control::Event>) -> Option<String> {
+        for _ in 0..events.len() {
+            if let Ok(event) = events.try_recv()
+                && let Some(reason) = self.on_control(event)
+            {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
+    fn deliver_msg(&mut self, msg: AppMsg, events: &mut mpsc::UnboundedReceiver<control::Event>) -> Option<String> {
+        // Replies and view changes wake different select arms. Apply queued
+        // events before accepting a result tied to the displayed target.
+        if matches!(
+            msg,
+            AppMsg::SessionOpened { view: Ok(_), .. }
+                | AppMsg::Navigation(_)
+                | AppMsg::CloseFinished { .. }
+                | AppMsg::FloatDone(_)
+                | AppMsg::Rearranged(_)
+                | AppMsg::Resume { .. }
+                | AppMsg::OpenStaged { .. }
+                | AppMsg::OpenForwardPrepared { .. }
+                | AppMsg::OpenAccepted { .. }
+                | AppMsg::PointerFocus(_)
+                | AppMsg::MouseMode(_)
+                | AppMsg::PaneResized { .. }
+                | AppMsg::Ports(_)
+        ) && let Some(reason) = self.drain_control(events)
+        {
+            return Some(reason);
+        }
+        self.on_msg(msg);
+        None
+    }
+
+    fn on_msg(&mut self, msg: AppMsg) {
+        self.check_resume();
+        match msg {
+            AppMsg::CloseFinished { connection, action, reply } => self.finish_close(connection, action, reply),
+            AppMsg::FloatDone(reply) => self.float_done(reply),
+            AppMsg::Navigation(reply) => self.on_navigation(reply),
+            AppMsg::Rearranged(completion) => self.finish_rearrangement(completion),
+            AppMsg::Resume { id, records } => {
+                if let Some(Overlay::Resume(view)) = self.overlay.as_mut().filter(|overlay| matches!(overlay, Overlay::Resume(r) if r.id == id && r.inspection.as_ref().is_some_and(Inspection::is_current))) {
+                    view.lines = records.map_or_else(|| vec!["Could not read Program Resume records".into()], |records| resume_lines(&records));
+                    view.scroll = 0;
+                }
+            }
+            AppMsg::View { connection, session_id, view } => {
+                if session_id != self.session_id || self.closing.closed || !self.accepts(connection) {
+                    return;
+                }
+                self.on_view_reply(connection, view);
+            }
+            AppMsg::ClosedStreamView { connection, block, stream, view } => {
+                if !self.accepts(connection) || !self.is_current_stream(&block, stream) {
+                    return;
+                }
+                let view = session::unwrap_view(view);
+                if view.is_object() && SessionView::of(&view).session_id().is_none_or(|id| id == self.session_id) {
+                    self.on_view(connection, view);
+                    // A view can skip the removal if Undo Close has already restored the pane.
+                    if self.is_current_stream(&block, stream) {
+                        self.streams.remove(&block);
+                        self.ensure_stream(&block);
+                    }
+                }
+            }
+            AppMsg::PaneResized { connection, epoch, result } => self.pane_resized(connection, epoch, result),
+            AppMsg::ProgramStatus { connection, block, read, sample } => {
+                if self.accepts(connection) {
+                    self.dirty |= self.activity.sample(&block, read, sample);
+                }
+            }
+            AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
+            AppMsg::PointerPasteFinished(id) => self.pointer_paste_finished(id),
+            AppMsg::MouseMode(reply) => self.mouse_mode_replied(reply),
+            AppMsg::Ports(reply) => self.on_ports(reply),
+            AppMsg::ScriptQuestionReplyFailed(connection) => {
+                if self.accepts(connection) {
+                    self.status = Some("Script answer was not confirmed".into());
+                }
+            }
+            AppMsg::OpenStaged { id, result } => self.on_open_staged(id, result),
+            AppMsg::OpenForwardPrepared { id, result } => self.on_open_forward_prepared(id, result),
+            AppMsg::OpenAccepted { id, accepted } => self.finish_open(id, accepted),
+            AppMsg::Status(s) => self.status = Some(s),
+            AppMsg::SwitchFailed { seq, status, report_if_stale } => {
+                if self.switches.finish(seq) || self.switches.finish_interrupted(seq) || report_if_stale {
+                    self.status = Some(status);
+                }
+            }
+            AppMsg::SessionCreated { connection, seq, session_id } => {
+                if self.accepts(connection) && self.switches.set_target(seq, &session_id) {
+                    self.open_session(connection, seq, session_id, true);
+                } else {
+                    self.status = Some(SESSION_CREATED_NOT_OPENED.into());
+                }
+            }
+            AppMsg::SessionOpened { connection, seq, session_id, created, view } => {
+                let target = self.finish_target_open(seq);
+                let destroyed = self.opening.remove(&seq).is_some_and(|open| open.destroyed);
+                let uncertain = view.as_ref().is_err_and(control::is_outcome_unknown);
+                let view = view.ok().filter(Value::is_object).filter(|view| {
+                    !matches!(target, Some(OpeningKind::Search(_)))
+                        || !self.announced.newer_than(&session_id, SessionView::of(view).revision())
+                });
+                let current = self.accepts(connection);
+                // The reply may reach the UI before Lost. End this switch
+                // either way so its own target cannot suppress reconciliation.
+                let wanted = self.switches.finish(seq);
+                let interrupted = self.switches.finish_interrupted(seq);
+                if session_id == self.session_id && !created && !self.closing.closed {
+                    if uncertain {
+                        self.track_unopened_session(connection, seq, session_id, true);
+                    }
+                    if let Some(target) = target
+                        && (!current || view.is_none())
+                    {
+                        self.status = Some(target.failure().into());
+                    } else if current && (wanted || view.is_some()) {
+                        self.on_view_reply(connection, view);
+                    }
+                    return;
+                }
+                let Some(view) = view.filter(|_| current && !destroyed) else {
+                    if created || wanted || interrupted {
+                        self.status = Some(
+                            if created {
+                                SESSION_CREATED_NOT_OPENED
+                            } else {
+                                target.map_or(SESSION_NOT_OPENED, OpeningKind::failure)
+                            }
+                            .into(),
+                        );
+                    }
+                    if !destroyed {
+                        self.track_unopened_session(connection, seq, session_id, uncertain);
+                    }
+                    self.dirty = true;
+                    return;
+                };
+                if !wanted {
+                    self.track_unopened_session(connection, seq, session_id, false);
+                    return;
+                }
+                self.show_session(connection, seq, session_id, view);
+            }
+            AppMsg::SwitchAfterDetachCheck { connection, seq, session_id, attached, choice } => {
+                if !self.accepts(connection) {
+                    self.finish_target_open(seq);
+                    if self.switches.finish(seq) || self.switches.finish_interrupted(seq) {
+                        self.connection_changed();
+                    }
+                    return;
+                }
+                if !self.switches.set_target(seq, &session_id) {
+                    return;
+                }
+                if attached == Some(false) {
+                    self.extra_attachments.remove(&session_id);
+                    self.open_session_target(connection, seq, session_id, false, choice);
+                } else {
+                    self.finish_target_open(seq);
+                    self.switches.finish(seq);
+                    self.status = Some(DETACH_UNRESOLVED.into());
+                }
+            }
+            AppMsg::AttachmentChecked { connection, seq, session_id, attached } => {
+                self.on_attachment_checked(connection, seq, session_id, attached);
+            }
+            AppMsg::AttachmentDetached { connection, seq, session_id, result } => {
+                if let Some(cleanup) = self.extra_attachments.get_mut(&session_id).filter(|cleanup| cleanup.seq == seq)
+                {
+                    match result {
+                        Ok(_) if cleanup.check_started_on.is_none() => {
+                            cleanup.detach = DetachState::Idle;
+                            self.reconcile_extra_attachments();
+                        }
+                        Ok(_) => {
+                            self.extra_attachments.remove(&session_id);
+                        }
+                        Err(error) => {
+                            // A late detach may still take effect. A later inventory can
+                            // clear this record, but must never cause a retry after a timeout.
+                            cleanup.detach =
+                                if control::is_unanswered(&error) { DetachState::TimedOut } else { DetachState::Idle };
+                            if self.accepts(connection) {
+                                self.status = Some(ATTACHMENT_UNCONFIRMED.into());
+                            }
+                            self.reconcile_extra_attachments();
+                        }
+                    }
+                }
+                self.navigation_detached(&session_id);
+            }
+        }
+        self.check_resume();
+        self.cancel_ineligible_clipboard();
+        self.dirty = true;
+    }
+
+    fn show_session(&mut self, connection: u64, seq: u64, session_id: String, view: Value) {
+        self.finish_script_question(Answer::Cancelled, Some("Session changed"));
+        self.cancel_open_for_context_change();
+        if let Some(Overlay::Commands { context, .. }) = &mut self.overlay {
+            context.connection = None;
+        }
+        self.extra_attachments.remove(&session_id);
+        let previous = std::mem::replace(&mut self.session_id, session_id);
+        if previous != self.session_id {
+            self.retire_active_forwards();
+            self.clean_retired_forwards();
+        }
+        let previous_closed = std::mem::take(&mut self.closing.closed);
+        // Rex doesn't cancel a pending attach when it handles a detach.
+        // The last open reply reconciles the previous session in that case.
+        if !previous_closed && previous != self.session_id && !self.opening_session(&previous) {
+            if self.extra_attachments.get(&previous).is_some_and(|cleanup| cleanup.awaiting_join) {
+                self.track_unopened_session(connection, seq, previous, true);
+            } else {
+                self.detach_extra_session(connection, seq, previous);
+            }
+        }
+        self.reset_panes();
+        self.revision = SessionView::of(&view).revision();
+        self.view = view;
+        self.view_connection = Some(connection);
+        self.reopen_failed = false;
+        self.displayed_connection = None;
+        self.painted_input.clear();
+        self.workspace += 1;
+        self.prefix = None;
+        self.prev = None;
+        self.sync_activity(connection, false);
+        self.send_theme();
+        if self.announced.newer_than(&self.session_id, self.revision) {
+            self.refresh_view(connection);
+        }
+    }
+
+    fn reset_panes(&mut self) {
+        self.cancel_rearrangement();
+        self.layout_epoch += 1;
+        self.clear_pending_resize();
+        self.forget_pointer_targets(|_| true);
+        self.pointer_lost();
+        self.clipboard.clear_view();
+        self.leave_copy_mode();
+        self.copy_leader = false;
+        self.held_keys.clear();
+        self.streams.clear();
+        self.panes.clear();
+        self.requested_size.clear();
+        self.themed.clear();
+        self.bells.clear();
+        self.activity.clear();
+        self.painted_tabs = StatusTabs::default();
+        self.selection = None;
+        self.drag = None;
+    }
+
+    fn forget_pane(&mut self, block: &str) {
+        self.open_pane_closed(block);
+        self.forget_pointer_targets(|target| target == block);
+        self.clipboard.close_block(block);
+        self.panes.remove(block);
+        self.streams.remove(block);
+        self.forget_held_keys(block);
+        self.requested_size.remove(block);
+        self.themed.remove(block);
+    }
+
+    fn on_server_event(&mut self, connection: u64, seq: u64, ev: &Value) -> Option<String> {
+        // Events are ordered, including on a socket whose Back was superseded
+        // before we could use it. Destruction still ends the displayed session.
+        if connection >= self.connection
+            && ev["type"] == "session_destroyed"
+            && ev["payload"]["session_id"] == self.session_id.as_str()
+        {
+            return (!self.locally_destroyed(connection)).then(|| "the session was destroyed".into());
+        }
+        if !self.accepts(connection) {
+            return None;
+        }
+        match ev["type"].as_str() {
+            // A timed-out attach can join after an inventory has already reported it absent.
+            Some("session_event") if ev["payload"]["event"]["type"] == "client_connected" => {
+                let event = &ev["payload"]["event"]["payload"];
+                if let Some(id) = ev["payload"]["session_id"].as_str()
+                    && self.ctl.client_on_connection(connection).is_some_and(|client| event["client_id"] == client)
+                {
+                    if let Some(cleanup) = self.extra_attachments.get_mut(id) {
+                        cleanup.awaiting_join = false;
+                        cleanup.check_started_on = None;
+                        self.reconcile_extra_attachments();
+                    } else {
+                        // Another open can join even after a later visit to this
+                        // session finished and its detach was acknowledged.
+                        self.track_unopened_session(connection, self.switches.latest, id.to_owned(), false);
+                    }
+                }
+            }
+            Some("session_destroyed") => {
+                if let Some(id) = ev["payload"]["session_id"].as_str() {
+                    self.announced.forget(id);
+                    if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
+                        self.dirty |= picker.remove_session(id);
+                    }
+                    self.extra_attachments.remove(id);
+                    for open in self.opening.values_mut() {
+                        if open.connection == connection && open.session_id == id {
+                            open.destroyed = true;
+                        }
+                    }
+                }
+            }
+            // Changes to a session being switched to arrive before its view.
+            Some("session_event") if ev["payload"]["event"]["type"] == "session_view_changed" => {
+                let session = ev["payload"]["session_id"].as_str().unwrap_or_default();
+                let rev = ev["payload"]["event"]["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
+                self.announced.note(session, rev);
+                if session == self.session_id
+                    && !self.closing.closed
+                    && (self.view_connection != Some(connection) || rev > self.revision)
+                {
+                    self.clipboard.cancel();
+                    if matches!(self.overlay, Some(Overlay::Resume(_))) {
+                        self.dirty = true;
+                    }
+                    if !self.navigation.pending() {
+                        self.refresh_view(connection);
+                    }
+                }
+            }
+            Some("session_event") if ev["payload"]["session_id"] == self.session_id.as_str() => {
+                let inner = &ev["payload"]["event"];
+                match inner["type"].as_str() {
+                    Some("block_event") => self.on_block_event(connection, seq, &inner["payload"]),
+                    Some("block_closed") => {
+                        if let Some(b) = inner["payload"]["block_id"].as_str() {
+                            self.forget_pane(b);
+                            self.activity.close(b);
+                            self.forward_block_closed(b);
+                            self.dirty = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn on_block_event(&mut self, connection: u64, seq: u64, ev: &Value) {
+        let fields = &ev["payload"];
+        match ev["name"].as_str() {
+            Some("clipboard_written") => {
+                if let Some(text) = self.on_clipboard_written(connection, ev) {
+                    self.copy(text);
+                }
+            }
+            Some(name @ ("program_status_changed" | "program_status_removed")) => {
+                if self.view_connection == Some(connection)
+                    && let Some(block) = ev["block_id"].as_str()
+                {
+                    self.dirty |= self.activity.event(block, name, fields, seq);
+                }
+            }
+            Some("bell") => {
+                let Some(block) = ev["block_id"].as_str() else { return };
+                let active = self.view["active_window_id"].as_str().unwrap_or_default();
+                if let Some(id) = SessionView::of(&self.view).window_of(block).and_then(|w| w.id())
+                    && id != active
+                {
+                    self.bells.insert(id.to_owned());
+                    self.dirty = true;
+                }
+            }
+            Some("desktop_notification") => {
+                host::notify(fields["title"].as_str().unwrap_or_default(), fields["body"].as_str().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+
+    fn on_lost(&mut self, why: String) {
+        self.cancel_rearrangement();
+        self.held_keys.clear();
+        self.clipboard.clear_view();
+        self.retire_active_forwards();
+        self.reset_script_questions();
+        self.transfer_lost();
+        self.cancel_open_for_context_change();
+        self.offline = Some(why);
+        self.pointer_lost();
+        if matches!(self.overlay, Some(Overlay::Sessions(_))) {
+            self.overlay = None;
+            self.connection_changed();
+        }
+        self.view_connection = None;
+        self.reopen_failed = false;
+        self.displayed_connection = None;
+        self.clear_pending_resize();
+        self.painted_input.clear();
+        self.check_float();
+        self.announced = Announced::default();
+        self.reset_navigation();
+        self.switches.interrupt();
+        self.dirty = true;
+    }
+
+    /// Events sent while disconnected are lost, so the view is read again.
+    /// A new client has to attach again and take back the terminals, which
+    /// passed to other clients or none while it was gone.
+    fn on_back(&mut self, connection: u64, resumed: bool) {
+        if self.ctl.connection() != connection || !self.ctl.is_up() {
+            return;
+        }
+        // An older Back can be superseded before the app handles it. Resuming
+        // that client only preserves our attachment if it was the one we used.
+        let resumed = resumed && self.ctl.same_client_on_connection(self.connection, connection);
+        self.held_keys.clear();
+        self.clipboard.clear_view();
+        self.reset_navigation();
+        if self.connection != connection {
+            self.retire_active_forwards();
+        }
+        self.clean_retired_forwards();
+        self.reset_script_questions();
+        self.connection = connection;
+        self.offline = None;
+        if matches!(&self.overlay, Some(Overlay::Sessions(picker)) if picker.connection != connection) {
+            self.overlay = None;
+            self.connection_changed();
+        }
+        if let Some(Overlay::Activity(picker)) = &mut self.overlay {
+            picker.restart(self.server.clone(), self.session_id.clone());
+        }
+        self.reconcile_extra_attachments();
+        self.dirty = true;
+        if self.closing.closed {
+            return;
+        }
+        if resumed {
+            self.refresh_view(connection);
+            return;
+        }
+        // A fresh client cannot establish that its panes are the ones that
+        // received the presses, even if their IDs also exist on this server.
+        self.forget_pointer_targets(|_| true);
+        // What the old client asked of each terminal went with it.
+        self.requested_size.clear();
+        self.themed.clear();
+        let seq = self.switches.start(Some(&self.session_id));
+        self.open_session(connection, seq, self.session_id.clone(), false);
+    }
+
+    fn refresh_view(&mut self, connection: u64) {
+        let (ctl, tx, s) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+        self.tasks.spawn(async move {
+            let view = read_view(&ctl, connection, &s).await.ok();
+            let _ = tx.send(AppMsg::View { connection, session_id: s, view });
+        });
+    }
+
+    fn on_view_reply(&mut self, connection: u64, view: Option<Value>) {
+        if let Some(view) = view.map(session::unwrap_view).filter(Value::is_object) {
+            self.on_view(connection, view);
+        } else if self.view_connection != Some(connection) {
+            self.reopen_failed = true;
+            self.dirty = true;
+        }
+    }
+
+    fn on_view(&mut self, connection: u64, view: Value) {
+        let arriving = SessionView::of(&view);
+        // Reverse can change Rex focus before confirming which pane to display.
+        if self.navigation.pending() {
+            if arriving.supersedes(&self.session_id, self.revision) {
+                self.announced.note(&self.session_id, arriving.revision());
+            }
+            return;
+        }
+        let recovered = self.view_connection != Some(connection);
+        if arriving.supersedes(&self.session_id, if recovered { 0 } else { self.revision }) {
+            let terminals: HashSet<_> = session::blocks(&view)
+                .filter(|block| session::is_terminal(block))
+                .filter_map(|block| block["block_id"].as_str())
+                .collect();
+            self.streams.retain(|block, _| terminals.contains(block.as_str()));
+            self.panes.retain(|block, _| terminals.contains(block.as_str()));
+            self.held_keys.retain(
+                |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
+            );
+            self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
+            self.themed.retain(|block| terminals.contains(block.as_str()));
+            if recovered || arriving.revision() != self.revision {
+                self.layout_epoch += 1;
+            }
+            self.revision = arriving.revision();
+            self.forget_pointer_targets(|block| !terminals.contains(block));
+            self.view = view;
+            self.view_connection = Some(connection);
+            self.reopen_failed = false;
+            self.cancel_ineligible_clipboard();
+            self.check_recovered_mouse_modes();
+            self.check_resume();
+            self.sync_activity(connection, recovered);
+            if recovered {
+                // Even an unchanged view must reach the screen before creates can use it.
+                self.prev = None;
+            }
+            self.claim_unowned();
+            self.send_theme();
+            self.dirty = true;
+            if self.announced.newer_than(&self.session_id, self.revision) {
+                self.refresh_view(connection);
+            }
+        }
+    }
+
+    fn sync_activity(&mut self, connection: u64, recovered: bool) {
+        for (block, read) in self.activity.sync(SessionView::of(&self.view), recovered) {
+            let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+            let session = self.session_id.clone();
+            self.tasks.spawn(async move {
+                let sample = activity::read_status(&ctl, connection, &session, &block, Duration::from_secs(15)).await;
+                let _ = tx.send(AppMsg::ProgramStatus { connection, block, read, sample });
+            });
+        }
+    }
+
+    fn blocks(&self) -> impl Iterator<Item = &Value> {
+        session::blocks(&self.view)
+    }
+
+    fn claim_unowned(&self) {
+        let ids = session::unowned_blocks(&self.view);
+        if !ids.is_empty() {
+            self.ctl
+                .send("session.own_block", json!({"session_id": self.session_id, "block_ids": ids, "mode": "take"}));
+        }
+    }
+
+    /// Asks the host terminal for its colors again. Focus can come and go
+    /// quickly, so unless `now`, a recent answer stands.
+    fn ask_theme(&mut self, now: bool) {
+        let elapsed = self.theme_checked.elapsed();
+        // A query that never got its answer stops blocking new ones.
+        let pending = self.theme_replies.is_some() && elapsed < THEME_ANSWER;
+        if pending {
+            self.theme_again |= now;
+            return;
+        }
+        if !now && elapsed < THEME_RECHECK {
+            return;
+        }
+        host::send_color_query();
+        self.theme_replies = Some(Vec::new());
+        self.theme_checked = Instant::now();
+    }
+
+    /// Replaces the colors given to the terminals when the host's changed.
+    /// No answer keeps the ones they have.
+    fn update_theme(&mut self, theme: Option<Value>) {
+        if theme.is_some() && theme != self.theme {
+            self.theme = theme;
+            self.themed.clear();
+            self.send_theme();
+        }
+    }
+
+    /// Gives each terminal the host's colors, so a program that asks for the
+    /// background, as editors do to pick light or dark colors, gets this
+    /// terminal's. The server applies them while this client owns the block.
+    fn send_theme(&mut self) {
+        let Some(theme) = &self.theme else { return };
+        let new: Vec<String> = self
+            .blocks()
+            .filter(|b| session::is_terminal(b))
+            .filter_map(|b| b["block_id"].as_str())
+            .filter(|b| !self.themed.contains(*b))
+            .map(str::to_owned)
+            .collect();
+        for block in new {
+            self.ctl.send(
+                "block.method",
+                json!({"session_id": self.session_id, "block_id": block, "method": "set_theme", "args": theme}),
+            );
+            self.themed.insert(block);
+        }
+    }
+
+    fn is_current_stream(&self, block: &str, stream: u64) -> bool {
+        self.streams.get(block).is_some_and(|current| current.id == stream)
+    }
+
+    fn on_data(&mut self, QueuedData { generation: stream, message: msg }: QueuedData) {
+        let block = match &msg {
+            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
+        };
+        // A stream ended by a session switch or a closed block may still
+        // have messages in flight.
+        if !self.is_current_stream(block, stream) {
+            return;
+        }
+        if matches!(&msg, DataMsg::Open { .. }) && self.copy_mode.as_ref().is_some_and(|copy| copy.mode.block == *block)
+        {
+            self.leave_copy_mode();
+        }
+        if matches!(&msg, DataMsg::Closed { .. })
+            || (matches!(&msg, DataMsg::Open { .. }) && self.panes.contains_key(block))
+        {
+            self.forget_pointer_targets(|target| target == block);
+        }
+        match msg {
+            DataMsg::Open { block, nonce } => match Pane::new(nonce) {
+                Ok(p) => {
+                    self.clipboard.reopen_block(&block);
+                    self.panes.insert(block, p);
+                }
+                Err(e) => self.status = Some(format!("{e:#}")),
+            },
+            DataMsg::Chunk { block, bytes } => {
+                if let Some(p) = self.panes.get_mut(&block) {
+                    p.feed(&bytes);
+                }
+                self.check_mouse_mode(&block);
+            }
+            DataMsg::Closed { block, why } => {
+                if why == rex_core::data::BLOCK_CLOSED {
+                    // Undo Close can restore the same pane ID before the next view arrives.
+                    self.forget_held_keys(&block);
+                    let (ctl, tx, session) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+                    let (connection, block) = (self.connection, block.clone());
+                    self.tasks.spawn(async move {
+                        if let Ok(view) = read_view(&ctl, connection, &session).await {
+                            let _ = tx.send(AppMsg::ClosedStreamView { connection, block, stream, view });
+                        }
+                    });
+                }
+                if let Some(p) = self.panes.get_mut(&block) {
+                    p.error.get_or_insert(why);
+                } else {
+                    // Keep the reason so the placeholder can show it.
+                    if let Ok(mut p) = Pane::new(0) {
+                        p.error = Some(why);
+                        self.panes.insert(block, p);
+                    }
+                }
+            }
+        }
+        self.check_copy_mode();
+        self.dirty = true;
+    }
+
+    fn is_terminal(&self, block: &str) -> bool {
+        SessionView::of(&self.view).block(block).is_some_and(|b| session::is_terminal(b.raw()))
+    }
+
+    /// Starts following a block's output. Keep ended streams until the view
+    /// removes the block or confirms it has been restored.
+    fn ensure_stream(&mut self, block: &str) {
+        if !self.is_terminal(block) || self.streams.contains_key(block) {
+            return;
+        }
+        self.next_stream += 1;
+        let stream = self.next_stream;
+        let cancel = stream::spawn_bounded(
+            self.ctl.clone(),
+            self.server.clone(),
+            self.session_id.clone(),
+            block.to_owned(),
+            stream,
+            self.data_tx.clone(),
+        );
+        self.streams.insert(block.to_owned(), TerminalStream { id: stream, _cancel: cancel });
+    }
+
+    fn render(&mut self, rich_output: bool, synchronized: bool) -> Result<()> {
+        self.render_frame(&mut stdout(), rich_output, synchronized)
+    }
+
+    #[cfg(test)]
+    fn render_to(&mut self, out: &mut impl Write) -> Result<()> {
+        self.render_frame(out, false, false)
+    }
+
+    fn render_frame(&mut self, out: &mut impl Write, rich_output: bool, synchronized: bool) -> Result<()> {
+        self.check_copy_mode();
+        self.check_float();
+        self.check_ports();
+        self.dirty = false;
+        let (w, h) = self.size;
+        if w == 0 || h == 0 {
+            self.clipboard.clear_view();
+            return Ok(());
+        }
+        if let Some(active) = self.view["active_window_id"].as_str() {
+            self.bells.remove(active);
+        }
+        let mut f = Frame::new(w, h);
+        let area = self.pane_area();
+        let focused = self.focused_block();
+        let placement = self.active_window().map(|win| place_window(win, area)).unwrap_or_default();
+
+        draw_window(&mut f, &placement, area, focused.as_deref(), |block, rect, f| {
+            self.render_pane(block, rect, f, focused.as_deref() == Some(block), rich_output);
+        });
+        if self.closing.closed {
+            ui::placeholder(
+                &mut f,
+                area,
+                "Session closed",
+                &format!(
+                    "{} to undo · {} for sessions",
+                    self.bindings.shortcut(Command::UndoClose),
+                    self.bindings.shortcut(Command::Sessions),
+                ),
+            );
+        }
+        let tabs = if h > 1 { self.draw_status(&mut f, h - 1) } else { StatusTabs::default() };
+        let connection = self.accepts(self.connection).then_some(self.connection);
+        let mut confirm_visible = false;
+        let mut ports_target = None;
+        match &mut self.overlay {
+            Some(Overlay::Commands { menu, .. }) => menu.draw(&mut f, area, &self.bindings),
+            Some(Overlay::PanePicker(picker)) => picker.draw(&mut f, area),
+            Some(Overlay::CloseSession(confirm)) => {
+                confirm_visible = closing::draw_confirm_session(&mut f, area, confirm)
+            }
+            Some(Overlay::Sessions(picker)) => picker.draw(&mut f, area, SessionView::of(&self.view), &self.session_id),
+            Some(Overlay::Activity(picker)) => {
+                f.cursor = None;
+                picker.draw(&mut f, area, connection, &self.session_id);
+            }
+            Some(Overlay::Ports(picker)) => {
+                if picker.draw(&mut f, area, &self.forwarding) {
+                    ports_target = Some(picker.input_target());
+                }
+            }
+            Some(Overlay::Resume(view)) => {
+                // A newer session view may have moved focus while the lookup was in flight.
+                let awaiting_view = self.announced.newer_than(&view.session, self.revision);
+                draw_resume(&mut f, area, view, awaiting_view);
+            }
+            Some(Overlay::Transfer(panel)) => panel.draw(&mut f, area, &self.transfer, &self.server),
+            _ => {}
+        }
+
+        let open_offer = self.draw_open_offer(&mut f, area);
+        if let Some(picker) = &self.host_picker {
+            picker.draw(&mut f, area, &self.server);
+        }
+        self.script_questions.draw(&mut f);
+        f.draw(self.prev.as_ref(), out, rich_output, synchronized)?;
+        if let Some(picker) = &mut self.host_picker {
+            picker.mark_painted(w >= 10 && area.h >= 3);
+        }
+        self.painted_tabs = tabs;
+        self.prev = Some(f);
+        self.placement = placement;
+        self.navigation.painted(&self.view, &self.session_id);
+        self.displayed_connection = if self.closing.closed { connection } else { self.current_input_view() };
+        self.closing.painted_revision = self.revision;
+        self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
+        self.cancel_ineligible_clipboard();
+        if self.displayed_connection.is_some()
+            && self.overlay.is_none()
+            && self.host_picker.is_none()
+            && let Some(active) = SessionView::of(&self.view).active_window()
+        {
+            self.activity.see(active);
+        }
+        let painted = match &self.overlay {
+            Some(Overlay::Transfer(panel)) if !panel.can_confirm() => None,
+            Some(Overlay::Activity(_)) => connection,
+            Some(Overlay::Prompt { kind: PromptKind::NewSession(connection), .. }) if h > 1 => Some(*connection),
+            _ => self.displayed_connection,
+        };
+        let connection = painted.filter(|&connection| self.accepts(connection));
+        let target = if let Some(stamp) = self.script_questions.open_stamp() {
+            InputTarget::ScriptQuestion(stamp)
+        } else if let Some(Overlay::PanePicker(picker)) = &self.overlay {
+            picker.input_target()
+        } else if let Some(Overlay::CloseSession(confirm)) = &self.overlay {
+            if confirm_visible && connection.is_some() {
+                InputTarget::CloseSession(confirm.id)
+            } else {
+                InputTarget::Pane(None)
+            }
+        } else if let Some(Overlay::Sessions(picker)) = &self.overlay {
+            let connection = (picker.visible() && self.accepts(picker.connection)).then_some(picker.connection);
+            InputTarget::SessionPicker { id: picker.id, paint: picker.paint, connection }
+        } else if let Some(Overlay::TargetOpening { kind: OpeningKind::Search(picker), .. }) = &self.overlay {
+            InputTarget::SessionPicker { id: *picker, paint: 0, connection: None }
+        } else if let (Some(connection), Some(offer)) = (connection, open_offer) {
+            InputTarget::OpenReview { connection, offer }
+        } else if let Some(connection) = connection.filter(|_| {
+            !self.closing.closed
+                && matches!(self.overlay, None | Some(Overlay::Open | Overlay::Commands { .. }))
+                && self.host_picker.is_none()
+                && self.copy_mode.is_none()
+        }) {
+            InputTarget::Layout { connection, epoch: self.layout_epoch }
+        } else {
+            ports_target.unwrap_or(InputTarget::Pane(connection))
+        };
+        self.painted_input.publish(self.workspace, target)?;
+        Ok(())
+    }
+
+    fn render_pane(&mut self, block: &str, rect: Rect, f: &mut Frame, focused: bool, forward_links: bool) {
+        if let Some(b) = SessionView::of(&self.view).block(block)
+            && !session::is_terminal(b.raw())
+        {
+            let kind = b.raw()["flavor"].as_str().unwrap_or_default();
+            let p = rex_core::block_view::presentation(Some(kind), session::custom_block_label(&self.view, block));
+            let text = p.placeholder.unwrap_or_else(|| rex_core::block_view::unavailable(kind));
+            ui::placeholder(f, rect, &p.title, &text);
+            return;
+        }
+        self.ensure_stream(block);
+        self.request_size(block, rect);
+        let pending = Cell { fg: Color::DarkGrey, ..Cell::default() };
+        let Some(pane) = self.panes.get_mut(block) else {
+            f.put_clipped(rect.x, rect.y, rect.w, "connecting…", &pending);
+            return;
+        };
+        if !pane.ready() {
+            let msg = pane.error.as_deref().unwrap_or("loading…");
+            f.put_clipped(rect.x, rect.y, rect.w, msg, &pending);
+            return;
+        }
+        let cursor = draw_pane(pane, f, rect, forward_links);
+        if let Some(copy) = &mut self.copy_mode
+            && copy.mode.block == *block
+        {
+            if copy.mode.anchor.is_some() {
+                copy.mode.sync(pane);
+            }
+            copy.mode.refresh(pane);
+            draw_copy_mode(pane, &copy.mode, f, rect);
+            self.dirty |= copy.mode.search_busy();
+            // Pane badges must not cover a search hit or the copy cursor.
+            return;
+        }
+        if focused {
+            f.cursor = cursor;
+        }
+        let badge = |f: &mut Frame, y: u16, note: &str| {
+            let offset = rect.w.saturating_sub(note.chars().count() as u16);
+            let style = Cell { fg: Color::Black, bg: Color::Yellow, ..Cell::default() };
+            let badge = Rect { x: rect.x + offset, y, w: rect.w - offset, h: 1 };
+            ui::fill(f, badge, style.bg);
+            f.put_clipped(badge.x, y, badge.w, note, &style);
+        };
+        if let Some(code) = pane.exit_code {
+            badge(f, rect.y, &format!(" exited {code} "));
+        } else if let Some(why) = &pane.error {
+            badge(f, rect.y, &format!(" {} ", ui::truncate(why, rect.w.saturating_sub(2) as usize)));
+        }
+        if let Some((above, history)) = pane.scrolled() {
+            badge(f, rect.y + rect.h - 1, &format!(" ↑ {above} of {history} "));
+        }
+    }
+
+    fn request_size(&mut self, block: &str, r: Rect) {
+        if r.w == 0 || r.h == 0 || self.requested_size.get(block) == Some(&(r.w, r.h)) {
+            return;
+        }
+        self.requested_size.insert(block.to_owned(), (r.w, r.h));
+        self.ctl.send(
+            "block.method",
+            json!({
+                "session_id": self.session_id,
+                "block_id": block,
+                "method": "resize",
+                "args": {"columns": r.w, "rows": r.h},
+            }),
+        );
+    }
+
+    /// A window's name: the label the user gave it, or else the title of the
+    /// program in its focused pane.
+    fn window_name(&self, w: &Value, index: usize) -> String {
+        if !ui::has_default_label(w)
+            && let Some(l) = w["label"].as_str()
+        {
+            return l.to_owned();
+        }
+        w["focused_block_id"]
+            .as_str()
+            .and_then(|b| self.panes.get(b))
+            .and_then(Pane::title)
+            .unwrap_or_else(|| (index + 1).to_string())
+    }
+
+    /// Lays out the status line's session name and window tabs.
+    fn status_tabs(&self, width: u16) -> StatusTabs {
+        let label = self.view["label"].as_str().unwrap_or("rex");
+        let view = SessionView::of(&self.view);
+        let active = view.active_window_id();
+        let windows = view.windows().enumerate().map(|(i, window)| {
+            let id = window.id().unwrap_or_default();
+            Tab {
+                id,
+                name: self.window_name(window.raw(), i),
+                bell: self.bells.contains(id),
+                status: if self.view_connection.is_some() {
+                    self.activity.window_status(window, Some(id) == active)
+                } else {
+                    Default::default()
+                },
+            }
+        });
+        StatusTabs::layout(width, self.host_name.as_deref(), label, windows, active)
+    }
+
+    fn priority_notice(&self) -> Option<&str> {
+        let actionable = |status: &str| {
+            matches!(
+                status,
+                CONNECTION_CHANGED
+                    | SESSION_CREATED_NOT_OPENED
+                    | SESSION_NOT_OPENED
+                    | ACTIVITY_NOT_OPENED
+                    | SESSION_NOT_REOPENED
+                    | DETACH_UNRESOLVED
+                    | ATTACHMENT_UNCONFIRMED
+                    | closing::CLOSE_UNCONFIRMED
+                    | closing::UNDO_UNCONFIRMED
+                    | KEY_NOT_SENT
+                    | KEY_UNCONFIRMED
+            )
+        };
+        let status = match self.status.as_deref() {
+            Some(status) if actionable(status) => Some(status),
+            _ if self.reopen_failed => Some(SESSION_NOT_REOPENED),
+            status => status,
+        };
+        let status = status.filter(|status| {
+            (actionable(status) || self.offline.is_none()) && self.prefix.is_none() && !self.copy_leader
+        })?;
+        Some(if status == KEY_NOT_SENT && self.reopen_failed {
+            KEY_SESSION_NOT_REOPENED
+        } else if status == KEY_NOT_SENT && !self.closing.closed && self.current_input_view().is_some() {
+            KEY_INPUT_RESTORED
+        } else {
+            status
+        })
+    }
+
+    fn draw_status(&self, f: &mut Frame, y: u16) -> StatusTabs {
+        let bar = Color::Rgb { r: 0x30, g: 0x30, b: 0x38 };
+        let paste_notice = self.paste_refused_until.map(|_| "Paste rejected (1 MiB limit)");
+        for x in 0..f.cols {
+            f.set(x, y, Cell { text: " ".into(), fg: Color::Reset, bg: bar, ..Cell::default() });
+        }
+        if let Some(Overlay::Prompt { kind, text }) = &self.overlay {
+            let x = f.put_str(0, y, &format!(" {} ", kind.title()), Color::Black, Color::Cyan, frame::BOLD);
+            let end = f.put_str(x + 1, y, text, Color::White, bar, 0);
+            if let Some(notice) = paste_notice {
+                draw_status_message(f, y, end, notice, Color::Grey, bar);
+            } else {
+                f.put_str(end.max(x + 1) + 2, y, "enter to save · esc to cancel", Color::Grey, bar, 0);
+            }
+            f.cursor = Some(CursorState { x: end.min(f.cols - 1), y, style: SetCursorStyle::SteadyBar });
+            return StatusTabs::default();
+        }
+        if matches!(self.overlay, Some(Overlay::Float(_))) {
+            self.draw_float_status(f, y, bar);
+            return StatusTabs::default();
+        }
+        if let Some(copy) = &self.copy_mode {
+            let label = copy.mode.label();
+            let end = if copy.mode.prompt.is_some() {
+                f.put_str(0, y, " COPY ", Color::Black, Color::Cyan, frame::BOLD);
+                f.put_str(6, y, &label, Color::White, bar, 0)
+            } else {
+                f.put_str(0, y, &format!(" {label} "), Color::Black, Color::Cyan, frame::BOLD)
+            };
+            if let Some(notice) = paste_notice {
+                draw_status_message(f, y, end, notice, Color::Grey, bar);
+            }
+            return StatusTabs::default();
+        }
+        let mut tabs = self.status_tabs(f.cols);
+        let priority = self.priority_notice();
+        // A pending reconnect refusal and a failed reopen still need their recovery instructions.
+        let paste_notice = paste_notice
+            .filter(|_| !matches!(priority, Some(KEY_NOT_SENT | SESSION_NOT_REOPENED | KEY_SESSION_NOT_REOPENED)));
+        let shared_notice = match (paste_notice, priority) {
+            (Some(paste), Some(KEY_UNCONFIRMED)) => Some(format!("{KEY_UNCONFIRMED_SHORT} · {paste}")),
+            (Some(paste), Some(KEY_INPUT_RESTORED)) => Some(format!("{paste} · {KEY_INPUT_RESTORED}")),
+            _ => None,
+        };
+        let notice =
+            shared_notice.as_deref().filter(|text| columns(text) + 2 < usize::from(f.cols)).or_else(|| {
+                match (paste_notice, priority) {
+                    (Some(_), Some(KEY_UNCONFIRMED)) => Some(KEY_UNCONFIRMED_SHORT),
+                    _ => paste_notice.or(priority),
+                }
+            });
+        let recovery = notice
+            .filter(|n| matches!(*n, SESSION_NOT_REOPENED | KEY_SESSION_NOT_REOPENED))
+            .map(|n| format!("{n} Press {} for the session list.", self.bindings.shortcut(Command::Sessions)));
+        let notice = recovery.as_deref().or(notice);
+        let status_available = self.host_picker.is_none() && self.offline.is_none() && !self.copy_leader;
+        let show_status = status_available && self.overlay.is_none();
+        let show_question = paste_notice.is_none()
+            && (show_status || (status_available && matches!(self.overlay, Some(Overlay::Commands { .. }))));
+        let question_text = (show_question && self.script_questions.waiting()).then(|| {
+            if self.prefix.is_some() {
+                format!(" {} · Open script question ", self.bindings.primary_label(Command::ScriptQuestion))
+            } else {
+                format!("Script question · {}", self.bindings.shortcut(Command::ScriptQuestion))
+            }
+        });
+        let question = question_text.as_deref();
+        let show_idle_notice = show_status && self.prefix.is_none() && question.is_none() && notice.is_none();
+        let link = if show_idle_notice { self.open_offer_notice() } else { None };
+        let transfer = if show_idle_notice && link.is_none() {
+            self.transfer
+                .summary()
+                .map(|summary| format!("{summary} · {}", self.bindings.shortcut(Command::TransferStatus)))
+        } else {
+            None
+        };
+        let notice = notice.or(link.as_deref()).or(transfer.as_deref());
+        let help =
+            (show_idle_notice && notice.is_none()).then(|| format!(" {} help ", self.bindings.shortcut(Command::Help)));
+        let notice_width = notice.map(columns);
+        let question_width = question.map(columns);
+        let combined_width = notice_width
+            .zip(question_width)
+            .map(|(notice, question)| notice + question + 2)
+            .filter(|&width| width <= usize::from(f.cols));
+        if let Some(width) = combined_width
+            .or(notice_width)
+            .or(question_width)
+            .or_else(|| help.as_deref().map(columns))
+            .filter(|&width| !tabs.fits_notice(f.cols, width))
+        {
+            let room = usize::from(f.cols).saturating_sub(width + 3);
+            if room >= 10 {
+                tabs = self.status_tabs(room as u16);
+            }
+        }
+        let combined_start = combined_width.map(|width| {
+            if tabs.fits_notice(f.cols, width) {
+                f.cols - width as u16
+            } else {
+                tabs = StatusTabs::default();
+                1
+            }
+        });
+        let notice_style = Cell { fg: Color::Grey, bg: bar, ..Cell::default() };
+        if let Some((notice, width)) = notice.zip(notice_width)
+            && combined_start.is_none()
+            && !tabs.fits_notice(f.cols, width)
+        {
+            // Don't hide the recovery instruction behind a long list of tabs.
+            let short_recovery;
+            let text = if usize::from(f.cols) > width {
+                notice
+            } else if recovery.is_some() {
+                let shortcut = self.bindings.shortcut(Command::Sessions);
+                short_recovery = if self.status.as_deref() == Some(KEY_NOT_SENT) {
+                    format!("Key not sent. {shortcut} for sessions.")
+                } else {
+                    format!("Open sessions with {shortcut}.")
+                };
+                &short_recovery
+            } else {
+                match notice {
+                    CONNECTION_CHANGED => "Connection changed. Try again.",
+                    SESSION_NOT_OPENED => "Could not open session.",
+                    ATTACHMENT_UNCONFIRMED => "Extra session may be attached.",
+                    DETACH_UNRESOLVED => "Reopen rex-tui to switch.",
+                    SESSION_CREATED_NOT_OPENED => "Session created. Check the list.",
+                    _ => notice,
+                }
+            };
+            f.put_clipped(1, y, f.cols.saturating_sub(1), text, &notice_style);
+            return StatusTabs::default();
+        }
+        if let Some((question, width)) = question.zip(question_width)
+            && notice.is_none()
+            && !tabs.fits_notice(f.cols, width)
+        {
+            f.put_clipped(0, y, f.cols, question, &Cell { fg: Color::Cyan, bg: bar, ..Cell::default() });
+            return StatusTabs::default();
+        }
+        f.put_clipped(
+            0,
+            y,
+            tabs.session_end,
+            &tabs.session,
+            &Cell { fg: Color::Black, bg: Color::Cyan, attrs: frame::BOLD, ..Cell::default() },
+        );
+        for tab in &tabs.windows {
+            let (fg, bg, attrs) = if tab.active {
+                (Color::White, Color::Rgb { r: 0x50, g: 0x50, b: 0x60 }, frame::BOLD)
+            } else if tab.bell {
+                (Color::Yellow, bar, frame::BOLD)
+            } else {
+                (Color::Grey, bar, 0)
+            };
+            f.put_clipped(
+                tab.span.start,
+                y,
+                tab.span.end - tab.span.start,
+                &tab.text,
+                &Cell { fg, bg, attrs, ..Cell::default() },
+            );
+        }
+        if let Some((question, question_width)) = question.zip(question_width) {
+            if let Some((x, (notice, notice_width))) = combined_start.zip(notice.zip(notice_width)) {
+                f.put_clipped(x, y, notice_width as u16, notice, &notice_style);
+                f.put_clipped(
+                    x + notice_width as u16 + 1,
+                    y,
+                    question_width as u16,
+                    question,
+                    &Cell { fg: Color::Black, bg: Color::Cyan, ..Cell::default() },
+                );
+                return tabs;
+            }
+            if notice.is_none() {
+                draw_status_message(f, y, tabs.end(), question, Color::Black, Color::Cyan);
+                return tabs;
+            }
+        }
+        let right = if let Some(notice) = notice.filter(|_| paste_notice.is_some()) {
+            format!(" {notice} ")
+        } else if self.copy_leader {
+            " ^⇧space … [ copy mode ".to_owned()
+        } else if self.prefix.is_some() {
+            format!(" {} … ", self.bindings.prefix_label())
+        } else if let Some(Overlay::TargetOpening { kind, .. }) = self.overlay {
+            match kind {
+                OpeningKind::Activity => " Opening activity pane… ".into(),
+                OpeningKind::Search(_) => " Opening target… ".into(),
+            }
+        } else if self.navigation.pending() {
+            " Navigating… ".into()
+        } else if let Some(notice) = notice {
+            format!(" {notice} ")
+        } else if let Some(why) = &self.offline {
+            format!(" reconnecting: {} ", ui::truncate(why, 48))
+        } else if let Some(s) = &self.status {
+            format!(" {s} ")
+        } else {
+            help.unwrap_or_default()
+        };
+        let (fg, bg) = if self.prefix.is_some() {
+            (Color::Black, Color::Yellow)
+        } else if self.offline.is_some() {
+            (Color::White, Color::DarkRed)
+        } else {
+            (Color::Grey, bar)
+        };
+        draw_status_message(f, y, tabs.end(), &right, fg, bg);
+        tabs
+    }
+}
+
+fn resume_lines(records: &[Record]) -> Vec<String> {
+    if records.is_empty() {
+        return vec!["No saved program records".into()];
+    }
+    let mut lines = Vec::new();
+    for record in records {
+        lines.push(record.program.as_deref().unwrap_or("Unnamed program").into());
+        let source = match record.source {
+            Source::Detected => "Detected",
+            Source::Reported => "Reported",
+            Source::NotSupplied => "Source not supplied",
+            Source::Other => "Source unavailable",
+        };
+        let chosen = if record.chosen { " · Chosen" } else { "" };
+        let trust = if record.trusted { "Trusted" } else { "Not trusted" };
+        let reason = if record.trusted {
+            ""
+        } else {
+            match record.refusal {
+                Some(Refusal::ExtraArgument) => " — Extra argument",
+                Some(Refusal::WordExcepted) => " — Excluded word",
+                Some(Refusal::FlagsDiffer) => " — Flags differ",
+                Some(Refusal::FlagNotListed) => " — Flag not listed",
+                Some(Refusal::NoRule) => " — No rule",
+                Some(Refusal::Wrapped) => " — Wrapped command",
+                Some(Refusal::ProgramDiffers) => " — Program differs",
+                Some(Refusal::FlagValue) => " — Flag value differs",
+                Some(Refusal::DirNotAllowed) => " — Folder not allowed",
+                Some(Refusal::LaunchUnreadable) => " — Launch command unavailable",
+                Some(Refusal::ConfigIncomplete) => " — Rule is incomplete",
+                None | Some(Refusal::Other) => " — Reason unavailable",
+            }
+        };
+        lines.push(format!("  {source}{chosen} · {trust}{reason}"));
+        if let Some(time) = &record.reported_at {
+            lines.push(format!("  Recorded: {time}"));
+        }
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn resume_wrapped_lines(lines: &[String], width: u16) -> Vec<String> {
+    lines.iter().flat_map(|line| script_questions::wrapped(line, width, usize::MAX)).collect()
+}
+
+fn resume_rect(area: Rect) -> Option<Rect> {
+    let w = area.w.min(78);
+    let h = area.h.min(18);
+    (w >= 10 && h >= 3).then_some(Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 3, w, h })
+}
+
+impl ResumeView {
+    fn scroll_limit(&self, area: Rect) -> Option<usize> {
+        let r = resume_rect(area)?;
+        Some(resume_wrapped_lines(&self.lines, r.w - 2).len().saturating_sub(usize::from(r.h - 2)))
+    }
+}
+
+fn draw_resume(f: &mut Frame, area: Rect, view: &ResumeView, awaiting_view: bool) {
+    let Some(r @ Rect { w, h, .. }) = resume_rect(area) else { return };
+    let bg = Color::Rgb { r: 0x20, g: 0x20, b: 0x28 };
+    ui::fill(f, r, bg);
+    ui::draw_box(f, r, "", &Cell { text: String::new(), fg: Color::Cyan, bg, ..Cell::default() });
+    f.put_clipped(
+        r.x + 2,
+        r.y,
+        w - 4,
+        " Program Resume ",
+        &Cell { fg: Color::Cyan, bg, attrs: frame::BOLD, ..Cell::default() },
+    );
+    let body = Cell { fg: Color::White, bg, ..Cell::default() };
+    if awaiting_view {
+        f.put_clipped(r.x + 1, r.y + 1, w - 2, "Waiting for updated pane…", &body);
+    } else {
+        let lines = resume_wrapped_lines(&view.lines, w - 2);
+        for (i, line) in lines.iter().skip(view.scroll).take(usize::from(h - 2)).enumerate() {
+            f.put_clipped(r.x + 1, r.y + 1 + i as u16, w - 2, line, &body);
+        }
+    }
+    f.put_clipped(
+        r.x + 2,
+        r.y + h - 1,
+        w - 4,
+        " ↑/↓ scroll · esc close ",
+        &Cell { fg: Color::Grey, bg, ..Cell::default() },
+    );
+}
+
+fn pane_point(r: Rect, x: u16, y: u16) -> PanePoint {
+    PanePoint { x: i32::from(x) - i32::from(r.x), y: i32::from(y) - i32::from(r.y), at_top: r.y == 0 }
+}
+
+/// Prints the server's sessions with how many windows each has.
+pub async fn list(server: &str) -> Result<()> {
+    let (ctl, _events) = Control::connect(server).await.context("connecting to the Rex server")?;
+    // Reading views needs an attachment; this one joins no session.
+    ctl.call("session.attach_all", json!({"event_scope": "session"})).await?;
+    let sessions = list_sessions(&ctl).await?;
+    if sessions.is_empty() {
+        println!("no sessions");
+    }
+    let widest = sessions.iter().map(|s| s.label.chars().count()).max().unwrap_or(0);
+    for s in &sessions {
+        let view = ctl.call("session.view", json!({"session_id": s.id})).await.unwrap_or_default();
+        let view = if view.get("view").is_some() { &view["view"] } else { &view };
+        let n = view["windows"].as_array().map_or(0, Vec::len);
+        let windows = if n == 1 { "1 window".to_owned() } else { format!("{n} windows") };
+        println!("{:<widest$}  {windows:<10}  {}", s.label, s.id);
+    }
+    ctl.close();
+    Ok(())
+}
+
+/// The session switches this client has asked for. An attach isn't one of
+/// the methods the server runs in order, so two switches made close together
+/// can be answered in either order; only the latest one's reply is shown,
+/// as the user asked for it last.
+#[derive(Debug, Default)]
+struct Switches {
+    latest: u64,
+    /// Where the latest switch in flight is going, when it knows.
+    target: Option<String>,
+    in_flight: bool,
+    // Only the switch that was still wanted at disconnect may report failure.
+    interrupted: Option<u64>,
+}
+
+impl Switches {
+    fn begin(&mut self, target: Option<&str>) -> u64 {
+        self.interrupted = None;
+        self.start(target)
+    }
+
+    // Reopening the displayed session on Back does not supersede the user's
+    // last switch notice. Only a new user selection does that.
+    fn start(&mut self, target: Option<&str>) -> u64 {
+        self.latest += 1;
+        self.target = target.map(str::to_owned);
+        self.in_flight = true;
+        self.latest
+    }
+
+    fn set_target(&mut self, seq: u64, target: &str) -> bool {
+        if seq != self.latest || !self.in_flight {
+            return false;
+        }
+        self.target = Some(target.to_owned());
+        true
+    }
+
+    /// Drops the switch in flight, so its reply won't be shown.
+    fn cancel(&mut self) {
+        self.target = None;
+        self.in_flight = false;
+        self.interrupted = None;
+    }
+
+    fn interrupt(&mut self) {
+        if self.in_flight {
+            self.interrupted.get_or_insert(self.latest);
+            self.in_flight = false;
+            self.target = None;
+        }
+    }
+
+    fn finish_interrupted(&mut self, seq: u64) -> bool {
+        if self.interrupted != Some(seq) {
+            return false;
+        }
+        self.interrupted = None;
+        true
+    }
+
+    /// Whether `seq`'s reply is the one to show; it ends the switch if so.
+    fn finish(&mut self, seq: u64) -> bool {
+        if seq != self.latest || !self.in_flight {
+            return false;
+        }
+        self.target = None;
+        self.in_flight = false;
+        true
+    }
+
+    fn target(&self) -> Option<&str> {
+        self.target.as_deref().filter(|_| self.in_flight)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_peer;
+
+#[cfg(test)]
+mod terminal_key_tests;
+
+#[cfg(test)]
+mod tests {
+    use unicode_width::UnicodeWidthStr as _;
+
+    use super::{test_peer::Peer, *};
+
+    #[tokio::test]
+    async fn restored_pane_replaces_the_closed_stream_even_if_the_removal_view_was_skipped() {
+        for saw_removal in [true, false] {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+            let (ctl, _events) = connected.unwrap();
+            let (data_tx, _data) = stream::bounded_channel();
+            let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+            let mut view = json!({
+                "session_id":"s", "revision":1, "active_window_id":"w", "windows":[{
+                    "window_id":"w", "layers":[{"blocks":[{"block_id":"b", "owner":"fixture"}]}]
+                }]
+            });
+            let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
+            app.activity.sync(SessionView::of(&view), false);
+            app.ensure_stream("b");
+            let current = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(current["method"], "data.connect");
+            let old = app.streams["b"].id;
+            let opened =
+                |stream| QueuedData { generation: stream, message: DataMsg::Open { block: "b".into(), nonce: 1 } };
+            let closed = |stream| QueuedData {
+                generation: stream,
+                message: DataMsg::Closed { block: "b".into(), why: rex_core::data::BLOCK_CLOSED.into() },
+            };
+            app.on_data(opened(old));
+            app.requested_size.insert("b".into(), (80, 23));
+            app.themed.insert("b".into());
+            app.on_data(closed(old));
+            assert_eq!(app.panes["b"].error.as_deref(), Some(rex_core::data::BLOCK_CLOSED));
+            let read = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(read["method"], "session.view");
+
+            if saw_removal {
+                app.on_view(1, json!({"session_id":"s", "revision":2, "windows":[]}));
+                assert!(!app.streams.contains_key("b"));
+                assert!(!app.panes.contains_key("b"));
+                assert!(!app.requested_size.contains_key("b"));
+                assert!(!app.themed.contains("b"));
+            }
+            view["revision"] = json!(3);
+            if saw_removal {
+                app.activity.sync(SessionView::of(&view), false);
+                app.on_view(1, view.clone());
+                app.ensure_stream("b");
+            }
+            peer.answer(&read, view).await;
+            app.on_msg(tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap());
+            assert_eq!(app.revision, 3);
+            let restored = app.streams["b"].id;
+            assert_ne!(old, restored);
+            let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(request["method"], "data.connect");
+            assert_eq!(request["payload"]["block_id"], "b");
+
+            app.on_data(opened(restored));
+            app.on_data(closed(old));
+            assert!(app.panes["b"].error.is_none());
+            no_request(&mut peer).await;
+            ctl.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_lookup_is_deliberate_revision_gated_and_pane_scoped() {
+        for revision in [20, 21, 22, 23, 24, 27] {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) =
+                tokio::join!(Control::connect_as(&endpoint, "rex-tui"), Peer::accept(&listener, revision, false));
+            let (ctl, mut events) = connected.unwrap();
+            let (data_tx, _data) = stream::bounded_channel();
+            let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+            let view = json!({"session_id":"session:00000000-0000-7000-8000-000000000001", "revision":1, "active_window_id":"w", "windows":[{"window_id":"w", "focused_block_id":"block:00000000-0000-7000-8000-000000000001"}]});
+            let mut app = App::new(
+                endpoint,
+                ctl.clone(),
+                "session:00000000-0000-7000-8000-000000000001".into(),
+                (1, view),
+                (80, 24),
+                data_tx,
+                msg_tx,
+            );
+            app.displayed_connection = Some(1);
+            app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
+            if revision < 24 {
+                assert!(matches!(&app.overlay, Some(Overlay::Resume(r)) if r.lines[0].contains("unavailable")));
+                no_request(&mut peer).await;
+            } else {
+                let request = peer.next().await;
+                assert_eq!(request["method"], "com.superlogical.terminal.program_resume_records");
+                assert_eq!(request["payload"]["block_id"], "block:00000000-0000-7000-8000-000000000001");
+                peer.answer(&request, json!({"records":[{"program":"demo", "command":["demo", "secret-argument"], "trusted":true, "rule":"demo"}]})).await;
+                let msg = msgs.recv().await.unwrap();
+                app.on_msg(msg);
+                let Some(Overlay::Resume(r)) = &app.overlay else { panic!("missing overlay") };
+                assert!(r.lines.join(" ").contains("Trusted"));
+                assert!(!r.lines.join(" ").contains("secret-argument"));
+                peer.send(json!({"type":"event", "seq":1, "payload":{"type":"session_event", "payload":{"session_id":"session:00000000-0000-7000-8000-000000000001", "event":{"type":"block_event", "payload":{"block_id":"block:00000000-0000-7000-8000-000000000001", "creator_name":"com.superlogical.terminal", "name":"program_resume_changed", "payload":{"reason":"clear", "records":[]}}}}}})).await;
+                peer.send(json!({"type":"event", "seq":2, "payload":{"type":"barrier"}})).await;
+                assert!(
+                    matches!(events.recv().await, Some(control::Event::Server { event, .. }) if event["type"] == "barrier")
+                );
+                app.check_resume();
+                assert!(app.overlay.is_none());
+                app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
+                let request = peer.next().await;
+                app.view["windows"][0]["focused_block_id"] = json!("other");
+                peer.answer(&request, json!({"records":[]})).await;
+                let msg = msgs.recv().await.unwrap();
+                app.on_msg(msg);
+                app.check_resume();
+                assert!(app.overlay.is_none());
+                app.on_msg(AppMsg::Resume { id: 1, records: Some(vec![Record::default()]) });
+                assert!(app.overlay.is_none());
+            }
+            ctl.close();
+        }
+    }
+
+    #[test]
+    fn resume_rows_show_fixed_metadata_labels() {
+        let record = Record {
+            program: Some("demo".into()),
+            source: Source::Detected,
+            refusal: Some(Refusal::ExtraArgument),
+            reported_at: Some("2026-01-01T00:00:00Z".into()),
+            chosen: true,
+            trusted: false,
+        };
+        let lines = resume_lines(&[record]).join(" ");
+        assert!(lines.contains("Detected · Chosen · Not trusted — Extra argument"));
+        assert!(lines.contains("2026-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn resume_wraps_long_refusals() {
+        let lines = resume_lines(&[Record {
+            source: Source::Detected,
+            chosen: true,
+            refusal: Some(Refusal::LaunchUnreadable),
+            ..Record::default()
+        }]);
+        let wrapped = resume_wrapped_lines(&lines, 18);
+        assert!(wrapped.iter().all(|line| line.width() <= 18));
+        assert!(wrapped.join("").contains("Launch command unavailable"));
+        assert!(wrapped.len() > lines.len());
+        assert!(resume_wrapped_lines(&lines, 76).join("").contains("Launch command unavailable"));
+    }
+
+    #[tokio::test]
+    async fn resume_scroll_stays_in_range_when_widening() {
+        let (listener, endpoint) = Peer::listen().await;
+        let (connected, _peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+        let (ctl, _events) = connected.unwrap();
+        let (data_tx, _data) = stream::bounded_channel();
+        let (msg_tx, _msgs) = mpsc::unbounded_channel();
+        let mut app = App::new(endpoint, ctl, "s".into(), (1, json!({})), (20, 5), data_tx, msg_tx);
+        app.overlay = Some(Overlay::Resume(ResumeView {
+            id: 1,
+            connection: 1,
+            session: "s".into(),
+            block: "b".into(),
+            inspection: None,
+            lines: resume_lines(&[Record {
+                source: Source::Detected,
+                chosen: true,
+                refusal: Some(Refusal::LaunchUnreadable),
+                ..Record::default()
+            }]),
+            scroll: 0,
+        }));
+        app.render_to(&mut Vec::new()).unwrap();
+        for _ in 0..10 {
+            key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert!(matches!(&app.overlay, Some(Overlay::Resume(view)) if view.scroll > 2));
+
+        app.on_resize(78, 5);
+        app.render_to(&mut Vec::new()).unwrap();
+        let row = |app: &App| {
+            let frame = app.prev.as_ref().unwrap();
+            (0..frame.cols).map(|x| frame.get(x, 1).unwrap().text.as_str()).collect::<String>()
+        };
+        assert!(row(&app).contains("Launch command unavailable"));
+        key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(row(&app).contains("Unnamed program"));
+    }
+
+    #[tokio::test]
+    async fn resume_reply_waits_for_announced_focus_change() {
+        let (listener, endpoint) = Peer::listen().await;
+        let (connected, mut peer) =
+            tokio::join!(Control::connect_as(&endpoint, "rex-tui"), Peer::accept(&listener, 27, false));
+        let (ctl, mut events) = connected.unwrap();
+        let (data_tx, _data) = stream::bounded_channel();
+        let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+        let mut view = json!({
+            "session_id":"s", "revision":1, "active_window_id":"w",
+            "windows":[{"window_id":"w", "focused_block_id":"old"}]
+        });
+        let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
+        app.render_to(&mut Vec::new()).unwrap();
+        prefix(&mut app);
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+        let lookup = peer.next().await;
+        assert_eq!(lookup["payload"]["block_id"], "old");
+
+        peer.send(json!({"type":"event", "seq":1, "payload":{
+            "type":"session_event", "payload":{"session_id":"s", "event":{
+                "type":"session_view_changed", "payload":{"revision":2}
+            }}
+        }}))
+        .await;
+        peer.answer(
+            &lookup,
+            json!({"records":[{"program":"old-program", "command":["old-program"], "trusted":true, "rule":"demo"}]}),
+        )
+        .await;
+        assert!(app.deliver_msg(msgs.recv().await.unwrap(), &mut events).is_none());
+        let refresh = peer.next().await;
+        assert_eq!(refresh["method"], "session.view");
+        let mut output = Vec::new();
+        app.render_to(&mut output).unwrap();
+        assert!(!String::from_utf8(output).unwrap().contains("old-program"));
+
+        view["revision"] = json!(2);
+        view["windows"][0]["focused_block_id"] = json!("new");
+        peer.answer(&refresh, view).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        assert!(app.overlay.is_none());
+        ctl.close();
+    }
+
+    #[test]
+    fn only_the_latest_switch_is_shown_whatever_order_replies_come_in() {
+        let mut s = Switches::default();
+        let to_a = s.begin(Some("A"));
+        let to_b = s.begin(Some("B"));
+        assert_eq!(s.target(), Some("B"));
+        assert!(s.finish(to_b));
+        assert!(!s.finish(to_a), "A's reply, landing after B's, is stale");
+        assert_eq!(s.target(), None);
+    }
+
+    #[test]
+    fn an_older_reply_landing_first_is_dropped_and_the_latest_still_shown() {
+        let mut s = Switches::default();
+        let to_a = s.begin(Some("A"));
+        let to_b = s.begin(Some("B"));
+        assert!(!s.finish(to_a));
+        assert_eq!(s.target(), Some("B"), "B is still on its way");
+        assert!(s.finish(to_b));
+    }
+
+    #[test]
+    fn switching_back_cancels_the_switch_in_flight() {
+        let mut s = Switches::default();
+        let to_a = s.begin(Some("A"));
+        s.cancel();
+        assert_eq!(s.target(), None);
+        assert!(!s.finish(to_a));
+    }
+
+    pub(super) fn received_key(painted: &PaintedConnection, code: KeyCode, mods: KeyModifiers) -> Received {
+        Received {
+            input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
+            workspace: 0,
+            target: painted.get(),
+        }
+    }
+
+    pub(super) fn key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
+        app.on_input(Received { workspace: app.workspace, ..received_key(&app.painted_input, code, mods) });
+    }
+
+    pub(super) fn prefix(app: &mut App) {
+        key(app, KeyCode::Char(']'), KeyModifiers::CONTROL);
+    }
+
+    #[tokio::test]
+    async fn command_menu_runs_only_a_painted_choice_on_its_original_connection() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            app.render_to(&mut Vec::new()).unwrap();
+            for c in "new-window".chars() {
+                key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(matches!(app.overlay, Some(Overlay::Commands { .. })));
+            no_request(&mut peer).await;
+
+            app.render_to(&mut Vec::new()).unwrap();
+            app.on_input(Received {
+                input: Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), KeyInfo::default()),
+                workspace: 0,
+                target: InputTarget::Pane(None),
+            });
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            no_request(&mut peer).await;
+
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+            for c in "new-window".chars() {
+                key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+            app.render_to(&mut Vec::new()).unwrap();
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let request = peer.next().await;
+            assert_eq!(request["method"], "session.new_window");
+            assert_eq!(request["payload"]["session_id"], "s");
+            assert!(app.overlay.is_none());
+        })
+        .await
+        .unwrap();
+    }
+
+    fn install_picker(app: &mut App, connection: u64, list: Vec<session::SessionEntry>) {
+        app.picker_request += 1;
+        let mut picker = SessionPicker::new(app.picker_request, connection);
+        picker.set_sessions(list, &app.session_id);
+        app.overlay = Some(Overlay::Sessions(Box::new(picker)));
+    }
+
+    fn open_new_session_prompt(app: &mut App, connection: u64) {
+        install_picker(app, connection, vec![]);
+        app.render_to(&mut Vec::new()).unwrap();
+        key(app, KeyCode::Char('n'), KeyModifiers::NONE);
+        key(app, KeyCode::Char('w'), KeyModifiers::NONE);
+        app.render_to(&mut Vec::new()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delayed_enter_does_not_accept_a_different_painted_session() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+            let list = ["s", "other"]
+                .into_iter()
+                .map(|id| session::SessionEntry { id: id.into(), label: "Duplicate".into() })
+                .collect();
+            install_picker(&mut app, 1, list);
+            app.render_to(&mut Vec::new()).unwrap();
+            let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+            key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+            app.render_to(&mut Vec::new()).unwrap();
+
+            app.on_input(old_enter);
+            assert!(matches!(app.overlay, Some(Overlay::Sessions(_))));
+            no_request(&mut peer).await;
+
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let attach = peer.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "other");
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    pub(super) async fn no_request(peer: &mut Peer) {
+        if let Ok(req) = tokio::time::timeout(Duration::from_millis(75), peer.next()).await {
+            panic!("unexpected request: {}", req["method"]);
+        }
+    }
+
+    async fn reconnect_create_fence(resumed: bool, revision: u64) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, first) =
+                tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, revision, false));
+            let (ctl, mut events) = connected.unwrap();
+            let (data_tx, _data) = stream::bounded_channel();
+            let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
+            app.render_to(&mut Vec::new()).unwrap();
+            open_new_session_prompt(&mut app, 1);
+            let old_prompt = app.overlay.take();
+            prefix(&mut app);
+            let old_prefix = app.prefix.take();
+            let old_switch = app.switches.begin(Some("old"));
+            let mut parser = input::Parser::default();
+            let mut buffered = Vec::new();
+            // Alt+] can look like the start of an OSC reply until a pause.
+            parser.push(b"\x1b]\x1dc\x1d%", app.painted_input.get(), &mut buffered);
+            assert!(buffered.is_empty());
+            let queued_creates = ['c', '%'].map(|command| {
+                [
+                    received_key(&app.painted_input, KeyCode::Char(']'), KeyModifiers::CONTROL),
+                    received_key(&app.painted_input, KeyCode::Char(command), KeyModifiers::NONE),
+                ]
+            });
+            drop(first);
+            let mut next = Peer::accept(&listener, revision, resumed).await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            assert!(
+                matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: r }) if r == resumed)
+            );
+            assert_eq!(ctl.connection(), 2);
+            assert!(ctl.is_up());
+            // The supervisor is live, but neither event has reached App.
+            app.overlay = old_prompt;
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            for command in ['%', 'c'] {
+                prefix(&mut app);
+                key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
+                assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            }
+            no_request(&mut next).await;
+
+            // Let another prompt survive the whole transition.
+            app.overlay = Some(Overlay::Prompt { kind: PromptKind::NewSession(1), text: "old".into() });
+            let old_prompt = app.overlay.take();
+            app.on_lost(why);
+            app.on_back(2, resumed);
+            let recovery = next.next().await;
+            assert_eq!(recovery["method"], if resumed { "session.view" } else { "session.attach" });
+            let old_view = json!({"session_id":"s", "revision":99, "label":"stale"});
+            app.on_msg(AppMsg::View { connection: 1, session_id: "s".into(), view: Some(old_view.clone()) });
+            app.on_msg(AppMsg::SessionOpened {
+                connection: 1,
+                seq: old_switch,
+                session_id: "old".into(),
+                view: Ok(old_view),
+                created: false,
+            });
+            assert_eq!(app.view, view);
+            assert_eq!(app.session_id, "s");
+            if resumed {
+                let inventory = next.next().await;
+                assert_eq!(inventory["method"], "client.list");
+                next.answer(&inventory, json!({"clients":[{"client_id":"fixture", "session_ids":["s"]}]})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+            }
+            app.render_to(&mut Vec::new()).unwrap();
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            no_request(&mut next).await;
+
+            if resumed {
+                // A same-revision reply is enough, but only after it has been painted.
+                next.answer(&recovery, view.clone()).await;
+            } else {
+                let mut lower_revision = view.clone();
+                lower_revision["revision"] = json!(1);
+                next.answer(&recovery, json!({"view":lower_revision})).await;
+                let own = next.next().await;
+                assert_eq!(own["method"], "session.own_block");
+                next.answer(&own, json!({})).await;
+            }
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.view_connection, Some(2));
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            no_request(&mut next).await;
+            let mut bytes = Vec::new();
+            app.render_to(&mut bytes).unwrap();
+            assert!(!bytes.is_empty());
+            assert_eq!(app.displayed_connection, Some(2));
+            parser.push(b"Q", app.painted_input.get(), &mut buffered);
+            parser.flush(&mut buffered);
+            for received in buffered {
+                app.on_input(received);
+            }
+            no_request(&mut next).await;
+            // A command can also consist of two individually complete keys
+            // from different reads on either side of the repaint.
+            let mut mixed = Vec::new();
+            parser.push(b"\x1d", InputTarget::Pane(Some(1)), &mut mixed);
+            parser.push(b"c", InputTarget::Pane(Some(2)), &mut mixed);
+            for received in mixed {
+                app.on_input(received);
+            }
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            for [prefix, command] in queued_creates {
+                app.on_input(prefix);
+                app.on_input(command);
+                assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            }
+            no_request(&mut next).await;
+
+            app.overlay = old_prompt;
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            app.prefix = old_prefix;
+            key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
+            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            no_request(&mut next).await;
+
+            for (command, method) in [('%', "session.new_split"), ('c', "session.new_window"), ('n', "session.create")]
+            {
+                if command == 'n' {
+                    open_new_session_prompt(&mut app, 2);
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                } else {
+                    prefix(&mut app);
+                    key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
+                }
+                let req = next.next().await;
+                assert_eq!(req["method"], method);
+                assert_eq!(req["payload"].get("idempotency_key").is_some(), revision >= 26);
+                let payload = if command == 'n' { json!({"session_id":"created"}) } else { json!({}) };
+                next.answer(&req, payload).await;
+            }
+            app.on_msg(msgs.recv().await.unwrap());
+            let attach = next.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            let new_view = json!({"session_id":"created", "revision":1, "windows":[]});
+            next.answer(&attach, json!({"view":new_view})).await;
+            let own = next.next().await;
+            assert_eq!(own["method"], "session.own_block");
+            next.answer(&own, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.session_id, "created");
+            assert_eq!(app.displayed_connection, None);
+            // A delayed read of the previous session may omit its ID in the reply.
+            app.on_msg(AppMsg::View { connection: 2, session_id: "s".into(), view: Some(json!({"revision":99})) });
+            assert_eq!(app.view, new_view);
+            let detach = next.next().await;
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"]["session_id"], "s");
+            no_request(&mut next).await;
+            ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn old_screen_cannot_create_on_a_live_replacement_before_back() {
+        tokio::join!(
+            reconnect_create_fence(true, 20),
+            reconnect_create_fence(false, 24),
+            reconnect_create_fence(true, 25),
+            reconnect_create_fence(false, 27)
+        );
+    }
+
+    pub(super) async fn recovery_fixture()
+    -> (App, mpsc::UnboundedReceiver<AppMsg>, Peer, tokio::net::TcpListener, mpsc::UnboundedReceiver<control::Event>)
+    {
+        let (listener, endpoint) = Peer::listen().await;
+        let (connected, first) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+        let (ctl, events) = connected.unwrap();
+        let (data_tx, _data) = stream::bounded_channel();
+        let (msg_tx, msgs) = mpsc::unbounded_channel();
+        let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+        let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (80, 24), data_tx, msg_tx);
+        app.render_to(&mut Vec::new()).unwrap();
+        (app, msgs, first, listener, events)
+    }
+
+    #[tokio::test]
+    async fn first_snapshot_waits_for_a_visible_focused_pane_and_synchronized_output() {
+        let (mut app, ..) = recovery_fixture().await;
+        app.view = json!({
+            "session_id":"s", "revision":4, "active_window_id":"w",
+            "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{
+                "kind":"tiled", "layout":{"split":{"direction":"horizontal", "ratio":0.5,
+                    "before":{"block_id":"a"}, "after":{"block_id":"b"}}},
+                "blocks":[{"block_id":"a", "flavor":"fixture.placeholder"},
+                          {"block_id":"b", "flavor":"fixture.placeholder"}]
+            }]}]
+        });
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(!app.first_snapshot_ready());
+        let terminal = || ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+        app.panes.insert("a".into(), Pane::for_terminal(terminal()).unwrap());
+        assert!(app.first_snapshot_ready());
+        let mut other = Pane::for_terminal(terminal()).unwrap();
+        other.feed_local(b"\x1b[?2026h");
+        app.panes.insert("b".into(), other);
+        assert!(!app.first_snapshot_ready());
+        app.panes.get_mut("b").unwrap().feed_local(b"\x1b[?2026l");
+        assert!(app.first_snapshot_ready());
+        app.announced.note("s", 5);
+        assert!(!app.first_snapshot_ready());
+        app.announced = Announced::default();
+        app.displayed_connection = None;
+        assert!(!app.first_snapshot_ready());
+    }
+
+    fn rendered_status(app: &App) -> String {
+        let frame = app.prev.as_ref().unwrap();
+        (0..frame.cols).map(|x| frame.get(x, frame.rows - 1).unwrap().text.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn overlapping_paste_and_key_warnings_are_visible_at_80_columns() {
+        for paste_first in [true, false] {
+            let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+            let paste = |app: &mut App| {
+                app.on_input(Received {
+                    input: Input::PasteTooLarge,
+                    workspace: app.workspace,
+                    target: app.painted_input.get(),
+                });
+            };
+            if paste_first {
+                paste(&mut app);
+                app.on_msg(AppMsg::Status(KEY_UNCONFIRMED.into()));
+            } else {
+                app.on_msg(AppMsg::Status(KEY_UNCONFIRMED.into()));
+                paste(&mut app);
+            }
+            app.render_to(&mut Vec::new()).unwrap();
+            let row = rendered_status(&app);
+            assert!(row.contains(KEY_UNCONFIRMED_SHORT) && row.contains("Paste rejected"), "{row}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_paste_failure_is_visible_after_key_input_is_restored() {
+        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+        app.on_msg(AppMsg::Status(KEY_NOT_SENT.into()));
+        assert_eq!(app.priority_notice(), Some(KEY_INPUT_RESTORED));
+        app.on_input(Received {
+            input: Input::PasteTooLarge,
+            workspace: app.workspace,
+            target: app.painted_input.get(),
+        });
+        app.render_to(&mut Vec::new()).unwrap();
+        let row = rendered_status(&app);
+        assert!(row.contains("Paste rejected") && row.contains(KEY_INPUT_RESTORED), "{row}");
+    }
+
+    #[tokio::test]
+    async fn failed_session_recovery_outweighs_an_unrelated_status_at_80_columns() {
+        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+        app.on_msg(AppMsg::Status("Unknown command · ^] ? help".into()));
+        app.reopen_failed = true;
+        app.render_to(&mut Vec::new()).unwrap();
+        let row = rendered_status(&app);
+        assert!(row.contains(SESSION_NOT_REOPENED) && row.contains(&app.bindings.shortcut(Command::Sessions)), "{row}");
+        assert!(!row.contains("Unknown command"), "{row}");
+    }
+
+    #[tokio::test]
+    async fn failed_session_recovery_does_not_hide_an_attachment_warning() {
+        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+        app.on_msg(AppMsg::Status(ATTACHMENT_UNCONFIRMED.into()));
+        app.reopen_failed = true;
+        app.render_to(&mut Vec::new()).unwrap();
+        let row = rendered_status(&app);
+        assert!(row.contains(ATTACHMENT_UNCONFIRMED), "{row}");
+    }
+
+    #[tokio::test]
+    async fn typing_after_output_returns_but_before_control_returns_shows_a_refusal() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+            app.view = json!({
+                "session_id":"s", "revision":4, "active_window_id":"w",
+                "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{
+                    "kind":"tiled", "layout":{"block_id":"a"},
+                    "blocks":[{"block_id":"a", "flavor":session::SHELL_FLAVOR}]
+                }]}]
+            });
+            let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+            let mut pane = Pane::for_terminal(terminal).unwrap();
+            app.render_to(&mut Vec::new()).unwrap();
+            drop(first);
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            pane.feed_local(b"output returned");
+            app.panes.insert("a".into(), pane);
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.painted_input.get().connection(), None);
+            app.on_input(Received {
+                input: Input::PasteTooLarge,
+                workspace: app.workspace,
+                target: app.painted_input.get(),
+            });
+            app.render_to(&mut Vec::new()).unwrap();
+            assert!(rendered_status(&app).contains("Paste rejected"));
+            for kitty_code in [None, Some(u32::from('x'))] {
+                app.host_key_events = kitty_code.is_some();
+                let mut received = received_key(&app.painted_input, KeyCode::Char('x'), KeyModifiers::NONE);
+                received.input = Input::Key(
+                    KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+                    KeyInfo { kitty_code, ..KeyInfo::default() },
+                );
+                app.on_input(received);
+                if app.status.is_none() {
+                    app.on_msg(msgs.recv().await.unwrap());
+                }
+                assert_eq!(app.priority_notice(), Some(KEY_NOT_SENT));
+                app.render_to(&mut Vec::new()).unwrap();
+                assert!(rendered_status(&app).contains(KEY_NOT_SENT), "{}", rendered_status(&app));
+                assert!(app.paste_refused_until.is_some());
+            }
+
+            let mut next = Peer::accept(&listener, 27, true).await;
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, .. })));
+            app.on_back(2, true);
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.priority_notice(), Some(KEY_NOT_SENT), "WELCOME alone is not enough");
+            loop {
+                let request = next.next().await;
+                if request["method"] == "session.view" {
+                    next.answer(&request, app.view.clone()).await;
+                    break;
+                }
+                assert_eq!(request["method"], "data.connect", "unexpected request: {request}");
+            }
+            app.on_msg(msgs.recv().await.unwrap());
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.painted_input.get().connection(), Some(2));
+            assert_eq!(app.priority_notice(), Some("Key not sent. You can type again."));
+            let no_key = tokio::time::Instant::now() + Duration::from_millis(100);
+            while let Ok(request) = tokio::time::timeout_at(no_key, next.next()).await {
+                // Reopening streams and claiming panes can happen without terminal input.
+                assert_ne!(request["method"], "client.key", "replayed key: {request}");
+            }
+            app.host_key_events = false;
+            key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+            loop {
+                let request = next.next().await;
+                if request["method"] == "client.key" {
+                    assert_eq!(request["payload"]["key"]["text"], "y");
+                    next.answer(&request, json!({})).await;
+                    break;
+                }
+            }
+            app.on_msg(AppMsg::Status(KEY_UNCONFIRMED.into()));
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.priority_notice(), Some(KEY_UNCONFIRMED));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retired_stream_events_cannot_change_a_replacement_pane() {
+        let (mut app, ..) = recovery_fixture().await;
+        let block = String::from("same-block");
+        app.view = json!({"windows":[{"layers":[{"blocks":[{"block_id":block,"flavor":session::SHELL_FLAVOR}]}]}]});
+        app.ensure_stream(&block);
+        let retired = app.streams[&block].id;
+        app.streams.clear();
+        app.ensure_stream(&block);
+        let active = app.streams[&block].id;
+
+        for msg in [
+            DataMsg::Open { block: block.clone(), nonce: 1 },
+            DataMsg::Chunk { block: block.clone(), bytes: b"\x1b]2;retired\x07".to_vec() },
+            DataMsg::Closed { block: block.clone(), why: "retired stream closed".into() },
+        ] {
+            let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+            let mut pane = Pane::for_terminal(terminal).unwrap();
+            pane.feed_local(b"\x1b]2;replacement\x07");
+            app.panes.insert(block.clone(), pane);
+            app.dirty = false;
+            app.on_data(QueuedData { generation: retired, message: msg });
+            let pane = &app.panes[&block];
+            assert!(pane.ready());
+            assert_eq!(pane.title().as_deref(), Some("replacement"));
+            assert!(pane.error.is_none());
+            assert!(!app.dirty);
+        }
+        app.on_data(QueuedData {
+            generation: active,
+            message: DataMsg::Chunk { block: block.clone(), bytes: b"\x1b]2;live\x07".to_vec() },
+        });
+        assert_eq!(app.panes[&block].title().as_deref(), Some("live"));
+        assert!(app.dirty);
+    }
+
+    #[tokio::test]
+    async fn the_picker_can_open_another_session_after_the_shown_one_disappears() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+            drop(first);
+            let mut next = Peer::accept(&listener, 27, true).await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+            app.on_back(2, true);
+            let failed = next.next().await;
+            assert_eq!(failed["method"], "session.view");
+            next.send(json!({"type":"response", "id":failed["id"], "error":{"code":"session_not_found"}})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.priority_notice(), Some(SESSION_NOT_REOPENED));
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.displayed_connection, None);
+            key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+            app.render_to(&mut Vec::new()).unwrap();
+            let row = rendered_status(&app);
+            assert!(row.contains("Key not sent") && row.contains(&app.bindings.shortcut(Command::Sessions)), "{row}");
+            assert!(!row.contains("reconnect"), "{row}");
+            no_request(&mut next).await;
+            app.status = None;
+            assert_eq!(app.priority_notice(), Some(SESSION_NOT_REOPENED));
+
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+            let list = next.next().await;
+            assert_eq!(list["method"], "session.list");
+            next.answer(&list, json!({"sessions":[{"session_id":"other", "label":"other"}]})).await;
+            let mut tick = tokio::time::interval(Duration::from_millis(16));
+            while !matches!(&app.overlay, Some(Overlay::Sessions(picker)) if picker.numbered(0).is_some()) {
+                tick.tick().await;
+                app.poll_session_picker();
+                app.render_to(&mut Vec::new()).unwrap();
+            }
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.painted_input.get().connection(), Some(2));
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let attach = next.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "other");
+            next.answer(&attach, json!({"view":{"session_id":"other", "revision":1, "windows":[]}})).await;
+            let own = next.next().await;
+            assert_eq!(own["method"], "session.own_block");
+            next.answer(&own, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.session_id, "other");
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.displayed_connection, Some(2));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_later_event_can_recover_the_view_after_a_failed_read() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+            drop(first);
+            let mut next = Peer::accept(&listener, 27, true).await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+            app.on_back(2, true);
+            let failed = next.next().await;
+            assert_eq!(failed["method"], "session.view");
+            next.send(json!({"type":"response", "id":failed["id"], "error":{"code":"unavailable"}})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.priority_notice(), Some(SESSION_NOT_REOPENED));
+            app.on_server_event(
+                2,
+                0,
+                &json!({"type":"session_event", "payload":{"session_id":"s", "event":{
+                    "type":"session_view_changed", "payload":{"revision":4}
+                }}}),
+            );
+            let read = next.next().await;
+            assert_eq!(read["method"], "session.view");
+            next.answer(&read, app.view.clone()).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.displayed_connection, None);
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.displayed_connection, Some(2));
+            app.on_msg(AppMsg::View { connection: 2, session_id: "s".into(), view: None });
+            assert!(app.priority_notice().is_none());
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn attachment_inventory(peer: &mut Peer, ids: &[&str]) {
+        let list = peer.next().await;
+        assert_eq!(list["method"], "client.list");
+        peer.answer(&list, json!({"clients":[{"client_id":"fixture", "session_ids":ids}]})).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_attachment_invalidates_an_earlier_inventory() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            for delivered_first in [false, true] {
+                let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+                let seq = app.switches.begin(Some("late"));
+                app.on_msg(AppMsg::SessionOpened {
+                    seq,
+                    connection: 1,
+                    created: false,
+                    session_id: "late".into(),
+                    view: Err(control::Unanswered { waited: Duration::from_secs(15) }.into()),
+                });
+                attachment_inventory(&mut peer, &["s"]).await;
+                let earlier_inventory = msgs.recv().await.unwrap();
+                let joined = json!({"type":"session_event","payload":{"session_id":"late","event":{
+                    "type":"client_connected","payload":{"client_id":"fixture"}
+                }}});
+                if delivered_first {
+                    app.on_server_event(1, 0, &joined);
+                    app.on_msg(earlier_inventory);
+                } else {
+                    app.on_msg(earlier_inventory);
+                    app.on_server_event(1, 0, &joined);
+                }
+                attachment_inventory(&mut peer, &["s", "late"]).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                let detach = peer.next().await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "late");
+                peer.answer(&detach, json!({})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                assert!(app.extra_attachments.is_empty());
+                app.on_server_event(1, 0, &joined);
+                attachment_inventory(&mut peer, &["s", "late"]).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                let detach = peer.next().await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "late");
+                peer.answer(&detach, json!({})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                no_request(&mut peer).await;
+                app.ctl.close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn switching_away_during_reattach_cleans_up_after_the_attach_finishes() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+            drop(first);
+            let mut peer = Peer::accept(&listener, 27, false).await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let Some(control::Event::Back { connection, resumed }) = events.recv().await else {
+                panic!("expected Back")
+            };
+            app.on_back(connection, resumed);
+            let recover = peer.next().await;
+            assert_eq!(recover["method"], "session.attach");
+            assert_eq!(recover["payload"]["session_id"], "s");
+            let list = vec![session::SessionEntry { id: "other".into(), label: "other".into() }];
+            install_picker(&mut app, connection, list);
+            app.render_to(&mut Vec::new()).unwrap();
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let attach = peer.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "other");
+            peer.answer(&attach, json!({"view":{"session_id":"other", "windows":[]}})).await;
+            let own = peer.next().await;
+            assert_eq!(own["method"], "session.own_block");
+            peer.answer(&own, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.session_id, "other");
+            no_request(&mut peer).await;
+
+            peer.answer(&recover, json!({"view":{"session_id":"s", "windows":[]}})).await;
+            let own = peer.next().await;
+            assert_eq!(own["method"], "session.own_block");
+            peer.answer(&own, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            attachment_inventory(&mut peer, &["s", "other"]).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = peer.next().await;
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"]["session_id"], "s");
+            peer.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert!(app.extra_attachments.is_empty());
+            assert_eq!(app.session_id, "other");
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_switch_cannot_commit_a_view_after_its_target_was_destroyed() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut peer, _, mut events) = recovery_fixture().await;
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = peer.next().await;
+            peer.answer(&attach, json!({"view":{"session_id":"other", "windows":[]}})).await;
+            let own = peer.next().await;
+            assert_eq!(own["method"], "session.own_block");
+            peer.send(json!({"type":"event", "payload":{"type":"session_destroyed","payload":{"session_id":"other"}}}))
+                .await;
+            peer.send(json!({"type":"response","id":own["id"],"error":{"code":"session_not_found"}})).await;
+            // Let the reply win the select while destruction is still queued.
+            let opened = msgs.recv().await.unwrap();
+            assert!(app.deliver_msg(opened, &mut events).is_none());
+            assert_eq!(app.session_id, "s");
+            assert_eq!(app.priority_notice(), Some(SESSION_NOT_OPENED));
+            no_request(&mut peer).await;
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn interrupted_opens_report_failure_and_only_clean_up_a_resumed_client() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (created, resumed, lost_first) in [(true, true, true), (true, false, false), (false, true, false), (false, false, true)] {
+                let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+                if created {
+                    open_new_session_prompt(&mut app, 1);
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                    let create = first.next().await;
+                    assert_eq!(create["method"], "session.create");
+                    first.answer(&create, json!({"session_id":"made"})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                } else {
+                    install_picker(&mut app, 1, vec![session::SessionEntry { id: "made".into(), label: "made".into() }]);
+                    app.render_to(&mut Vec::new()).unwrap();
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                }
+                let attach = first.next().await;
+                assert_eq!(attach["method"], "session.attach");
+                assert_eq!(attach["payload"]["session_id"], "made");
+                drop(first);
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                if lost_first {
+                    app.on_lost(why.clone());
+                }
+                app.on_msg(msgs.recv().await.unwrap());
+                assert!(app.extra_attachments.contains_key("made"));
+                if !lost_first {
+                    app.on_lost(why);
+                }
+                assert_eq!(app.session_id, "s");
+                assert_eq!(app.status.as_deref(), Some(if created { SESSION_CREATED_NOT_OPENED } else { SESSION_NOT_OPENED }));
+
+                let mut next = Peer::accept(&listener, 27, resumed).await;
+                assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: r }) if r == resumed));
+                app.on_back(2, resumed);
+                if resumed {
+                    // The view read and the inventory may run in either order.
+                    for _ in 0..2 {
+                        let read = next.next().await;
+                        match read["method"].as_str() {
+                            Some("client.list") => next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "made"]}]})).await,
+                            Some("session.view") => assert_eq!(read["payload"]["session_id"], "s"),
+                            _ => panic!("unexpected request {read}"),
+                        }
+                    }
+                    app.on_msg(msgs.recv().await.unwrap());
+                    let detach = next.next().await;
+                    assert_eq!(detach["method"], "session.detach");
+                    assert_eq!(detach["payload"]["session_id"], "made");
+                    assert!(app.extra_attachments.contains_key("made"));
+                    next.answer(&detach, json!({})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                } else {
+                    let recover = next.next().await;
+                    assert_eq!(recover["method"], "session.attach");
+                    assert_eq!(recover["payload"]["session_id"], "s");
+                }
+                assert!(!app.extra_attachments.contains_key("made"));
+                no_request(&mut next).await;
+                app.ctl.close();
+            }
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_on_a_fresh_client_preserves_the_interrupted_picker_notice() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+            app.switch_from_picker("other".into(), 1, Some(1));
+            assert_eq!(first.next().await["method"], "session.attach");
+            drop(first);
+            let mut next = Peer::accept(&listener, 27, false).await;
+            for _ in 0..2 {
+                app.on_control(events.recv().await.unwrap());
+            }
+            let recover = next.next().await;
+            assert_eq!(recover["payload"]["session_id"], "s");
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.priority_notice(), Some(SESSION_NOT_OPENED));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_picker_switch_superseded_by_success_is_cleaned_up_quietly() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for lost_first in [false, true] {
+                let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+                for id in ["beta", "gamma"] {
+                    let list = vec![session::SessionEntry { id: id.into(), label: id.into() }];
+                    install_picker(&mut app, 1, list);
+                    app.render_to(&mut Vec::new()).unwrap();
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                    let attach = first.next().await;
+                    assert_eq!(attach["method"], "session.attach");
+                    assert_eq!(attach["payload"]["session_id"], id);
+                    if id == "gamma" {
+                        first.answer(&attach, json!({"view":{"label":id, "windows":[]}})).await;
+                        let own = first.next().await;
+                        assert_eq!(own["method"], "session.own_block");
+                        first.answer(&own, json!({})).await;
+                        app.on_msg(msgs.recv().await.unwrap());
+                    }
+                }
+                assert_eq!(app.session_id, "gamma");
+                let detach = first.next().await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "s");
+                first.answer(&detach, json!({})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                drop(first);
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                if lost_first {
+                    app.on_lost(why.clone());
+                }
+                app.on_msg(msgs.recv().await.unwrap());
+                assert!(app.status.is_none());
+                assert!(app.extra_attachments.contains_key("beta"));
+                if !lost_first {
+                    app.on_lost(why);
+                }
+
+                let mut next = Peer::accept(&listener, 27, true).await;
+                assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+                app.on_back(2, true);
+                for _ in 0..2 {
+                    let read = next.next().await;
+                    match read["method"].as_str() {
+                        Some("client.list") => {
+                            next.answer(
+                                &read,
+                                json!({"clients":[{"client_id":"fixture", "session_ids":["beta", "gamma"]}]}),
+                            )
+                            .await
+                        }
+                        Some("session.view") => assert_eq!(read["payload"]["session_id"], "gamma"),
+                        _ => panic!("unexpected request {read}"),
+                    }
+                }
+                app.on_msg(msgs.recv().await.unwrap());
+                let detach = next.next().await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "beta");
+                next.answer(&detach, json!({})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                assert!(!app.extra_attachments.contains_key("beta"));
+                assert_eq!(app.session_id, "gamma");
+                assert!(app.status.is_none());
+                no_request(&mut next).await;
+                app.ctl.close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn inconclusive_attachment_reads_are_retried_once() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            for still_inconclusive in [false, true] {
+                let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+                app.track_unopened_session(1, 1, "made".into(), false);
+                let first = peer.next().await;
+                assert_eq!(first["method"], "client.list");
+                peer.send(json!({"type":"response", "id":first["id"], "error":{"code":"unavailable"}})).await;
+                let retry = peer.next().await;
+                assert_eq!(retry["method"], "client.list");
+                assert_ne!(first["id"], retry["id"]);
+                let clients = if still_inconclusive {
+                    json!([])
+                } else {
+                    json!([{"client_id":"fixture", "session_ids":["s", "made"]}])
+                };
+                peer.answer(&retry, json!({"clients":clients})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                if still_inconclusive {
+                    assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+                    assert!(app.extra_attachments.contains_key("made"));
+                    app.reconcile_extra_attachments();
+                } else {
+                    let detach = peer.next().await;
+                    assert_eq!(detach["method"], "session.detach");
+                    assert_eq!(detach["payload"]["session_id"], "made");
+                    peer.answer(&detach, json!({})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                    assert!(!app.extra_attachments.contains_key("made"));
+                    assert_ne!(app.status.as_deref(), Some(ATTACHMENT_UNCONFIRMED));
+                }
+                assert!(tokio::time::timeout(Duration::from_millis(350), peer.next()).await.is_err());
+                app.ctl.close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_detach_is_checked_after_resume_before_any_new_detach() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for still_attached in [false, true] {
+                let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+                app.track_unopened_session(1, 1, "made".into(), false);
+                attachment_inventory(&mut first, &["s", "made"]).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                let detach = first.next().await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "made");
+                assert!(app.extra_attachments.contains_key("made"));
+                drop(first);
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                app.on_lost(why);
+                app.on_msg(msgs.recv().await.unwrap());
+                assert!(app.extra_attachments.contains_key("made"));
+
+                let mut next = Peer::accept(&listener, 27, true).await;
+                assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+                app.on_back(2, true);
+                let ids: &[&str] = if still_attached { &["s", "made"] } else { &["s"] };
+                for _ in 0..2 {
+                    let read = next.next().await;
+                    match read["method"].as_str() {
+                        Some("client.list") => {
+                            next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":ids}]})).await
+                        }
+                        Some("session.view") => assert_eq!(read["payload"]["session_id"], "s"),
+                        _ => panic!("detached before checking the resumed client: {read}"),
+                    }
+                }
+                app.on_msg(msgs.recv().await.unwrap());
+                if still_attached {
+                    let detach = next.next().await;
+                    assert_eq!(detach["method"], "session.detach");
+                    assert_eq!(detach["payload"]["session_id"], "made");
+                    next.answer(&detach, json!({})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                }
+                assert!(!app.extra_attachments.contains_key("made"));
+                no_request(&mut next).await;
+                app.ctl.close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_successful_switch_reconciles_the_previous_session_after_a_lost_detach() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+            let seq = app.switches.begin(Some("other"));
+            app.on_msg(AppMsg::SessionOpened {
+                connection: 1,
+                seq,
+                session_id: "other".into(),
+                created: false,
+                view: Ok(json!({"session_id":"other", "revision":1, "windows":[]})),
+            });
+            let detach = first.next().await;
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"]["session_id"], "s");
+            drop(first);
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let mut next = Peer::accept(&listener, 27, true).await;
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+            app.on_back(2, true);
+            app.on_msg(msgs.recv().await.unwrap());
+            for _ in 0..2 {
+                let read = next.next().await;
+                match read["method"].as_str() {
+                    Some("client.list") => {
+                        next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "other"]}]}))
+                            .await
+                    }
+                    Some("session.view") => assert_eq!(read["payload"]["session_id"], "other"),
+                    _ => panic!("unexpected request {read}"),
+                }
+            }
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = next.next().await;
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"]["session_id"], "s");
+            next.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert!(app.extra_attachments.is_empty());
+            assert_eq!(app.session_id, "other");
+            no_request(&mut next).await;
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_detach_warns_and_cannot_be_retried_after_resume() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+            app.extra_attachments.insert(
+                "extra".into(),
+                AttachmentCleanup {
+                    original: 1,
+                    seq: 1,
+                    check_started_on: Some(1),
+                    checking_on: None,
+                    awaiting_join: false,
+                    detach: DetachState::Pending,
+                },
+            );
+            app.on_msg(AppMsg::AttachmentDetached {
+                connection: 1,
+                seq: 1,
+                session_id: "extra".into(),
+                result: Err(control::Unanswered { waited: Duration::from_secs(15) }.into()),
+            });
+            assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+            no_request(&mut first).await;
+            drop(first);
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let mut next = Peer::accept(&listener, 27, true).await;
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+            app.on_back(2, true);
+            for _ in 0..2 {
+                let read = next.next().await;
+                match read["method"].as_str() {
+                    Some("client.list") => {
+                        next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "extra"]}]}))
+                            .await
+                    }
+                    Some("session.view") => assert_eq!(read["payload"]["session_id"], "s"),
+                    _ => panic!("unexpected request {read}"),
+                }
+            }
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+            assert!(app.extra_attachments.contains_key("extra"));
+            no_request(&mut next).await;
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn switching_back_waits_for_a_timed_out_detach_to_take_effect() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.extra_attachments.insert(
+                "old".into(),
+                AttachmentCleanup {
+                    original: 1,
+                    seq: 0,
+                    check_started_on: Some(1),
+                    checking_on: None,
+                    awaiting_join: false,
+                    detach: DetachState::TimedOut,
+                },
+            );
+            for ids in [json!(["s", "old"]), json!([null]), json!(["s"])] {
+                app.switch_from_picker("old".into(), 1, Some(1));
+                let list = peer.next().await;
+                assert_eq!(list["method"], "client.list");
+                peer.answer(&list, json!({"clients":[{"client_id":"fixture", "session_ids":ids}]})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                if ids != json!(["s"]) {
+                    assert_eq!(app.priority_notice(), Some(DETACH_UNRESOLVED));
+                    assert!(app.extra_attachments.contains_key("old"));
+                    no_request(&mut peer).await;
+                }
+            }
+            let attach = peer.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "old");
+            assert!(!app.extra_attachments.contains_key("old"));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn resuming_a_fresh_client_still_needs_attach_if_its_first_back_was_skipped() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, _msgs, first, listener, mut events) = recovery_fixture().await;
+            drop(first);
+            let second = Peer::accept(&listener, 27, false).await;
+            drop(second);
+            let mut third = Peer::accept(&listener, 27, true).await;
+            for (expected, expected_resume) in [(2, false), (3, true)] {
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                app.on_lost(why);
+                let Some(control::Event::Back { connection, resumed }) = events.recv().await else {
+                    panic!("expected Back");
+                };
+                assert_eq!((connection, resumed), (expected, expected_resume));
+                app.on_back(connection, resumed);
+            }
+            let attach = third.next().await;
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "s");
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_destruction_delivered_before_lost_still_detaches() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, _msgs, mut first, listener, mut events) = recovery_fixture().await;
+            first
+                .send(json!({"type":"event", "payload":{"type":"session_destroyed", "payload":{"session_id":"s"}}}))
+                .await;
+            let Some(control::Event::Server { connection, event, .. }) = events.recv().await else {
+                panic!("expected destruction")
+            };
+            drop(first);
+            let _next = Peer::accept(&listener, 27, false).await;
+            assert!(!app.accepts(connection));
+            assert_eq!(app.on_server_event(connection, 0, &event).as_deref(), Some("the session was destroyed"));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn destruction_on_a_superseded_resume_still_detaches() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, _, first, listener, mut events) = recovery_fixture().await;
+            drop(first);
+            let mut second = Peer::accept(&listener, 27, true).await;
+            second
+                .send(json!({"type":"event", "payload":{"type":"session_destroyed", "payload":{"session_id":"s"}}}))
+                .await;
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let Some(control::Event::Back { connection, resumed }) = events.recv().await else {
+                panic!("expected Back")
+            };
+            let Some(control::Event::Server { connection: source, event, .. }) = events.recv().await else {
+                panic!("expected destruction")
+            };
+            drop(second);
+            let _third = Peer::accept(&listener, 27, true).await;
+            app.on_back(connection, resumed);
+            assert_eq!(app.on_server_event(source, 0, &event).as_deref(), Some("the session was destroyed"));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn create_timeout_row(key: Option<char>, method: &str) -> String {
+        let (listener, endpoint) = Peer::listen().await;
+        let (connected, mut peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+        let (ctl, _events) = connected.unwrap();
+        let (data_tx, _data_rx) = stream::bounded_channel();
+        let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+        let view = json!({"label":"main", "windows":[
+            {"window_id":"a", "label":"build"}, {"window_id":"b", "label":"test"}
+        ]});
+        let mut app = App::new(endpoint, ctl.clone(), "fixture".into(), (1, view), (80, 24), data_tx, msg_tx);
+        app.render_to(&mut Vec::new()).unwrap();
+        if let Some(command) = key {
+            prefix(&mut app);
+            self::key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
+        } else {
+            app.submit_prompt(PromptKind::NewSession(1), "work".into(), Some(1));
+        }
+        let request = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
+        assert_eq!(request["method"], method);
+        // Keep the socket open and withhold the reply so the production deadline fires.
+        let notice = tokio::time::timeout(Duration::from_secs(20), msgs.recv()).await.unwrap().unwrap();
+        app.on_msg(notice);
+        let mut frame = Frame::new(80, 1);
+        app.draw_status(&mut frame, 0);
+        ctl.close();
+        let row: String = (0..frame.cols).map(|x| frame.get(x, 0).unwrap().text.as_str()).collect();
+        assert!(row.starts_with(" main  1:build  2:test "), "{row:?}");
+        row
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_create_status_is_drawn_at_80_columns() {
+        let (split, session) = tokio::join!(
+            create_timeout_row(Some('%'), "session.new_split"),
+            create_timeout_row(None, "session.create"),
+        );
+        assert!(split.ends_with(" Rex did not confirm the new pane. Check the tab. "), "{split:?}");
+        assert!(session.ends_with(" Session not confirmed. Check the session list. "), "{session:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_create_shows_the_server_reason() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            for command in ['%', 'c', 'n'] {
+                if command == 'n' {
+                    open_new_session_prompt(&mut app, 1);
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                } else {
+                    prefix(&mut app);
+                    key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
+                }
+                let request = peer.next().await;
+                peer.send(json!({"type":"response", "id":request["id"],
+                    "error":{"code":"forbidden", "message":"session limit\nreached"}}))
+                    .await;
+                app.on_msg(msgs.recv().await.unwrap());
+                assert_eq!(app.status.as_deref(), Some("forbidden: session limit reached"));
+                let mut narrow = Frame::new(32, 1);
+                app.draw_status(&mut narrow, 0);
+                let row: String = (0..narrow.cols).map(|x| narrow.get(x, 0).unwrap().text.as_str()).collect();
+                assert!(row.starts_with(" forbidden: session limit"), "{row:?}");
+            }
+            open_new_session_prompt(&mut app, 1);
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            let request = peer.next().await;
+            peer.send(json!({"type":"response", "id":request["id"],
+                "error":{"code":"forbidden", "message":"session limit reached"}}))
+                .await;
+            let refused = msgs.recv().await.unwrap();
+            app.on_lost("disconnected".into());
+            app.on_msg(refused);
+            assert_eq!(app.status.as_deref(), Some("forbidden: session limit reached"));
+            app.ctl.close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_new_window_names_the_window_and_where_to_check() {
+        let row = create_timeout_row(Some('c'), "session.new_window").await;
+        assert!(row.ends_with(" Window not confirmed. Check the window list. "), "{row:?}");
+    }
+
+    #[test]
+    fn a_new_session_has_no_target_until_it_exists() {
+        let mut s = Switches::default();
+        let made = s.begin(None);
+        assert_eq!(s.target(), None);
+        assert!(s.set_target(made, "created"));
+        assert_eq!(s.target(), Some("created"));
+        assert!(s.finish(made));
+    }
+}

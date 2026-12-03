@@ -1,0 +1,252 @@
+#!/bin/sh
+# Generate a standalone installer with make-release-installer.py and a trusted signer list.
+set -eu
+umask 077
+scratch=
+case ${1:-} in
+    --status|--recover|--rollback|--confirm|--previous-bin) ;;
+    *)
+        scratch=$(mktemp -d -- "${TMPDIR:-/var/tmp}/rex-ox-signed-install.XXXXXX")
+        trap 'rm -rf -- "$scratch"' EXIT
+        ;;
+esac
+
+# Read the trusted script itself so offline recovery does not need a writable
+# scratch directory, including for shells that put large here-documents on disk.
+python3 -I -B -c '
+import sys
+with open(sys.argv.pop(1), "rb") as installer:
+    code = installer.read().split(b"\n# REX_OX_INSTALL_CODE\n", 1)[1]
+exec(compile(code.rsplit(b"\nREX_OX_INSTALL_PYTHON\n", 1)[0], "<signed installer>", "exec"))
+' "$0" "$scratch" "$@"
+exit 0
+# shellcheck disable=SC2317 # The embedded Python is read from the script file.
+: <<'REX_OX_INSTALL_PYTHON'
+# REX_OX_INSTALL_CODE
+from contextlib import contextmanager
+import errno
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from types import ModuleType
+
+
+scratch = Path(sys.argv[1]).resolve() if sys.argv[1] else None
+# @EMBED_TRUSTED_FILES@
+for name in ("release_manifest", "release_payload", "release_ownership", "release_verify", "release_generations"):
+    module = ModuleType(name)
+    module.__file__ = f"<embedded {name}>"
+    sys.modules[name] = module
+    exec(compile(trusted_files[f"{name}.py"], module.__file__, "exec"), module.__dict__)
+import release_generations as generations
+import release_manifest as manifest
+import release_ownership as ownership
+import release_payload as payload
+import release_verify as verify
+
+
+REPO = "github.com/zzwong/rex-ox"
+
+
+def download(tag, name, limit, description):
+    path = scratch / name
+    command = ["gh", "release", "download", tag, "--repo", REPO, "--pattern", name, "--output", "-"]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as gh:
+        try:
+            remaining = limit
+            with path.open("xb") as output:
+                while chunk := gh.stdout.read(min(payload.CHUNK_BYTES, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise ValueError(f"The release {description} exceeds its size limit.")
+                    output.write(chunk)
+            if gh.wait():
+                raise ValueError(f"Could not download {name} from {tag}. A signed Linux release for this architecture is required.")
+        finally:
+            if gh.poll() is None:
+                gh.kill()
+    return path
+
+
+def check_glibc(required):
+    current = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    if not re.fullmatch(rf"glibc {manifest.GLIBC}", current):
+        raise ValueError(f"This release needs glibc {required} or newer.")
+    # A missing patch component represents zero in the signed glibc floor.
+    version = tuple(map(int, (current.removeprefix("glibc ") + ".0").split(".")[:3]))
+    floor = tuple(map(int, (required + ".0").split(".")[:3]))
+    if version < floor:
+        raise ValueError(f"This release needs glibc {required} or newer. This system has {current}.")
+
+
+def install(stage, version, digest, bin_dir, data_dir):
+    desktop = ownership.launcher_text((stage / payload.DESKTOP).read_text(encoding="utf-8"), bin_dir)
+    entry = scratch / "launcher.desktop"
+    entry.write_text(desktop, encoding="utf-8")
+
+    files = [(stage / name, bin_dir / Path(name).name, "755") for name in sorted(payload.CLIENTS)]
+    for name in sorted(payload.ICONS) + [payload.NOTICES, "share/licenses/rex-ox/LICENSE"]:
+        files.append((stage / name, data_dir / name.removeprefix("share/"), "644"))
+    files.append((entry, data_dir / payload.DESKTOP.removeprefix("share/"), "644"))
+    for source, destination, mode in files:
+        subprocess.run(["install", "-DTm", mode, "--", source, destination], check=True)
+
+    ownership.finish_desktop(data_dir, ownership.APP_ID)
+    ownership.record("tarball", bin_dir, data_dir, version, digest)
+    print(f"installed rex-gui {version} and rex-tui in {bin_dir}")
+    ownership.warn_shadowing(bin_dir)
+
+
+def host_arch():
+    arch = subprocess.check_output(["uname", "-m"], text=True).removesuffix("\n")
+    if arch not in manifest.KINDS:
+        raise ValueError(f"No Linux release supports this architecture: {arch}.")
+    return arch
+
+
+def signed_release(args, arch):
+    if not shutil.which("gh"):
+        raise ValueError("Release downloads need the gh CLI.")
+    tag = args[0] if args else subprocess.check_output(
+        ["gh", "release", "view", "--repo", REPO, "--json", "tagName", "--jq", ".tagName"],
+        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+    ).removesuffix("\n")
+    if not re.fullmatch(rf"v{manifest.VERSION}", tag):
+        raise ValueError("Choose an exact numeric release tag (vX.Y.Z).")
+
+    version = tag[1:]
+    name = manifest.manifest_name(version, arch)
+    metadata = download(tag, name, manifest.MAX_BYTES, "manifest")
+    signature = download(tag, name + ".sig", verify.MAX_SIGNATURE_BYTES, "signature")
+    signers = scratch / "allowed-signers-v1"
+    signers.write_bytes(trusted_files["allowed-signers-v1"])
+    signed = verify.verify_manifest(metadata, signature, signers, version=version, arch=arch)
+    return tag, signed, verify.asset_record(signed, "tar")
+
+
+@contextmanager
+def verified_archive(tag, record):
+    check_glibc(record["min_glibc"])
+    archive = download(tag, record["name"], payload.MAX_ARCHIVE_BYTES, "archive")
+    with verify.open_regular(archive) as stream:
+        verify.verify_asset(stream, archive.name, record)
+        yield stream
+
+
+def download_and_install(args, managed, *, already):
+    arch = host_arch()
+    tag, signed, record = signed_release(args, arch)
+    with verified_archive(tag, record) as stream:
+        staging = scratch / "staging"
+        staging.mkdir(mode=0o700)
+        stage = payload.stage_payload(stream, staging, version=signed["version"], arch=arch)
+    with managed.lock_roots(create=True, already=already):
+        ownership.require_install("tarball", managed.bin, managed.data)
+        install(stage, signed["version"], record["sha256"], managed.bin, managed.data)
+
+
+def install_generation(managed, stream, release, state, old):
+    signed, record = release
+    arch, version = signed["arch"], signed["version"]
+    floor = {"version": version, "digest": record["sha256"]}
+    with managed.staging() as staging:
+        staged = payload.stage_payload(stream, staging, version=version, arch=arch)
+        incoming = managed.seal(staged, version, floor["digest"], arch, signed["commit"])
+    bootstrap = None
+    previous = state["object"] if state else None
+    if old:
+        previous = managed.migrate(old, arch)
+        bootstrap = managed.new_view(previous, {"version": old["version"], "digest": old["archive_sha256"]}, arch)
+        managed.probe_migration(bootstrap, previous)
+    target = managed.reserve_update(incoming, floor, arch, previous)
+    managed.journal(target, base=managed.current(), bootstrap=bootstrap, old=old)
+    managed.recover()
+    print(f"Rex Ox {version} is ready. Open Rex again when you're ready.")
+    if previous:
+        print("Open both clients. If they work, run --confirm. If they do not, run --rollback.")
+    ownership.warn_shadowing(managed.bin)
+
+
+def update_generation(managed, args, *, is_open, already=()):
+    if is_open and managed.recover():
+        print("Finished the interrupted update. Check --status before starting another update.")
+        return
+    ownership.require_install("tarball", managed.bin, managed.data, allow_update=True)
+    arch = host_arch()
+    state = generations.candidate(managed, arch) if is_open else None
+    old = None
+    if state is None and any(os.path.lexists(path) for path in ownership.receipt_paths(managed.bin, managed.data)):
+        old = ownership.read_receipt(managed.bin, managed.data)
+    floor = state["floor"] if state else (
+        {"version": old["version"], "digest": old["archive_sha256"]} if old else None)
+    if is_open:
+        floor = managed.replay_floor(floor, arch)
+    tag, signed, record = signed_release(args, arch)
+    if not generations.accept_release(floor, signed["version"], record["sha256"]):
+        print(f"Rex Ox {signed['version']} was already verified. Nothing changed.")
+        return
+    if state and state["confirm"]:
+        raise ValueError("Try the installed release, then run --confirm or --rollback before updating again.")
+    with verified_archive(tag, record) as stream:
+        if is_open:
+            install_generation(managed, stream, (signed, record), state, old)
+        else:
+            with managed.open(create=True, already=already):
+                # Roots that did not exist when the download started are checked again under lock.
+                ownership.require_install("tarball", managed.bin, managed.data, allow_update=True)
+                if managed.current() or managed.plan() or (old and ownership.read_receipt(managed.bin, managed.data) != old):
+                    raise ValueError("The install changed while downloading. Try again.")
+                if not old and any(os.path.lexists(path) for path in ownership.receipt_paths(managed.bin, managed.data)):
+                    raise ValueError("An install appeared while downloading. Try again.")
+                install_generation(managed, stream, (signed, record), state, old)
+
+
+def main(args):
+    roots = ownership.install_roots("tarball")
+    if args == ["--status"]:
+        ownership.print_status(*roots)
+        return
+    action = args[0] if args else None
+    offline = {"--rollback", "--confirm", "--recover", "--previous-bin"}
+    if action == "--update" and len(args) <= 2 or action in offline and len(args) == 1:
+        with ownership.install_lock():
+            ownership.require_roots("tarball", *roots)
+            managed = generations.Install(*roots)
+            if managed.present():
+                with managed.open():
+                    if action == "--update":
+                        update_generation(managed, args[1:], is_open=True)
+                    elif action == "--previous-bin":
+                        managed.previous()
+                    else:
+                        managed.offline(action)
+            elif action == "--update":
+                with managed.lock_roots(skip_missing=True) as locked:
+                    update_generation(managed, args[1:], is_open=False, already=locked)
+            else:
+                raise ValueError("There is no recoverable tarball install at these paths. Check --status.")
+        return
+    if len(args) > 1:
+        raise ValueError("usage: signed installer [vX.Y.Z | --status | --update [vX.Y.Z] | --confirm | --recover | --rollback | --previous-bin]")
+    with ownership.install_lock():
+        ownership.require_roots("tarball", *roots)
+        managed = generations.Install(*roots)
+        with managed.lock_roots(skip_missing=True) as locked:
+            ownership.require_install("tarball", *roots)
+            download_and_install(args, managed, already=locked)
+
+
+try:
+    main(sys.argv[2:])
+except OSError as error:
+    if error.errno == errno.ENOSPC:
+        sys.exit("install-release: The disk is full. Free some space and run --recover, or run --rollback.")
+    sys.exit("install-release: An install file could not be read or saved. Check the install paths and run --status.")
+except subprocess.CalledProcessError:
+    sys.exit("install-release: A required command failed. Check gh access or choose an exact release tag.")
+except (ValueError, TypeError, RecursionError) as error:
+    sys.exit(f"install-release: {error}")
+REX_OX_INSTALL_PYTHON

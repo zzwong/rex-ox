@@ -1,0 +1,280 @@
+use super::{offers::bundle_name, *};
+use futures::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
+use tokio::task::{AbortHandle, JoinHandle};
+
+pub(super) type TransferResult = Shared<BoxFuture<'static, Option<Outcome>>>;
+
+/// The window owns cancellation, while both the card and exit cleanup can
+/// wait for the same worker to finish.
+pub(super) struct TransferTask {
+    pub(super) abort: AbortHandle,
+    pub(super) result: TransferResult,
+}
+
+impl TransferTask {
+    pub(super) fn new(task: JoinHandle<anyhow::Result<Outcome>>, commit: Arc<TransferCommit>) -> Self {
+        let abort = task.abort_handle();
+        let result = async move {
+            match task.await {
+                Ok(Ok(outcome)) => Some(outcome),
+                Ok(Err(e)) => Some(Outcome::of_error(&e)),
+                Err(e) if e.is_cancelled() => commit.awaiting_block_result().then_some(Outcome::BlockUnconfirmed),
+                Err(e) => Some(Outcome::Failed(e.to_string())),
+            }
+        }
+        .boxed()
+        .shared();
+        Self { abort, result }
+    }
+}
+
+impl Drop for TransferTask {
+    fn drop(&mut self) {
+        self.abort.abort();
+    }
+}
+
+/// How often a running job's card catches up with its progress.
+const TICK: Duration = Duration::from_millis(100);
+
+impl Workspace {
+    /// Starts the confirmed job on the connection it was bound to. The
+    /// window runs one at a time.
+    pub(super) fn run_transfer(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        if self.transfer_exit_pending(cx) {
+            return;
+        }
+        let Some(ctl) = self.current_transfer_control(&offer.binding, cx) else { return };
+        if self.file_transfer.running().is_some() {
+            self.toast("A transfer is already running in this window", false);
+            cx.notify();
+            return;
+        }
+        let id = self.file_transfer.next();
+        let label = Label {
+            direction: offer.direction(),
+            what: counted(offer.names()),
+            host: offer.binding.host.clone(),
+            dir: dirs::abbreviate(&offer.dir, &offer.binding.home),
+            home: offer.binding.home.clone(),
+        };
+        let Offer { binding, dir, what, .. } = offer;
+        let total = match &what {
+            What::Upload { plan, .. } => plan.counts.size,
+            What::Download { .. } => 0,
+        };
+        let start = Progress { phase: Phase::Preparing, done: 0, total };
+        let (tx, rx) = watch::channel(start);
+        let connection = binding.connection;
+        let session = binding.session.clone();
+        let commit = Arc::new(TransferCommit::default());
+        let worker_commit = commit.clone();
+        let ctl = Arc::new(ctl);
+        let worker_ctl = ctl.clone();
+        let task = self.rt.spawn(async move {
+            let target = fs_transfer::Target {
+                ctl: &worker_ctl,
+                connection,
+                server: &binding.server,
+                session: &binding.session,
+                working_dir: &dir,
+            };
+            let report = move |p: Progress| {
+                tx.send_replace(p);
+            };
+            let result = match what {
+                What::Upload { plan, .. } => {
+                    fs_transfer::upload_with_commit(target, &plan, None, &worker_commit, report)
+                        .await
+                        .map(|u| Outcome::Uploaded(u.path))
+                }
+                What::Download { names, to } => {
+                    let folder = to.clone();
+                    tokio::task::spawn_blocking(move || std::fs::create_dir_all(folder)).await??;
+                    // Rex globs the full path, including the block's working directory for relative arguments.
+                    let paths: Vec<_> =
+                        names.iter().map(|name| fs_transfer::literal_download_arg(&dirs::join(&dir, name))).collect();
+                    fs_transfer::download_with_commit(
+                        target,
+                        &paths,
+                        &to,
+                        &bundle_name(&dir),
+                        worker_commit.clone(),
+                        report,
+                    )
+                    .await
+                    .map(|d| Outcome::Downloaded { path: d.path, skipped_links: d.skipped_links })
+                }
+            };
+            if worker_commit.cancelled() && result.as_ref().is_err_and(|e| !block_create_unconfirmed(e)) {
+                Ok(Outcome::Cancelled)
+            } else {
+                result
+            }
+        });
+        let task = TransferTask::new(task, commit.clone());
+        let result = task.result.clone();
+        let state =
+            State::Running { progress: rx, seen: start, commit, ctl: Some(ctl), settling: false, stopping: None, task };
+        self.file_transfer.job = Some(Job { id, connection, session, label, state });
+        let window = self.window_handle.downcast::<Self>().expect("workspace window");
+        cx.spawn(async move |_, cx| {
+            let Some(outcome) = result.await else { return };
+            // The action that stopped the job may have replaced the workspace
+            // after the result arrived on the worker, but before this callback.
+            let _ = cx.update(|cx| window.update(cx, |ws, _, cx| ws.transfer_ended(id, outcome, cx)));
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if !this.update(cx, |ws, cx| ws.transfer_tick(id, cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Reports a transfer that failed before it could be confirmed, on the
+    /// card a job's failure would use: the reason can be longer than a
+    /// toast's one line.
+    pub(super) fn transfer_not_started(
+        &mut self,
+        direction: Direction,
+        binding: &Binding,
+        why: String,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match direction {
+            Direction::Upload => "Nothing was uploaded",
+            Direction::Download => "Nothing was downloaded",
+        };
+        let label = Label {
+            direction,
+            what: String::new(),
+            host: binding.host.clone(),
+            dir: String::new(),
+            home: binding.home.clone(),
+        };
+        let ended = Ended {
+            text: text.to_owned(),
+            detail: Some(why),
+            skipped_note: None,
+            local_download: None,
+            tone: Tone::Failed,
+        };
+        let state = State::Ended { ended, at: Instant::now(), stopped: false };
+        self.file_transfer.job = Some(Job {
+            id: self.file_transfer.next(),
+            connection: binding.connection,
+            session: binding.session.clone(),
+            label,
+            state,
+        });
+        cx.notify();
+    }
+
+    /// Shows a running job's progress. False once the job is no longer
+    /// running, which ends the ticking.
+    fn transfer_tick(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(connection) = self.file_transfer.job.as_ref().filter(|j| j.id == id).map(|j| j.connection) else {
+            return false;
+        };
+        // A job never moves to another connection, and its block can only
+        // be closed on its own.
+        if !self.current_control(connection) {
+            self.stop_transfer(true, cx);
+            return false;
+        }
+        let Some(Job { state: State::Running { progress, seen, .. }, .. }) = self.file_transfer.job.as_mut() else {
+            return false;
+        };
+        let now = *progress.borrow();
+        if now != *seen {
+            *seen = now;
+            cx.notify();
+        }
+        true
+    }
+
+    fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
+        let outcome = match &mut job.state {
+            State::Running { commit, .. }
+                if job.label.direction == Direction::Upload
+                    && commit.started()
+                    && matches!(outcome, Outcome::Failed(_)) =>
+            {
+                Outcome::Unknown
+            }
+            State::Running { stopping, settling, .. } if matches!(outcome, Outcome::Cancelled | Outcome::Failed(_)) => {
+                // A stream that went away with control is different from a file error.
+                let gone = !*settling
+                    && !self.ctl.as_ref().is_some_and(|ctl| ctl.is_up() && ctl.connection() == job.connection);
+                stopping.take().unwrap_or(if gone { Outcome::Disconnected } else { outcome })
+            }
+            State::Running { .. } => outcome,
+            // A job stopped just as it finished did finish: say what happened.
+            State::Ended { stopped: true, .. } if outcome != Outcome::Cancelled => outcome,
+            State::Ended { .. } => return,
+        };
+        Self::finish_transfer_card(job, outcome, false, cx);
+    }
+
+    /// Stops the running job unless the worker still owns a result we need.
+    pub(crate) fn stop_transfer(&mut self, disconnected: bool, cx: &mut Context<Self>) {
+        let Some(job) = self.file_transfer.job.as_mut() else { return };
+        let Some(outcome) = job.stop_outcome(disconnected) else {
+            if matches!(job.state, State::Running { settling: true, .. }) {
+                cx.notify();
+            }
+            return;
+        };
+        Self::finish_transfer_card(job, outcome, true, cx);
+    }
+
+    fn finish_transfer_card(job: &mut Job, outcome: Outcome, stopped: bool, cx: &mut Context<Self>) {
+        let at = Instant::now();
+        let id = job.id;
+        let fades = job.end(outcome, stopped, at);
+        if job.local_download(at).is_some() {
+            folder_reveal::probe(cx);
+        }
+        cx.notify();
+        if fades {
+            Self::schedule_transfer_dismissal(id, at, cx);
+        }
+    }
+
+    pub(super) fn schedule_transfer_dismissal(id: u64, at: Instant, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for deadline in [at + ENDED - FADE, at + ENDED] {
+                cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
+                let still_shown = this.update(cx, |ws, cx| {
+                    if !ws.file_transfer.job.as_ref().is_some_and(|j| {
+                        j.id == id && matches!(j.state, State::Ended { at: ended_at, .. } if ended_at == at)
+                    }) {
+                        return false;
+                    }
+                    if deadline == at + ENDED {
+                        ws.file_transfer.job = None;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !still_shown.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1693 @@
+//! Pointer routing regressions for the stage's handlers and click policy.
+
+use std::time::Instant;
+
+use gpui_kit::{ScrollDelta, point, px, size};
+use rex_core::pane::Wheel;
+
+use super::{ScrollRoute, ScrollRows, press_action, report_mods, scroll_route, wheel_delta};
+use crate::{
+    settings::ToolbarLayout,
+    stage::{
+        GridView,
+        tests::{box_at, drag_narrower, mouse_term, painted_view, preview_workspace},
+    },
+};
+
+#[test]
+fn wheel_notches_match_vertical_rows_and_horizontal_detents() {
+    use gpui_kit::{AppContext, Modifiers, PlatformInput, ScrollEvent, ScrollSource, TouchPhase};
+    use serde_json::json;
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "wheel_notches_match_vertical_rows_and_horizontal_detents",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    preview_workspace(ws, b"\x1b[?1000h\x1b[?1006h");
+                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    layer["kind"] = json!("tiled");
+                    layer["layout"] = json!({"block_id": "b1"});
+                })
+                .unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let position = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 1.5);
+            let scroll = |cx: &mut gpui_kit::App, deltas: &[(f32, f32)], shift| {
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    for &(x, y) in deltas {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position,
+                                delta: ScrollDelta::Lines(point(x, y)),
+                                modifiers: Modifiers { shift, ..Modifiers::default() },
+                                touch_phase: TouchPhase::Moved,
+                                source: ScrollSource::Pointer,
+                            }),
+                            cx,
+                        );
+                    }
+                })
+                .unwrap();
+                workspace
+                    .read(cx)
+                    .unwrap()
+                    .test_writes
+                    .take()
+                    .into_iter()
+                    .flat_map(|(block, bytes)| {
+                        assert_eq!(block, "b1");
+                        bytes
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for smooth in [false, true] {
+                workspace.update(cx, |ws, _, _| ws.settings.smooth_scrolling = smooth).unwrap();
+                for (x, y, shift, code, count) in [
+                    (0.0, 3.0, false, 64, 3),
+                    (0.0, -3.0, false, 65, 3),
+                    (3.0, 0.0, false, 66, 1),
+                    (-3.0, 0.0, false, 67, 1),
+                    (3.0, 0.0, true, 68, 3),
+                    (-3.0, 0.0, true, 69, 3),
+                ] {
+                    assert_eq!(scroll(cx, &[(x, y)], shift), format!("\x1b[<{code};3;2M").as_bytes().repeat(count));
+                }
+            }
+            // Use the same f32 line conversion as Wayland's AxisValue120.
+            for increments in [&[20.0; 6][..], &[36.0, 84.0]] {
+                for sign in [1.0, -1.0] {
+                    let lines = |n: f32| n / 120.0 * 3.0 * sign;
+                    let deltas = increments.iter().map(|&n| (lines(n), lines(n))).collect::<Vec<_>>();
+                    let bytes = scroll(cx, &deltas, false);
+                    let vertical = if sign > 0.0 { b"\x1b[<64;3;2M" } else { b"\x1b[<65;3;2M" };
+                    let horizontal = if sign > 0.0 { b"\x1b[<66;3;2M" } else { b"\x1b[<67;3;2M" };
+                    assert_eq!(
+                        bytes,
+                        [vertical.repeat(3), horizontal.to_vec()].concat(),
+                        "{increments:?}, sign {sign}"
+                    );
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn wheel_precision_respects_input_and_routing() {
+    assert_eq!(wheel_delta(ScrollDelta::Pixels(point(px(0.0), px(-5.0))), px(20.0)), -0.25);
+    assert_eq!(wheel_delta(ScrollDelta::Lines(point(0.0, 0.125)), px(20.0)), 0.125);
+    assert_eq!(wheel_delta(ScrollDelta::Lines(point(0.0, 3.0)), px(20.0)), 3.0);
+    assert!(scroll_route(true, true, false, Wheel::Scrollback) == ScrollRoute::Precise);
+    for (on, ready, busy) in [(false, true, false), (true, false, false), (true, true, true)] {
+        assert!(scroll_route(on, ready, busy, Wheel::Scrollback) == ScrollRoute::History);
+    }
+    assert!(scroll_route(true, true, false, Wheel::Report) == ScrollRoute::Report);
+    assert!(scroll_route(true, false, false, Wheel::Arrows) == ScrollRoute::Arrows);
+    let mut rows = ScrollRows::new(ScrollRoute::History);
+    assert_eq!(rows.push(-0.25), 0);
+    assert_eq!(rows.push(-0.875), -1);
+    assert_eq!(rows.push(0.125), 0);
+    assert_eq!(rows.push(3.0), 3);
+}
+
+#[test]
+fn wheel_report_lines_accumulate_and_reverse_each_axis_independently() {
+    let cell = size(px(8.0), px(20.0));
+    let mut wheel = super::ReportWheel::default();
+    let mut lines = |x, y| wheel.push(super::ReportWheel::units(ScrollDelta::Lines(point(x, y)), cell, false));
+    assert_eq!(lines(2.25, -0.5), (0, 0));
+    assert_eq!(lines(-1.5, 0.25), (0, 0));
+    assert_eq!(lines(2.25, -0.75), (1, -1));
+    assert_eq!(lines(-3.75, 1.5), (-1, 1));
+    assert_eq!(lines(f32::INFINITY, 0.5), (0, 1));
+    assert_eq!(lines(-2.25, f32::NAN), (-1, 0));
+    let shifted = |x, y| super::ReportWheel::units(ScrollDelta::Pixels(point(px(x), px(y))), cell, true);
+    assert_eq!(shifted(-10.0, 0.0), (point(0.0, -10.0), size(8.0, 20.0)));
+    assert_eq!(shifted(-10.0, 5.0), (point(-10.0, 5.0), size(8.0, 20.0)));
+}
+
+#[test]
+fn local_wheel_uses_the_platforms_three_rows_per_notch() {
+    use gpui_kit::{Modifiers, ScrollEvent, ScrollSource, TouchPhase};
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "local_wheel_uses_the_platforms_three_rows_per_notch",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let m = preview_workspace(ws, &b"history\r\n".repeat(30));
+                    ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
+                    ws.update_painted_grids(&m, box_at(0.0, 0.0, 220.0, 140.0), 1.0, Instant::now());
+                    let position = ws.painted_grids["b1"].origin + point(px(17.0), px(21.0));
+                    let event = |x, y| ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Lines(point(x, y)),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    };
+                    for smooth in [false, true] {
+                        ws.settings.smooth_scrolling = smooth;
+                        ws.scroll(&event(0.0, 3.0), cx);
+                        let t = &ws.terms["b1"];
+                        assert_eq!(t.pane.scrolled().map(|(rows, _)| rows), Some(3));
+                        ws.scroll(&event(3.0, 0.0), cx);
+                        assert_eq!(ws.terms["b1"].pane.scrolled().map(|(rows, _)| rows), Some(3));
+                        ws.scroll(&event(0.0, -3.0), cx);
+                        assert!(ws.terms["b1"].pane.scrolled().is_none());
+                        assert!(ws.test_writes.borrow().is_empty());
+                    }
+                    ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1049h\x1b[?1007h");
+                    ws.scroll(&event(3.0, 0.0), cx);
+                    ws.scroll(&event(0.0, 3.0), cx);
+                    ws.scroll(&event(0.0, -3.0), cx);
+                    assert_eq!(
+                        ws.test_writes.take(),
+                        [("b1".to_owned(), b"\x1b[A".repeat(3)), ("b1".to_owned(), b"\x1b[B".repeat(3)),]
+                    );
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
+fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
+    use gpui_kit::{Modifiers, ScrollEvent, ScrollSource, TouchPhase};
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let track = b"\x1b[?1000h\x1b[?1006h";
+                    let m = preview_workspace(ws, track);
+                    ws.settings.smooth_scrolling = false;
+                    let blocks = ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
+                    let mut second = blocks[0].clone();
+                    second["block_id"] = serde_json::json!("b2");
+                    blocks.push(second);
+                    ws.terms.insert("b2".into(), mouse_term(track));
+                    ws.painted = vec![
+                        ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
+                        ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
+                    ];
+                    ws.update_painted_grids(&m, box_at(0.0, 0.0, 440.0, 140.0), 1.0, Instant::now());
+                    let offset = point(px(17.0), px(21.0));
+                    let first = ws.painted_grids["b1"].origin + offset;
+                    let second = ws.painted_grids["b2"].origin + offset;
+                    let scroll = |position, x, y| ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                        modifiers: Modifiers { control: true, ..Modifiers::default() },
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    };
+                    ws.scroll(&scroll(first, 6.0, -15.0), cx);
+                    ws.scroll(&scroll(second, 2.0, -5.0), cx);
+                    assert!(ws.test_writes.borrow().is_empty());
+                    ws.scroll(&scroll(first, 2.0, -5.0), cx);
+                    ws.scroll(&scroll(second, -2.0, f32::NAN), cx);
+                    ws.scroll(&scroll(second, f32::NAN, -15.0), cx);
+                    assert_eq!(
+                        ws.test_writes.take(),
+                        [
+                            ("b1".to_owned(), b"\x1b[<81;3;2M\x1b[<82;3;2M".to_vec()),
+                            ("b2".to_owned(), b"\x1b[<81;3;2M".to_vec()),
+                        ]
+                    );
+
+                    ws.scroll(&scroll(first, 6.0, 15.0), cx);
+                    ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1000l\x1b[?1006l");
+                    ws.scroll(&scroll(first, 0.0, 2.5), cx);
+                    assert_eq!(ws.scroll_rows["b1"].pending, 0.125);
+                    assert!(ws.test_writes.borrow().is_empty());
+                    ws.terms.get_mut("b1").unwrap().pane.feed_local(track);
+                    ws.scroll(&scroll(first, 2.0, 5.0), cx);
+                    assert!(ws.test_writes.borrow().is_empty());
+                    ws.scroll(&scroll(first, 6.0, 15.0), cx);
+                    assert_eq!(ws.test_writes.take(), [("b1".to_owned(), b"\x1b[<80;3;2M\x1b[<82;3;2M".to_vec())]);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
+fn an_aligned_double_click_still_selects_with_output_between_press_and_paint() {
+    let mut term = mouse_term(b"first word");
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0));
+    assert!(view.link_hit_cell(&term, at).is_some());
+    for (ms, output) in [(30, b"\x1b[2;1Htick"), (70, b"\x1b[2;1Htock")] {
+        term.pane.feed_local(output);
+        term.after_output();
+        assert!(view.link_hit_cell(&term, at).is_some());
+        let hit = view.hit_cell(&term, at).unwrap();
+        term.pane.select_press(hit, std::time::Duration::from_millis(ms));
+        term.pane.select_release(hit);
+    }
+    assert_eq!(term.pane.selection_text().as_deref(), Some("first"));
+}
+
+#[test]
+fn an_aligned_osc8_link_is_clickable_during_output_before_repaint() {
+    let mut term =
+        mouse_term(b"\x1b]8;;https://example.invalid/held\x1b\\held link\x1b]8;;\x1b\\\r\nsecond\r\nthird\r\nfourth");
+    term.pane.scroll(-1);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0));
+    term.pane.feed_local(b"\r\nmore output");
+    term.after_output();
+    let hit = view.link_hit_cell(&term, at).expect("output behind an aligned history view must not block the link");
+    let (_, url) =
+        super::links::under(term.pane.terminal().unwrap(), hit.x as u16, hit.y as u16, super::CustomSchemes::AskFirst)
+            .unwrap();
+    assert_eq!(url, "https://example.invalid/held");
+    let click = super::SelectionClick::capture(&term, view, hit).unwrap();
+    assert_eq!(click.url, url);
+    term.pane.feed_local(b"\r\nmore output again");
+    term.after_output();
+    assert!(click.release(&term, view, at).is_some());
+}
+
+#[test]
+fn rewriting_an_aligned_osc8_cell_cannot_open_the_old_uri() {
+    let mut term = mouse_term(b"\x1b]8;;https://example.invalid/old\x1b\\link\x1b]8;;\x1b\\");
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0));
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let pressed = super::SelectionClick::capture(&term, view, hit).unwrap();
+    assert_eq!(pressed.url, "https://example.invalid/old");
+
+    term.pane.feed_local(b"\r\x1b]8;;https://example.invalid/new\x1b\\link\x1b]8;;\x1b\\");
+    term.after_output();
+    assert!(pressed.release(&term, view, at).is_none());
+    assert!(view.link_hit_cell(&term, at).is_none());
+    let latest = painted_view(&mut term);
+    let current = super::SelectionClick::capture(&term, latest, latest.link_hit_cell(&term, at).unwrap()).unwrap();
+    assert_eq!(current.url, "https://example.invalid/new");
+    assert!(current.release(&term, latest, at).is_some());
+}
+
+const ALIGNED_LINK_ROWS: &[u8] = concat!(
+    "status\r\n",
+    "\x1b]8;;https://example.invalid/a\x1b\\link\x1b]8;;\x1b\\\r\n",
+    "\x1b]8;;https://example.invalid/b\x1b\\link\x1b]8;;\x1b\\",
+)
+.as_bytes();
+
+fn assert_stale_link_rejected(enter_screen: &[u8], sequence: &[u8], row: u16, before: &str, after: &str) {
+    let mut term = mouse_term(enter_screen);
+    term.pane.feed_local(ALIGNED_LINK_ROWS);
+    term.after_output();
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0 + 20.0 * f32::from(row)));
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let click = super::SelectionClick::capture(&term, view, hit).unwrap();
+    assert_eq!(click.url, before);
+    let stamp = term.view_stamp().unwrap();
+
+    term.pane.feed_local(sequence);
+    term.after_output();
+    assert_eq!(term.view_stamp(), Some(stamp), "the viewport did not scroll");
+    let (_, live) = super::links::under(term.pane.terminal().unwrap(), 2, row, super::CustomSchemes::AskFirst)
+        .expect("a different link moved into the painted location");
+    assert_eq!(live, after);
+    assert!(view.link_hit_cell(&term, at).is_none(), "the moved row must not be clickable before repaint");
+    assert!(super::SelectionClick::capture(&term, view, hit).is_none());
+    assert!(click.release(&term, view, at).is_none());
+    assert!(view.hit_cell(&term, at).is_some());
+
+    let latest = painted_view(&mut term);
+    let click = super::SelectionClick::capture(&term, latest, latest.link_hit_cell(&term, at).unwrap()).unwrap();
+    assert_eq!(click.url, after);
+    assert!(click.release(&term, latest, at).is_some());
+}
+
+#[test]
+fn in_place_scrolls_cannot_retarget_a_stale_click_on_either_screen() {
+    let a = "https://example.invalid/a";
+    let b = "https://example.invalid/b";
+    for screen in [b"".as_slice(), b"\x1b[?1049h"] {
+        assert_stale_link_rejected(screen, b"\x1b[H\x1b[L", 2, b, a);
+        assert_stale_link_rejected(screen, b"\x1b[2;3r\x1b[3;1H\n", 1, a, b);
+        assert_stale_link_rejected(screen, b"\x1b[2;1H\x1b[M", 1, a, b);
+        assert_stale_link_rejected(screen, b"\x1b[H\x1bM", 2, b, a);
+    }
+}
+
+#[test]
+fn a_painted_active_row_can_change_before_it_enters_history() {
+    let mut term = mouse_term(b"history\r\n");
+    term.pane.feed_local(ALIGNED_LINK_ROWS);
+    term.after_output();
+    term.pane.scroll(-1);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(50.0));
+    let click = super::SelectionClick::capture(&term, view, view.link_hit_cell(&term, at).unwrap()).unwrap();
+    assert_eq!(click.url, "https://example.invalid/a");
+
+    term.pane.feed_local(b"\x1b[2;1H\x1b]8;;https://example.invalid/edited\x1b\\link\x1b]8;;\x1b\\");
+    term.pane.feed_local(b"\x1b[3;1H\n\n");
+    term.after_output();
+    let t = term.pane.terminal().unwrap();
+    let bar = t.scrollbar().unwrap();
+    assert_eq!(bar.offset, 0);
+    assert!(bar.total - bar.len - bar.offset >= 3, "all visible rows have entered history");
+    assert_eq!(
+        super::links::under(t, 2, 2, super::CustomSchemes::AskFirst).unwrap().1,
+        "https://example.invalid/edited"
+    );
+    assert!(view.link_hit_cell(&term, at).is_none());
+    assert!(click.release(&term, view, at).is_none());
+}
+
+#[test]
+fn editing_the_first_active_row_can_change_a_wrap_spacer_in_history() {
+    use ghostty_vt::{
+        screen::CellWide,
+        terminal::{Point, PointCoordinate},
+    };
+    let spacer = |t: &super::Term| {
+        let term = t.pane.terminal().unwrap();
+        let cell = term.grid_ref(Point::Viewport(PointCoordinate { x: 19, y: 0 })).unwrap();
+        (cell.cell().unwrap().wide().unwrap(), cell.row().unwrap().is_wrapped().unwrap())
+    };
+    let mut term = mouse_term("https://example.inv界/next\r\nmiddle\r\nbottom".as_bytes());
+    term.pane.scroll(-1);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0));
+    let live = |t: &super::Term| {
+        super::links::under(t.pane.terminal().unwrap(), 2, 0, super::CustomSchemes::AskFirst).unwrap().1
+    };
+    let continuation =
+        |t: &super::Term| super::links::LinkRowFingerprint::live(t.pane.terminal().unwrap(), 1, 20).unwrap();
+    let before = continuation(&term);
+    assert_eq!(spacer(&term), (CellWide::SpacerHead, true));
+    assert_eq!(live(&term), "https://example.inv界/next");
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let pressed = super::SelectionClick::capture(&term, view, hit).unwrap();
+
+    term.pane.feed_local("\x1b[H\x1b[P\x1b[H界/next".as_bytes());
+    term.after_output();
+    assert_eq!(continuation(&term), before);
+    assert_eq!(spacer(&term), (CellWide::Narrow, true));
+    assert_eq!(live(&term), "https://example.inv");
+    assert!(view.link_hit_cell(&term, at).is_none());
+    assert!(super::SelectionClick::capture(&term, view, hit).is_none());
+    assert!(pressed.release(&term, view, at).is_none());
+}
+
+#[test]
+fn a_terminal_column_mode_change_invalidates_a_stale_history_link() {
+    let mut term = mouse_term(
+        concat!(
+            "\x1b]8;;https://example.invalid/a\x1b\\aaaaaaaaaaaaaaaaaaaaaaa\x1b]8;;\x1b\\\r\n",
+            "\x1b]8;;https://example.invalid/b\x1b\\link\x1b]8;;\x1b\\\r\n",
+            "first\r\nsecond\r\nthird\r\nfourth\r\nfifth",
+        )
+        .as_bytes(),
+    );
+    term.pane.scroll_to_top();
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(30.0));
+    let live = |t: &super::Term| {
+        super::links::under(t.pane.terminal().unwrap(), 2, 1, super::CustomSchemes::AskFirst).unwrap().1
+    };
+    assert_eq!(live(&term), "https://example.invalid/a");
+    let serial = term.pane.resize_serial();
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let pressed = super::SelectionClick::capture(&term, view, hit).unwrap();
+
+    term.pane.feed_local(b"\x1b[?40h\x1b[?3h");
+    term.after_output();
+    let t = term.pane.terminal().unwrap();
+    assert_eq!(term.pane.resize_serial(), serial);
+    assert_eq!(t.cols().unwrap(), 132);
+    assert_eq!(live(&term), "https://example.invalid/b");
+    assert!(view.link_hit_cell(&term, at).is_none());
+    assert!(super::SelectionClick::capture(&term, view, hit).is_none());
+    assert!(pressed.release(&term, view, at).is_none());
+}
+
+#[test]
+fn release_checks_the_painted_row_even_when_the_osc8_target_is_unchanged() {
+    let mut term = mouse_term(ALIGNED_LINK_ROWS);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(30.0));
+    let click = super::SelectionClick::capture(&term, view, view.link_hit_cell(&term, at).unwrap()).unwrap();
+    term.pane.feed_local(b"\x1b[2;1H\x1b]8;;https://example.invalid/a\x1b\\edit\x1b]8;;\x1b\\");
+    term.after_output();
+    let t = term.pane.terminal().unwrap();
+    assert_eq!(super::links::under(t, 2, 1, super::CustomSchemes::AskFirst).unwrap().1, click.url);
+    assert!(click.release(&term, view, at).is_none());
+}
+
+#[test]
+fn switching_screens_after_paint_invalidates_a_link_press_even_with_identical_rows() {
+    let mut term = mouse_term(ALIGNED_LINK_ROWS);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(30.0));
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    term.pane.feed_local(b"\x1b[?1049h\x1b[H");
+    term.pane.feed_local(ALIGNED_LINK_ROWS);
+    term.after_output();
+    assert!(view.link_hit_cell(&term, at).is_none());
+    assert!(super::SelectionClick::capture(&term, view, hit).is_none());
+    let latest = painted_view(&mut term);
+    assert!(super::SelectionClick::capture(&term, latest, latest.link_hit_cell(&term, at).unwrap()).is_some());
+}
+
+#[test]
+fn a_replacement_pane_cannot_use_the_old_pane_link_paint_or_press() {
+    let mut term = mouse_term(ALIGNED_LINK_ROWS);
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(30.0));
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let click = super::SelectionClick::capture(&term, view, hit).unwrap();
+    let mut replacement = mouse_term(ALIGNED_LINK_ROWS);
+    assert!(view.link_hit_cell(&replacement, at).is_none());
+    assert!(super::SelectionClick::capture(&replacement, view, hit).is_none());
+    let latest = painted_view(&mut replacement);
+    assert!(click.release(&replacement, latest, at).is_none());
+    assert!(
+        super::SelectionClick::capture(&replacement, latest, latest.link_hit_cell(&replacement, at).unwrap()).is_some()
+    );
+}
+
+#[test]
+fn unrelated_output_preserves_links_beside_concealed_cells_on_both_screens() {
+    let url = format!("https://example.invalid/{}", "long-destination".repeat(24));
+    for enter_screen in ["", "\x1b[?1049h"] {
+        let mut term = mouse_term(
+            format!(
+                "{enter_screen}\x1b]8;;{url}\x1b\\link\x1b]8;;\x1b\\ \
+                 \x1b[8m界e\u{301}hidden\x1b[0m\r\nsecond\r\nthird"
+            )
+            .as_bytes(),
+        );
+        let view = painted_view(&mut term);
+        let at = point(px(19.0), px(10.0));
+        term.pane.feed_local(b"\rother third row");
+        term.after_output();
+        let hit = view.link_hit_cell(&term, at).unwrap();
+        let click = super::SelectionClick::capture(&term, view, hit).unwrap();
+        assert_eq!(click.url, url);
+        assert!(click.release(&term, view, at).is_some());
+    }
+}
+
+#[test]
+fn removing_older_history_does_not_cancel_a_link_on_an_unchanged_live_row() {
+    let mut term =
+        mouse_term(b"older\r\n\x1b]8;;https://example.invalid/visible\x1b\\link\x1b]8;;\x1b\\\r\nsecond\r\nthird");
+    let view = painted_view(&mut term);
+    let at = point(px(19.0), px(10.0));
+    let hit = view.link_hit_cell(&term, at).unwrap();
+    let click = super::SelectionClick::capture(&term, view, hit).unwrap();
+    let top = term.view_stamp().unwrap().top;
+    term.pane.feed_local(b"\x1b[3J");
+    term.after_output();
+    assert!(term.view_stamp().unwrap().top < top);
+    assert!(view.link_hit_cell(&term, at).is_some());
+    let latest = painted_view(&mut term);
+    assert!(click.release(&term, latest, at).is_some());
+}
+
+#[test]
+fn a_program_press_uses_aligned_coordinates_even_after_a_fractional_paint() {
+    use ghostty_vt::{
+        key::Mods,
+        mouse::{Action, Button},
+    };
+    use gpui_kit::MouseButton;
+    let mut term = mouse_term(b"one\r\ntwo\r\nthree\r\nfour");
+    for fraction in [false, true] {
+        if fraction {
+            term.pane.feed_local(b"\x1b[?1000l\x1b[?1006l");
+            term.after_output();
+            term.smooth_scroll(0.25);
+        }
+        let view = painted_view(&mut term);
+        assert_eq!(view.fraction > 0.0, fraction);
+        term.pane.feed_local(b"\x1b[?1000h\x1b[?1006h\routput");
+        term.after_output();
+        let press = press_action(MouseButton::Left, false, term.pane.mouse_tracking(), false);
+        assert_eq!(press, super::Press::Report { unshifted: false });
+        let at = point(px(18.0), px(19.0));
+        let hit = view.report_hit(at).unwrap();
+        assert_eq!(
+            term.pane.encode_mouse_hit(Action::Press, Some(Button::Left), Mods::empty(), true, hit),
+            b"\x1b[<0;3;1M"
+        );
+    }
+}
+
+#[test]
+fn workspace_dispatches_pixel_press_and_release_at_the_pointer() {
+    use gpui_kit::{AppContext, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "workspace_dispatches_pixel_press_and_release_at_the_pointer",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    preview_workspace(ws, b"\x1b[?1000h\x1b[?1016h");
+                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    layer["kind"] = serde_json::json!("tiled");
+                    layer["layout"] = serde_json::json!({"block_id": "b1"});
+                })
+                .unwrap();
+            cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let at = |x, y| grid.origin + point(grid.cell_w * x, grid.line_h * y);
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at(2.4, 1.51),
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at(2.65, 1.67),
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            assert_eq!(
+                workspace.read(cx).unwrap().test_writes.take(),
+                [("b1".to_owned(), b"\x1b[<0;19;30M".to_vec()), ("b1".to_owned(), b"\x1b[<0;21;33m".to_vec())]
+            );
+        },
+    );
+}
+
+#[test]
+fn finger_provenance_is_scoped_to_the_gpui_scroll_dispatch() {
+    use gpui_kit::{
+        AnyWindowHandle, Context, InteractiveElement, Modifiers, PlatformInput, Render, ScrollEvent, ScrollSource,
+        Styled, TestAppContext, TouchPhase, VisualTestContext, Window, div, with_finger_pointer_scroll,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    struct Listener {
+        nested: Option<AnyWindowHandle>,
+        wheels: Rc<Cell<usize>>,
+    }
+
+    impl Render for Listener {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+            let nested = self.nested;
+            let wheels = self.wheels.clone();
+            div().size_full().on_scroll(move |event, window, cx| {
+                if let Some(nested) = nested
+                    && event.touch_phase == TouchPhase::Started
+                {
+                    assert!(gpui_linux::current_scroll_is_finger());
+                    let wheel = ScrollEvent {
+                        touch_phase: TouchPhase::Moved,
+                        delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                        ..event.clone()
+                    };
+                    nested
+                        .update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Scroll(wheel.clone()), cx))
+                        .unwrap();
+                    assert!(gpui_linux::current_scroll_is_finger(), "restore the outer dispatch");
+                    window.defer(cx, move |window, cx| {
+                        assert!(!gpui_linux::current_scroll_is_finger(), "deferred work is not input dispatch");
+                        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+                    });
+                } else {
+                    assert_eq!(event.source, ScrollSource::Pointer);
+                    assert!(!gpui_linux::current_scroll_is_finger(), "synthetic wheel inherited finger provenance");
+                    wheels.set(wheels.get() + 1);
+                }
+            })
+        }
+    }
+
+    let mut app = TestAppContext::single();
+    let wheels = Rc::new(Cell::new(0));
+    let other = app.add_window(|_, _| Listener { nested: None, wheels: wheels.clone() });
+    let source = app.add_window(|_, _| Listener { nested: Some(other.into()), wheels: wheels.clone() });
+    let mut source = VisualTestContext::from_window(source.into(), &app);
+    for cx in [&mut VisualTestContext::from_window(other.into(), &app), &mut source] {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    with_finger_pointer_scroll(|| {
+        source.simulate_event(ScrollEvent {
+            position: point(px(20.0), px(20.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(5.0))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Started,
+            source: ScrollSource::Pointer,
+        });
+        assert!(!gpui_linux::current_scroll_is_finger());
+    });
+    assert_eq!(wheels.get(), 2);
+}
+
+mod report_dispatch {
+    use super::*;
+    use crate::settings::SidebarSwipeMode;
+    use crate::workspace::{
+        Command, Drag, Workspace,
+        tests::{
+            feed_test_terminal, replace_test_terminal_stream, with_test_native_input_workspace, with_test_workspace,
+        },
+    };
+    use MouseButton::{Left, Middle, Right};
+    use gpui_kit::{
+        App, AppContext, ClipboardItem, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+        PlatformInput, Point, ScrollEvent, ScrollSource, TouchPhase, VisualTestContext, WindowHandle,
+    };
+    use serde_json::json;
+
+    fn draw(workspace: WindowHandle<Workspace>, cx: &mut App) {
+        cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    }
+
+    fn input(workspace: WindowHandle<Workspace>, cx: &mut App, events: impl IntoIterator<Item = PlatformInput>) {
+        cx.update_window(workspace.into(), |_, window, cx| {
+            for event in events {
+                window.dispatch_event(event, cx);
+            }
+        })
+        .unwrap();
+    }
+
+    fn down(button: MouseButton, position: Point<Pixels>, modifiers: Modifiers) -> PlatformInput {
+        PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false })
+    }
+
+    fn up(button: MouseButton, position: Point<Pixels>, modifiers: Modifiers) -> PlatformInput {
+        PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 })
+    }
+
+    fn motion(position: Point<Pixels>, pressed_button: MouseButton, modifiers: Modifiers) -> PlatformInput {
+        PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(pressed_button), modifiers })
+    }
+
+    fn scroll(position: Point<Pixels>, x: f32, y: f32) -> PlatformInput {
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(x, y)),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        })
+    }
+
+    fn tracking_panes(ws: &mut Workspace, mode: &[u8], split: bool) {
+        preview_workspace(ws, mode);
+        let layer = &mut ws.view["windows"][0]["layers"][0];
+        layer["kind"] = json!("tiled");
+        layer["layout"] = if split {
+            json!({"split": {"direction": "horizontal", "ratio": 0.5,
+                "before": {"block_id": "b1"}, "after": {"block_id": "b2"}}})
+        } else {
+            json!({"block_id": "b1"})
+        };
+        if split {
+            let blocks = layer["blocks"].as_array_mut().unwrap();
+            let mut second = blocks[0].clone();
+            second["block_id"] = json!("b2");
+            blocks.push(second);
+            ws.terms.insert("b2".into(), mouse_term(mode));
+        }
+    }
+
+    fn at(grid: GridView, col: f32) -> Point<Pixels> {
+        grid.origin + point(grid.cell_w * col, grid.line_h * 1.5)
+    }
+
+    fn finger_scroll(
+        cx: &mut VisualTestContext,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    ) {
+        gpui_kit::with_finger_pointer_scroll(|| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(x, y)),
+                modifiers,
+                touch_phase: phase,
+                source: ScrollSource::Pointer,
+            });
+        });
+    }
+
+    #[test]
+    fn sidebar_swipe_commits_once_and_returns_filter_focus() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "sidebar_swipe_commits_once_and_returns_filter_focus",
+            |workspace, cx| {
+                use TouchPhase::{Ended, Moved, Started};
+                workspace
+                    .update(cx, |ws, _, _| {
+                        tracking_panes(ws, b"one\r\ntwo\r\nthree\r\nfour", false);
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.smooth_terminal_resizing = false;
+                        ws.sidebar_open = true;
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.command_in(Command::FocusTabFilter, window, cx);
+                        assert!(ws.sidebar_filter_focused(window, cx));
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let position = at(cx.read(|app| workspace.read(app).unwrap().painted_grids["b1"]), 2.5);
+                let plain = Modifiers::default();
+                cx.simulate_event(gpui_kit::KeyDownEvent {
+                    keystroke: gpui_kit::Keystroke::parse("shift").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                finger_scroll(cx, position, plain, Started, -4.75, 0.0);
+                assert!(cx.read(|app| workspace.read(app).unwrap().sidebar_open));
+                finger_scroll(cx, position, plain, Moved, -0.25, 0.0);
+                workspace
+                    .update(cx, |ws, window, _| {
+                        assert!(!ws.sidebar_open);
+                        assert!(ws.focus.is_focused(window));
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let position = at(cx.read(|app| workspace.read(app).unwrap().painted_grids["b1"]), 2.5);
+                let viewport = |cx: &App| {
+                    workspace.read(cx).unwrap().terms["b1"].pane.terminal().unwrap().scrollbar().unwrap().offset
+                };
+                let before = cx.read(viewport);
+                finger_scroll(cx, position, plain, Moved, 12.0, -3.0);
+                assert_eq!(cx.read(viewport), before, "a claimed tail must not scroll history");
+                assert!(!cx.read(|app| workspace.read(app).unwrap().sidebar_open));
+                finger_scroll(cx, position, plain, Ended, 0.0, 0.0);
+                finger_scroll(cx, position, plain, Started, 5.0, 0.0);
+                cx.read(|app| {
+                    let ws = workspace.read(app).unwrap();
+                    assert!(ws.sidebar_open);
+                    assert!(ws.test_writes.take().is_empty());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_ignores_a_hover_header_over_the_terminal_grid() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "sidebar_swipe_ignores_a_hover_header_over_the_terminal_grid",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        tracking_panes(ws, b"plain", false);
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                        ws.settings.pane_headers = crate::settings::HeaderMode::Hover;
+                        ws.settings.smooth_terminal_resizing = false;
+                        ws.sidebar_open = true;
+                    })
+                    .unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let title = cx.read(|app| {
+                    let ws = workspace.read(app).unwrap();
+                    let grid = ws.painted_grids["b1"];
+                    let bar = crate::header::bar(ws.painted_bounds("b1").unwrap());
+                    point(grid.origin.x + grid.cell_w * 8.5, bar.center().y)
+                });
+                let modifiers = Modifiers::default();
+                cx.simulate_event(MouseMoveEvent { position: title, pressed_button: None, modifiers });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.read(|app| {
+                    let ws = workspace.read(app).unwrap();
+                    assert_eq!(ws.header_at(title).as_deref(), Some("b1"));
+                    assert!(ws.button_at(title).is_none());
+                    assert!(ws.painted_grids["b1"].clip.contains(&title));
+                });
+                finger_scroll(cx, title, modifiers, TouchPhase::Started, -6.0, 0.0);
+                assert!(cx.read(|app| workspace.read(app).unwrap().sidebar_open));
+            },
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_preserves_report_remainders_and_uses_the_hit_or_captured_grid() {
+        with_test_native_input_workspace(
+            module_path!(),
+            "sidebar_swipe_preserves_report_remainders_and_uses_the_hit_or_captured_grid",
+            |workspace, cx| {
+                use TouchPhase::{Ended, Moved, Started};
+                let plain = Modifiers::default();
+                let alt = Modifiers { alt: true, ..plain };
+                let shift = Modifiers { shift: true, ..plain };
+                for (mode, mods, captured) in [
+                    (SidebarSwipeMode::Swipe, plain, false),
+                    (SidebarSwipeMode::OptionSwipe, alt, false),
+                    (SidebarSwipeMode::Swipe, shift, false),
+                    (SidebarSwipeMode::OptionSwipe, alt, true),
+                ] {
+                    let check = |cx: &mut VisualTestContext, sidebar_swipe| {
+                        workspace
+                            .update(cx, |ws, _, _| {
+                                tracking_panes(ws, b"plain", true);
+                                ws.terms.insert("b2".into(), mouse_term(b"\x1b[?1000h\x1b[?1006h"));
+                                ws.reset_scrolling();
+                                ws.settings.toolbar_layout = ToolbarLayout::Left;
+                                ws.settings.smooth_terminal_resizing = false;
+                                ws.settings.sidebar_swipe = sidebar_swipe;
+                                ws.sidebar_open = false;
+                            })
+                            .unwrap();
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                        let (left, right) = cx.read(|app| {
+                            let ws = workspace.read(app).unwrap();
+                            assert_eq!(ws.focused_block().as_deref(), Some("b1"));
+                            (at(ws.painted_grids["b1"], 2.5), at(ws.painted_grids["b2"], 2.5))
+                        });
+                        let position = if captured {
+                            cx.cx.update(|app| input(workspace, app, [down(Left, right, plain)]));
+                            cx.read(|app| workspace.read(app).unwrap().test_writes.take());
+                            left
+                        } else {
+                            right
+                        };
+                        finger_scroll(cx, position, mods, Started, 0.5, 0.0);
+                        for (x, y) in [(2.5, 1.0), (3.0, -1.0), (-3.0, 0.0)] {
+                            finger_scroll(cx, position, mods, Moved, x, y);
+                        }
+                        finger_scroll(cx, position, mods, Ended, 0.0, 0.0);
+                        let writes = cx.read(|app| {
+                            let ws = workspace.read(app).unwrap();
+                            assert!(!ws.sidebar_open);
+                            ws.test_writes.take()
+                        });
+                        assert!(!writes.is_empty());
+                        assert!(writes.iter().all(|(block, _)| block == "b2"));
+                        if captured {
+                            cx.cx.update(|app| input(workspace, app, [up(Left, position, plain)]));
+                            cx.read(|app| workspace.read(app).unwrap().test_writes.take());
+                        }
+                        writes
+                    };
+                    let enabled = check(cx, mode);
+                    let disabled = check(cx, SidebarSwipeMode::Off);
+                    assert_eq!(enabled, disabled);
+                }
+            },
+        );
+    }
+
+    fn assert_reports<const N: usize>(ws: &Workspace, reports: [&str; N]) {
+        assert_eq!(ws.test_writes.take(), reports.map(|s| ("b1".to_owned(), s.as_bytes().to_vec())));
+    }
+
+    fn ctrl_hover(workspace: WindowHandle<Workspace>, cx: &mut App, position: Point<Pixels>) {
+        let modifiers = Modifiers { control: true, ..Default::default() };
+        input(workspace, cx, [PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers })]);
+    }
+
+    fn painted_site(workspace: WindowHandle<Workspace>, cx: &mut App) -> Option<gpui_kit::SharedString> {
+        crate::link_hint::PAINTED_SITE.take();
+        draw(workspace, cx);
+        crate::link_hint::PAINTED_SITE.take()
+    }
+
+    fn with_hover_workspace(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static) {
+        crate::workspace::tests::with_test_workspace_using(module_path!(), name, true, test);
+    }
+
+    #[test]
+    fn site_hint_requires_the_complete_wrapped_url() {
+        with_hover_workspace("site_hint_requires_the_complete_wrapped_url", |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    tracking_panes(ws, b"one\r\ntwo\r\n        https://user@real.example/a", false);
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            ctrl_hover(workspace, cx, at(grid, 10.5));
+            assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://real.example"));
+
+            workspace
+                .update(cx, |ws, _, _| {
+                    let term = ws.terms.get_mut("b1").unwrap();
+                    term.pane.scroll(-1);
+                    term.refresh();
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            ctrl_hover(workspace, cx, at(grid, 10.5) + point(px(0.0), grid.line_h));
+            assert_eq!(painted_site(workspace, cx), None);
+        });
+    }
+
+    #[test]
+    fn scroll_end_preserves_hover_selection_and_viewport() {
+        with_hover_workspace("scroll_end_preserves_hover_selection_and_viewport", |workspace, cx| {
+            workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\r\nhttps://a.invalid/x", false)).unwrap();
+            draw(workspace, cx);
+            let position = at(workspace.read(cx).unwrap().painted_grids["b1"], 2.5);
+            ctrl_hover(workspace, cx, position);
+            assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
+            let (selection, view) = workspace
+                .update(cx, |ws, _, _| {
+                    let term = ws.terms.get_mut("b1").unwrap();
+                    assert!(term.pane.select_all());
+                    (term.pane.selection_text().unwrap(), term.view_stamp().unwrap())
+                })
+                .unwrap();
+            for delta in [ScrollDelta::Lines(point(0.0, 0.0)), ScrollDelta::Pixels(point(Pixels::ZERO, Pixels::ZERO))] {
+                input(
+                    workspace,
+                    cx,
+                    [PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta,
+                        modifiers: Modifiers { control: true, ..Default::default() },
+                        touch_phase: TouchPhase::Ended,
+                        source: ScrollSource::Pointer,
+                    })],
+                );
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.terms["b1"].pane.selection_text().as_deref(), Some(selection.as_str()));
+                assert_eq!(ws.terms["b1"].view_stamp(), Some(view));
+                assert!(ws.hovered_link.is_some());
+                assert!(ws.test_writes.borrow().is_empty());
+            }
+        });
+    }
+
+    #[test]
+    fn site_hint_hides_for_activity_dropdown_but_not_sidebar() {
+        with_hover_workspace("site_hint_hides_for_activity_dropdown_but_not_sidebar", |workspace, cx| {
+            use crate::settings::ToolbarLayout;
+            use gpui_kit::{KeyDownEvent, Keystroke};
+
+            workspace
+                .update(cx, |ws, _, _| {
+                    tracking_panes(ws, b"\r\nhttps://a.invalid/x", false);
+                    ws.settings.toolbar_layout = ToolbarLayout::Above;
+                    // The fixed-size mirror cannot acknowledge the sidebar's resize.
+                    ws.settings.smooth_terminal_resizing = false;
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let position = at(grid, 2.5);
+            ctrl_hover(workspace, cx, position);
+            assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
+            input(
+                workspace,
+                cx,
+                [PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-shift-.").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                })],
+            );
+            assert!(workspace.read(cx).unwrap().activity_panel.is_some());
+            assert_eq!(painted_site(workspace, cx), None);
+
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.open_sidebar_activity(window, cx);
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            assert!(ws.activity_sidebar && ws.sidebar_open && ws.activity_panel.is_none());
+            let position = at(ws.painted_grids["b1"], 2.5);
+            ctrl_hover(workspace, cx, position);
+            assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
+        });
+    }
+
+    #[test]
+    fn site_hint_does_not_reach_through_a_split_floats_divider() {
+        with_hover_workspace("site_hint_does_not_reach_through_a_split_floats_divider", |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    tracking_panes(ws, b"\r\nhttps://a.example/x", false);
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let position = at(grid, 18.0);
+            ctrl_hover(workspace, cx, position);
+            assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.example"));
+
+            workspace
+                .update(cx, |ws, _, _| {
+                    let area = ws.stage_area;
+                    let x = ((at(grid, 18.0).x - area.left()) / area.size.width).clamp(0.0, 1.0);
+                    ws.view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
+                        "layer_id": "float", "kind": "floating", "bounds": [0.0, 0.0, x * 2.0, 0.5],
+                        "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
+                            "before": {"block_id": "f1"}, "after": {"block_id": "f2"}}},
+                        "blocks": [{"block_id": "f1", "flavor": "com.superlogical.terminal.shell"},
+                                   {"block_id": "f2", "flavor": "com.superlogical.terminal.shell"}]
+                    }));
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            let divider = ws.placement.dividers.iter().find(|d| d.before == "f1").unwrap();
+            assert!(divider.bounds.contains(&position));
+            assert_eq!(painted_site(workspace, cx), None);
+        });
+    }
+
+    #[test]
+    fn normal_click_releases_after_switch_to_drag_reporting() {
+        with_test_workspace(module_path!(), "normal_click_releases_after_switch_to_drag_reporting", |workspace, cx| {
+            workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\x1b[?1000h\x1b[?1006h", false)).unwrap();
+            draw(workspace, cx);
+            let position = at(workspace.read(cx).unwrap().painted_grids["b1"], 2.5);
+            let mods = Modifiers::default();
+            input(workspace, cx, [down(Left, position, mods)]);
+            assert_reports(workspace.read(cx).unwrap(), ["\x1b[<0;3;2M"]);
+            workspace
+                .update(cx, |ws, _, _| {
+                    feed_test_terminal(ws, "b1", b"\x1b[?1000l\x1b[?1002h");
+                })
+                .unwrap();
+            input(workspace, cx, [up(Left, position, mods)]);
+            assert_reports(workspace.read(cx).unwrap(), ["\x1b[<0;3;2m"]);
+        });
+    }
+
+    #[test]
+    fn overlapping_buttons_report_matching_releases_and_motion() {
+        with_test_workspace(
+            module_path!(),
+            "overlapping_buttons_report_matching_releases_and_motion",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        tracking_panes(ws, b"\x1b[?1002h\x1b[?1006h", false);
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let (start, moved, later) = (at(grid, 2.5), at(grid, 4.5), at(grid, 6.5));
+                let mods = Modifiers::default();
+                for (first_up, last_up, expected) in [
+                    (Left, Middle, ["\x1b[<0;5;2m", "\x1b[<33;7;2M", "\x1b[<1;7;2m"]),
+                    (Middle, Left, ["\x1b[<1;5;2m", "\x1b[<32;7;2M", "\x1b[<0;7;2m"]),
+                ] {
+                    input(
+                        workspace,
+                        cx,
+                        [
+                            down(Left, start, mods),
+                            down(Middle, start, mods),
+                            motion(moved, Middle, mods),
+                            up(first_up, moved, mods),
+                            motion(later, last_up, mods),
+                            up(last_up, later, mods),
+                        ],
+                    );
+                    let ws = workspace.read(cx).unwrap();
+                    let [first, moved, last] = expected;
+                    assert_reports(ws, ["\x1b[<0;3;2M", "\x1b[<1;3;2M", "\x1b[<32;5;2M", first, moved, last]);
+                    assert!(ws.drag.is_none());
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn captures_one_pane_until_the_stream_is_replaced() {
+        with_test_workspace(module_path!(), "captures_one_pane_until_the_stream_is_replaced", |workspace, cx| {
+            let mode = b"\x1b[?1003h\x1b[?1006h";
+            workspace
+                .update(cx, |ws, _, _| {
+                    tracking_panes(ws, mode, true);
+                    ws.settings.right_click_menu = true;
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            let (left_grid, right_grid) = (ws.painted_grids["b1"], ws.painted_grids["b2"]);
+            let (left, right, moved) = (at(left_grid, 2.5), at(right_grid, 2.5), at(left_grid, 4.5));
+            let plain = Modifiers::default();
+            let shift = Modifiers { shift: true, ..plain };
+            input(
+                workspace,
+                cx,
+                [
+                    down(Left, left, plain),
+                    up(Middle, right, plain),
+                    down(Middle, right, plain),
+                    down(Right, right, shift),
+                ],
+            );
+            let ws = workspace.read(cx).unwrap();
+            assert_eq!(ws.focused_block().as_deref(), Some("b1"));
+            assert!(matches!(&ws.drag, Some(Drag::Report { block, .. }) if block == "b1"));
+            assert!(ws.resize_preview_blocked("b1", None));
+            assert!(!ws.resize_preview_blocked("b2", None));
+            assert_reports(ws, ["\x1b[<0;3;2M", "\x1b[<1;20;2M", "\x1b[<2;20;2M"]);
+            input(
+                workspace,
+                cx,
+                [
+                    motion(moved, Right, shift),
+                    up(Left, moved, plain),
+                    motion(left, Middle, shift),
+                    up(Right, left, shift),
+                    motion(moved, Middle, shift),
+                ],
+            );
+            let ws = workspace.read(cx).unwrap();
+            assert_reports(ws, ["\x1b[<36;5;2M", "\x1b[<0;5;2m", "\x1b[<34;3;2M", "\x1b[<2;3;2m", "\x1b[<37;5;2M"]);
+
+            workspace
+                .update(cx, |ws, _, _| {
+                    let next = mouse_term(mode);
+                    let snapshot = ghostty_vt::snapshot::encode(next.pane.terminal().unwrap()).unwrap();
+                    replace_test_terminal_stream(ws, "b1", snapshot.to_vec());
+                    assert!(ws.terms["b1"].pane.mouse_tracking());
+                })
+                .unwrap();
+            draw(workspace, cx);
+            input(workspace, cx, [up(Middle, left, plain)]);
+            let ws = workspace.read(cx).unwrap();
+            assert_reports(ws, []);
+            assert!(!ws.resize_preview_blocked("b1", None));
+            input(workspace, cx, [down(Left, left, plain), up(Left, left, plain)]);
+            assert_reports(workspace.read(cx).unwrap(), ["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+        });
+    }
+
+    #[test]
+    fn captured_wheel_uses_the_press_pane_grid_and_remainder() {
+        with_test_workspace(
+            module_path!(),
+            "captured_wheel_uses_the_press_pane_grid_and_remainder",
+            |workspace, cx| {
+                workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\x1b[?1000h\x1b[?1006h", true)).unwrap();
+                draw(workspace, cx);
+                let ws = workspace.read(cx).unwrap();
+                let (left, right) = (at(ws.painted_grids["b1"], 2.5), at(ws.painted_grids["b2"], 2.5));
+                let plain = Modifiers::default();
+                input(
+                    workspace,
+                    cx,
+                    [
+                        scroll(left, 0.5, 0.0),
+                        down(Left, left, plain),
+                        motion(right, Left, plain),
+                        scroll(right, 2.5, 3.0),
+                        up(Left, right, plain),
+                    ],
+                );
+                let ws = workspace.read(cx).unwrap();
+                assert_reports(
+                    ws,
+                    ["\x1b[<0;3;2M", "\x1b[<64;20;2M\x1b[<64;20;2M\x1b[<64;20;2M\x1b[<66;20;2M", "\x1b[<0;20;2m"],
+                );
+                assert!(ws.drag.is_none(), "wheel buttons do not extend the gesture");
+                input(workspace, cx, [scroll(right, 3.0, 0.0)]);
+                assert_eq!(workspace.read(cx).unwrap().test_writes.take(), [("b2".into(), b"\x1b[<66;3;2M".to_vec())]);
+            },
+        );
+    }
+
+    #[test]
+    fn local_selection_and_middle_reports_survive_either_release_order() {
+        with_test_workspace(
+            module_path!(),
+            "local_selection_and_middle_reports_survive_either_release_order",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        tracking_panes(ws, b"\x1b[?1000h\x1b[?1006habcdefghijk", false);
+                        ws.settings.copy_on_select = false;
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let at = |col| grid.origin + point(grid.cell_w * col, grid.line_h * 0.5);
+                let plain = Modifiers::default();
+                let shift = Modifiers { shift: true, ..plain };
+                for first in [Left, Middle] {
+                    let last = if first == Left { Middle } else { Left };
+                    input(
+                        workspace,
+                        cx,
+                        [
+                            down(Left, at(0.5), shift),
+                            down(Middle, at(2.5), plain),
+                            motion(at(5.5), Middle, plain),
+                            up(first, at(5.5), plain),
+                            up(last, at(5.5), plain),
+                        ],
+                    );
+                    let ws = workspace.read(cx).unwrap();
+                    assert_reports(ws, ["\x1b[<1;3;1M", "\x1b[<1;6;1m"]);
+                    assert!(ws.drag.is_none());
+                    assert!(ws.terms["b1"].pane.selection_text().is_some_and(|text| text.starts_with("abcde")));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn link_gestures_open_only_complete_targets() {
+        use crate::{
+            links::OPEN_LOG_ENV,
+            settings::{CustomSchemes, LinkHandling, Settings},
+        };
+
+        crate::workspace::tests::with_test_clipboard_workspace_configured(
+            module_path!(),
+            "link_gestures_open_only_complete_targets",
+            |child, home| {
+                child.env(OPEN_LOG_ENV, home.join("open.log"));
+            },
+            |workspace, app| {
+                let log = std::env::var_os(OPEN_LOG_ENV).unwrap();
+                let cut_start = b"https://outer.test/xhttps://inner.test/a https://side.test/a\r\nend";
+                let cut_end = b"first\r\nsecond\r\n       https://a.io/path\r\nend";
+                let custom = b"first\r\nsecond\r\n        x-app://a.io/path\r\nend";
+                Settings::update_committed(|s| s.custom_schemes = CustomSchemes::AlwaysOpen).unwrap();
+                let osc8 = b"first\r\nsecond\r\n\x1b]8;;https://target.test/path\x1b\\a label that continues offscreen\x1b]8;;\x1b\\";
+                for mode in [LinkHandling::CtrlClick, LinkHandling::Click] {
+                    for (bytes, offset, cell, expected) in [
+                        (cut_start.as_slice(), 0, (2, 0), None),
+                        (cut_start.as_slice(), 0, (4, 1), Some("https://side.test/a\n")),
+                        (cut_end.as_slice(), -2, (9, 2), None),
+                        (custom.as_slice(), -2, (9, 2), None),
+                        (custom.as_slice(), 0, (9, 0), Some("x-app://a.io/path\n")),
+                        (osc8.as_slice(), -1, (2, 2), Some("https://target.test/path\n")),
+                    ] {
+                        app.update(|cx| {
+                            workspace
+                                .update(cx, |ws, _, _| {
+                                    tracking_panes(ws, bytes, false);
+                                    ws.settings.link_handling = mode;
+                                    ws.opened_link = None;
+                                    if offset != 0 {
+                                        ws.terms.get_mut("b1").unwrap().pane.scroll(offset);
+                                    }
+                                })
+                                .unwrap();
+                            draw(workspace, cx);
+                            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                            let pos = grid.origin
+                                + point(grid.cell_w * (cell.0 as f32 + 0.5), grid.line_h * (cell.1 as f32 + 0.5));
+                            let modifiers =
+                                Modifiers { control: mode == LinkHandling::CtrlClick, ..Default::default() };
+                            input(workspace, cx, [down(Left, pos, modifiers)]);
+                            let pressed = expected.filter(|_| mode == LinkHandling::CtrlClick);
+                            assert_eq!(
+                                std::fs::read_to_string(&log).ok().as_deref(),
+                                pressed,
+                                "{mode:?} {cell:?} after press"
+                            );
+                            if expected.is_none() {
+                                assert!(matches!(workspace.read(cx).unwrap().drag, Some(Drag::Select(_))));
+                            }
+                            input(workspace, cx, [up(Left, pos, modifiers)]);
+                            assert_eq!(
+                                std::fs::read_to_string(&log).ok().as_deref(),
+                                expected,
+                                "{mode:?} {cell:?} after release"
+                            );
+                            assert!(workspace.read(cx).unwrap().pending_terminal_link.is_none());
+                            if expected.is_some() {
+                                std::fs::remove_file(&log).unwrap();
+                            }
+                        });
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn fractional_scroll_between_press_and_release_cannot_open_a_link() {
+        use crate::{links::OPEN_LOG_ENV, settings::LinkHandling};
+
+        crate::workspace::tests::with_test_clipboard_workspace_configured(
+            module_path!(),
+            "fractional_scroll_between_press_and_release_cannot_open_a_link",
+            |child, home| {
+                child.env(OPEN_LOG_ENV, home.join("open.log"));
+            },
+            |workspace, app| {
+                app.update(|cx| {
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            tracking_panes(
+                                ws,
+                                b"first\r\nsecond\r\nhttps://a.io/path/to/the/destination\r\nend",
+                                false,
+                            );
+                            ws.settings.link_handling = LinkHandling::Click;
+                        })
+                        .unwrap();
+                    draw(workspace, cx);
+                    let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                    let pos = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 0.5);
+                    let modifiers = Modifiers::default();
+                    input(workspace, cx, [down(Left, pos, modifiers)]);
+                    let ws = workspace.read(cx).unwrap();
+                    assert!(matches!(&ws.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            let term = ws.terms.get_mut("b1").unwrap();
+                            term.smooth_scroll(1.75);
+                            assert!(term.view_stamp().unwrap().fractional());
+                        })
+                        .unwrap();
+                    // Release can arrive before a frame aligns the selection to whole rows.
+                    input(workspace, cx, [up(Left, pos, modifiers)]);
+                    assert!(!std::path::Path::new(&std::env::var_os(OPEN_LOG_ENV).unwrap()).exists());
+                    assert!(workspace.read(cx).unwrap().pending_terminal_link.is_none());
+                })
+            },
+        );
+    }
+
+    #[test]
+    fn selection_release_and_explicit_copy_have_separate_feedback() {
+        crate::workspace::tests::with_test_workspace_using(
+            module_path!(),
+            "selection_release_and_explicit_copy_have_separate_feedback",
+            true,
+            |workspace, cx| {
+                workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\r\nabcdef", false)).unwrap();
+                draw(workspace, cx);
+                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let (start, end) = (at(grid, 0.5), at(grid, 4.5));
+                let modifiers = Modifiers::default();
+                let clipboard = |cx: &App| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                for (auto_copy, animation) in [(true, true), (true, false), (false, true), (false, false)] {
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            ws.settings.copy_on_select = auto_copy;
+                            ws.settings.copy_animation = animation;
+                            ws.chip = None;
+                            ws.shine = None;
+                        })
+                        .unwrap();
+                    cx.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
+                    input(workspace, cx, [down(Left, start, modifiers), motion(end, Left, modifiers)]);
+                    input(workspace, cx, [up(Left, end, modifiers)]);
+                    let ws = workspace.read(cx).unwrap();
+                    let selected = ws.terms["b1"].pane.selection_text().unwrap();
+                    assert!(selected.starts_with("abcd"));
+                    assert_eq!(clipboard(cx), if auto_copy { selected.as_str() } else { "untouched" });
+                    assert_eq!(ws.chip.as_ref().map(|chip| chip.at), (auto_copy && animation).then_some(end));
+                    assert_eq!(ws.shine.is_some(), auto_copy && animation);
+
+                    workspace
+                        .update(cx, |ws, _, cx| {
+                            ws.chip = None;
+                            ws.shine = None;
+                            ws.command(crate::workspace::Command::Copy, cx);
+                            assert!(ws.chip.is_some());
+                            assert_eq!(ws.shine.is_some(), animation);
+                        })
+                        .unwrap();
+                    assert_eq!(clipboard(cx), selected);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn unrelated_left_up_retires_a_header_press_without_releasing_middle() {
+        with_test_workspace(
+            module_path!(),
+            "unrelated_left_up_retires_a_header_press_without_releasing_middle",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        tracking_panes(ws, b"\x1b[?1002h\x1b[?1006h", false);
+                        ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let pane = workspace.read(cx).unwrap().painted_bounds("b1").unwrap();
+                let bottom = crate::header::bar(pane).bottom();
+                let header = point(pane.origin.x + pane.size.width * 0.5, bottom - px(1.0));
+                let text = header + point(px(0.0), px(2.0));
+                let plain = Modifiers::default();
+                input(workspace, cx, [down(Left, header, plain), motion(text, Left, plain)]);
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.header_press, Some(header));
+                assert!(ws.test_writes.take().iter().all(|(_, bytes)| bytes.is_empty()));
+                input(workspace, cx, [down(Middle, text, plain), up(Left, text, plain)]);
+                let ws = workspace.read(cx).unwrap();
+                assert!(matches!(ws.drag, Some(Drag::Report { .. })), "left-up must not retire middle capture");
+                assert!(ws.header_press.is_none(), "left-up must retire the local header press");
+                input(workspace, cx, [up(Middle, text, plain)]);
+                let ws = workspace.read(cx).unwrap();
+                let column = ((text.x - ws.painted_grids["b1"].origin.x).as_f32()
+                    / ws.painted_grids["b1"].cell_w.as_f32())
+                .floor() as u16
+                    + 1;
+                let column = column.min(20);
+                let press = format!("\x1b[<1;{column};1M");
+                let release = format!("\x1b[<1;{column};1m");
+                assert_reports(ws, [&press, &release]);
+                assert!(ws.drag.is_none());
+            },
+        );
+    }
+}
+
+#[test]
+fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview() {
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    use gpui_kit::{
+                        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent,
+                        ScrollSource, TouchPhase,
+                    };
+                    let m = preview_workspace(ws, b"a line long enough to wrap\r\n$ ");
+                    let at = point(px(30.0), px(30.0));
+                    let press = MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    };
+                    let ended = |ws: &crate::workspace::Workspace| {
+                        ws.terms["b1"].resize_preview.episode.deadline(Instant::now()).is_none()
+                    };
+
+                    assert!(drag_narrower(ws, &m, Instant::now()).projected);
+                    ws.mouse_down(&press, window, cx);
+                    assert!(ended(ws), "the press ends the preview");
+                    assert!(ws.drag.is_none() && ws.terms["b1"].pane.selection_text().is_none());
+                    assert!(ws.test_writes.borrow().is_empty());
+
+                    // The second press of a double click lands on the
+                    // mirror's frame. Its first press never reached the
+                    // selection gesture, so it is a single click and
+                    // selects no word under the old layout.
+                    ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
+                    assert!(!ws.painted_grids["b1"].projected);
+                    ws.mouse_down(&MouseDownEvent { click_count: 2, ..press }, window, cx);
+                    assert!(matches!(ws.drag, Some(crate::workspace::Drag::Select(_))));
+                    let release = MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers: Modifiers::default(),
+                        click_count: 2,
+                    };
+                    ws.mouse_up(&release, true, window, cx);
+                    assert!(ws.terms["b1"].pane.selection_text().is_none(), "no word was selected");
+
+                    assert!(drag_narrower(ws, &m, Instant::now()).projected);
+                    for delta in [ScrollDelta::Lines(point(0.0, 0.0)), ScrollDelta::Pixels(point(px(0.0), px(0.0)))] {
+                        let stop = ScrollEvent {
+                            position: at,
+                            delta,
+                            modifiers: Modifiers::default(),
+                            touch_phase: TouchPhase::Ended,
+                            source: ScrollSource::Pointer,
+                        };
+                        ws.scroll(&stop, cx);
+                        assert!(!ended(ws), "a scroll end must not end the resize preview");
+                        assert!(ws.test_writes.borrow().is_empty());
+                    }
+
+                    // A program starts tracking the mouse after the
+                    // preview was drawn and before the next paint.
+                    let t = ws.terms.get_mut("b1").unwrap();
+                    t.pane.feed_local(b"\x1b[?1003h\x1b[?1006h");
+                    t.after_output();
+                    let motion = MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() };
+                    ws.mouse_move(&motion, true, window, cx);
+                    assert!(ended(ws), "motion a program would see ends the preview");
+                    let wheel = ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Lines(point(0.0, 1.0)),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    };
+                    // Still before the next paint, the pane is drawn as the preview.
+                    ws.scroll(&wheel, cx);
+                    ws.mouse_down(&press, window, cx);
+                    assert!(ws.drag.is_none());
+                    assert!(ws.test_writes.borrow().is_empty(), "{:?}", ws.test_writes.borrow());
+
+                    // Once the mirror's frame is drawn, the program gets them.
+                    ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 150.0, 140.0))];
+                    ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
+                    assert!(!ws.painted_grids["b1"].projected);
+                    ws.mouse_move(&motion, true, window, cx);
+                    ws.scroll(&wheel, cx);
+                    assert_eq!(ws.test_writes.borrow().len(), 2);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[test]
+fn an_xi_valuator_scroll_event_can_move_less_than_one_row() {
+    use gpui_kit::{ScrollEvent, ScrollSource, TouchPhase};
+    let mut term = mouse_term(b"one\r\ntwo\r\nthree\r\nfour");
+    let event = ScrollEvent {
+        position: point(px(18.0), px(19.0)),
+        delta: ScrollDelta::Lines(point(0.0, 0.125)),
+        modifiers: gpui_kit::Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    };
+    let route = scroll_route(true, term.pane.ready(), false, term.pane.wheel());
+    assert!(route == ScrollRoute::Precise);
+    let mut accumulators = std::collections::HashMap::new();
+    let live = term.view_stamp().unwrap().top;
+    let effect = super::scroll_in_pane(&mut term, &mut accumulators, "pane", route, &event, px(20.0)).unwrap();
+    assert!(effect.repaint && effect.program_rows == 0 && accumulators.is_empty());
+    let first = term.view_stamp().unwrap();
+    assert_eq!((first.top, first.fraction()), (live - 1, 0.875));
+    let reverse = ScrollEvent { delta: ScrollDelta::Lines(point(0.0, -0.125)), ..event };
+    let effect = super::scroll_in_pane(&mut term, &mut accumulators, "pane", route, &reverse, px(20.0)).unwrap();
+    assert!(effect.repaint && effect.program_rows == 0);
+    let reversed = term.view_stamp().unwrap();
+    assert_eq!((reversed.top, reversed.fraction()), (live, 0.0));
+}
+
+#[::core::prelude::v1::test]
+fn right_click_over_a_tracking_program_follows_the_setting() {
+    use gpui_kit::MouseButton::{Left, Middle, Right};
+
+    use super::Press::{Menu, PastePrimary, Report, Select};
+
+    let plain = Report { unshifted: false };
+    // (button, shift, tracking) -> (setting on, setting off)
+    let cases = [
+        (Right, false, true, Menu, plain),
+        (Right, true, true, Report { unshifted: true }, Menu),
+        (Right, false, false, Menu, Menu),
+        (Right, true, false, Menu, Menu),
+        (Left, false, true, plain, plain),
+        (Left, true, true, Select, Select),
+        (Left, false, false, Select, Select),
+        (Middle, false, true, plain, plain),
+        (Middle, true, true, PastePrimary, PastePrimary),
+        (Middle, false, false, PastePrimary, PastePrimary),
+    ];
+    for (button, shift, tracking, on, off) in cases {
+        let got = (press_action(button, shift, tracking, true), press_action(button, shift, tracking, false));
+        assert_eq!(got, (on, off), "{button:?} shift={shift} tracking={tracking}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn a_shift_routed_report_drops_only_shift() {
+    use ghostty_vt::key::Mods;
+    assert_eq!(report_mods(Mods::SHIFT | Mods::CTRL, true), Mods::CTRL);
+    assert_eq!(report_mods(Mods::SHIFT | Mods::CTRL, false), Mods::SHIFT | Mods::CTRL);
+}
+
+#[::core::prelude::v1::test]
+fn terminal_menu_greys_what_the_pane_cannot_do() {
+    use crate::{
+        contextmenu::{Entry, MenuItem},
+        header::Allow,
+    };
+    let live = |entries: &[Entry], label: &str| {
+        entries.iter().find_map(|e| match e {
+            Entry::Item(MenuItem { label: l, enabled, .. }) if l.as_ref() == label => Some(*enabled),
+            _ => None,
+        })
+    };
+    // Every row's icon has to be in the asset source `icons.rs` lists,
+    // or the row draws no icon at all.
+    for entry in
+        super::terminal_entries(false, false, Allow { panes: 2, zoomed: false }, &crate::keybind::Keymap::default())
+    {
+        if let Entry::Item(MenuItem { icon: Some(name), .. }) = entry {
+            use gpui_kit::AssetSource;
+            assert!(crate::icons::AppIcons.load(&name.path()).unwrap().is_some(), "{name:?} is not bundled");
+        }
+    }
+    let two = Allow { panes: 2, zoomed: false };
+    let lone = Allow { panes: 1, zoomed: false };
+    let m = super::terminal_entries(false, false, two, &crate::keybind::Keymap::default());
+    assert_eq!(live(&m, "Copy"), Some(false));
+    assert_eq!(live(&m, "Paste"), Some(true));
+    assert_eq!(live(&m, "Split Left"), Some(true));
+    assert_eq!(live(&m, "Zoom Pane"), Some(true));
+    assert_eq!(
+        live(&super::terminal_entries(true, false, two, &crate::keybind::Keymap::default()), "Copy"),
+        Some(true)
+    );
+    let m = super::terminal_entries(false, false, lone, &crate::keybind::Keymap::default());
+    assert_eq!((live(&m, "Float Pane"), live(&m, "Zoom Pane")), (Some(false), Some(false)));
+    // Close stays: a menu names its pane, so closing the last one is deliberate.
+    assert_eq!(live(&m, "Close Pane"), Some(true));
+    let m = super::terminal_entries(false, true, lone, &crate::keybind::Keymap::default());
+    assert_eq!((live(&m, "Dock Pane"), live(&m, "Zoom Pane")), (Some(true), Some(false)));
+    assert_eq!(
+        live(
+            &super::terminal_entries(
+                false,
+                false,
+                Allow { panes: 1, zoomed: true },
+                &crate::keybind::Keymap::default()
+            ),
+            "Unzoom Pane"
+        ),
+        Some(true)
+    );
+}

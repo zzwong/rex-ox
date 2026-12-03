@@ -1,0 +1,775 @@
+//! Clicks on links in terminal output, and the prompt that asks before one
+//! opens another app.
+//!
+//! A web, mail or file link opens on the click. A link to an app opens as
+//! Settings > Terminal > Links that open apps says. Under Ask First the click
+//! asks, in the window, showing the whole URI; Always Open on the prompt
+//! trusts that one URI from then on. The prompt is tied to the link it was
+//! opened for: if the pane, tab, session, connection, gesture or policy
+//! changes, or the clicked cell stops showing that URI, it closes and
+//! nothing opens.
+
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{prelude::*, *};
+
+use rex_core::pane::PanePoint;
+
+use super::{Command, Workspace};
+use crate::{
+    links::{self, CustomUri, Decision, Projection, Rows, TerminalTarget},
+    setting_actions::CUSTOM_SCHEMES_ACTION,
+    settings::{CustomSchemes, LinkHandling, Settings},
+    term::LinkViewRevision,
+    theme::{Theme, alpha, color},
+    trusted_links::TrustedLinks,
+};
+
+/// Where a prompted link came from: what the window showed, and the cell
+/// and gesture of the click.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Source {
+    epoch: u64,
+    server: String,
+    session: String,
+    tab: Option<String>,
+    block: String,
+    cell: (u16, u16),
+    projection: Option<Projection>,
+    handling: LinkHandling,
+}
+
+/// What the window holds when the prompt is answered, or on any frame
+/// while it is up.
+pub(super) struct Now {
+    /// `None` once the click's pane is no longer shown on that connection.
+    source: Option<Source>,
+    target: Option<CustomUri>,
+    handling: LinkHandling,
+    policy: CustomSchemes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    Cancel,
+    OpenOnce,
+    AlwaysOpen,
+}
+
+const ANSWERS: [Answer; 3] = [Answer::Cancel, Answer::OpenOnce, Answer::AlwaysOpen];
+
+/// How long the buttons ignore the pointer once the prompt appears. The card
+/// opens centred, so without this the second click of a double-click on the
+/// link, or a click repeated because nothing seemed to happen, would land on
+/// whichever button sits there.
+const ARMING: Duration = Duration::from_millis(500);
+
+/// Whether a click on `button` answers the prompt: only one whose press
+/// began on that same button once the prompt had armed. A press from
+/// before the prompt appeared was never recorded, so it never counts.
+fn click_counts(shown: Instant, press: Option<(usize, Instant)>, button: usize) -> bool {
+    press.is_some_and(|(pressed, at)| pressed == button && at >= shown + ARMING)
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Outcome {
+    /// Close the prompt; nothing opens and nothing is saved.
+    Close,
+    Open(CustomUri),
+    /// Keep the prompt up with this error: Always Open couldn't save.
+    Retry(String),
+}
+
+/// The question itself, apart from how it is drawn.
+#[derive(Clone, Debug)]
+pub(super) struct Request {
+    id: u64,
+    source: Source,
+    uri: CustomUri,
+}
+
+impl Request {
+    /// Whether the click that asked still stands, in this window's state.
+    fn stands(&self, now: &Now) -> bool {
+        now.source.as_ref() == Some(&self.source)
+            && now.target.as_ref() == Some(&self.uri)
+            && now.handling == self.source.handling
+            && now.policy == CustomSchemes::AskFirst
+    }
+
+    /// Settles an answer. `committed` reads the gesture and policy the
+    /// settings file holds now, which another process may have changed;
+    /// `remember` saves the URI as trusted. Neither runs unless needed.
+    fn decide(
+        &self,
+        answer: Answer,
+        now: &Now,
+        committed: impl FnOnce() -> io::Result<(LinkHandling, CustomSchemes)>,
+        remember: impl FnOnce(&CustomUri) -> io::Result<()>,
+    ) -> Outcome {
+        if answer == Answer::Cancel || !self.stands(now) {
+            return Outcome::Close;
+        }
+        match committed() {
+            Ok((handling, CustomSchemes::AskFirst)) if handling == self.source.handling => {}
+            _ => return Outcome::Close,
+        }
+        if answer == Answer::AlwaysOpen
+            && let Err(err) = remember(&self.uri)
+        {
+            return Outcome::Retry(format!("Couldn't save the trusted link: {err}"));
+        }
+        Outcome::Open(self.uri.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProjectionRevision {
+    view: LinkViewRevision,
+    fraction: u32,
+}
+
+pub(crate) struct PendingTerminalLink {
+    request: Request,
+    checked_projection: Option<ProjectionRevision>,
+    rows: Rows,
+    pointer: Point<Pixels>,
+    /// Which button the keys act on.
+    selected: usize,
+    navigated: bool,
+    shown: Instant,
+    /// The button the current press began on, and when.
+    press: Option<(usize, Instant)>,
+    error: Option<String>,
+    focus: FocusHandle,
+    prior_focus: Option<FocusHandle>,
+    _keys: Subscription,
+}
+
+/// Whether a server script's returned action may run. A script never sets
+/// which links may launch apps, whatever it asks for.
+pub(super) fn script_may_run(action: &str) -> bool {
+    action != CUSTOM_SCHEMES_ACTION
+}
+
+/// The gesture and policy the settings file holds now. A file that can't be
+/// read allows no link to an app.
+fn committed_policy() -> io::Result<(LinkHandling, CustomSchemes)> {
+    Settings::read_committed().map(|s| (s.link_handling, s.custom_schemes))
+}
+
+/// The same actionable target lookup serves the click and prompt revalidation.
+fn terminal_link(
+    t: &ghostty_vt::Terminal,
+    (x, y): (u16, u16),
+    projection: Option<Projection>,
+) -> Option<(Rows, String)> {
+    match projection {
+        Some(view) => view.under(t, x, y, CustomSchemes::AskFirst),
+        None => links::under(t, x, y, CustomSchemes::AskFirst),
+    }
+}
+
+impl Workspace {
+    fn projection_revision(&self, source: &Source) -> Option<ProjectionRevision> {
+        source.projection?;
+        let term = self.terms.get(&source.block)?;
+        Some(ProjectionRevision { view: term.link_view_revision(), fraction: term.fraction_bits() })
+    }
+
+    fn projection_current(&self, source: &Source) -> bool {
+        source
+            .projection
+            .is_none_or(|view| self.terms.get(&source.block).and_then(|t| t.view_stamp()) == Some(view.stamp))
+    }
+
+    fn link_source(&self, block: &str, cell: (u16, u16), projection: Option<Projection>) -> Option<Source> {
+        let shown = self.painted.iter().any(|(b, _)| b == block) && self.terms.contains_key(block);
+        (shown && self.current_control(self.control_connection) && !self.is_switching()).then(|| Source {
+            epoch: self.control_connection,
+            server: self.server.clone(),
+            session: self.session_id.clone(),
+            tab: rex_core::session::active_window(&self.view).and_then(|w| w["window_id"].as_str()).map(str::to_owned),
+            block: block.to_owned(),
+            cell,
+            projection,
+            handling: self.settings.link_handling,
+        })
+    }
+
+    /// The link to an app the cell shows, whatever the policy.
+    fn custom_target_at(&self, source: &Source) -> Option<CustomUri> {
+        let t = self.terms.get(&source.block)?.pane.terminal()?;
+        let (x, y) = source.cell;
+        let (_, url) = terminal_link(t, (x, y), source.projection)?;
+        match links::classify_terminal(&url)? {
+            TerminalTarget::Custom(uri) => Some(uri),
+            TerminalTarget::Direct(_) => None,
+        }
+    }
+
+    fn consent_now(&self, source: &Source, projection_current: bool) -> Now {
+        Now {
+            source: projection_current
+                .then(|| self.link_source(&source.block, source.cell, source.projection))
+                .flatten(),
+            target: projection_current.then(|| self.custom_target_at(source)).flatten(),
+            handling: self.settings.link_handling,
+            policy: self.settings.custom_schemes,
+        }
+    }
+
+    /// Acts on a link gesture at cell `at` of `block`. False when there is
+    /// no link there that may open, so the click goes on as usual.
+    pub(crate) fn activate_terminal_link(
+        &mut self,
+        block: &str,
+        at: PanePoint,
+        projection: Option<Projection>,
+        pointer: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.pending_terminal_link.is_some() {
+            return true;
+        }
+        let (Ok(x), Ok(y)) = (u16::try_from(at.x), u16::try_from(at.y)) else { return false };
+        let Some((rows, url)) =
+            self.terms.get(block).and_then(|t| t.pane.terminal()).and_then(|t| terminal_link(t, (x, y), projection))
+        else {
+            return false;
+        };
+        let Some(target) = links::classify_terminal(&url) else { return false };
+        let policy = match &target {
+            TerminalTarget::Direct(_) => self.settings.custom_schemes,
+            // This window's copy may be stale; another process may have
+            // turned links to apps off.
+            TerminalTarget::Custom(_) => match committed_policy() {
+                Ok((_, policy)) => policy,
+                Err(_) => return false,
+            },
+        };
+        let decision = links::terminal_decision(&target, self.settings.link_handling, policy, |uri| {
+            TrustedLinks::load().is_ok_and(|trusted| trusted.contains(uri))
+        });
+        let opened = match (decision, &target) {
+            (Decision::Block, _) => return false,
+            (Decision::Direct, TerminalTarget::Direct(url)) => links::open(url, cx),
+            (Decision::AllowedCustom, TerminalTarget::Custom(uri)) => links::open_terminal_custom(uri, cx),
+            (Decision::Ask, TerminalTarget::Custom(uri)) => {
+                let uri = uri.clone();
+                self.ask_terminal_link(block, (x, y), projection, uri, rows, pointer, window, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        if opened {
+            self.finish_terminal_link(block, rows, url, pointer);
+        } else {
+            self.toast("Couldn't open the link", true);
+        }
+        true
+    }
+
+    /// The flash over the link's text and the chip at the pointer that say a
+    /// link was handed to the desktop. They don't say an app took it.
+    fn finish_terminal_link(&mut self, block: &str, rows: Rows, url: String, at: Point<Pixels>) {
+        let now = std::time::Instant::now();
+        self.chip = Some(super::Chip {
+            at,
+            start: now,
+            icon: crate::icons::IconName::ArrowUpRight,
+            text: format!("Opening {}", links::label(&url)).into(),
+        });
+        self.opened_link = Some(links::Hover { block: block.to_owned(), rows, url, since: now, site: None });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ask_terminal_link(
+        &mut self,
+        block: &str,
+        cell: (u16, u16),
+        projection: Option<Projection>,
+        uri: CustomUri,
+        rows: Rows,
+        pointer: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One question at a time: the click is spent, and nothing queues.
+        if window.has_active_prompt() || self.ssh_ask.is_some() || self.has_script_question_card() {
+            return;
+        }
+        let Some(source) = self.link_source(block, cell, projection) else { return };
+        if !self.projection_current(&source) {
+            return;
+        }
+        let checked_projection = self.projection_revision(&source);
+        self.consent_seq += 1;
+        let focus = cx.focus_handle();
+        let prior_focus = window.focused(cx);
+        focus.focus(window, cx);
+        // The workspace's default mouse-down focus runs after the terminal's
+        // handler and would otherwise take focus straight back from the card.
+        window.prevent_default();
+        let me = window.window_handle().window_id();
+        let this = cx.entity().downgrade();
+        // Interceptors run before key bindings, so Tab and the app's own
+        // chords never reach the pane under the prompt either.
+        let keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() == me {
+                let _ = this.update(cx, |ws, cx| ws.consent_key(&ev.keystroke, window, cx));
+            }
+        });
+        self.hovered_link = None;
+        self.link_hover_key = None;
+        self.pending_terminal_link = Some(PendingTerminalLink {
+            request: Request { id: self.consent_seq, source, uri },
+            checked_projection,
+            rows,
+            pointer,
+            selected: 0,
+            navigated: false,
+            shown: Instant::now(),
+            press: None,
+            error: None,
+            focus,
+            prior_focus,
+            _keys: keys,
+        });
+        cx.notify();
+    }
+
+    fn consent_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_terminal_link.as_mut() else { return };
+        cx.stop_propagation();
+        window.prevent_default();
+        let id = pending.request.id;
+        match key.key.as_str() {
+            "escape" => self.answer_terminal_link(id, Answer::Cancel, window, cx),
+            "enter" | "space" => {
+                let answer = ANSWERS[pending.selected];
+                self.answer_terminal_link(id, answer, window, cx);
+            }
+            "tab" | "right" | "left" => {
+                let back = key.key == "left" || (key.key == "tab" && key.modifiers.shift);
+                pending.selected = (pending.selected + if back { ANSWERS.len() - 1 } else { 1 }) % ANSWERS.len();
+                pending.navigated = true;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    /// Answers prompt `id`; an answer to a prompt that has since closed does
+    /// nothing.
+    fn answer_terminal_link(&mut self, id: u64, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.pending_terminal_link.as_ref().map(|p| p.request.clone()).filter(|r| r.id == id)
+        else {
+            return;
+        };
+        let now = self.consent_now(&request.source, self.projection_current(&request.source));
+        let outcome = request.decide(answer, &now, committed_policy, |uri| TrustedLinks::remember(uri).map(|_| ()));
+        match outcome {
+            Outcome::Retry(error) => {
+                if let Some(p) = self.pending_terminal_link.as_mut() {
+                    p.error = Some(error);
+                }
+                cx.notify();
+            }
+            Outcome::Close => {
+                self.close_terminal_link(window, cx);
+            }
+            Outcome::Open(uri) => {
+                let Some((rows, pointer)) = self.close_terminal_link(window, cx) else { return };
+                if links::open_terminal_custom(&uri, cx) {
+                    self.finish_terminal_link(&request.source.block, rows, uri.as_str().to_owned(), pointer);
+                } else {
+                    self.toast("Couldn't open the link", true);
+                }
+            }
+        }
+    }
+
+    /// Closes the prompt and gives the keys back. Returns the link's rows and
+    /// the pointer of the click, for the flash and chip of an approval.
+    fn close_terminal_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(Rows, Point<Pixels>)> {
+        let mut pending = self.pending_terminal_link.take()?;
+        match pending.prior_focus.take() {
+            Some(prior) => prior.focus(window, cx),
+            None => self.focus.focus(window, cx),
+        }
+        let kept = (std::mem::take(&mut pending.rows), pending.pointer);
+        // A key answer runs inside the key interceptor this holds; drop it
+        // once that has returned.
+        cx.defer(move |_| drop(pending));
+        cx.notify();
+        Some(kept)
+    }
+
+    /// Closes the prompt once the click it answers no longer stands. Called
+    /// from a frame, so output that moves the link closes it too.
+    pub(crate) fn settle_terminal_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_terminal_link.as_ref() else { return };
+        let request = &pending.request;
+        let revision = self.projection_revision(&request.source);
+        // Reuse the geometry check during idle paints. Approval still takes
+        // a fresh stamp and resolves the target again.
+        let cached = revision.is_some() && revision == pending.checked_projection;
+        let now = self.consent_now(&request.source, cached || self.projection_current(&request.source));
+        if !request.stands(&now) {
+            // Busy output can redraw the cell within a frame; say why the
+            // prompt went rather than leave it to look like a glitch.
+            let moved = now.source.as_ref() == Some(&request.source) && now.target.as_ref() != Some(&request.uri);
+            self.close_terminal_link(window, cx);
+            if moved {
+                self.toast("The link changed before you answered", false);
+            }
+        } else if let Some(pending) = self.pending_terminal_link.as_mut() {
+            pending.checked_projection = revision;
+        }
+    }
+
+    /// A value for Links That Open Apps from a key binding or a palette
+    /// script, which may come from the server: Always Open opens the
+    /// setting's own step for the user to choose instead. True when the
+    /// caller must not run the command.
+    pub(super) fn confirm_link_policy(
+        &mut self,
+        command: &Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Command::Setting(CUSTOM_SCHEMES_ACTION, Some(value)) = command else { return false };
+        let Some(decl) = crate::setting_actions::find(CUSTOM_SCHEMES_ACTION) else { return false };
+        let mut proposed = self.settings.clone();
+        if decl.apply(&mut proposed, Some(value)).is_err() || proposed.custom_schemes != CustomSchemes::AlwaysOpen {
+            return false;
+        }
+        self.open_setting_step(CUSTOM_SCHEMES_ACTION, window, cx);
+        true
+    }
+
+    pub(crate) fn link_consent_overlay(
+        &self,
+        theme: &Theme,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pending = self.pending_terminal_link.as_ref()?;
+        let id = pending.request.id;
+        let shown = pending.shown;
+        // No button is filled as the default: Enter acts on the ringed one,
+        // which starts at Cancel.
+        let button = |index: usize, element: &'static str, label: &'static str| {
+            let answer = ANSWERS[index];
+            let workspace = cx.weak_entity();
+            div()
+                .id(element)
+                .role(Role::Button)
+                .aria_label(label)
+                .when(pending.navigated && pending.selected == index, |d| d.aria_active_descendant())
+                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                    if shown.elapsed() >= ARMING {
+                        let _ = workspace.update(cx, |ws, cx| ws.answer_terminal_link(id, answer, window, cx));
+                    }
+                })
+                .h(px(28.0))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .rounded(px(7.0))
+                .border_2()
+                .border_color(if pending.selected == index { alpha(theme.accent, 0.9) } else { alpha(0x000000, 0.0) })
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .bg(alpha(theme.faint, 0.2))
+                .text_color(color(theme.text))
+                .child(label)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ws, _, _, _| {
+                        if let Some(p) = ws.pending_terminal_link.as_mut().filter(|p| p.request.id == id) {
+                            p.press = Some((index, Instant::now()));
+                        }
+                    }),
+                )
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    let press =
+                        ws.pending_terminal_link.as_mut().filter(|p| p.request.id == id).and_then(|p| p.press.take());
+                    if click_counts(shown, press, index) {
+                        ws.answer_terminal_link(id, answer, window, cx);
+                    }
+                }))
+        };
+        let title = "Open link in another app?";
+        let detail = "A program in this terminal printed this link. Opening it launches the app registered for it, which receives the whole link.";
+        let card_w = px(520.0).min(viewport.width - px(48.0)).max(px(240.0));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(alpha(0x000000, 0.35))
+                .occlude()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .child(
+                    crate::popover::card(theme, 1.0)
+                        .id("link-consent")
+                        .role(Role::Dialog)
+                        .aria_label(title)
+                        .aria_description(format!("{} {detail}", pending.request.uri.as_str()))
+                        .track_focus(&pending.focus)
+                        .w(card_w)
+                        .max_h(viewport.height - px(48.0))
+                        .p(px(16.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color(theme.text))
+                                .child(title),
+                        )
+                        .child(div().text_size(px(12.5)).text_color(color(theme.muted)).child(detail))
+                        .child(
+                            div()
+                                .id("link-consent-uri")
+                                .flex_shrink_1()
+                                .min_h(px(28.0))
+                                .max_h(px(180.0))
+                                .overflow_scroll()
+                                .rounded(px(6.0))
+                                .bg(alpha(theme.faint, 0.12))
+                                .p(px(8.0))
+                                .font_family(crate::stage::FONT_FAMILY)
+                                .text_size(px(12.0))
+                                .text_color(color(theme.text))
+                                .child(pending.request.uri.as_str().to_owned()),
+                        )
+                        .children(
+                            pending
+                                .error
+                                .clone()
+                                .map(|error| div().text_size(px(12.0)).text_color(color(theme.danger)).child(error)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(button(0, "link-consent-cancel", "Cancel"))
+                                .child(button(1, "link-consent-once", "Open Once"))
+                                .child(button(2, "link-consent-always", "Always Open")),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn source() -> Source {
+        Source {
+            epoch: 3,
+            server: "unix:///lab/server.sock".into(),
+            session: "s1".into(),
+            tab: Some("w1".into()),
+            block: "b1".into(),
+            cell: (4, 2),
+            projection: None,
+            handling: LinkHandling::CtrlClick,
+        }
+    }
+
+    fn request() -> Request {
+        Request { id: 1, source: source(), uri: CustomUri::parse("rex-fixture://example.invalid/a").unwrap() }
+    }
+
+    fn now() -> Now {
+        Now {
+            source: Some(source()),
+            target: CustomUri::parse("rex-fixture://example.invalid/a"),
+            handling: LinkHandling::CtrlClick,
+            policy: CustomSchemes::AskFirst,
+        }
+    }
+
+    fn ask_first() -> io::Result<(LinkHandling, CustomSchemes)> {
+        Ok((LinkHandling::CtrlClick, CustomSchemes::AskFirst))
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_consent_lookup_never_returns_a_fragment() {
+        let url = "x-app://example.test/a/long/path/for/a/fixture";
+        let mut tty =
+            ghostty_vt::Terminal::new(ghostty_vt::terminal::Options { cols: 20, rows: 3, max_scrollback: 128 << 10 })
+                .unwrap();
+        tty.resize(20, 3, 8, 20).unwrap();
+        tty.vt_write(format!("first\r\nsecond\r\n{url}").as_bytes());
+        let mut term = crate::term::Term::new(rex_core::pane::Pane::for_terminal(tty).unwrap());
+        assert_eq!(terminal_link(term.pane.terminal().unwrap(), (2, 0), None).unwrap().1, url);
+        term.pane.scroll(-2);
+        assert_eq!(terminal_link(term.pane.terminal().unwrap(), (2, 2), None), None);
+        term.smooth_scroll(-0.5);
+        let stamp = term.view_stamp().unwrap();
+        assert!(stamp.fractional());
+        let projection = Projection { stamp, advanced: false };
+        assert_eq!(terminal_link(term.pane.terminal().unwrap(), (2, 2), Some(projection)), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn open_once_opens_and_trusts_nothing_always_open_trusts_first() {
+        let r = request();
+        let saved = Cell::new(0);
+        let remember = |_: &CustomUri| {
+            saved.set(saved.get() + 1);
+            Ok(())
+        };
+        assert_eq!(r.decide(Answer::OpenOnce, &now(), ask_first, remember), Outcome::Open(r.uri.clone()));
+        assert_eq!(saved.get(), 0);
+        let remember = |uri: &CustomUri| {
+            assert_eq!(uri.as_str(), "rex-fixture://example.invalid/a");
+            saved.set(saved.get() + 1);
+            Ok(())
+        };
+        assert_eq!(r.decide(Answer::AlwaysOpen, &now(), ask_first, remember), Outcome::Open(r.uri.clone()));
+        assert_eq!(saved.get(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_click_counts_only_once_armed_and_pressed_on_the_same_button() {
+        let shown = Instant::now();
+        let at = |ms: u64| shown + Duration::from_millis(ms);
+        // The second click of a double-click on the link lands inside the window.
+        for early in [0, 120, 499] {
+            assert!(!click_counts(shown, Some((2, at(early))), 2), "{early} ms");
+        }
+        assert!(click_counts(shown, Some((2, at(500))), 2));
+        assert!(click_counts(shown, Some((1, at(900))), 1));
+        // A press that began before the prompt appeared was never recorded.
+        assert!(!click_counts(shown, None, 2));
+        // Pressed on one button, released on another.
+        assert!(!click_counts(shown, Some((1, at(900))), 2));
+    }
+
+    #[::core::prelude::v1::test]
+    fn cancel_reads_and_saves_nothing() {
+        let unread = || -> io::Result<_> { panic!("settings read") };
+        let unsaved = |_: &CustomUri| -> io::Result<()> { panic!("trust saved") };
+        assert_eq!(request().decide(Answer::Cancel, &now(), unread, unsaved), Outcome::Close);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_failed_save_keeps_the_prompt_and_opens_nothing() {
+        let failed = |_: &CustomUri| Err(io::Error::other("disk full"));
+        let Outcome::Retry(error) = request().decide(Answer::AlwaysOpen, &now(), ask_first, failed) else {
+            panic!("a failed save opened the link");
+        };
+        assert!(error.contains("disk full"), "{error}");
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_click_that_no_longer_stands_closes_without_side_effects() {
+        let unsaved = |_: &CustomUri| -> io::Result<()> { panic!("trust saved") };
+        let moved = |edit: fn(&mut Now)| {
+            let mut n = now();
+            edit(&mut n);
+            n
+        };
+        let stale = [
+            moved(|n| n.source = None),
+            moved(|n| n.source.as_mut().unwrap().epoch = 4),
+            moved(|n| n.source.as_mut().unwrap().server = "unix:///other.sock".into()),
+            moved(|n| n.source.as_mut().unwrap().session = "s2".into()),
+            moved(|n| n.source.as_mut().unwrap().tab = Some("w2".into())),
+            moved(|n| n.source.as_mut().unwrap().block = "b2".into()),
+            moved(|n| n.target = None),
+            moved(|n| n.target = CustomUri::parse("rex-fixture://example.invalid/b")),
+            moved(|n| n.handling = LinkHandling::Off),
+            moved(|n| n.handling = LinkHandling::Click),
+            moved(|n| n.policy = CustomSchemes::NeverOpen),
+            moved(|n| n.policy = CustomSchemes::AlwaysOpen),
+        ];
+        for n in &stale {
+            for answer in [Answer::OpenOnce, Answer::AlwaysOpen] {
+                assert_eq!(request().decide(answer, n, ask_first, unsaved), Outcome::Close);
+            }
+        }
+    }
+
+    /// Another process turned clicks off, or links to apps to Never Open,
+    /// or the file can't be read: this window's copy doesn't know yet.
+    #[::core::prelude::v1::test]
+    fn the_settings_file_decides_over_a_stale_window() {
+        let unsaved = |_: &CustomUri| -> io::Result<()> { panic!("trust saved") };
+        let committed = [
+            Some((LinkHandling::Off, CustomSchemes::AskFirst)),
+            Some((LinkHandling::Click, CustomSchemes::AskFirst)),
+            Some((LinkHandling::CtrlClick, CustomSchemes::NeverOpen)),
+            Some((LinkHandling::CtrlClick, CustomSchemes::AlwaysOpen)),
+            None,
+        ];
+        for file in committed {
+            let read = || file.ok_or_else(|| io::Error::other("unreadable"));
+            for answer in [Answer::OpenOnce, Answer::AlwaysOpen] {
+                assert_eq!(request().decide(answer, &now(), read, unsaved), Outcome::Close);
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_action_is_local_and_offers_the_three_policies() {
+        let decl = crate::setting_actions::find(CUSTOM_SCHEMES_ACTION).unwrap();
+        assert_eq!(decl.title, "Links That Open Apps");
+        assert_eq!(
+            decl.schema()["properties"]["value"]["enum"],
+            serde_json::json!(["ask", "always", "never", "ask_first", "always_open", "never_open"])
+        );
+        let rows = decl.rows(&crate::keybind::Keymap::default(), &Settings::default());
+        assert_eq!(rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Change Links That Open Apps"]);
+        let values = decl.values(&Settings::default());
+        let titles: Vec<_> = values.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["Ask First", "Always Open", "Never Open"]);
+        let entry = crate::commands::entries().iter().find(|e| e.name == Some(CUSTOM_SCHEMES_ACTION)).unwrap();
+        assert!(matches!(entry.scope, crate::commands::Scope::Refused(_)));
+        assert!(!script_may_run(CUSTOM_SCHEMES_ACTION));
+        assert!(script_may_run("client.setting.terminal.links.handling"));
+        assert!(script_may_run("pane.split"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_always_open_from_a_binding_needs_the_local_step() {
+        let actions = crate::actions::ClientActions::new();
+        let command = |value: &str| actions.command(CUSTOM_SCHEMES_ACTION, Some(&serde_json::json!({"value": value})));
+        assert_eq!(
+            command("always"),
+            Some(Command::Setting(CUSTOM_SCHEMES_ACTION, Some(serde_json::json!("always_open"))))
+        );
+        let decl = crate::setting_actions::find(CUSTOM_SCHEMES_ACTION).unwrap();
+        for (value, policy) in [
+            ("ask_first", CustomSchemes::AskFirst),
+            ("always_open", CustomSchemes::AlwaysOpen),
+            ("never_open", CustomSchemes::NeverOpen),
+        ] {
+            let mut s = Settings::default();
+            decl.apply(&mut s, Some(&serde_json::json!(value))).unwrap();
+            assert_eq!(s.custom_schemes, policy);
+        }
+        assert!(decl.apply(&mut Settings::default(), Some(&serde_json::json!("open"))).is_err());
+    }
+}

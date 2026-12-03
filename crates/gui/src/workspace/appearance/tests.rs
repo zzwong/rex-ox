@@ -1,0 +1,312 @@
+use rex_core::{control, pane::Pane};
+
+use super::{super::ordered_queue, *};
+
+#[::core::prelude::v1::test]
+fn reselecting_the_current_theme_does_not_pin_the_slot() {
+    let dark = Theme::kiln();
+    let light = Theme::paper();
+    for current in [&dark, &light] {
+        assert_eq!(picker_theme_change(current, current.clone()), None);
+    }
+    assert_eq!(picker_theme_change(&dark, light), Some("Paper".into()));
+    let mut edited = dark.clone();
+    edited.cursor = 0xabcdef;
+    assert_eq!(picker_theme_change(&dark, edited), Some("Kiln".into()));
+}
+
+#[::core::prelude::v1::test]
+fn clearing_editor_preview_restores_each_windows_current_saved_theme() {
+    let dark = Theme::kiln();
+    let light = Theme::paper();
+    let mut draft = dark.clone();
+    draft.ansi[1] = 0x123456;
+    assert_ne!(draft, dark);
+    assert_eq!(display_theme(&dark, None, Some(&draft)), &draft);
+    assert_eq!(display_theme(&light, None, Some(&draft)), &draft);
+    assert_eq!(display_theme(&dark, None, None), &dark);
+    assert_eq!(display_theme(&light, None, None), &light);
+
+    let mut updated = dark.clone();
+    updated.cursor = 0xabcdef;
+    assert_ne!(updated, dark);
+    assert_eq!(display_theme(&updated, None, Some(&draft)), &draft);
+    assert_eq!(display_theme(&updated, None, None), &updated);
+}
+
+#[::core::prelude::v1::test]
+fn editor_preview_covers_the_picker_without_replacing_it() {
+    let saved = Theme::kiln();
+    let picker = Theme::paper();
+    let mut draft = picker.clone();
+    draft.ansi[1] = 0x123456;
+    assert_eq!(display_theme(&saved, Some(&picker), Some(&draft)), &draft);
+    assert_eq!(display_theme(&saved, None, Some(&draft)), &draft);
+    assert_eq!(display_theme(&saved, Some(&picker), None), &picker);
+    assert_eq!(display_theme(&saved, None, None), &saved);
+}
+
+#[::core::prelude::v1::test]
+fn interface_policy_changes_under_a_raw_preview_and_with_equal_saved_slots() {
+    use crate::settings::{ColorScheme, Settings};
+
+    let saved = Theme::kiln();
+    let picker = Theme::paper();
+    let mut draft = picker.clone();
+    draft.bg = 0x123456;
+    let mut settings = Settings {
+        theme_dark: Some(saved.name.clone()),
+        theme_light: Some(saved.name.clone()),
+        tint_with_theme: false,
+        ..Settings::default()
+    };
+    for (scheme, dark) in [(ColorScheme::Light, false), (ColorScheme::Dark, true)] {
+        settings.color_scheme = scheme;
+        let effective_dark = settings.effective_dark(false);
+        assert_eq!(effective_dark, dark);
+        let base = ComponentThemeBase {
+            theme: settings.themes().theme(effective_dark),
+            tint: settings.tint_with_theme,
+            effective_dark,
+        };
+        assert_eq!(base.theme, saved);
+        assert_eq!(base.interface(None).dark, dark);
+        assert_eq!(base.interface(Some(&draft)).bg, base.interface(None).bg);
+        assert_eq!(base.interface(Some(&draft)).dark, dark);
+        for (picker, editor, expected) in
+            [(Some(&picker), Some(&draft), &draft), (Some(&picker), None, &picker), (None, None, &saved)]
+        {
+            assert_eq!(display_theme(&base.theme, picker, editor).terminal_args(true), expected.terminal_args(true));
+        }
+        let tinted = ComponentThemeBase { tint: true, ..base };
+        assert_eq!(tinted.interface(Some(&draft)), draft);
+        assert_eq!(tinted.interface(None), saved);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn extended_defaults_follow_the_slot_without_sending_the_preview() {
+    let theme = Theme::paper();
+    let mut saved = TerminalDefaults::new(&theme, true);
+    let mut display = TerminalDefaults::new(&theme, true);
+    let mut draft = theme.clone();
+    draft.extended.overrides.insert(255, 0x123456);
+    assert!(display.update(display_theme(&theme, None, Some(&draft)), true));
+    assert_ne!(display.args, saved.args);
+    assert_eq!(saved.args, theme.terminal_args(true));
+
+    assert!(saved.update(&theme, false));
+    assert!(display.update(&draft, false));
+    assert_eq!(display.args, saved.args);
+    assert_eq!(saved.args["palette"].as_array().unwrap().len(), 16);
+    assert!(!display.update(&theme, false));
+    assert!(saved.update(&theme, true));
+    assert!(display.update(&theme, true));
+    assert_eq!(display.args, saved.args);
+    assert_eq!(saved.args["palette"].as_array().unwrap().len(), 256);
+}
+
+#[::core::prelude::v1::test]
+fn theme_delivery_waits_for_recovery_and_queues_only_the_latest_saved_palette() {
+    let theme = Theme::kiln();
+    let mut saved = TerminalDefaults::new(&theme, true);
+    let mut delivery = ThemeDelivery::default();
+    let (tx, mut rx) = ordered_queue::channel();
+    let send = |delivery: &mut ThemeDelivery, connection, saved: &TerminalDefaults| {
+        delivery.enqueue(&tx, connection, "s", ["pane"].into_iter(), &saved.args);
+    };
+    let check = |job, expected_connection, args: &Value| {
+        let Ordered::SetTheme { connection, payload } = job else {
+            panic!("set_theme must be bound to its connection");
+        };
+        assert_eq!(connection, expected_connection);
+        assert_eq!(payload, json!({"session_id": "s", "block_id": "pane", "method": "set_theme", "args": args}));
+    };
+    send(&mut delivery, 2, &saved);
+    assert!(rx.try_recv().is_err());
+    delivery.attached();
+    send(&mut delivery, 2, &saved);
+    check(rx.try_recv().unwrap(), 2, &saved.args);
+
+    delivery.suspend();
+    assert!(saved.update(&theme, false));
+    delivery.invalidate();
+    send(&mut delivery, 2, &saved);
+    assert!(saved.update(&theme, true));
+    delivery.invalidate();
+    send(&mut delivery, 3, &saved);
+    assert!(saved.update(&theme, false));
+    delivery.invalidate();
+    send(&mut delivery, 3, &saved);
+    assert!(rx.try_recv().is_err());
+
+    assert!(delivery.recovered(ShownLease::Confirmed));
+    send(&mut delivery, 3, &saved);
+    check(rx.try_recv().unwrap(), 3, &saved.args);
+    send(&mut delivery, 3, &saved);
+    assert!(rx.try_recv().is_err());
+}
+
+#[::core::prelude::v1::test]
+fn recovery_must_be_confirmed_and_does_not_reset_an_accepted_switch() {
+    let mut delivery = ThemeDelivery::default();
+    let (tx, mut rx) = ordered_queue::channel();
+    let args = Theme::paper().terminal_args(true);
+    assert!(!delivery.recovered(ShownLease::NeedsAttach));
+    delivery.enqueue(&tx, 2, "new", ["pane"].into_iter(), &args);
+    assert!(rx.try_recv().is_err());
+
+    delivery.attached();
+    delivery.enqueue(&tx, 2, "new", ["pane"].into_iter(), &args);
+    assert!(rx.try_recv().is_ok());
+    assert!(!delivery.recovered(ShownLease::Confirmed));
+    delivery.enqueue(&tx, 2, "new", ["pane"].into_iter(), &args);
+    assert!(rx.try_recv().is_err());
+}
+
+#[::core::prelude::v1::test]
+fn timed_out_reattach_allows_later_slot_changes_and_new_panes_on_the_resumed_socket() {
+    let theme = Theme::kiln();
+    let mut saved = TerminalDefaults::new(&theme, true);
+    let (tx, mut rx) = ordered_queue::channel();
+    let mut delivery = ThemeDelivery::default();
+    let timeout = control::Unanswered { waited: Duration::from_secs(1) };
+    let mut lease = ShownLease::after_attach(&Err(timeout.into()));
+    assert!(delivery.recovered(lease));
+    assert!(delivery.needs_check());
+    lease.observe_attached_clients("resumed", &json!({"clients":[{"client_id":"another-window"}]}));
+    assert!(!delivery.checked(lease == ShownLease::Confirmed));
+    delivery.enqueue(&tx, 3, "s", ["existing"].into_iter(), &saved.args);
+    assert!(rx.try_recv().is_err());
+
+    // A saved change requests fresh evidence rather than replaying the attach.
+    assert!(saved.update(&theme, false));
+    delivery.invalidate();
+    assert!(delivery.needs_check());
+    lease.observe_attached_clients("resumed", &json!({"clients":[{"client_id":"resumed"}]}));
+    assert_eq!(lease, ShownLease::NeedsOwnership);
+    lease = ShownLease::after_ownership(&Ok(json!({})));
+    assert!(delivery.checked(lease == ShownLease::Confirmed));
+    delivery.enqueue(&tx, 3, "s", ["existing"].into_iter(), &saved.args);
+    delivery.enqueue(&tx, 3, "s", ["existing", "new"].into_iter(), &saved.args);
+    for block in ["existing", "new"] {
+        let Ordered::SetTheme { connection, payload } = rx.try_recv().unwrap() else { panic!("expected set_theme") };
+        assert_eq!(connection, 3);
+        assert_eq!(payload, json!({"session_id":"s", "block_id":block, "method":"set_theme", "args": saved.args}));
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[::core::prelude::v1::test]
+fn split_rex_theme_after_snapshot_cannot_replace_the_displayed_defaults() {
+    use ghostty_vt::{Terminal, snapshot, style::Palette, terminal::Options};
+
+    let t = Terminal::new(Options { cols: 10, rows: 3, max_scrollback: 0 }).unwrap();
+    let mut first = snapshot::encode(&t).unwrap().to_vec();
+    let display = Theme::paper();
+    // With the slot off the mirror must ignore extended defaults in the stream.
+    let mut echo = display.terminal_args(false);
+    echo["type"] = json!("theme");
+    echo["palette"].as_array_mut().unwrap().push(json!("42=010203"));
+    first.extend_from_slice(format!("\x1b_rex1;7;{echo}\x1b").as_bytes());
+    let mut pane = Pane::new(7).unwrap();
+    pane.set_theme(&display.terminal_args(false));
+    pane.feed(&first);
+    pane.feed(b"\\hi");
+
+    let term = pane.terminal().unwrap();
+    assert_eq!(term.cursor_x().unwrap(), 2);
+    assert_eq!(term.default_color_palette().unwrap().0[42], Palette::default().0[42]);
+}
+
+#[::core::prelude::v1::test]
+fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
+    use crate::{desktop_theme, ghostty_config::source::follow::Palettes, settings::ColorScheme, workspace::tests};
+
+    let name = "followed_palette_updates_only_eligible_blocks_and_preserves_previews";
+    tests::with_test_workspace(module_path!(), name, |window, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, _peer) = rt.block_on(tests::test_control_peer());
+        let connection = ctl.connection();
+        let (publish, palettes) = tokio::sync::watch::channel(std::sync::Arc::new(Palettes::default()));
+        desktop_theme::install(palettes, cx);
+        window
+            .update(cx, |ws, _, cx| {
+                let (tx, mut rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                ws.ctl = Some(ctl);
+                ws.control_connection = connection;
+                ws.session_id = "shown".into();
+                ws.settings.color_scheme = ColorScheme::Dark;
+                ws.view = json!({"session_id": "shown", "revision": ws.revision, "windows":[{"layers":[{"blocks":[
+                    {"block_id":"left", "flavor":"com.superlogical.terminal.shell"},
+                    {"block_id":"right", "flavor":"com.superlogical.terminal.shell"},
+                    {"block_id":"closed", "flavor":"com.superlogical.terminal.shell"},
+                    {"block_id":"other", "flavor":"custom"}
+                ]}]}]});
+                ws.closed.insert("closed".into());
+                ws.theme_delivery.attached();
+                ws.preview_theme(Some(Theme::paper()), cx);
+                let mut draft = Theme::paper();
+                draft.cursor ^= 1;
+                set_editor_theme_preview(Some(draft.clone()), cx);
+                ws.refresh_display_theme(cx);
+                assert!(rx.try_recv().is_err());
+
+                let mut pair = Palettes::default();
+                pair.dark.theme.bg = 0x123456;
+                let expected = pair.dark.theme.clone();
+                publish.send_replace(pair.into());
+                ws.desktop_theme_changed(cx);
+                assert_eq!(ws.theme, draft);
+                assert_eq!(ws.saved_theme, expected);
+                let args = expected.terminal_args(ws.settings.extended_palette_dark);
+                let check = |job, block| {
+                    let Ordered::SetTheme { connection: generation, payload } = job else {
+                        panic!("expected set_theme")
+                    };
+                    assert_eq!(generation, connection);
+                    assert_eq!(
+                        payload,
+                        json!({"session_id":"shown", "block_id":block, "method":"set_theme", "args":args})
+                    );
+                };
+                check(rx.try_recv().unwrap(), "left");
+                check(rx.try_recv().unwrap(), "right");
+                // Neither enqueued request has received a reply. A duplicate or a
+                // preview cancellation must not queue it again.
+                ws.desktop_theme_changed(cx);
+                ws.send_theme();
+                set_editor_theme_preview(None, cx);
+                ws.refresh_display_theme(cx);
+                assert_eq!(ws.theme, Theme::paper());
+                ws.preview_theme(None, cx);
+                assert_eq!(ws.theme, expected);
+                assert!(rx.try_recv().is_err());
+
+                let mut renamed = Palettes::default();
+                renamed.dark.theme = expected.clone();
+                renamed.dark.theme.name = "Same colors".into();
+                let picked = renamed.dark.theme.clone();
+                publish.send_if_modified(|pair| {
+                    *pair = renamed.into();
+                    false
+                });
+                assert_eq!(ws.saved_theme_name(), "Same colors");
+                assert!(picker_theme_change(ws.picker_base(&ws.settings.themes()), picked).is_none());
+
+                ws.theme_delivery = ThemeDelivery::Checking { requested_again: false };
+                for (generation, session) in [(connection + 1, "shown"), (connection, "elsewhere")] {
+                    let result = Msg::ThemeAttachmentChecked {
+                        connection: generation,
+                        session: session.into(),
+                        view: Some(ws.view.clone()),
+                    };
+                    ws.on_msg(result, cx);
+                    assert!(matches!(ws.theme_delivery, ThemeDelivery::Checking { .. }));
+                    assert!(rx.try_recv().is_err());
+                }
+            })
+            .unwrap();
+    });
+}

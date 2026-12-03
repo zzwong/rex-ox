@@ -1,0 +1,161 @@
+use super::{test_peer::Peer, tests::no_request, *};
+use tokio::net::TcpListener;
+
+async fn connect(kitty: bool) -> (App, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
+    let (listener, endpoint) = Peer::listen().await;
+    let (connected, peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+    let (ctl, events) = connected.unwrap();
+    let view = json!({
+        "session_id":"s", "revision":1, "active_window_id":"w",
+        "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{"blocks":[
+            {"block_id":"a", "flavor":"com.superlogical.terminal.shell"},
+            {"block_id":"b", "flavor":"com.superlogical.terminal.shell"}
+        ]}]}]
+    });
+    let mut app = App::new(
+        endpoint,
+        ctl,
+        "s".into(),
+        (1, view),
+        (80, 24),
+        stream::bounded_channel().0,
+        mpsc::unbounded_channel().0,
+    );
+    app.host_key_events = kitty;
+    publish(&mut app, 1);
+    (app, peer, listener, events)
+}
+
+fn publish(app: &mut App, connection: u64) {
+    app.displayed_connection = Some(connection);
+    app.painted_input.publish(0, InputTarget::Pane(Some(connection))).unwrap();
+}
+
+pub(super) fn type_bytes(app: &mut App, bytes: &[u8]) {
+    let mut parsed = Vec::new();
+    input::Parser::default().push(bytes, app.painted_input.get(), &mut parsed);
+    for key in parsed {
+        assert!(app.on_input(key).is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_stream_ends_a_kitty_hold_before_undo_close() {
+    let (mut app, mut peer, _, _) = connect(true).await;
+    let (cancel, _receiver) = watch::channel(());
+    app.streams.insert("a".into(), TerminalStream { id: 1, _cancel: cancel });
+
+    type_bytes(&mut app, b"\x1b[97u");
+    let press = expect_key(&mut peer, Some("a"), "key_a", "press", "", "a").await;
+    peer.answer(&press, json!({})).await;
+    app.on_data(QueuedData {
+        generation: 1,
+        message: DataMsg::Closed { block: "a".into(), why: rex_core::data::BLOCK_CLOSED.into() },
+    });
+    let read = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+    assert_eq!(read["method"], "session.view");
+    peer.answer(&read, app.view.clone()).await;
+    type_bytes(&mut app, b"\x1b[97;1:2u\x1b[97;1:3u");
+    no_request(&mut peer).await;
+}
+
+async fn expect_key(peer: &mut Peer, block: Option<&str>, name: &str, action: &str, mods: &str, text: &str) -> Value {
+    let req = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+    assert_eq!(req["method"], "client.key");
+    let key = &req["payload"]["key"];
+    assert_eq!(req["payload"]["block_id"].as_str(), block);
+    assert_eq!(key["key"], name);
+    assert_eq!(key["action"], action);
+    assert_eq!(key["mods"], mods);
+    assert_eq!(key["text"], text);
+    req
+}
+
+#[tokio::test]
+async fn kitty_repeats_and_release_keep_the_press_pane_and_identity() {
+    let (mut app, mut peer, _, _) = connect(true).await;
+    type_bytes(&mut app, b"\x1b[49:33;2;33u");
+    let press = expect_key(&mut peer, Some("a"), "digit_1", "press", "shift", "!").await;
+    app.view["windows"][0]["focused_block_id"] = json!("b");
+    type_bytes(&mut app, b"\x1b[49;1:2;49u\x1b[49;1:3u");
+    let repeat = expect_key(&mut peer, Some("a"), "digit_1", "repeat", "", "1").await;
+    no_request(&mut peer).await;
+    peer.answer(&repeat, json!({})).await;
+    peer.answer(&press, json!({})).await;
+    let release = expect_key(&mut peer, Some("a"), "digit_1", "release", "", "").await;
+    assert_eq!(release["payload"]["key"]["unshifted_codepoint"], u32::from('1'));
+    assert_eq!(release["payload"]["key"]["consumed_mods"], "");
+    peer.answer(&release, json!({})).await;
+
+    type_bytes(&mut app, b"\x1b[15~\x1b[15;1:3~");
+    let press = expect_key(&mut peer, Some("b"), "f5", "press", "", "").await;
+    peer.answer(&press, json!({"handled": true})).await;
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
+    let (mut app, mut peer, _, _) = connect(true).await;
+    type_bytes(&mut app, b"\x1b[93;5u\x1b[93;5:2u\x1b[93;1:3u\x1b[63u\x1b[63;1:3u");
+    assert!(matches!(app.overlay, Some(Overlay::Commands { .. })));
+    assert!(app.prefix.is_none());
+    app.overlay = Some(Overlay::Prompt { kind: PromptKind::SessionLabel, text: String::new() });
+    type_bytes(&mut app, b"\x1b[120u\x1b[120;1:2u\x1b[120;1:3u");
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt { text, .. }) if text == "xx"));
+    type_bytes(&mut app, b"\x1b[27u\x1b[27;1:2u\x1b[27;1:3u");
+    assert!(app.overlay.is_none());
+    no_request(&mut peer).await;
+
+    app.host_key_events = false;
+    type_bytes(&mut app, b"z\x1b[122;1:3u");
+    let req = expect_key(&mut peer, None, "key_z", "press", "", "z").await;
+    peer.answer(&req, json!({})).await;
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn held_shift_page_keys_repeat_locally_in_scrollback() {
+    use ghostty_vt::terminal::{Options, Terminal};
+
+    let (mut app, mut peer, _, _) = connect(true).await;
+    let terminal = Terminal::new(Options { cols: 10, rows: 3, max_scrollback: 1024 }).unwrap();
+    let mut pane = Pane::for_terminal(terminal).unwrap();
+    pane.feed_local(b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
+    app.panes.insert("a".into(), pane);
+
+    type_bytes(&mut app, b"\x1b[5;2~");
+    assert_eq!(app.panes["a"].scrolled(), Some((1, 3)));
+    type_bytes(&mut app, b"\x1b[5;2:2~\x1b[5;2:3~");
+    assert_eq!(app.panes["a"].scrolled(), Some((2, 3)));
+    type_bytes(&mut app, b"\x1b[6;2~\x1b[6;2:2~\x1b[6;2:3~");
+    assert_eq!(app.panes["a"].scrolled(), None);
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn an_unanswered_kitty_press_does_not_cross_a_reconnect() {
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let (mut app, mut first, listener, mut events) = connect(true).await;
+        type_bytes(&mut app, b"\x1b[9u");
+        expect_key(&mut first, Some("a"), "tab", "press", "", "\t").await;
+        drop(first);
+        let mut next = Peer::accept(&listener, 27, true).await;
+        // The supervisor can reconnect before the app processes Lost and Back.
+        type_bytes(&mut app, b"\x1b[9;1:2u\x1b[9;1:3u\x1b[9u");
+        no_request(&mut next).await;
+        let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+        app.on_lost(why);
+        assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, .. })));
+        app.connection = 2;
+        app.offline = None;
+        publish(&mut app, 2);
+        type_bytes(&mut app, b"\x1b[9;1:2u\x1b[9;1:3u\x1b[9u\x1b[9;1:3u");
+        let press = expect_key(&mut next, Some("a"), "tab", "press", "", "\t").await;
+        next.answer(&press, json!({})).await;
+        let release = expect_key(&mut next, Some("a"), "tab", "release", "", "").await;
+        next.answer(&release, json!({})).await;
+        no_request(&mut next).await;
+    })
+    .await
+    .unwrap();
+}

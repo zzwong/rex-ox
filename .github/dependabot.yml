@@ -1,0 +1,36 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # rex-gui uses GPUI's versions to avoid a second portal client, SVG
+    # parser or font stack. These move when GPUI's versions do.
+    ignore:
+      - dependency-name: ashpd
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: usvg
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: skrifa
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # GPUI is vendored with patches through [patch.crates-io], which only
+      # apply while the versions match. A bump would build the stock crates
+      # without the patches, so GPUI moves by hand with the patches rebased.
+      - dependency-name: "gpui*"
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  # Actions are pinned to commit SHAs; Dependabot moves the SHA and the
+  # version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

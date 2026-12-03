@@ -1,0 +1,18 @@
+{
+  "request": {
+    "type": "request", "id": "24", "method": "com.superlogical.terminal.download_begin",
+    "payload": {
+      "session_id": "session:fixture", "block_id": "block:fixture",
+      "args": {"ref": "download:00000000-0000-4000-8000-000000000001", "path": "/srv/fixture/notes.txt"}
+    }
+  },
+  "response": {
+    "type": "response", "id": "24", "seq": 26,
+    "payload": {
+      "expires_in_ms": 60000, "path": "/srv/fixture/notes.txt", "name": "notes.txt", "size": 14,
+      "modified_at": "2026-11-27T00:00:00Z", "ticket": "AAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  "stream": {"subprotocol": "rex.data.bytes.v1", "binary_utf8": ["fixture bytes\n", ""], "close_code": 1000},
+  "reply": {"type": "request", "id": "25", "method": "client.reply", "payload": {"call_id": "3", "result": null}}
+}

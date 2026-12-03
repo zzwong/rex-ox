@@ -1,0 +1,410 @@
+use super::*;
+use futures::{SinkExt, StreamExt};
+use ghostty_vt::{Terminal, terminal::Options};
+use tokio_tungstenite::tungstenite::Message;
+
+fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control, rt: &Handle) {
+    workspace
+        .update(cx, |ws, window, cx| {
+            ws.view = focused_pane_view("com.superlogical.terminal.shell");
+            ws.view["windows"][0]["layers"][0]["blocks"] = json!([
+                {"block_id":"b1", "flavor":"com.superlogical.terminal.shell"},
+                {"block_id":"b2", "flavor":"com.superlogical.terminal.shell"},
+            ]);
+            ws.link = Link::Up;
+            ws.control_connection = ctl.connection();
+            ws.attachment_connection = ws.control_connection;
+            ws.control_client_since = ctl.connection();
+            ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
+            ws.ctl = Some(ctl.clone());
+            ws.input = Some(TerminalInput::new(ctl.clone(), rt.clone(), |_| {}));
+            for block in ["b1", "b2"] {
+                let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+                terminal.vt_write(b"\x1b[>11u");
+                ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+            }
+            ws.focus.focus(window, cx);
+        })
+        .unwrap();
+}
+
+fn key(workspace: WindowHandle<Workspace>, cx: &mut App, name: &'static str, code: u32, action: &str) {
+    cx.update_window(workspace.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        let keystroke = Keystroke::parse(name).unwrap();
+        if action == "release" {
+            terminal_keys::TEST_UP.set(Some((code, Modifiers::default())));
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            terminal_keys::TEST_UP.set(None);
+        } else {
+            terminal_keys::TEST_DOWN.set(Some(code));
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: action == "repeat",
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            terminal_keys::TEST_DOWN.set(None);
+        }
+    })
+    .unwrap();
+}
+
+async fn request(peer: &mut TestPeer) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(2), peer.next())
+        .await
+        .expect("no request at mock peer")
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&message.into_text().unwrap()).unwrap()
+}
+
+async fn quiet(peer: &mut TestPeer) {
+    let unexpected = tokio::time::timeout(Duration::from_millis(100), peer.next()).await;
+    assert!(unexpected.is_err(), "unexpected input: {unexpected:?}");
+}
+
+async fn expect_key(peer: &mut TestPeer, name: &str, action: &str) -> Value {
+    let request = request(peer).await;
+    assert_eq!(request["method"], "client.key");
+    assert!(request["payload"].get("block_id").is_none(), "key must follow server focus");
+    assert_eq!(request["payload"]["key"]["key"], name);
+    assert_eq!(request["payload"]["key"]["action"], action);
+    request
+}
+
+async fn answer(peer: &mut TestPeer, request: &Value, payload: Value) {
+    peer.send(Message::text(json!({"type":"response", "id":request["id"], "seq":0, "payload":payload}).to_string()))
+        .await
+        .unwrap();
+}
+
+fn focus_pane(ws: WindowHandle<Workspace>, cx: &mut App, block: &str) {
+    ws.update(cx, |ws, _, _| {
+        ws.show_session(ws.session_id.clone(), SessionTarget::ExactPane(block.into()));
+        ws.view["windows"][0]["focused_block_id"] = json!(block);
+        assert_eq!(ws.focused_block().as_deref(), Some(block));
+    })
+    .unwrap();
+}
+
+async fn expect_focus(peer: &mut TestPeer, block: &str) -> Value {
+    let focus = request(peer).await;
+    assert_eq!(focus["method"], "session.focus_block");
+    assert_eq!(focus["payload"]["block_id"], block);
+    focus
+}
+
+#[::core::prelude::v1::test]
+fn same_key_repress_in_another_pane_waits_for_its_release() {
+    with_test_workspace(module_path!(), "same_key_repress_in_another_pane_waits_for_its_release", |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        install_input(ws, cx, &ctl, rt.handle());
+        key(ws, cx, "f5", 71, "press");
+        let first = rt.block_on(expect_key(&mut peer, "f5", "press"));
+        key(ws, cx, "f5", 71, "release");
+        focus_pane(ws, cx, "b2");
+        let focus = rt.block_on(expect_focus(&mut peer, "b2"));
+        key(ws, cx, "f5", 71, "press");
+        rt.block_on(async {
+            answer(&mut peer, &focus, json!({})).await;
+            answer(&mut peer, &first, json!({"handled":false})).await;
+            let release = expect_key(&mut peer, "f5", "release").await;
+            let second = expect_key(&mut peer, "f5", "press").await;
+            answer(&mut peer, &release, json!({})).await;
+            answer(&mut peer, &second, json!({"handled":false})).await;
+        });
+        key(ws, cx, "f5", 71, "release");
+        rt.block_on(async {
+            expect_key(&mut peer, "f5", "release").await;
+            quiet(&mut peer).await;
+            ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn repeat_cannot_overtake_a_repress_waiting_in_another_pane() {
+    with_test_workspace(module_path!(), "repeat_cannot_overtake_a_repress_waiting_in_another_pane", |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        install_input(ws, cx, &ctl, rt.handle());
+        key(ws, cx, "f5", 71, "press");
+        let first = rt.block_on(expect_key(&mut peer, "f5", "press"));
+        key(ws, cx, "f5", 71, "release");
+        focus_pane(ws, cx, "b2");
+        let right = rt.block_on(expect_focus(&mut peer, "b2"));
+        key(ws, cx, "f5", 71, "press");
+        focus_pane(ws, cx, "b1");
+        let left = rt.block_on(expect_focus(&mut peer, "b1"));
+        key(ws, cx, "f5", 71, "repeat");
+        key(ws, cx, "f5", 71, "release");
+        rt.block_on(async {
+            answer(&mut peer, &right, json!({})).await;
+            answer(&mut peer, &left, json!({})).await;
+            quiet(&mut peer).await;
+            answer(&mut peer, &first, json!({})).await;
+            for action in ["release", "press", "repeat", "release"] {
+                let event = expect_key(&mut peer, "f5", action).await;
+                answer(&mut peer, &event, json!({})).await;
+            }
+            quiet(&mut peer).await;
+            ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn repeat_and_release_stay_together_when_the_new_pane_is_writing() {
+    with_test_workspace(module_path!(), "repeat_and_release_stay_together_when_the_new_pane_is_writing", |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        install_input(ws, cx, &ctl, rt.handle());
+        key(ws, cx, "f5", 71, "press");
+        rt.block_on(async {
+            let press = expect_key(&mut peer, "f5", "press").await;
+            answer(&mut peer, &press, json!({})).await;
+        });
+        focus_pane(ws, cx, "b2");
+        rt.block_on(async {
+            let focus = expect_focus(&mut peer, "b2").await;
+            answer(&mut peer, &focus, json!({})).await;
+        });
+        ws.update(cx, |ws, _, cx| ws.paste_into("b2", "paste".into(), cx)).unwrap();
+        let paste = rt.block_on(request(&mut peer));
+        assert_eq!(paste["method"], "block.method");
+        assert_eq!(paste["payload"]["block_id"], "b2");
+        key(ws, cx, "f5", 71, "repeat");
+        key(ws, cx, "f5", 71, "release");
+        rt.block_on(async {
+            for action in ["repeat", "release"] {
+                let event = expect_key(&mut peer, "f5", action).await;
+                answer(&mut peer, &event, json!({})).await;
+            }
+            answer(&mut peer, &paste, json!({})).await;
+            quiet(&mut peer).await;
+            ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn closing_a_workspace_drops_its_pending_release() {
+    with_test_workspace(module_path!(), "closing_a_workspace_drops_its_pending_release", |first, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let background = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let (first_ctl, _, mut first_peer) = rt.block_on(connect_test_peer(&listener));
+        let (second_ctl, _, mut second_peer) = rt.block_on(connect_test_peer(&listener));
+        let second = cx
+            .open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = Workspace::build_base(
+                        background.handle().clone(),
+                        "fixture".into(),
+                        "fixture".into(),
+                        Default::default(),
+                        false,
+                        false,
+                        window,
+                        cx,
+                    );
+                    ws.motion = Style::Off;
+                    ws
+                })
+            })
+            .unwrap();
+        for (ws, ctl) in [(first, &first_ctl), (second, &second_ctl)] {
+            ws.update(cx, |ws, _, _| ws.session_id = "fixture-session".into()).unwrap();
+            install_input(ws, cx, ctl, rt.handle());
+        }
+        key(first, cx, "f5", 71, "press");
+        let first_press = rt.block_on(expect_key(&mut first_peer, "f5", "press"));
+        key(first, cx, "f5", 71, "release");
+        first.update(cx, |_, window, _| window.remove_window()).unwrap();
+        assert!(first.update(cx, |_, _, _| ()).is_err());
+        key(second, cx, "f5", 71, "press");
+        rt.block_on(async {
+            let second_press = expect_key(&mut second_peer, "f5", "press").await;
+            assert_eq!(first_press["payload"]["session_id"], "fixture-session");
+            assert_eq!(second_press["payload"]["session_id"], "fixture-session");
+            answer(&mut second_peer, &second_press, json!({})).await;
+            answer(&mut first_peer, &first_press, json!({})).await;
+            quiet(&mut first_peer).await;
+            first_ctl.close();
+        });
+        key(second, cx, "f5", 71, "release");
+        rt.block_on(async {
+            let release = expect_key(&mut second_peer, "f5", "release").await;
+            answer(&mut second_peer, &release, json!({})).await;
+            quiet(&mut second_peer).await;
+            second_ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn logical_lua_forward_does_not_arm_a_release() {
+    check_handled_press("logical_lua_forward_does_not_arm_a_release", true);
+}
+
+#[::core::prelude::v1::test]
+fn press_handled_by_the_server_drops_its_release() {
+    check_handled_press("press_handled_by_the_server_drops_its_release", false);
+}
+
+fn check_handled_press(name: &'static str, known_binding: bool) {
+    with_test_workspace(module_path!(), name, move |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        install_input(ws, cx, &ctl, rt.handle());
+        if known_binding {
+            ws.update(cx, |ws, _, _| {
+                ws.take_keymap(&json!({"bindings":[{"keys":["f5"],"action":"client.key.forward"}]}));
+            })
+            .unwrap();
+        }
+        key(ws, cx, "f5", 71, "press");
+        key(ws, cx, "f5", 71, "release");
+        rt.block_on(async {
+            let press = expect_key(&mut peer, "f5", "press").await;
+            // Only the unknown binding relies on the server's handled bit.
+            answer(&mut peer, &press, json!({"handled": !known_binding})).await;
+            quiet(&mut peer).await;
+            ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_replacement_connection_cannot_receive_keys_for_the_old_attachment() {
+    with_test_workspace(
+        module_path!(),
+        "a_replacement_connection_cannot_receive_keys_for_the_old_attachment",
+        |ws, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let (ctl, mut events, peer) = rt.block_on(connect_test_peer(&listener));
+            install_input(ws, cx, &ctl, rt.handle());
+            drop(peer);
+            let mut peer = rt.block_on(async {
+                assert!(matches!(events.recv().await, Some(control::Event::Lost(_))));
+                let peer = accept_test_peer(&listener, false).await;
+                assert!(matches!(events.recv().await, Some(control::Event::Back { resumed: false, .. })));
+                peer
+            });
+            let (tx, mut reports) = mpsc::unbounded_channel();
+            ws.update(cx, |ws, _, cx| {
+                ws.control_connection = ctl.connection();
+                ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), move |notice| {
+                    let _ = tx.send(notice);
+                }));
+                ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
+                ws.send_key_after_relative_focus(rex_core::keys::RexKey::typed('y'), &[], None);
+            })
+            .unwrap();
+            for _ in 0..2 {
+                assert_eq!(reports.try_recv().unwrap(), rex_core::input::KEY_NOT_SENT);
+            }
+            rt.block_on(quiet(&mut peer));
+            ctl.close();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
+    with_test_workspace(module_path!(), "back_keeps_a_press_already_accepted_on_the_resumed_connection", |ws, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+        install_input(ws, cx, &ctl, rt.handle());
+        key(ws, cx, "f5", 71, "press");
+        let (tx, mut old_worker) = ordered_queue::channel();
+        let (report, mut reports) = mpsc::unbounded_channel();
+        ws.update(cx, |ws, _, _| {
+            ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), move |notice| {
+                let _ = report.send(notice);
+            }));
+            let focus = ws.expect_pane_focus(None, None);
+            ws.focus_order.queue(&tx, 1, "session.focus_direction", json!({"direction":"right"}), Some(focus), false);
+            ws.ordered_tx = Some(tx);
+        })
+        .unwrap();
+        let (lost, back, mut peer) = rt.block_on(async {
+            let press = expect_key(&mut peer, "f5", "press").await;
+            answer(&mut peer, &press, json!({"handled":false})).await;
+            drop(peer);
+            let lost = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            assert!(matches!(lost, control::Event::Lost(_)));
+            let peer = accept_test_peer(&listener, true).await;
+            let back = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            assert!(matches!(back, control::Event::Back { resumed: true, .. }));
+            (lost, back, peer)
+        });
+        key(ws, cx, "f7", 73, "press");
+        rt.block_on(quiet(&mut peer));
+        assert_eq!(reports.try_recv().unwrap(), rex_core::input::KEY_NOT_SENT);
+        assert!(matches!(old_worker.try_recv(), Ok(Ordered::Focus { connection: 1, .. })));
+        assert!(old_worker.try_recv().is_err(), "refused key must not remain queued");
+        key(ws, cx, "f9", 75, "press");
+        rt.block_on(async {
+            let press = expect_key(&mut peer, "f9", "press").await;
+            answer(&mut peer, &press, json!({"handled":false})).await;
+        });
+        ws.update(cx, |ws, window, cx| {
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+        })
+        .unwrap();
+        key(ws, cx, "f5", 71, "release");
+        key(ws, cx, "f9", 75, "release");
+        rt.block_on(async {
+            expect_key(&mut peer, "f9", "release").await;
+            quiet(&mut peer).await;
+        });
+
+        let (tx, mut worker) = ordered_queue::channel();
+        let _pending = ws
+            .update(cx, |ws, _, _| {
+                assert_eq!(ws.attachment_connection, 1);
+                assert_eq!(ws.control_connection, 2);
+                ws.ordered_tx = Some(tx);
+                // Keep focus on the ordered worker rather than taking its immediate path.
+                let pending = ws.focus_order.track(2);
+                ws.submit_focus(
+                    "session.focus_direction",
+                    json!({"session_id": ws.session_id, "direction": "right", "wrap": true}),
+                );
+                pending
+            })
+            .unwrap();
+        key(ws, cx, "f6", 72, "press");
+        let Ordered::Focus { connection, method, payload, sent, .. } = worker.try_recv().unwrap() else {
+            panic!("expected relative focus first");
+        };
+        assert_eq!(connection, 2);
+        let Ordered::KeyAfterFocus { key, sent: key_sent, .. } = worker.try_recv().expect("key must wait for focus")
+        else {
+            panic!("expected key after focus");
+        };
+        rt.block_on(async {
+            quiet(&mut peer).await;
+            let answer_future = ctl.request_on_connection(connection, method, payload);
+            let _ = sent.send(());
+            let focus = request(&mut peer).await;
+            assert_eq!(focus["method"], "session.focus_direction");
+            answer(&mut peer, &focus, json!({"revision":2})).await;
+            answer_future.await.unwrap();
+            key.send().await;
+            let _ = key_sent.send(());
+            let press = expect_key(&mut peer, "f6", "press").await;
+            answer(&mut peer, &press, json!({"handled":false})).await;
+            quiet(&mut peer).await;
+            ctl.close();
+        });
+    });
+}

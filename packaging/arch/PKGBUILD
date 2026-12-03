@@ -1,0 +1,39 @@
+# shellcheck shell=bash disable=SC2034
+# Maintainer: rex-ox maintainers
+pkgname=rex-ox
+pkgver=0.1.11
+pkgrel=1
+pkgdesc='Desktop and terminal clients for the Rex multiplexer'
+arch=('x86_64')
+url='https://github.com/zzwong/rex-ox'
+# App licence for the pinned v0.1.11 recipe; review the next payload's terms before repinning.
+license=('MIT')
+# DT_NEEDED for the two release binaries, plus rex-gui's runtime font,
+# windowing and graphics libraries and the desktop icon theme.
+depends=('glibc>=2.39' 'libgcc' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'fontconfig' 'ttf-font' 'wayland' 'libglvnd' 'vulkan-icd-loader'
+         'hicolor-icon-theme')
+optdepends=('vulkan-driver: Vulkan rendering with a GPU or software driver'
+            'openssh: SSH hosts and SSH agent tools'
+            'xdg-utils: open links or folders with the desktop default app')
+# Keep the release binaries and documentation intact, regardless of makepkg defaults.
+options=('!strip' '!debug' 'docs')
+
+_archive="$pkgname-$pkgver-linux-$CARCH"
+source=("$_archive.tar.gz" 'SHA256SUMS')
+sha256sums=('c0dd2cc2bf55b648122948777147abf12ef982d052bbffd7bec75354c72d9ea6'
+            '1b24b1e5713ac7c9951caf0e033215476297e650644be82a1da4105b0653e5d8')
+
+verify() {
+    # The x86-64 manifest must name this exact archive, and no other files.
+    if ! sha256sum -- "$_archive.tar.gz" | cmp -s -- SHA256SUMS -; then
+        printf 'PKGBUILD: SHA256SUMS does not match %s.tar.gz\n' "$_archive" >&2
+        return 1
+    fi
+}
+
+package() {
+    local release="${srcdir:?}/$_archive"
+    install -Dm755 -t "${pkgdir:?}/usr/bin" -- "$release/bin/"{rex-gui,rex-tui}
+    cp -a -- "$release/share" "$pkgdir/usr/"
+}

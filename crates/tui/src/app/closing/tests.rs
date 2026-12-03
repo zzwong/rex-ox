@@ -1,0 +1,148 @@
+use super::*;
+use crate::app::tests::{key, no_request, prefix, recovery_fixture};
+
+fn command(app: &mut App, ch: char) {
+    app.render_to(&mut Vec::new()).unwrap();
+    prefix(app);
+    key(app, KeyCode::Char(ch), KeyModifiers::NONE);
+}
+
+fn pane_view(revision: u64) -> Value {
+    json!({
+        "session_id": "s", "revision": revision, "active_window_id": "w", "label": "main",
+        "windows": [{"window_id": "w", "focused_block_id": "b"}]
+    })
+}
+
+#[tokio::test]
+async fn scoped_closes_and_undo_use_the_same_connection() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+        for (revision, key, method, target, id) in
+            [(5, 'x', "block.close", "block_id", "b"), (8, 'X', "session.close_window", "window_id", "w")]
+        {
+            app.on_view(1, pane_view(revision));
+            command(&mut app, key);
+            let request = peer.next().await;
+            assert_eq!(request["method"], method);
+            assert_eq!(request["payload"], json!({"session_id":"s", (target):id, "undoable":true}));
+            command(&mut app, 'U');
+            no_request(&mut peer).await;
+            peer.answer(&request, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let read = peer.next().await;
+            assert_eq!(read["method"], "session.view");
+            peer.answer(&read, json!({"session_id":"s", "revision":revision + 1})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+
+            command(&mut app, 'U');
+            let undo = peer.next().await;
+            assert_eq!(undo["method"], "client.undo_close");
+            assert_eq!(undo["payload"], json!({}));
+            peer.answer(&undo, json!({"session_id":"s", (target):id})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let read = peer.next().await;
+            assert_eq!(read["method"], "session.view");
+            peer.answer(&read, pane_view(revision + 2)).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.focused_block().as_deref(), Some("b"));
+            assert_eq!(app.status.as_deref(), Some("Reopened"));
+        }
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn empty_or_expired_history_shows_a_status_without_opening_anything() {
+    let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+    command(&mut app, 'U');
+    let request = peer.next().await;
+    assert_eq!(request["method"], "client.undo_close");
+    peer.send(json!({"type":"response", "id":request["id"], "error":{"code":"not_found"}})).await;
+    app.on_msg(msgs.recv().await.unwrap());
+    assert_eq!(app.status.as_deref(), Some("Nothing to reopen"));
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn timeout_checks_the_view_without_repeating_the_close() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+        app.on_view(1, pane_view(5));
+        command(&mut app, 'x');
+        assert_eq!(peer.next().await["method"], "block.close");
+        app.on_msg(msgs.recv().await.unwrap());
+        assert_eq!(app.status.as_deref(), Some(CLOSE_UNCONFIRMED));
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        assert_eq!(read["payload"], json!({"session_id":"s"}));
+        peer.answer(&read, json!({"session_id":"s", "revision":6})).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        assert!(app.focused_block().is_none());
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_session_close_keeps_the_tui_open_and_undo_attaches_by_reply_id() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut app, mut msgs, mut peer, _, mut events) = recovery_fixture().await;
+        command(&mut app, 'S');
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        no_request(&mut peer).await;
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.overlay.is_none());
+
+        command(&mut app, 'S');
+        app.render_to(&mut Vec::new()).unwrap();
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let close = peer.next().await;
+        assert_eq!(close["method"], "session.destroy");
+        assert_eq!(close["payload"], json!({"session_id":"s", "undoable":true}));
+        let destroyed = json!({"type":"session_destroyed", "payload":{"session_id":"s"}});
+        assert!(app.on_server_event(1, 1, &destroyed).is_none());
+        peer.answer(&close, json!({})).await;
+        app.deliver_msg(msgs.recv().await.unwrap(), &mut events);
+        assert!(app.closing.closed);
+        command(&mut app, 'c');
+        no_request(&mut peer).await;
+
+        command(&mut app, 'U');
+        let undo = peer.next().await;
+        assert_eq!(undo["method"], "client.undo_close");
+        peer.answer(&undo, json!({"session_id":"restored"})).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        let attach = peer.next().await;
+        assert_eq!(attach["method"], "session.attach");
+        assert_eq!(attach["payload"]["session_id"], "restored");
+        peer.answer(&attach, json!({"view":{"session_id":"restored", "revision":8, "label":"restored view"}})).await;
+        let own = peer.next().await;
+        assert_eq!(own["method"], "session.own_block");
+        peer.answer(&own, json!({})).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        assert_eq!(app.session_id, "restored");
+        assert_eq!(app.view["label"], "restored view");
+        assert_eq!(app.revision, 8);
+        assert!(!app.closing.closed);
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_closed_stream_cannot_mark_its_restored_pane_as_closed() {
+    let (mut app, _msgs, _peer, _, _) = recovery_fixture().await;
+    let (cancel, _rx) = watch::channel(());
+    app.streams.insert("b".into(), TerminalStream { id: 2, _cancel: cancel });
+    app.on_data(QueuedData { generation: 2, message: DataMsg::Open { block: "b".into(), nonce: 3 } });
+    app.on_data(QueuedData {
+        generation: 1,
+        message: DataMsg::Closed { block: "b".into(), why: "block closed".into() },
+    });
+    assert!(app.panes["b"].error.is_none());
+}

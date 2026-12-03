@@ -1,0 +1,500 @@
+//! Decides whether session and host switch replies can land and what reconnect may restore.
+//! Workspace supplies the current control, navigation and view evidence, then carries out
+//! the decision. The displayed attachment and its lease stay with their existing owners.
+
+use std::collections::HashSet;
+
+use gpui_kit::{Context, Modifiers};
+use rex_core::{
+    control,
+    input::{InputFailure, PhysicalKey},
+    keys::RexKey,
+    session,
+    view::SessionView,
+};
+use serde_json::Value;
+
+use super::connection_receipt::AttemptKind;
+use super::{Command, ExactSwitch, Link, RestoreFallback, ShownLease, Workspace};
+
+pub(super) struct SwitchReply<'a> {
+    pub(super) seq: u64,
+    pub(super) live: bool,
+    pub(super) navigation: u64,
+    pub(super) session: &'a str,
+    pub(super) view: &'a Value,
+    pub(super) exact: Option<&'a ExactSwitch>,
+}
+
+pub(super) enum SessionCompletion {
+    Stale,
+    Superseded,
+    Refused(Option<&'static str>),
+    ReadAgain,
+    Install,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum SessionTarget {
+    Show(Option<crate::anything::Aim>),
+    ExactPane(String),
+    ExactTab(String),
+    /// Even the shown session may have been destroyed and lost its attachment.
+    Restored,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum TabTarget {
+    Id(String),
+    Number(usize),
+    Last,
+}
+
+impl TabTarget {
+    pub(super) fn in_shown_order<'a>(&self, ids: &[&'a str]) -> Option<&'a str> {
+        match self {
+            Self::Number(n) => super::session_switch::tab_number(ids, *n),
+            Self::Last => ids.last().copied(),
+            Self::Id(_) => None,
+        }
+    }
+
+    fn resolve<'a>(&self, view: &'a Value) -> Option<&'a str> {
+        let window = match self {
+            Self::Id(id) => session::windows(view).find(|w| w["window_id"].as_str() == Some(id.as_str()))?,
+            Self::Number(n) => session::windows(view).nth(n.checked_sub(1)?)?,
+            Self::Last => session::windows(view).last()?,
+        };
+        window["window_id"].as_str()
+    }
+}
+
+/// In-flight session and host switches and the work held for them.
+#[derive(Default)]
+pub(super) struct SwitchState {
+    // A sequence also fences creations that switch to the new session.
+    session_seq: u64,
+    pub(super) attempt: Option<u64>,
+    pub(super) navigation: u64,
+    /// The next target while a switch is in flight. Background requests fill
+    /// an empty slot; an explicit selection clears it first.
+    pub(super) next: Option<(String, SessionTarget)>,
+    /// A tab to show by position once the destination lands.
+    pub(super) tab: Option<TabTarget>,
+    pub(super) reconnect_input: Option<Vec<ReconnectInput>>,
+    pub(super) handover: Option<Handover>,
+    pub(super) restore: RestoreAttach,
+    host_seq: u64,
+    pub(super) host: Option<PendingHostSwitch>,
+    pub(super) pause_fallback: Option<u64>,
+    pub(super) restore_fallback: Option<RestoreFallback>,
+}
+
+pub(super) enum ReconnectInput {
+    Key(RexKey, Vec<String>, Option<PhysicalKey>),
+    Release(u32, Modifiers),
+    Paste(super::image_paste::PasteContent),
+}
+
+impl Workspace {
+    pub(super) fn switch_input_waiting(&self) -> bool {
+        self.switches.reconnect_input.is_some()
+            || (self.is_switching() && !self.current_control(self.control_connection))
+    }
+
+    pub(super) fn hold_switch_input(&mut self, input: ReconnectInput) {
+        #[cfg(feature = "terminal-bench")]
+        match &input {
+            ReconnectInput::Key(..) => crate::terminal_bench::handoff_input("reconnect", "key"),
+            ReconnectInput::Paste(_) => crate::terminal_bench::handoff_input("reconnect", "paste"),
+            ReconnectInput::Release(..) => {}
+        }
+        self.switches.reconnect_input.get_or_insert_with(Vec::new).push(input);
+    }
+
+    pub(super) fn recover_switch_input(&mut self, ready: bool, cx: &mut Context<Self>) {
+        let Some(input) = self.switches.reconnect_input.take() else { return };
+        let Some(target) = ready.then(|| self.pane_paste_target(None)).flatten() else {
+            if input.iter().any(|event| !matches!(event, ReconnectInput::Release(..))) {
+                self.connection_receipt.input.note_failure(self.control_connection, InputFailure::WaitingDiscarded);
+            }
+            self.toast("Couldn't send the input you entered while reconnecting. Check the pane and try again.", true);
+            return;
+        };
+        // Input still here has never entered TerminalInput, so no reply can be outstanding for it.
+        for event in input {
+            match event {
+                ReconnectInput::Key(key, prefix, physical) => self.send_key_with_prefix(key, &prefix, physical, cx),
+                ReconnectInput::Release(code, mods) => self.release_terminal_key_code(code, mods),
+                ReconnectInput::Paste(paste) => self.queue_pane_paste(Some(target.block.clone()), paste, cx),
+            }
+        }
+    }
+}
+
+impl SwitchState {
+    pub(super) fn begin_session(&mut self, navigation: u64) -> Option<u64> {
+        if self.session_pending() {
+            return None;
+        }
+        self.session_seq += 1;
+        self.navigation = navigation;
+        self.attempt = Some(self.session_seq);
+        self.attempt
+    }
+
+    pub(super) fn complete_session(
+        &mut self,
+        reply: SwitchReply<'_>,
+        sessions: &session::SessionList,
+        sidebar: &crate::sidebar::SidebarState,
+        announced: &rex_core::view::Announced,
+    ) -> SessionCompletion {
+        use SessionCompletion::*;
+        if self.attempt != Some(reply.seq) || !reply.live {
+            return Stale;
+        }
+        let result = if self.navigation != reply.navigation {
+            Superseded
+        } else {
+            let lost = sessions.lost(reply.session, false);
+            let view = SessionView::of(reply.view);
+            if matches!(reply.exact, Some(ExactSwitch::Pane)) && lost {
+                Refused(None)
+            } else if sidebar.older_than_tab_transfer(reply.session, view.revision())
+                || announced.newer_than(reply.session, view.revision())
+                || (reply.exact.is_some() && lost)
+            {
+                return ReadAgain;
+            } else if let Some(ExactSwitch::Tab { id, focused }) = reply.exact
+                && (!focused || view.active_window().and_then(|w| w.id()) != Some(id.as_str()))
+            {
+                Refused(Some(tab_pick_error(reply.view, id)))
+            } else {
+                Install
+            }
+        };
+        self.attempt = None;
+        result
+    }
+
+    pub(super) fn fail_session(
+        &mut self,
+        seq: u64,
+        live: bool,
+        navigation: u64,
+        target: Option<String>,
+        error: Option<String>,
+    ) -> Option<Option<String>> {
+        if self.attempt != Some(seq) || !live {
+            return None;
+        }
+        if let Some(target) = target
+            && let Some(handover) = &mut self.handover
+            && handover.switch == Some(seq)
+        {
+            handover.attempted.insert(target);
+        }
+        self.attempt = None;
+        Some(error.filter(|_| self.navigation == navigation))
+    }
+
+    fn session_pending(&self) -> bool {
+        self.attempt.is_some()
+    }
+
+    pub(super) fn cancel_session(&mut self) {
+        self.attempt = None;
+        self.choose();
+    }
+
+    pub(super) fn reconnect(&mut self, connection: u64, shown_destroyed: bool) -> (bool, bool) {
+        // A switch from the lost socket can no longer change the UI.
+        self.cancel_session();
+        let restoring =
+            shown_destroyed && matches!(self.restore, RestoreAttach::Switch(_) | RestoreAttach::Recovery(_));
+        let restore_cancelled = self.restore == RestoreAttach::Destroyed;
+        if restoring {
+            // Recovery gets the one restored-session attach on this connection.
+            self.restore = RestoreAttach::Recovery(connection);
+        }
+        // The refreshed list can supply a successor, but not a second replacement.
+        if let Some(handover) = &mut self.handover {
+            handover.reset_after_reconnect();
+        }
+        (restoring, restore_cancelled)
+    }
+
+    pub(super) fn recovered_view(
+        &self,
+        connection: u64,
+        current: bool,
+        restoring: bool,
+        shown_destroyed: bool,
+        lease: ShownLease,
+        view_ok: bool,
+    ) -> Option<bool> {
+        let attached = matches!(lease, ShownLease::Confirmed | ShownLease::NeedsOwnership);
+        // A read from an inherited subscription alone cannot revive the window.
+        (current
+            && (!restoring || self.restore == RestoreAttach::Recovery(connection))
+            && (!shown_destroyed || (restoring && attached && view_ok)))
+            .then_some(attached)
+    }
+
+    pub(super) fn finish_recovery(&mut self) {
+        self.restore = RestoreAttach::Idle;
+        self.handover = None;
+    }
+
+    pub(super) fn next_host_seq(&mut self) -> u64 {
+        self.host_seq += 1;
+        self.host_seq
+    }
+
+    pub(super) fn cancel_host(&mut self) {
+        self.host = None;
+        self.pause_fallback = None;
+    }
+
+    pub(super) fn cancel_host_with_restore_fallback(&mut self) {
+        self.host = None;
+        self.restore_fallback = None;
+    }
+
+    pub(super) fn take_host(&mut self, seq: u64) -> Option<PendingHostSwitch> {
+        self.host.take_if(|p| p.seq == seq)
+    }
+
+    pub(super) fn exact_host_disconnected(&self, seq: u64, live: impl FnOnce() -> bool) -> bool {
+        self.host.as_ref().is_some_and(|p| {
+            p.seq == seq
+                && matches!(p.target, session::HostTarget::ExactSession { .. } | session::HostTarget::ExactTab { .. })
+        }) && !live()
+    }
+
+    pub(super) fn finish_host_fallback(
+        &mut self,
+        matches: impl FnOnce(&mut RestoreFallback) -> bool,
+    ) -> Option<RestoreFallback> {
+        self.pause_fallback = None;
+        self.restore_fallback.take_if(matches)
+    }
+
+    /// An explicit choice replaces whatever was queued, including a tab held
+    /// for a destination the user has moved past.
+    pub(super) fn choose(&mut self) {
+        self.next = None;
+        self.tab = None;
+    }
+
+    /// Queues a destination behind the switch in flight, unless one waits.
+    pub(super) fn queue(&mut self, id: String, target: SessionTarget) {
+        if self.next.is_none() {
+            self.next = Some((id, target));
+        }
+    }
+
+    /// A tab's position resolves only after the destination view is installed.
+    pub(super) fn defer_tab(&mut self, tab: TabTarget) {
+        self.tab = Some(tab);
+    }
+
+    /// Settles after a switch lands or fails: takes the next destination and
+    /// decides where the held tab goes.
+    pub(super) fn settle(&mut self, succeeded: bool, current: &str, shown_destroyed: bool) -> SwitchStep {
+        let next = self.next.take();
+        let tab = self.tab.take();
+        let (destination_shown, switching) = match &next {
+            Some((id, target)) => {
+                // A failed switch can leave us in the queued destination already.
+                let shown = !matches!(target, SessionTarget::Restored) && id == current && !shown_destroyed;
+                (shown, !shown)
+            }
+            None => (succeeded, false),
+        };
+        let tab = match tab {
+            Some(tab) if switching => TabAfterSwitch::Hold(tab),
+            Some(tab) if destination_shown => TabAfterSwitch::Focus(tab),
+            _ => TabAfterSwitch::Drop,
+        };
+        SwitchStep { next, destination_shown, tab }
+    }
+}
+
+/// What a settled switch leaves to do.
+#[derive(Debug, PartialEq)]
+pub(super) struct SwitchStep {
+    /// The queued destination to start now, if any.
+    pub(super) next: Option<(String, SessionTarget)>,
+    /// Whether the destination is on screen after this step.
+    pub(super) destination_shown: bool,
+    pub(super) tab: TabAfterSwitch,
+}
+
+/// Where the tab held for a switch goes once it settles.
+#[derive(Debug, PartialEq)]
+pub(super) enum TabAfterSwitch {
+    /// Hold it for the switch that is starting.
+    Hold(TabTarget),
+    /// Focus it in the view now on screen.
+    Focus(TabTarget),
+    /// The destination didn't arrive.
+    Drop,
+}
+
+/// How a tab choice is handled now that a switch may be in flight.
+#[derive(Debug, PartialEq)]
+pub(super) enum TabChoice {
+    /// Focus this tab in the view on screen; a picked tab is an explicit choice.
+    Focus(String),
+    /// Resolve by position after the destination lands.
+    Defer,
+    /// The tab isn't in this view.
+    Ignore,
+}
+
+pub(super) fn tab_choice(tab: &TabTarget, switching: bool, view: &Value) -> TabChoice {
+    if switching && matches!(tab, TabTarget::Number(_) | TabTarget::Last) {
+        return TabChoice::Defer;
+    }
+    match tab.resolve(view) {
+        Some(window) => TabChoice::Focus(window.to_owned()),
+        None => TabChoice::Ignore,
+    }
+}
+
+/// Moving off a shown session that's gone, which gives up rather than
+/// loop when the server keeps refusing.
+pub(super) struct Handover {
+    pub(super) from: String,
+    pub(super) tries: u8,
+    pub(super) created: bool,
+    pub(super) attempted: HashSet<String>,
+    pub(super) switch: Option<u64>,
+}
+
+impl Handover {
+    pub(super) fn reset_after_reconnect(&mut self) {
+        self.tries = 0;
+        self.attempted.clear();
+        self.switch = None;
+    }
+}
+
+pub(super) const HANDOVER_TRIES: u8 = 3;
+
+/// Inventory can offer the restored ID once. Failure is not a new request to attach.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RestoreAttach {
+    #[default]
+    Idle,
+    Switch(u64),
+    Recovery(u64),
+    // Neither the pending reply nor an inventory snapshot predating the
+    // destruction can revive the session. A new Undo or selection can try.
+    Destroyed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SwitchIntent {
+    Automatic,
+    Chosen,
+}
+
+impl SwitchIntent {
+    pub(super) fn permits(self, command: &Command) -> bool {
+        self == Self::Chosen
+            || !matches!(
+                command,
+                Command::ShowProgramResume | Command::RestartServer | Command::UploadToPane | Command::DownloadFromPane
+            )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotificationRaise {
+    OnFinish,
+    Requested,
+}
+
+pub(super) struct PendingHostSwitch {
+    pub(super) seq: u64,
+    pub(super) address: String,
+    pub(super) remote_control_host: Option<crate::settings::remote_control::HostIdentity>,
+    pub(super) target: session::HostTarget,
+    pub(super) intent: SwitchIntent,
+    pub(super) handle: tokio::task::JoinHandle<()>,
+    // Only the winning, explicitly chosen attachment may act on a sidebar button.
+    pub(super) sidebar_close: Option<(String, String)>,
+    pub(super) notification_raise: Option<NotificationRaise>,
+}
+
+impl Drop for PendingHostSwitch {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub(super) fn same_exact_target(pending: &session::HostTarget, chosen: &session::HostTarget) -> bool {
+    use session::HostTarget::{ExactPane, ExactSession, ExactTab, NewTabIn};
+    match (pending, chosen) {
+        (ExactSession { id: a, .. }, ExactSession { id: b, .. }) | (NewTabIn { id: a, .. }, NewTabIn { id: b, .. }) => {
+            a == b
+        }
+        (ExactTab { id: a, window: x, .. }, ExactTab { id: b, window: y, .. })
+        | (ExactPane { id: a, block: x, .. }, ExactPane { id: b, block: y, .. }) => a == b && x == y,
+        _ => false,
+    }
+}
+
+const TAB_CLOSED_OR_MOVED: &str = "That tab has closed or moved.";
+pub(super) const TAB_PICK_FAILED: &str = "Could not select that tab. Try again.";
+
+pub(super) fn tab_focus_missing(error: &anyhow::Error) -> bool {
+    matches!(control::rpc_error_code(error), Some("not_found" | "window_not_found" | "session_not_found"))
+}
+
+pub(super) fn tab_pick_view(session: &str, result: anyhow::Result<Value>) -> Result<Value, &'static str> {
+    let view = session::unwrap_view(result.map_err(|e| match control::rpc_error_code(&e) {
+        Some("not_found" | "session_not_found") => TAB_CLOSED_OR_MOVED,
+        _ => TAB_PICK_FAILED,
+    })?);
+    (view["session_id"].as_str() == Some(session)
+        && view["revision"].is_u64()
+        && matches!(view.get("windows"), Some(Value::Array(_) | Value::Null)))
+    .then_some(view)
+    .ok_or(TAB_PICK_FAILED)
+}
+
+pub(super) fn tab_pick_error(view: &Value, tab: &str) -> &'static str {
+    if SessionView::of(view).window(tab).is_none() { TAB_CLOSED_OR_MOVED } else { TAB_PICK_FAILED }
+}
+
+impl Workspace {
+    pub(crate) fn is_switching(&self) -> bool {
+        self.switches.session_pending()
+    }
+
+    pub(super) fn has_chosen_host_switch(&self) -> bool {
+        self.switches.host.as_ref().is_some_and(|p| p.intent == SwitchIntent::Chosen)
+    }
+
+    pub(crate) fn choose_switch_target(&mut self) -> u64 {
+        self.reset_navigation();
+        self.cancel_host_switch();
+        self.connection_receipt.supersede(AttemptKind::Session);
+        if let Some(fallback) = self.switches.restore_fallback.take() {
+            self.link = Link::StartupFailed(fallback.failure);
+        }
+        self.switches.choose();
+        self.navigation
+    }
+
+    pub(super) fn tab_pick_blocked(&self) -> bool {
+        self.shown_destroyed || self.switches.restore != RestoreAttach::Idle
+    }
+}
+
+#[cfg(test)]
+mod tests;

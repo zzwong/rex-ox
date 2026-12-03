@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c2720"/>
+      <stop offset="1" stop-color="#12100c"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ember" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd08a"/>
+      <stop offset="1" stop-color="#ff9a3c"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#tile)"/>
+  <rect x="16.5" y="16.5" width="223" height="223" rx="55.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <g filter="url(#glow)" opacity="0.55">
+    <path d="M70 92 L114 128 L70 164" fill="none" stroke="#ff9a3c" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="132" y="150" width="58" height="20" rx="6" fill="#ff9a3c"/>
+  </g>
+  <path d="M70 92 L114 128 L70 164" fill="none" stroke="url(#ember)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="132" y="150" width="58" height="20" rx="6" fill="url(#ember)"/>
+</svg>

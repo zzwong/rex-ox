@@ -1,0 +1,61 @@
+[package]
+name = "rex-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rex-gui"
+path = "src/main.rs"
+
+[[test]]
+name = "startup"
+harness = false # Environment mutation must run before libtest starts threads.
+
+[features]
+terminal-bench = ["rustix/time"]
+terminal-bench-atlas = ["terminal-bench", "gpui-pre-linux/atlas-stats"]
+terminal-a11y-lab = ["rustix/time"]
+terminal-a11y-viewport-lab = ["terminal-a11y-lab"]
+
+[dependencies]
+anyhow.workspace = true
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "global_shortcuts", "raw_handle"] }
+futures = "0.3.31"
+# PNG images sent with the kitty graphics protocol decode through the
+# png crate, which GPUI's image support already builds.
+ghostty-vt = { workspace = true, features = ["png"] }
+gpui-kit = "=0.11.0"
+# Terminal key encoding also needs the raw key data exposed by the Linux patch.
+gpui-pre-linux = { version = "=0.3.14", features = ["glyph-paint-cache"] }
+# GPUI's images are frames of this crate; the version is the one GPUI uses.
+image = { version = "0.25", default-features = false }
+notify = "=8.2.2"
+qrcode = { version = "0.15.0", default-features = false }
+# The portal's parent-window identifier takes the window's raw handles.
+raw-window-handle = "0.6"
+# Settings reads a font's fvar axes to know whether it has a variable weight.
+skrifa = "0.44"
+rex-core.workspace = true
+roxmltree = "0.21"
+rustix = { version = "1", features = ["fs", "net", "process"] }
+serde_json.workspace = true
+sha2 = "0.11"
+shlex = "2.0.1"
+tempfile = "3"
+tokio.workspace = true
+url = "2"
+# Glyph overrides are checked with the parser GPUI draws SVGs with.
+usvg = { version = "0.46", default-features = false }
+zbus = "6.5"
+
+[dev-dependencies]
+base64.workspace = true
+gpui-pre = { version = "=0.3.14", default-features = false, features = ["test-support"] }
+libc = "0.2.191"
+png = "0.18"
+rustls = { version = "0.23", default-features = false }
+tokio-tungstenite = "0.30.0"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui-pre-wgpu = "=0.3.14"

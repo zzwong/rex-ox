@@ -1,0 +1,283 @@
+#!/bin/sh
+# Steps of .github/workflows/ci.yml that are easier to read as shell. The
+# lab runners start every job from a fresh guest, so the setup below
+# downloads its tools each time; running it in the background lets those
+# downloads overlap the cache restore instead of queueing behind it.
+#
+#   ci.sh scope              print code and deps decisions for CI steps
+#   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
+#   ci.sh wait NAME          wait for NAME, print its log, exit with its status
+#   ci.sh packages           install the GPUI build packages that are missing
+#   ci.sh rust               install rustup if needed and the pinned toolchain
+#   ci.sh vt-env             print the stored libghostty-vt's variables for
+#                            GITHUB_ENV, or fail when none is stored
+#   ci.sh vendor-mtimes      backdate vendor/ crates the cached target/ built
+#   ci.sh prune-target       drop what the next run rebuilds before a save
+#   ci.sh vendored           fail unless Cargo.lock uses the patched crates
+set -eu
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+jobs=${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-jobs
+
+# OpenSSH runs the release verifier tests. GPUI links the windowing, font
+# and Vulkan libraries.
+packages="build-essential clang cmake pkg-config openssh-client
+libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev
+libssl-dev libzstd-dev libvulkan-dev mesa-vulkan-drivers libegl1"
+
+# Documentation is Markdown outside crates/ and vendor/, where tests read
+# some Markdown files (the glyph SOURCES.md, for one), and anything in docs/.
+cmd_scope() {
+    base=
+    case ${GITHUB_EVENT_NAME:-} in
+    schedule)
+        printf 'code=false\ndeps=true\n'
+        return
+        ;;
+    pull_request)
+        # The checkout's first parent is the base of the merge commit.
+        base=HEAD^1
+        ;;
+    push)
+        case ${GITHUB_REF:-} in refs/tags/*) ;; *)
+            before=${CI_BEFORE:-}
+            case $before in ''|*[!0]*)
+                if [ -n "$before" ] && git -C "$here" cat-file -e "$before^{commit}"; then
+                    base=$before
+                fi
+                ;;
+            esac
+            ;;
+        esac
+        ;;
+    esac
+    # Without renames, a file moved out of a code path is also listed under
+    # its old path. Missing history and empty diffs run everything.
+    if [ -n "$base" ] &&
+        changed=$(git -C "$here" diff --no-renames --name-only "$base" HEAD) && [ -n "$changed" ] &&
+        decisions=$(printf '%s\n' "$changed" | awk '
+            !/^docs\// && !(/\.md$/ && !/^(crates|vendor)\//) { code = 1 }
+            /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ { deps = 1 }
+            END { printf "code=%s\ndeps=%s\n", code ? "true" : "false", deps ? "true" : "false" }'); then
+        printf '%s\n' "$decisions"
+    else
+        printf 'code=true\ndeps=true\n'
+    fi
+}
+
+# A path dependency's lockfile entry has no source line. If a version bump
+# leaves the [patch.crates-io] entries unused, Cargo builds the registry
+# crates without the patches and only warns.
+cmd_vendored() {
+    crates='gpui-pre-linux gpui-pre-wgpu accesskit_atspi_common'
+    awk -v crates="$crates" '
+        BEGIN { split(crates, names); for (i in names) patched[names[i]] = 1 }
+        /^\[\[package\]\]/ { name = ""; next }
+        /^name = / { name = $3; gsub(/"/, "", name); next }
+        /^source = / && name in patched { bad[name] = 1 }
+        END {
+            for (n in bad) { printf "ci.sh: %s comes from a registry, not vendor/; its patches are not applied\n", n > "/dev/stderr"; failed = 1 }
+            exit failed
+        }' "$here/Cargo.lock"
+    for name in $crates; do
+        grep -qx "name = \"$name\"" "$here/Cargo.lock" || {
+            echo "ci.sh: $name is missing from Cargo.lock" >&2
+            exit 1
+        }
+    done
+}
+
+cmd_start() {
+    name=$1
+    shift
+    mkdir -p "$jobs"
+    rm -f "$jobs/$name.status"
+    # The step that starts the job must not wait on it, so the job keeps no
+    # descriptor of the step's own output open.
+    (
+        start=$(date +%s)
+        if "$@"; then status=0; else status=$?; fi
+        printf '%s %s\n' "$status" "$(($(date +%s) - start))" >"$jobs/$name.status.tmp"
+        mv "$jobs/$name.status.tmp" "$jobs/$name.status"
+    ) </dev/null >"$jobs/$name.log" 2>&1 &
+}
+
+cmd_wait() {
+    name=$1
+    [ -f "$jobs/$name.log" ] || {
+        echo "ci.sh: $name was never started" >&2
+        exit 1
+    }
+    waited=0
+    while [ ! -f "$jobs/$name.status" ]; do
+        sleep 1
+        waited=$((waited + 1))
+        if [ $((waited % 30)) -eq 0 ]; then
+            echo "ci.sh: still waiting for $name after ${waited}s; its log ends:"
+            tail -n 3 "$jobs/$name.log"
+        fi
+    done
+    read -r status seconds <"$jobs/$name.status"
+    cat "$jobs/$name.log"
+    echo "ci.sh: $name ran for ${seconds}s, and this step waited ${waited}s for it; exit status $status"
+    exit "$status"
+}
+
+apt_mirror=http://mirrors.edge.kernel.org/ubuntu
+
+cmd_packages() {
+    missing=
+    for package in $packages; do
+        state=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) || state=
+        [ "$state" = "install ok installed" ] || missing="$missing $package"
+    done
+    if [ -z "$missing" ]; then
+        echo "every build package is already installed"
+        return 0
+    fi
+    echo "installing:$missing"
+    if ! sudo apt-get update; then
+        # Canonical's archive and security hosts are sometimes unreachable
+        # while its mirrors answer. The mirror serves the same signed
+        # indexes, so apt still verifies them against the Ubuntu archive key.
+        echo "apt-get update failed; retrying against $apt_mirror"
+        for list in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$list" ] || continue
+            sudo sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#$apt_mirror/#g" "$list"
+        done
+        sudo apt-get update
+    fi
+    # shellcheck disable=SC2086
+    sudo apt-get install -y --no-install-recommends $missing
+}
+
+# Installs what rust-toolchain.toml pins, with the minimal profile: its
+# components plus rustc, cargo and the standard library, and no local docs.
+cmd_rust() {
+    cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin
+    PATH=$cargo_bin:$PATH
+    if ! command -v rustup >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused -fsSL https://sh.rustup.rs |
+            sh -s -- --default-toolchain none --profile minimal --no-modify-path -y
+    fi
+    rustup set profile minimal
+    cd "$here"
+    rustup toolchain install
+    rustc -vV
+    cargo -V
+}
+
+cmd_vt_env() {
+    eval "$("$here/scripts/build-cache.sh" env)"
+    [ -n "${GHOSTTY_VT_LIB_DIR:-}" ] || {
+        echo "ci.sh: no libghostty-vt is stored for this checkout" >&2
+        exit 1
+    }
+    printf 'GHOSTTY_VT_LIB_DIR=%s\nGHOSTTY_VT_LIB_SHA256=%s\nGHOSTTY_VT_INCLUDE_DIR=%s\n' \
+        "$GHOSTTY_VT_LIB_DIR" "$GHOSTTY_VT_LIB_SHA256" "$GHOSTTY_VT_INCLUDE_DIR"
+}
+
+# Cargo decides whether a path crate is fresh by comparing its sources'
+# mtimes with the build's, and a checkout gives every file the current time,
+# so the cached build of vendor/gpui-pre-linux and of the registry crates
+# above it would be redone on every run. Backdating the sources is safe only
+# for a crate whose tree is the one the cached target/ was built from, which
+# prune-target records; any other crate keeps its new mtimes and rebuilds.
+trees=target/.ci-vendor-trees
+
+vendor_trees() {
+    for dir in vendor/*/; do
+        dir=${dir%/}
+        [ -f "$dir/Cargo.toml" ] || continue
+        printf '%s %s\n' "$dir" "$(git rev-parse "HEAD:$dir")"
+    done
+}
+
+cmd_vendor_mtimes() {
+    cd "$here"
+    vendor_trees | while read -r dir tree; do
+        if [ -f "$trees" ] && grep -qxF "$dir $tree" "$trees"; then
+            git ls-files -z -- "$dir" | xargs -0 touch -h -d @946684800 --
+            echo "$dir matches the cached build"
+        else
+            # Dropping the fingerprints forces the rebuild rather than
+            # trusting the new mtimes to be later than the cached build's,
+            # which depends on the clocks of the guests involved.
+            package=$(sed -n '/^\[package\]/,/^\[/s/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml")
+            [ -n "$package" ] || {
+                echo "ci.sh: $dir/Cargo.toml names no package" >&2
+                exit 1
+            }
+            rm -rf target/debug/.fingerprint/"$package"-*
+            echo "$dir differs from the cached build; $package rebuilds"
+        fi
+    done
+}
+
+# What Swatinem/rust-cache drops before a save: the workspace's own
+# artifacts, which every run rebuilds from its checkout, top-level outputs,
+# and the registry sources cargo unpacks again from registry/cache. It keeps
+# the -sys crates' sources, whose build scripts can watch files there.
+cmd_prune_target() {
+    cd "$here"
+    names=$(cargo metadata --no-deps --format-version 1 | python3 -I -c '
+import json, sys
+meta = json.load(sys.stdin)
+names = set()
+for package in meta["packages"]:
+    names.add(package["name"].replace("-", "_"))
+    for target in package["targets"]:
+        names.add(target["name"].replace("-", "_"))
+print("\n".join(sorted(names)))
+')
+    profile=target/debug
+    if [ -d "$profile" ]; then
+        find "$profile" -mindepth 1 -maxdepth 1 ! -name build ! -name deps ! -name .fingerprint \
+            -exec rm -rf {} +
+        for name in $names; do
+            dashed=$(printf '%s' "$name" | tr _ -)
+            rm -rf "$profile/deps/$name"-* "$profile/deps/lib$name"-* \
+                "$profile/.fingerprint/$name"-* "$profile/.fingerprint/$dashed"-* \
+                "$profile/build/$name"-* "$profile/build/$dashed"-*
+        done
+    fi
+    registry=${CARGO_HOME:-$HOME/.cargo}/registry
+    for dir in "$registry"/src/*/*; do
+        case ${dir##*/} in
+        *-sys-*) ;;
+        *) rm -rf "$dir" ;;
+        esac
+    done
+    rm -rf "${CARGO_HOME:-$HOME/.cargo}/git/checkouts"
+    vendor_trees >"$trees"
+    du -sh target "$registry" 2>/dev/null || true
+}
+
+[ $# -gt 0 ] || {
+    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+}
+command=$1
+shift
+case $command in
+scope) cmd_scope ;;
+start)
+    [ $# -ge 2 ] || exit 2
+    cmd_start "$@"
+    ;;
+wait)
+    [ $# -eq 1 ] || exit 2
+    cmd_wait "$1"
+    ;;
+packages) cmd_packages ;;
+rust) cmd_rust ;;
+vt-env) cmd_vt_env ;;
+vendor-mtimes) cmd_vendor_mtimes ;;
+prune-target) cmd_prune_target ;;
+vendored) cmd_vendored ;;
+*)
+    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+    ;;
+esac

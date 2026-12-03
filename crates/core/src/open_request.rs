@@ -1,0 +1,151 @@
+//! The `client.url.open` request sent by `rex open`. Terminal output, key
+//! bindings and Lua actions are not sources of desktop open requests.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+use serde_json::Value;
+
+pub mod file;
+
+pub const ACTION: &str = "client.url.open";
+pub const MIN_REVISION: u64 = 25;
+
+const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+const MAX_TIMEOUT_MS: u64 = 30_000;
+
+#[derive(Clone, Copy)]
+pub struct Deadline(Instant);
+
+impl Deadline {
+    pub fn from_payload(payload: &Value, handled_at: Instant) -> Self {
+        // The event need not carry a timeout. Use the client.perform default
+        // in that case and measure from when we handle it locally.
+        let timeout_ms = payload["timeout_ms"].as_u64().unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS);
+        Self(handled_at + Duration::from_millis(timeout_ms))
+    }
+
+    pub fn remaining(self, now: Instant) -> Duration {
+        self.0.saturating_duration_since(now)
+    }
+
+    pub fn check(self) -> Result<()> {
+        ensure!(!self.remaining(Instant::now()).is_zero(), "the open request expired");
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Request<'a> {
+    pub url: &'a str,
+    pub session: Option<&'a str>,
+    pub block: Option<&'a str>,
+    pub peer_uid: u64,
+}
+
+/// `origin` comes from the caller. Also require a Rex CLI on the server's
+/// own Unix socket, as reported by the control connection's peer credentials.
+pub fn decode(payload: &Value, revision: u64) -> Option<Request<'_>> {
+    let requester = &payload["requester"];
+    if revision < MIN_REVISION
+        || payload["action"] != ACTION
+        || payload["origin"] != "cli"
+        || requester["info"]["kind"] != "cli"
+        || requester["info"]["name"] != "rex"
+        || requester["principal"]["kind"] != "peer"
+        || requester["principal"]["transport"] != "unix"
+    {
+        return None;
+    }
+    let id = |field| match &payload[field] {
+        Value::Null => Some(None),
+        Value::String(id) if !id.is_empty() => Some(Some(id.as_str())),
+        _ => None,
+    };
+    Some(Request {
+        url: payload["args"]["url"].as_str().filter(|s| !s.is_empty())?,
+        session: id("session_id")?,
+        block: id("block_id")?,
+        peer_uid: requester["principal"]["uid"].as_u64()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_r25_admits_the_open_event() {
+        let events: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
+        assert_eq!(events.len(), 3);
+        for (ev, url) in events.iter().zip([
+            "https://example.invalid/login",
+            "http://localhost:48642/check?q=1",
+            "file:///srv/fixture/notes.txt",
+        ]) {
+            assert_eq!(ev["type"], "event");
+            assert_eq!(ev["payload"]["type"], "client_perform_requested");
+            let p = &ev["payload"]["payload"];
+            assert_eq!(decode(p, 24), None);
+            assert_eq!(
+                decode(p, 25),
+                Some(Request { url, session: Some("session:fixture"), block: Some("block:fixture"), peer_uid: 1001 })
+            );
+        }
+    }
+
+    #[test]
+    fn deadline_uses_the_relative_timeout_or_client_perform_default() {
+        let now = Instant::now();
+        for (payload, millis) in [
+            (json!({}), 10_000),
+            (json!({"timeout_ms": 200}), 200),
+            (json!({"timeout_ms": 0}), 0),
+            (json!({"timeout_ms": u64::MAX}), 30_000),
+        ] {
+            let deadline = Deadline::from_payload(&payload, now);
+            let duration = Duration::from_millis(millis);
+            assert_eq!(deadline.remaining(now), duration);
+            if millis > 0 {
+                let tick = Duration::from_millis(1);
+                assert_eq!(deadline.remaining(now + duration - tick), tick);
+            }
+            assert!(deadline.remaining(now + duration).is_zero());
+            assert!(deadline.remaining(now + duration + Duration::from_secs(1)).is_zero());
+        }
+        assert!(Deadline::from_payload(&json!({"timeout_ms": 0}), now).check().is_err());
+    }
+
+    #[test]
+    fn an_explicit_client_target_may_have_no_session_context() {
+        let ev: Value = serde_json::from_str(include_str!("../tests/fixtures/rex_open/no_context.json")).unwrap();
+        let request = decode(&ev["payload"]["payload"], 25).unwrap();
+        assert_eq!((request.session, request.block), (None, None));
+    }
+
+    #[test]
+    fn a_claim_of_cli_origin_is_not_enough() {
+        let events: Vec<Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();
+        let payload = &events[0]["payload"]["payload"];
+        for (keys, value) in [
+            (vec!["action"], json!("client.key.forward")),
+            (vec!["origin"], json!("api")),
+            (vec!["args", "url"], json!(null)),
+            (vec!["session_id"], json!(false)),
+            (vec!["requester", "info", "kind"], json!("app")),
+            (vec!["requester", "principal", "transport"], json!("tcp")),
+            (vec!["requester", "principal", "uid"], json!(null)),
+        ] {
+            let mut p = payload.clone();
+            let mut field = &mut p;
+            for key in keys {
+                field = &mut field[key];
+            }
+            *field = value;
+            assert!(decode(&p, 25).is_none());
+        }
+    }
+}

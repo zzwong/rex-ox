@@ -1,0 +1,31 @@
+FROM docker.io/library/ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+ARG guest
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
+RUN <<'INSTALL'
+[[ $(dpkg --print-architecture) == amd64 ]]
+export DEBIAN_FRONTEND=noninteractive
+
+native=(ca-certificates curl desktop-file-utils fonts-dejavu-core jq python3 x11-apps xauth xdotool xvfb)
+if [[ $guest == arm64 ]]; then
+    dpkg --add-architecture arm64
+    # Ubuntu publishes amd64 and arm64 on different archives. Never ask the
+    # amd64 mirrors for arm64 indexes or the ports mirror for amd64 indexes.
+    sed -i '/^Types: deb$/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+    cat >/etc/apt/sources.list.d/ubuntu-ports.sources <<'SOURCES'
+Types: deb
+URIs: http://ports.ubuntu.com/ubuntu-ports/
+Suites: noble noble-updates noble-security
+Components: main restricted universe multiverse
+Architectures: arm64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+    # qemu-user-binfmt is not needed: the smoke runs each ARM executable explicitly.
+    native+=(qemu-user)
+fi
+runtime=(libc6 libgcc-s1 libfontconfig1 libx11-xcb1 libxcursor1 libxi6 libxcb1
+    libxkbcommon0 libxkbcommon-x11-0 libegl1 libvulkan1 libwayland-client0 mesa-vulkan-drivers)
+apt-get update
+apt-get install -y --no-install-recommends "${native[@]/%/:amd64}" "${runtime[@]/%/:$guest}"
+rm -rf /var/lib/apt/lists/*
+INSTALL

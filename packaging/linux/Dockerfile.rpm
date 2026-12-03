@@ -1,0 +1,4 @@
+FROM fedora:44
+ENV TMPDIR=/var/tmp
+RUN dnf -y --setopt=install_weak_deps=False --setopt=cachedir="$TMPDIR/dnf-cache" --setopt=logdir="$TMPDIR" \
+    install rpm-build redhat-rpm-config appstream desktop-file-utils tar gzip

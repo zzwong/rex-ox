@@ -1,0 +1,376 @@
+use std::time::Instant;
+
+use gpui_kit::prelude::*;
+use rex_core::{control, session, view::SessionView};
+use serde_json::json;
+use tokio::sync::oneshot;
+
+use crate::attachments::Socket;
+
+use super::{
+    CreatedThing, Msg, Workspace,
+    connection_receipt::AttemptKey,
+    creation_error_toast,
+    pane_focus::FocusErrors,
+    switching::{
+        RestoreAttach, SessionTarget, SwitchIntent, TAB_PICK_FAILED, TabAfterSwitch, TabChoice, TabTarget, tab_choice,
+        tab_focus_missing, tab_pick_view,
+    },
+};
+
+pub enum SwitchHandoff {
+    Shown(Option<String>),
+    ReadAgain,
+}
+
+#[derive(Clone)]
+pub enum ExactSwitch {
+    Pane,
+    Tab { id: String, focused: bool },
+}
+
+/// The tab `n` selects, counting from one, in the order the window shows.
+pub(super) fn tab_number<'a>(ids: &[&'a str], n: usize) -> Option<&'a str> {
+    n.checked_sub(1).and_then(|ix| ids.get(ix)).copied()
+}
+
+impl Workspace {
+    pub fn switch_to(&mut self, id: String) {
+        self.switch_to_tab(id, None);
+    }
+
+    pub fn switch_to_tab(&mut self, id: String, window_id: Option<String>) {
+        self.switch_to_place(id, window_id.map(crate::anything::Aim::Tab));
+    }
+
+    /// Switches to session `id`, showing the tab or pane `aim` names.
+    pub fn switch_to_place(&mut self, id: String, aim: Option<crate::anything::Aim>) {
+        self.choose_switch_target();
+        self.request_session_switch(id, aim);
+    }
+
+    pub(crate) fn request_session_switch(&mut self, id: String, aim: Option<crate::anything::Aim>) {
+        self.show_session(id, SessionTarget::Show(aim));
+    }
+
+    pub(crate) fn go_to_anything_tab(&mut self, session: String, tab: String, cx: &mut Context<Self>) {
+        if session == self.session_id {
+            self.leader = None;
+        }
+        if self.tab_pick_blocked() || (session == self.session_id && SessionView::of(&self.view).window(&tab).is_none())
+        {
+            self.toast(TAB_PICK_FAILED, true);
+            cx.notify();
+            return;
+        }
+        self.choose_switch_target();
+        self.show_session(session, SessionTarget::ExactTab(tab));
+    }
+
+    pub(super) fn switch_to_exact_pane(&mut self, session: String, block: String) {
+        self.choose_switch_target();
+        self.show_session(session, SessionTarget::ExactPane(block));
+    }
+
+    pub(super) fn tab_target_awaits_destination(&self) -> bool {
+        let queued_destination = self.switches.next.as_ref().is_some_and(|(id, target)| {
+            id != &self.session_id || self.shown_destroyed || matches!(target, SessionTarget::Restored)
+        });
+        self.is_switching() && (self.switches.navigation == self.navigation || queued_destination)
+    }
+
+    pub(super) fn go_to_tab(&mut self, tab: TabTarget, intent: SwitchIntent) {
+        // Positions follow the order the window shows, including a drop
+        // the server has not echoed yet, or wait for the destination view.
+        let awaiting_destination = self.tab_target_awaits_destination();
+        let choice = match (&tab, awaiting_destination) {
+            (TabTarget::Number(_) | TabTarget::Last, false) => tab
+                .in_shown_order(&self.shown_tab_order())
+                .map_or(TabChoice::Ignore, |window| TabChoice::Focus(window.to_owned())),
+            (_, switching) => tab_choice(&tab, switching, &self.view),
+        };
+        match choice {
+            TabChoice::Defer => {
+                if intent == SwitchIntent::Chosen {
+                    let using_current_switch = self.switches.navigation == self.navigation;
+                    self.reset_navigation();
+                    // A tab position is relative to the destination the user already picked.
+                    if using_current_switch {
+                        self.switches.navigation = self.navigation;
+                    }
+                }
+                self.switches.defer_tab(tab);
+            }
+            TabChoice::Focus(window) => {
+                // A picked tab is an explicit choice, so it replaces any queued
+                // switch and the tab held for it.
+                if intent == SwitchIntent::Chosen {
+                    self.choose_switch_target();
+                }
+                self.request_session_switch(self.session_id.clone(), Some(crate::anything::Aim::Tab(window)));
+            }
+            TabChoice::Ignore => {}
+        }
+    }
+
+    pub(super) fn finish_session_switch_failed(&mut self, error: Option<String>) {
+        if let Some(error) = error {
+            self.toast(error, true);
+        }
+        self.continue_session_switch(false);
+        self.check_shown();
+    }
+
+    pub(super) fn continue_session_switch(&mut self, succeeded: bool) {
+        let step = self.switches.settle(succeeded, &self.session_id, self.shown_destroyed);
+        if let Some((id, target)) = step.next {
+            self.show_session(id, target);
+        }
+        match step.tab {
+            TabAfterSwitch::Hold(tab) => self.switches.defer_tab(tab),
+            TabAfterSwitch::Focus(tab) if step.destination_shown => {
+                self.go_to_tab(tab, SwitchIntent::Automatic);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn show_session(&mut self, id: String, target: SessionTarget) {
+        if matches!(target, SessionTarget::ExactTab(_)) && self.tab_pick_blocked() {
+            self.toast(TAB_PICK_FAILED, true);
+            return;
+        }
+        if self.is_switching() {
+            self.switches.queue(id, target);
+            return;
+        }
+        if id == self.session_id && !self.shown_destroyed {
+            match target {
+                SessionTarget::Show(aim) => {
+                    if let Some((method, payload)) = aim.map(|a| a.focus(&id)) {
+                        self.submit_selected_focus(method, payload, FocusErrors::Report);
+                    }
+                    return;
+                }
+                SessionTarget::ExactTab(tab) => {
+                    let (method, payload) = crate::anything::Aim::Tab(tab.clone()).focus(&id);
+                    self.submit_selected_focus(method, payload, FocusErrors::AnythingTab(tab));
+                    return;
+                }
+                SessionTarget::ExactPane(block) => {
+                    // The server knows where the pane is, even if this window's view is behind.
+                    self.submit_selected_focus(
+                        "session.focus_block",
+                        json!({"session_id": id, "block_id": block}),
+                        FocusErrors::IgnoreMissing,
+                    );
+                    return;
+                }
+                SessionTarget::Restored => {}
+            }
+        }
+        if id == self.session_id {
+            self.probing = None;
+            if self.shown_destroyed {
+                self.switches.restore = RestoreAttach::Switch(self.control_connection);
+            }
+        }
+        self.spawn_session_switch_to(target, |_| async move { Ok(id) });
+    }
+
+    /// Starts a sequenced session switch or creation when none is in flight.
+    pub(crate) fn spawn_session_switch<F, Fut>(&mut self, aim: Option<crate::anything::Aim>, target: F)
+    where
+        F: FnOnce(Socket) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<String>> + Send,
+    {
+        self.spawn_session_switch_to(SessionTarget::Show(aim), target);
+    }
+
+    fn spawn_session_switch_to<F, Fut>(&mut self, destination: SessionTarget, target: F)
+    where
+        F: FnOnce(Socket) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<String>> + Send,
+    {
+        let Some(attachments) = self.attachments.clone() else { return };
+        let Some(seq) = self.switches.begin_session(self.navigation) else { return };
+        let (connection, tx) = (self.control_connection, self.msg_tx.clone());
+        self.retire_file_choice_if_moved();
+        self.switches.tab = None;
+        let sessions_epoch = self.sessions.epoch();
+        let control_id = self.control_incarnation;
+        self.connection_receipt.start_attempt(AttemptKey::Session { seq, control_id });
+        self.rt.spawn(async move {
+            let mut failed_target = None;
+            let mut attach_outcome = None;
+            let switched = async {
+                let mut attach = attachments.begin(connection).await?;
+                let id = match target(attach.socket.clone()).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        if session::create::is_create_unconfirmed(&error) {
+                            let (socket, refresh_tx) = (attach.socket.clone(), tx.clone());
+                            tokio::spawn(async move {
+                                let at = Instant::now();
+                                if let Ok((list, seq)) = socket.list_sessions().await {
+                                    let _ = refresh_tx.send(Msg::Sessions(list, seq, sessions_epoch, at));
+                                }
+                            });
+                            let text = CreatedThing::Session.unconfirmed(&error);
+                            let _ = tx.send(Msg::SessionCreateUnconfirmed { control_id, text });
+                            return Ok(false);
+                        }
+                        return Err(error);
+                    }
+                };
+                failed_target = Some(id.clone());
+                let mut exact = None;
+                let mut view = match &destination {
+                    SessionTarget::ExactTab(tab) => {
+                        let result = async {
+                            let (method, payload) = crate::anything::Aim::Tab(tab.clone()).focus(&id);
+                            let selected =
+                                match attach.attach_without_ownership_observed(&id, &mut attach_outcome).await {
+                                    Ok(_) => attach.socket.call(method, payload).await,
+                                    Err(error) => Err(error),
+                                };
+                            let focused = match selected {
+                                Ok(_) => true,
+                                Err(e) if tab_focus_missing(&e) => false,
+                                Err(_) => anyhow::bail!(TAB_PICK_FAILED),
+                            };
+                            exact = Some(ExactSwitch::Tab { id: tab.clone(), focused });
+                            let fresh = attach.socket.call("session.view", json!({"session_id": id})).await;
+                            tab_pick_view(&id, fresh).map_err(anyhow::Error::msg)
+                        }
+                        .await;
+                        match result {
+                            Ok(view) => view,
+                            Err(error) => {
+                                attach.release_idle(&id).await;
+                                return Err(error);
+                            }
+                        }
+                    }
+                    SessionTarget::ExactPane(block) => {
+                        match attach.attach_exact_pane(&id, block, &mut attach_outcome).await {
+                            Ok(Some(view)) => {
+                                exact = Some(ExactSwitch::Pane);
+                                view
+                            }
+                            result => {
+                                attach.release_idle(&id).await;
+                                return result.map(|_| false);
+                            }
+                        }
+                    }
+                    SessionTarget::Show(aim) => {
+                        // Retry a definite refusal after attaching, never an unknown result.
+                        let focus = aim.as_ref().map(|aim| aim.focus(&id));
+                        let refused = match &focus {
+                            Some((method, payload)) => match attach.socket.call(method, payload.clone()).await {
+                                Ok(_) => false,
+                                Err(e) if control::is_unanswered(&e) => {
+                                    anyhow::bail!("Could not confirm the selection: {e}")
+                                }
+                                Err(e) => control::rpc_error_code(&e).is_some(),
+                            },
+                            None => false,
+                        };
+                        let view = attach.attach_without_ownership_observed(&id, &mut attach_outcome).await?;
+                        if refused
+                            && let Some((method, payload)) = focus
+                            && attach.socket.call(method, payload).await.is_ok()
+                            && let Ok(updated) = attach.socket.call("session.view", json!({"session_id": id})).await
+                        {
+                            session::unwrap_view(updated)
+                        } else {
+                            view
+                        }
+                    }
+                    // Undo already moved focus. Don't replay it against a layout another client could have changed.
+                    SessionTarget::Restored => {
+                        attach.attach_without_ownership_observed(&id, &mut attach_outcome).await?
+                    }
+                };
+                // The old attachment is still the UI's until it has accepted
+                // the switched view. In particular it may reject a stale reply.
+                let tab_pick = matches!(destination, SessionTarget::ExactTab(_));
+                let attempts = if tab_pick { 3 } else { 2 };
+                for attempt in 1..=attempts {
+                    let (shown, applied) = oneshot::channel();
+                    let session_id = id.clone();
+                    let msg = Msg::Switched {
+                        connection,
+                        seq,
+                        session_id,
+                        view,
+                        exact: exact.clone(),
+                        shown,
+                        control_id,
+                        attach_outcome,
+                    };
+                    if tx.send(msg).is_err() {
+                        break;
+                    }
+                    match applied.await {
+                        Ok(SwitchHandoff::Shown(done)) => {
+                            attach.shown(&id).await;
+                            if let Some(done) = done {
+                                let _ = attach.socket.call("session.destroy", json!({"session_id": done})).await;
+                            }
+                            return Ok(true);
+                        }
+                        Ok(SwitchHandoff::ReadAgain) => {
+                            if attempt == attempts {
+                                attach.release_idle(&id).await;
+                                anyhow::ensure!(!tab_pick, TAB_PICK_FAILED);
+                                return Ok(false);
+                            }
+                            if let SessionTarget::ExactPane(block) = &destination {
+                                match attach.confirm_exact_pane(&id, block).await {
+                                    Ok(Some(fresh)) => view = fresh,
+                                    result => {
+                                        attach.release_idle(&id).await;
+                                        return result.map(|_| false);
+                                    }
+                                }
+                            } else {
+                                let fresh = attach.socket.call("session.view", json!({"session_id": id})).await;
+                                view = if tab_pick {
+                                    match tab_pick_view(&id, fresh) {
+                                        Ok(view) => view,
+                                        Err(error) => {
+                                            attach.release_idle(&id).await;
+                                            anyhow::bail!(error);
+                                        }
+                                    }
+                                } else if let Ok(view) = fresh {
+                                    session::unwrap_view(view)
+                                } else {
+                                    break;
+                                };
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                attach.release_idle(&id).await;
+                Ok(false)
+            };
+            let error = match switched.await {
+                Ok(true) => return,
+                Ok(false) => None,
+                Err(e) => Some(creation_error_toast(&e)),
+            };
+            let _ = tx.send(Msg::SwitchFailed {
+                connection,
+                seq,
+                target: failed_target,
+                error,
+                control_id,
+                attach_outcome,
+            });
+        });
+    }
+}

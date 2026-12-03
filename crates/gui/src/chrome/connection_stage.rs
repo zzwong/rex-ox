@@ -1,0 +1,283 @@
+use std::time::{Duration, Instant};
+
+use gpui_kit::{prelude::*, *};
+
+use crate::{
+    icons::{IconName, sized},
+    motion::{ease_out_cubic, loop_seconds},
+    theme::{Theme, alpha, color},
+    workspace::{Link, Workspace, attach_failure},
+};
+
+/// Why a window has no connection to the host it shows, which decides what
+/// its stage offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostAway {
+    Paused,
+    Disconnected,
+}
+const RESTORED: Duration = Duration::from_millis(1800);
+
+fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .h(px(24.0))
+        .max_w(px(420.0))
+        .rounded_full()
+        .bg(alpha(tone, 0.12))
+        .text_color(color(tone))
+        .child(div().size(px(7.0)).rounded_full().bg(dot))
+        .child(div().truncate().child(label))
+}
+
+fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyElement {
+    status_chip(color(theme.danger), failure.chip.into(), theme.danger)
+        .id("startup-failure-chip")
+        .tooltip(crate::settings_window::kit::text_tooltip(failure.tooltip().into(), theme))
+        .into_any_element()
+}
+
+impl Workspace {
+    pub fn link_indicator(&mut self, theme: &Theme, now: Instant, animating: &mut bool) -> Option<AnyElement> {
+        let (dot, label, tone): (Hsla, String, u32) = match &self.link {
+            Link::Up => return None,
+            Link::Restored(at) => {
+                let t = now.duration_since(*at);
+                if t > RESTORED {
+                    self.link = Link::Up;
+                    return None;
+                }
+                *animating = true;
+                let fade = 1.0 - ease_out_cubic((t.as_secs_f32() - 1.2).max(0.0) / 0.6);
+                let pop = ease_out_cubic((t.as_secs_f32() / 0.25).min(1.0));
+                return Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .h(px(24.0))
+                        .rounded_full()
+                        .bg(alpha(theme.ok, 0.14 * fade))
+                        .text_color(alpha(theme.ok, fade))
+                        .child(sized(IconName::Check, 16.0 + 2.0 * (1.0 - pop)))
+                        .child("Connected")
+                        .into_any_element(),
+                );
+            }
+            Link::Connecting => {
+                *animating = true;
+                (alpha(theme.muted, 0.6 + 0.4 * breathe(now)), "Connecting".into(), theme.muted)
+            }
+            Link::Lost(_) => {
+                *animating = true;
+                (alpha(theme.accent, 0.35 + 0.65 * breathe(now)), "Reconnecting".into(), theme.accent)
+            }
+            Link::Failed(why) => (color(theme.danger), why.clone(), theme.danger),
+            Link::StartupFailed(_) => return self.startup_failure().map(|failure| failure_chip(&failure, theme)),
+            Link::Paused { .. } => (color(theme.muted), "Paused".into(), theme.muted),
+            Link::Disconnected { .. } => (color(theme.muted), "Disconnected".into(), theme.muted),
+        };
+        Some(status_chip(dot, label.into(), tone).into_any_element())
+    }
+
+    pub(super) fn startup_failure_stage(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use attach_failure::Action;
+        let Some(failure) = self.startup_failure() else { return div().into_any_element() };
+        // Sidebar toolbars only have icon slots. Keep the chip at the stage's top edge,
+        // even when the sidebar is narrow or folded away.
+        let side_chip = self.settings.toolbar_layout.has_sidebar().then(|| failure_chip(&failure, theme));
+        let buttons = failure.actions.into_iter().enumerate().map(|(index, action)| {
+            let disabled = matches!(action, Action::EditHost | Action::ReviewHostKey) && !failure.can_edit;
+            let prominent = index == 0 && !disabled;
+            div()
+                .id(("startup-action", index))
+                .flex_none()
+                .px(px(12.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(alpha(theme.faint, 0.25))
+                .bg(if prominent { color(theme.accent) } else { alpha(theme.text, 0.06) })
+                .text_color(if prominent { theme.on_accent() } else { color(theme.text) })
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(disabled, |d| {
+                    d.opacity(0.45).tooltip(crate::settings_window::kit::text_tooltip(
+                        "This Computer has no remote host settings.".into(),
+                        theme,
+                    ))
+                })
+                .when(!disabled, |d| {
+                    d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.startup_failure_action(action, window, cx);
+                    }))
+                })
+                .child(action.label())
+        });
+        let card = div()
+            .w_full()
+            .max_w(px(460.0))
+            .flex_none()
+            .p(px(24.0))
+            .rounded(px(12.0))
+            .bg(color(theme.raised))
+            .border_1()
+            .border_color(alpha(theme.faint, 0.25))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(sized(IconName::Server, 22.0).text_color(color(theme.danger)))
+            .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child(failure.title))
+            .child(div().text_color(color(theme.muted)).line_height(px(19.0)).child(failure.detail))
+            .child(div().mt(px(4.0)).flex().flex_wrap().gap(px(8.0)).children(buttons));
+        div()
+            .size_full()
+            .bg(color(theme.bg))
+            .flex()
+            .flex_col()
+            .children(side_chip.map(|chip| div().flex_none().flex().justify_end().px(px(12.0)).pt(px(6.0)).child(chip)))
+            .child(
+                div().id("startup-failure-stage").flex_1().min_h_0().overflow_y_scroll().child(
+                    div()
+                        .min_h_full()
+                        .px(px(20.0))
+                        .py(px(24.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(div().flex_1())
+                        .child(card)
+                        .child(div().flex_1()),
+                ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn paused_stage(
+        &self,
+        host_name: &str,
+        away: HostAway,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on_accent = theme.on_accent();
+        let show_local = !rex_core::server::same_server(&self.server, &self.local_server);
+        let local_server = self.local_server.clone();
+        let can_resume = self.is_configured_target(&self.server);
+        let title = match (can_resume, away) {
+            (false, _) => "Host removed".to_owned(),
+            (true, HostAway::Paused) => format!("{host_name} is paused"),
+            (true, HostAway::Disconnected) => format!("{host_name} is disconnected"),
+        };
+        let resume_label = match away {
+            HostAway::Paused => format!("Resume {host_name}"),
+            HostAway::Disconnected => format!("Reconnect {host_name}"),
+        };
+
+        let card = div()
+            .id("paused-host-banner")
+            .w(px(360.0))
+            .p(px(24.0))
+            .rounded(px(12.0))
+            .bg(color(theme.raised))
+            .border_1()
+            .border_color(alpha(theme.faint, 0.25))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .size(px(40.0))
+                    .rounded(px(10.0))
+                    .bg(alpha(theme.muted, 0.14))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(sized(IconName::Server, 20.0).text_color(color(theme.muted))),
+            )
+            .child(
+                div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme.text)).child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(color(theme.muted))
+                    .text_center()
+                    .child("Disconnected from this host. Your sessions keep running on the server."),
+            )
+            .child(
+                div()
+                    .mt(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(can_resume, |d| {
+                        d.child(
+                            div()
+                                .id("paused-resume-btn")
+                                .h(px(30.0))
+                                .px(px(14.0))
+                                .rounded(px(7.0))
+                                .bg(color(theme.accent))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(on_accent)
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .on_click(cx.listener(move |ws, _, window, cx| match away {
+                                    HostAway::Paused => ws.resume_paused_host(window, cx),
+                                    HostAway::Disconnected => ws.reconnect_host(window, cx),
+                                }))
+                                .child(resume_label),
+                        )
+                    })
+                    .when(show_local, |d| {
+                        let hover_bg = alpha(theme.text, if theme.dark { 0.12 } else { 0.10 });
+                        d.child(
+                            div()
+                                .id("paused-local-btn")
+                                .h(px(30.0))
+                                .px(px(14.0))
+                                .rounded(px(7.0))
+                                .bg(alpha(theme.text, if theme.dark { 0.08 } else { 0.06 }))
+                                .border_1()
+                                .border_color(alpha(theme.faint, 0.25))
+                                .text_size(px(12.5))
+                                .text_color(color(theme.text))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .on_click(cx.listener(move |ws, _, window, cx| {
+                                    ws.switch_host(local_server.clone(), window, cx);
+                                }))
+                                .child("Switch to This Computer"),
+                        )
+                    }),
+            );
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(color(theme.bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card)
+            .into_any_element()
+    }
+}
+
+/// 0..1, slowly in and out, for things that pulse while they wait.
+fn breathe(now: Instant) -> f32 {
+    (loop_seconds(now) * 2.4).sin() * 0.5 + 0.5
+}

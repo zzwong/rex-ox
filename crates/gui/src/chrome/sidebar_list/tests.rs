@@ -1,0 +1,343 @@
+use gpui_kit::{
+    App, AppContext, Bounds, Pixels, PlatformInput, ScrollDelta, ScrollEvent, ScrollHandle, point, px, size,
+};
+use rex_core::session::SessionEntry;
+use serde_json::{Value, json};
+
+use super::ToolbarLayout;
+use crate::{
+    motion::{Feel, Spring, Style},
+    workspace::tests::with_test_workspace_using,
+};
+
+#[::core::prelude::v1::test]
+fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
+    with_test_workspace_using(
+        module_path!(),
+        "active_tab_reveals_once_using_the_laid_out_sidebar_rows",
+        true, // The test platform lays out a visible window without a display server.
+        |workspace, cx| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.resize(size(px(1280.), px(800.)));
+                window.bounds_changed(cx);
+            })
+            .unwrap();
+            let view = |active, revision| fixture_view("fixture", active, 48, revision);
+            let scroll = workspace
+                .update(cx, |ws, _, _| {
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.sidebar_open = true;
+                    ws.motion = Style::Off;
+                    ws.session_id = "fixture".into();
+                    ws.sessions.load(
+                        vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
+                        0,
+                        ws.sessions.epoch(),
+                    );
+                    ws.sidebar_scroll.clone()
+                })
+                .unwrap();
+            let draw = |cx: &mut App, next: Option<Value>| {
+                if let Some(view) = next {
+                    workspace.update(cx, |ws, _, _| ws.on_view(view)).unwrap();
+                }
+                cx.update_window(workspace.into(), |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            };
+            let row = |i| tab_slot(&scroll, i);
+
+            draw(cx, Some(view(0, 1)));
+            draw(cx, None);
+            let viewport = scroll.bounds();
+            assert_eq!(scroll.offset().y, px(0.));
+            assert!(row(0).top() >= viewport.top() && row(0).bottom() <= viewport.bottom());
+
+            let clipped = viewport.top() - row(1).top() - px(8.);
+            scroll.set_offset(point(px(0.), clipped));
+            draw(cx, Some(view(0, 2)));
+            assert_eq!(scroll.offset().y, clipped, "the same active tab must not undo a manual scroll");
+            assert!(row(0).bottom() + clipped < viewport.top());
+
+            draw(cx, Some(view(1, 3)));
+            assert_eq!(scroll.offset().y, viewport.top() - row(1).top(), "reveal exactly the clipped top edge");
+            let top = scroll.offset().y;
+            draw(cx, Some(view(2, 4)));
+            assert_eq!(scroll.offset().y, top, "a fully visible tab must not move the list");
+
+            draw(cx, Some(view(47, 5)));
+            assert_eq!(
+                scroll.offset().y,
+                viewport.bottom() - row(47).bottom(),
+                "reveal exactly the hidden bottom edge"
+            );
+            workspace.update(cx, |ws, _, _| ws.sidebar_state.collapse("fixture")).unwrap();
+            draw(cx, Some(view(0, 6)));
+            assert!(workspace.read(cx).unwrap().sidebar_state.is_collapsed("fixture"));
+            assert!(scroll.bounds_for_item(1).is_none(), "no tab slot in the collapsed list");
+            draw(cx, Some(view(47, 7)));
+            workspace.update(cx, |ws, _, _| ws.sidebar_state.expand("fixture")).unwrap();
+            draw(cx, None);
+            assert_eq!(scroll.offset().y, px(0.), "unfolding must not replay a switch from when the row was absent");
+
+            draw(cx, Some(view(0, 8)));
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.sidebar_state.collapse("fixture");
+                    ws.motion = Style::Natural;
+                    ws.toggle_session_collapsed("fixture", cx);
+                    assert!(!ws.sidebar_state.is_collapsed("fixture"));
+                    assert!(!ws.session_folds.is_empty());
+                })
+                .unwrap();
+            draw(cx, Some(view(47, 9)));
+            assert!(scroll.bounds_for_item(3).is_none(), "tabs are still inside the opening fold wrapper");
+            workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
+            draw(cx, None);
+            draw(cx, None);
+            assert_eq!(
+                scroll.offset().y,
+                viewport.bottom() - row(47).bottom(),
+                "reveal the new active tab when it gets its own slot after unfolding"
+            );
+
+            let grow_header = |cx: &mut App| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let mut row = Spring::new(0.0, Feel::Move);
+                        row.set(1.0);
+                        ws.session_rows.insert("fixture".into(), row);
+                        ws.motion = Style::Natural;
+                    })
+                    .unwrap();
+            };
+            let finish_growth = |cx: &mut App| {
+                workspace.update(cx, |ws, _, _| ws.motion = Style::Off).unwrap();
+                draw(cx, None);
+            };
+            draw(cx, Some(view(0, 10)));
+            grow_header(cx);
+            draw(cx, Some(view(47, 11)));
+            assert!(scroll.bounds_for_item(1).is_none(), "a growing session header does not draw the tabs yet");
+            draw(cx, Some(view(46, 12)));
+            finish_growth(cx);
+            assert_eq!(scroll.offset().y, viewport.bottom() - row(46).bottom(), "only reveal the latest selection");
+
+            for (i, owner) in ["scroll", "fold", "filter", "activity"].into_iter().enumerate() {
+                let revision = 13 + 2 * i as u64;
+                draw(cx, Some(view(0, revision)));
+                grow_header(cx);
+                draw(cx, Some(view(47, revision + 1)));
+                assert!(workspace.read(cx).unwrap().sidebar_reveal_pending);
+                if owner == "scroll" {
+                    cx.update_window(workspace.into(), |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::Scroll(ScrollEvent {
+                                position: point(viewport.left() + px(20.), viewport.top() + px(20.)),
+                                delta: ScrollDelta::Lines(point(0., 1.)),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                } else {
+                    workspace
+                        .update(cx, |ws, _, _| match owner {
+                            "fold" => {
+                                ws.sidebar_state.collapse("fixture");
+                            }
+                            "filter" => ws.sidebar_state.set_filter_query("Tab 47".into()),
+                            "activity" => ws.activity_sidebar = true,
+                            _ => unreachable!(),
+                        })
+                        .unwrap();
+                    draw(cx, None);
+                }
+                assert!(!workspace.read(cx).unwrap().sidebar_reveal_pending, "{owner} cancels the pending reveal");
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.sidebar_state.expand("fixture");
+                        ws.sidebar_state.clear_filter();
+                        ws.activity_sidebar = false;
+                    })
+                    .unwrap();
+                finish_growth(cx);
+                assert_eq!(scroll.offset().y, px(0.), "{owner} must not replay the reveal after growth");
+            }
+
+            let upper = fixture_view("upper", 0, 40, 1);
+            for loading in [false, true] {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        ws.sessions.load(
+                            ["upper", "fixture"].map(|id| SessionEntry { id: id.into(), label: id.into() }).into(),
+                            0,
+                            ws.sessions.epoch(),
+                        );
+                        ws.sidebar_state.forget_session("upper");
+                        ws.link = crate::workspace::Link::Up;
+                        if !loading {
+                            ws.sidebar_state.cache_view("upper", &upper);
+                            ws.sidebar_state.collapse("upper");
+                            ws.motion = Style::Natural;
+                            ws.toggle_session_collapsed("upper", cx);
+                        }
+                    })
+                    .unwrap();
+                scroll.set_offset(point(px(0.), px(0.)));
+                draw(cx, Some(view(if loading { 1 } else { 0 }, 30 + u64::from(loading))));
+                draw(cx, None);
+                if loading {
+                    workspace.update(cx, |ws, _, _| ws.sidebar_state.cache_view("upper", &upper)).unwrap();
+                }
+                finish_growth(cx);
+                draw(cx, None);
+                draw(cx, None);
+                let bottom = row(42 + usize::from(loading)).bottom();
+                assert_eq!(
+                    scroll.offset().y,
+                    viewport.bottom() - bottom,
+                    "keep the selected row visible after preceding rows change (loading: {loading})"
+                );
+            }
+        },
+    );
+}
+
+fn fixture_view(session: &str, active: usize, count: usize, revision: u64) -> Value {
+    let windows: Vec<_> =
+        (0..count).map(|i| json!({"window_id": format!("{session}-tab-{i}"), "label": format!("Tab {i}")})).collect();
+    json!({"session_id": session, "active_window_id": format!("{session}-tab-{active}"), "windows": windows,
+        "revision": revision})
+}
+
+fn tab_slot(scroll: &ScrollHandle, tab: usize) -> Bounds<Pixels> {
+    // The absolute highlight and the session header are also scroll children.
+    scroll.bounds_for_item(tab + 2).expect("the sidebar contains the tab row")
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_rows_inset_only_the_window_facing_edge() {
+    use super::sidebar_row_insets;
+
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Left), (px(8.0), px(0.0)));
+    assert_eq!(sidebar_row_insets(ToolbarLayout::Right), (px(0.0), px(8.0)));
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_host_and_session_gaps_follow_the_row_list() {
+    use super::{
+        SidebarGap, SidebarGaps,
+        SidebarRowKind::{self, *},
+        drawn_px,
+        sidebar_ui::{SidebarGroup, fold_collapsed_host},
+    };
+    use crate::{
+        icons::IconName,
+        sidebar::{SidebarSessionInput, SidebarSessionTabs, SidebarState},
+        sidebar_hosts::SidebarHost,
+    };
+
+    let session = |i: usize| SidebarSessionInput {
+        id: i.to_string(),
+        name: format!("Session {i}"),
+        current: false,
+        leaving: false,
+        status: SidebarSessionTabs::Loaded(Vec::new()),
+    };
+    let check = |sessions_per_host: &[usize], collapsed: &[usize], expected: &[(SidebarRowKind, f32, bool)]| {
+        let mut groups: Vec<_> = sessions_per_host
+            .iter()
+            .enumerate()
+            .map(|(i, &count)| {
+                let mut tree = SidebarState::default().build_tree(&(0..count).map(session).collect::<Vec<_>>());
+                fold_collapsed_host(&mut tree, collapsed.contains(&i));
+                SidebarGroup {
+                    host: SidebarHost {
+                        canonical: format!("/run/host-{i}.sock"),
+                        address: format!("/run/host-{i}.sock"),
+                        name: format!("Host {i}"),
+                        icon: IconName::Server,
+                        is_local: i == 0,
+                        is_current: i == 0,
+                    },
+                    tree,
+                }
+            })
+            .collect();
+        let multi_host = groups.len() > 1;
+        let mut gaps = SidebarGaps::default();
+        let mut rows = groups.iter_mut().flat_map(|group| group.rows(multi_host)).map(|(_, session)| {
+            let row = if session.is_none() { HostHeader } else { Session };
+            let gap = gaps.before(row);
+            (row, gap.map_or(0.0, SidebarGap::height), gap.and_then(|g| g.separator(1.0)).is_some())
+        });
+        for &row in expected {
+            assert_eq!(rows.next(), Some(row), "sessions per host: {sessions_per_host:?}, collapsed: {collapsed:?}");
+        }
+        assert_eq!(rows.next(), None, "sessions per host: {sessions_per_host:?}, collapsed: {collapsed:?}");
+    };
+
+    check(&[2], &[], &[(Session, 0.0, false), (Session, 8.0, false)]);
+    let three_hosts = [
+        (HostHeader, 0.0, false),
+        (Session, 0.0, false),
+        (Session, 8.0, false),
+        (HostHeader, 16.0, true),
+        (Session, 0.0, false),
+        (HostHeader, 16.0, true),
+        (Session, 0.0, false),
+    ];
+    check(&[2, 1], &[], &three_hosts[..5]);
+    check(&[2, 1, 1], &[], &three_hosts);
+    check(&[2, 1], &[0], &[(HostHeader, 0.0, false), (HostHeader, 16.0, true), (Session, 0.0, false)]);
+    check(&[2, 1, 1], &[0, 1, 2], &[(HostHeader, 0.0, false), (HostHeader, 16.0, true), (HostHeader, 16.0, true)]);
+
+    for (scale, top_px, height_px) in [(1.0, 7.0, 1.0), (1.25, 9.0, 1.0), (1.5, 11.0, 1.0), (2.0, 15.0, 2.0)] {
+        let (top, height) = SidebarGap::Host.separator(scale).unwrap();
+        assert_eq!((top, height), (top_px / scale, height_px / scale), "separator at {scale}x");
+        assert_eq!((drawn_px(top, scale), drawn_px(height, scale)), (top_px, height_px));
+    }
+}
+
+#[::core::prelude::v1::test]
+fn row_offsets_are_whole_device_pixels_at_any_scale() {
+    use super::{LIST_TOP, ROW_H, drawn_px};
+    // A half rounds toward zero, as the layout engine rounds it.
+    assert_eq!(drawn_px(ROW_H, 1.25), 37.0);
+    assert_eq!(drawn_px(LIST_TOP, 1.25), 2.0);
+    assert_eq!(drawn_px(ROW_H, 1.0), ROW_H);
+    assert_eq!(drawn_px(ROW_H, 2.0), 2.0 * ROW_H);
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        // The offset handed to the engine comes back as the same whole
+        // pixel however far down the list it is.
+        for rows in [0.0, 1.0, 19.0, 500.0, 5000.0] {
+            let device = drawn_px(LIST_TOP, scale) + rows * drawn_px(ROW_H, scale);
+            assert_eq!(drawn_px(device / scale, scale), device, "{rows} rows at {scale}");
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_rows_follow_the_text_size_and_stay_on_whole_device_pixels() {
+    use super::{LIST_TOP, ROW_H, drawn_px, sidebar_row_h};
+    use crate::settings::SidebarTextSize;
+    assert_eq!(sidebar_row_h(SidebarTextSize::BASE_PX), ROW_H, "the fallback keeps today's rows");
+    let cases = [(12.0, 28.0), (13.0, 30.0), (14.0, 32.0), (15.0, 34.0), (16.25, 36.5), (39.0, 82.0)];
+    for (size, expected) in cases {
+        let row = sidebar_row_h(size);
+        assert_eq!(row, expected);
+        // GPUI sets a line at 1.618 times its size; the line, the 20 px
+        // tab icon both fit in the row.
+        assert!(size * 1.618 < row && 20.0 < row);
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for rows in [0.0, 1.0, 19.0, 500.0] {
+                let device = drawn_px(LIST_TOP, scale) + rows * drawn_px(row, scale);
+                assert_eq!(drawn_px(device / scale, scale), device, "{rows} rows of {row} at {scale}");
+            }
+        }
+    }
+}

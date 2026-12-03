@@ -1,0 +1,115 @@
+use gpui_kit::{Bounds, point, px, size};
+
+use super::{
+    FIND_ARROWS, FIND_BAR_H, FIND_INSET, FindDirection, IconName, TITLE_H, find_bar_origin, find_bar_width, find_count,
+};
+
+#[::core::prelude::v1::test]
+fn the_counter_reads_the_match_and_how_many_there_are() {
+    assert_eq!(find_count(false, 4, Some(0)), "4/4");
+    assert_eq!(find_count(false, 4, Some(3)), "1/4");
+    // A query with nothing found, and a search still catching up.
+    assert_eq!(find_count(false, 0, None), "0/0");
+    assert_eq!(find_count(false, 4, None), "0/4");
+    // An empty field counts nothing, so the bar shows no counter.
+    assert_eq!(find_count(true, 0, None), "");
+}
+
+#[::core::prelude::v1::test]
+fn find_arrows_shortcuts_and_enter_agree_on_direction() {
+    use gpui_kit::{Keystroke, Modifiers};
+
+    use crate::chrome::tip_text;
+    use crate::{
+        keybind::Keymap,
+        settings::default_shortcuts,
+        workspace::{Command, shortcut},
+    };
+
+    let mut entries = default_shortcuts();
+    for (id, key) in [("find.previous", "F7"), ("find.next", "F8")] {
+        entries.iter_mut().find(|entry| entry.id == id).unwrap().custom_keys = Some(vec![key.into()]);
+    }
+    let keys = Keymap::new(&entries);
+    let expected = [
+        ("find-up", IconName::ChevronUp, "Find Previous", "f7", "F7", true, true),
+        ("find-down", IconName::ChevronDown, "Find Next", "f8", "F8", false, false),
+    ];
+    for ((id, glyph, label, direction), (expected_id, expected_glyph, expected_label, key, hint, shift, older)) in
+        FIND_ARROWS.into_iter().zip(expected)
+    {
+        assert_eq!((id, glyph, label), (expected_id, expected_glyph, expected_label));
+        assert_eq!(direction.older(), older);
+        assert_eq!(tip_text(label, &direction.command(), &keys), (expected_label.to_owned(), Some(hint.to_owned())));
+        let press = Keystroke { key: key.into(), key_char: None, modifiers: Modifiers::default() };
+        let Some(Command::FindNext(next)) = shortcut(&press, &keys) else {
+            panic!("{key} did not resolve to a Find command");
+        };
+        assert_eq!(Command::FindNext(next), direction.command());
+        assert_eq!(FindDirection::from_next(next), direction);
+        assert_eq!(FindDirection::for_enter(shift), direction);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_top_clamp_reserves_only_top_chrome() {
+    use crate::settings::ToolbarLayout;
+    for layout in ToolbarLayout::ALL {
+        let min_y = if layout.is_below() || layout.has_sidebar() { FIND_INSET } else { TITLE_H + 4.0 };
+        assert_eq!(super::find_top_clamp(*layout), min_y);
+        let pane = Bounds { origin: point(px(0.0), px(0.0)), size: size(px(600.0), px(400.0)) };
+        let bar = size(px(340.0), px(FIND_BAR_H));
+        let pos = find_bar_origin(pane, 0.0, bar, None, pane.size, *layout);
+        assert_eq!(pos.y, px(min_y));
+    }
+}
+
+// The glob import of gpui_kit brings GPUI's own `test` attribute.
+#[::core::prelude::v1::test]
+fn find_bar_anchors_inside_the_searched_split() {
+    let left = Bounds { origin: point(px(16.0), px(52.0)), size: size(px(500.0), px(700.0)) };
+    let bar = size(px(340.0), px(FIND_BAR_H));
+    let vp = size(px(1280.0), px(800.0));
+    let pos = find_bar_origin(left, 0.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
+    assert_eq!(pos, point(px(516.0 - 340.0 - FIND_INSET), px(52.0 + FIND_INSET)));
+    assert!(pos.x + bar.width <= left.right());
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_never_spills_from_narrow_rightmost_split() {
+    let right = Bounds { origin: point(px(650.0), px(52.0)), size: size(px(150.0), px(700.0)) };
+    let vp = size(px(808.0), px(800.0));
+    let bar_w = find_bar_width(right, vp);
+    let bar = size(px(bar_w), px(FIND_BAR_H));
+    let pos = find_bar_origin(right, 0.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
+    assert!(bar_w <= 150.0);
+    assert!(pos.x >= right.origin.x);
+    assert!(pos.x + bar.width <= right.right());
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_moves_when_selected_match_sits_at_top_right() {
+    let pane = Bounds { origin: point(px(16.0), px(52.0)), size: size(px(500.0), px(700.0)) };
+    let bar = size(px(340.0), px(FIND_BAR_H));
+    let vp = size(px(1280.0), px(800.0));
+    let hit = Bounds { origin: point(px(300.0), px(65.0)), size: size(px(80.0), px(18.0)) };
+    let pos = find_bar_origin(pane, 0.0, bar, Some(hit), vp, crate::settings::ToolbarLayout::Above);
+    assert_eq!(pos, point(px(516.0 - 340.0 - FIND_INSET), px(752.0 - FIND_BAR_H - FIND_INSET)));
+}
+
+#[::core::prelude::v1::test]
+fn find_bar_clears_floating_pane_header_and_clamps_to_narrow_viewport() {
+    let vp = size(px(480.0), px(320.0));
+    let bar = size(px(340.0), px(FIND_BAR_H));
+    let floated = Bounds { origin: point(px(20.0), px(60.0)), size: size(px(420.0), px(220.0)) };
+    let pos = find_bar_origin(floated, 24.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
+    assert!(pos.y >= px(60.0 + 24.0 + FIND_INSET));
+    assert!(pos.x >= px(FIND_INSET));
+    assert!(pos.x + bar.width <= px(vp.width.as_f32() - FIND_INSET));
+
+    let offscreen = Bounds { origin: point(px(0.0), px(10.0)), size: size(px(600.0), px(500.0)) };
+    let clamped = find_bar_origin(offscreen, 0.0, bar, None, vp, crate::settings::ToolbarLayout::Above);
+    assert!(clamped.x + bar.width <= px(vp.width.as_f32() - FIND_INSET));
+    assert!(clamped.y >= px(TITLE_H + 4.0));
+    assert!(clamped.y + bar.height <= px(vp.height.as_f32() - FIND_INSET));
+}

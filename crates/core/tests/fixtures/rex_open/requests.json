@@ -1,0 +1,38 @@
+[
+  {
+    "type": "event", "seq": 8,
+    "payload": {"type": "client_perform_requested", "payload": {
+      "call_id": "1", "action": "client.url.open", "args": {"url": "https://example.invalid/login"},
+      "origin": "cli", "session_id": "session:fixture", "block_id": "block:fixture",
+      "requester": {
+        "client_id": "client:fixture-1",
+        "info": {"kind": "cli", "platform": "linux", "name": "rex", "version": "0.1.0-snapshot.2683"},
+        "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1234}
+      }
+    }}
+  },
+  {
+    "type": "event", "seq": 17,
+    "payload": {"type": "client_perform_requested", "payload": {
+      "call_id": "2", "action": "client.url.open", "args": {"url": "http://localhost:48642/check?q=1"},
+      "origin": "cli", "session_id": "session:fixture", "block_id": "block:fixture",
+      "requester": {
+        "client_id": "client:fixture-2",
+        "info": {"kind": "cli", "platform": "linux", "name": "rex", "version": "0.1.0-snapshot.2683"},
+        "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1235}
+      }
+    }}
+  },
+  {
+    "type": "event", "seq": 26,
+    "payload": {"type": "client_perform_requested", "payload": {
+      "call_id": "3", "action": "client.url.open", "args": {"url": "file:///srv/fixture/notes.txt"},
+      "origin": "cli", "session_id": "session:fixture", "block_id": "block:fixture",
+      "requester": {
+        "client_id": "client:fixture-3",
+        "info": {"kind": "cli", "platform": "linux", "name": "rex", "version": "0.1.0-snapshot.2683"},
+        "principal": {"kind": "peer", "transport": "unix", "display": "uid 1001", "remote_addr": "@", "uid": 1001, "gid": 1001, "pid": 1236}
+      }
+    }}
+  }
+]

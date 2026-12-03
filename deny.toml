@@ -1,0 +1,32 @@
+# Read by `cargo deny --locked check advisories bans licenses sources` in CI.
+
+[advisories]
+# The GPUI stack pulls in crates that are no longer maintained (font
+# shaping, D-Bus); vulnerabilities still fail, and an unmaintained crate
+# this workspace depends on directly does too.
+unmaintained = "workspace"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+# The remaining GPUI fork; see [patch.crates-io] in Cargo.toml.
+allow-git = ["https://github.com/zzwong/gpui-base"]
+
+[licenses]
+confidence-threshold = 0.93
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "CC0-1.0", "Unicode-3.0", "Zlib"]
+exceptions = [
+  # gpui-pre-apple build tool; not in the Linux normal release graphs.
+  { crate = "cbindgen@=0.28.0", allow = ["MPL-2.0"] },
+  # zed-font-kit's Windows path; not in the Linux normal release graphs.
+  { crate = "dwrote@=0.11.5", allow = ["MPL-2.0"] },
+  # dirs-sys; keep exact Corresponding Source instructions for both Linux targets.
+  { crate = "option-ext@=0.2.0", allow = ["MPL-2.0"] },
+  # ureq; not in the Linux normal release graphs.
+  { crate = "webpki-root-certs@=1.0.12", allow = ["CDLA-Permissive-2.0"] },
+  # tokio-tungstenite; ship the agreement for both Linux targets.
+  { crate = "webpki-roots@=0.26.11", allow = ["CDLA-Permissive-2.0"] },
+  # Roots compatibility dependency; ship the agreement for both Linux targets.
+  { crate = "webpki-roots@=1.0.12", allow = ["CDLA-Permissive-2.0"] },
+]

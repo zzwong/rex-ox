@@ -1,0 +1,271 @@
+use std::{borrow::Cow, time::Instant};
+
+use gpui_kit::Context;
+use rex_core::input::{InputFailure, MouseWrite, TerminalInput};
+use tokio::sync::oneshot;
+
+use super::{Workspace, ordered_queue::PaneWriteEnqueue};
+
+pub(super) struct FailedPaneInput {
+    pub(super) connection: u64,
+    pub(super) session: String,
+    pub(super) block: String,
+}
+
+/// A write keeps the pane that produced the report, not the focus at delivery.
+pub(super) struct PaneWrite {
+    connection: u64,
+    session: String,
+    block: String,
+    input: TerminalInput,
+    batch: Vec<Report>,
+    discard: bool,
+    _ordered: oneshot::Sender<()>,
+}
+
+struct Report {
+    data: ReportData<'static>,
+    earlier_keys: oneshot::Receiver<()>,
+}
+
+enum ReportData<'a> {
+    Raw(Cow<'a, [u8]>),
+    Mouse(MouseWrite),
+}
+
+impl ReportData<'_> {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Raw(bytes) => bytes.len(),
+            Self::Mouse(write) => write.byte_len(),
+        }
+    }
+
+    fn into_owned(self) -> ReportData<'static> {
+        match self {
+            Self::Raw(bytes) => ReportData::Raw(Cow::Owned(bytes.into_owned())),
+            Self::Mouse(write) => ReportData::Mouse(write),
+        }
+    }
+}
+
+impl PaneWrite {
+    fn new(
+        connection: u64,
+        session: &str,
+        block: &str,
+        input: &TerminalInput,
+        data: ReportData<'static>,
+        sent: oneshot::Sender<()>,
+    ) -> Self {
+        Self {
+            connection,
+            session: session.to_owned(),
+            block: block.to_owned(),
+            input: input.clone(),
+            batch: vec![Report { data, earlier_keys: input.focus_fence(connection, session) }],
+            discard: false,
+            _ordered: sent,
+        }
+    }
+
+    pub(super) fn charge(bytes: usize) -> usize {
+        // Charge each event for queue overhead even when batched with others.
+        (size_of::<Self>() + size_of::<Report>()).saturating_add(bytes)
+    }
+
+    pub(super) fn size(&self) -> usize {
+        self.batch.iter().map(|report| Self::charge(report.data.byte_len())).sum()
+    }
+
+    pub(super) fn append(&mut self, mut next: Self) -> Result<(), Self> {
+        // Typed reports need their own write and acknowledgment.
+        if self.discard
+            || matches!(self.batch[0].data, ReportData::Mouse(_))
+            || matches!(next.batch[0].data, ReportData::Mouse(_))
+            || self.connection != next.connection
+            || self.session != next.session
+            || self.block != next.block
+        {
+            return Err(next);
+        }
+        self.batch.append(&mut next.batch);
+        self._ordered = next._ordered;
+        Ok(())
+    }
+
+    pub(super) fn discard_after(&mut self, failed: &FailedPaneInput) {
+        if self.connection == failed.connection && self.session == failed.session && self.block == failed.block {
+            // Keep the receipt in order, but invalidate any release before a later disconnect.
+            self.discard = true;
+            if let ReportData::Mouse(write) = &self.batch[0].data {
+                write.discard_after_failure();
+            }
+        }
+    }
+
+    pub(super) async fn run(&mut self) -> Option<FailedPaneInput> {
+        if self.discard {
+            if matches!(self.batch[0].data, ReportData::Raw(_)) {
+                self.input.note_waiting_discarded(self.connection);
+            }
+            return None;
+        }
+        let mut batch = Vec::with_capacity(self.batch.len());
+        let mut mouse_ok = None;
+        for Report { data, earlier_keys } in std::mem::take(&mut self.batch) {
+            // Focus-routed keys use another lane and must be answered, not just sent.
+            if earlier_keys.await.is_err() {
+                match data {
+                    ReportData::Mouse(write) => write.discard_after_failure(),
+                    ReportData::Raw(_) => self.input.note_waiting_discarded(self.connection),
+                }
+                return None;
+            }
+            match data {
+                ReportData::Raw(bytes) => batch.push(bytes.into_owned()),
+                ReportData::Mouse(write) => mouse_ok = Some(write.send().await),
+            }
+        }
+        let ok = match mouse_ok {
+            Some(ok) => ok,
+            None => self.input.write_ordered(self.connection, &self.session, &self.block, batch).await,
+        };
+        (!ok).then(|| FailedPaneInput {
+            connection: self.connection,
+            session: self.session.clone(),
+            block: self.block.clone(),
+        })
+    }
+}
+
+impl Workspace {
+    pub(super) fn earlier_pane_input(&self, connection: u64) -> bool {
+        self.focus_order.pane_input_pending(connection)
+            || self.input.as_ref().is_some_and(|input| input.focus_keys_pending(connection, &self.session_id))
+    }
+
+    pub(super) fn write_pane_input(&mut self, block: &str, bytes: &[u8]) {
+        self.route_pane_write(block, ReportData::Raw(Cow::Borrowed(bytes)));
+    }
+
+    pub(super) fn write_mouse_input(&mut self, block: &str, write: MouseWrite) -> bool {
+        self.route_pane_write(block, ReportData::Mouse(write))
+    }
+
+    fn route_pane_write(&mut self, block: &str, data: ReportData<'_>) -> bool {
+        let Some(input) = &self.input else { return false };
+        let connection = self.control_connection;
+        if let Some(queue) = &self.ordered_tx
+            && self.earlier_pane_input(connection)
+        {
+            // A pending paste may not know its lane yet. Keep reports in the
+            // same queue as the paste and any later focus changes and keys.
+            let outcome = queue.queue_pane_write(PaneWrite::charge(data.byte_len()), &self.msg_tx, || {
+                PaneWrite::new(
+                    connection,
+                    &self.session_id,
+                    block,
+                    input,
+                    data.into_owned(),
+                    self.focus_order.track_pane_input(connection),
+                )
+            });
+            match outcome {
+                PaneWriteEnqueue::Queued => true,
+                PaneWriteEnqueue::Overflow => {
+                    self.connection_receipt.input.note_failure(connection, InputFailure::NotSubmitted);
+                    false
+                }
+                PaneWriteEnqueue::Closed => false,
+            }
+        } else {
+            match data {
+                ReportData::Raw(bytes) => {
+                    input.write(&self.session_id, block, &bytes);
+                    true
+                }
+                ReportData::Mouse(write) => write.submit(),
+            }
+        }
+    }
+
+    pub fn write(&mut self, block: &str, bytes: &[u8]) {
+        if !self.terms.contains_key(block) || bytes.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        self.test_writes.borrow_mut().push((block.to_owned(), bytes.to_vec()));
+        self.write_pane_input(block, bytes);
+    }
+
+    pub fn reset_cursor_blink_at(&mut self, now: Instant) {
+        self.cursor_blink_at = now;
+        self.cursor_blink_gen = self.cursor_blink_gen.wrapping_add(1);
+        self.cursor_blink_armed = None;
+    }
+
+    pub(crate) fn clear_scroll_overlays(&mut self, block: &str) -> bool {
+        let shine = self.shine.as_ref().is_some_and(|s| s.block == block);
+        let flash = self.opened_link.as_ref().is_some_and(|h| h.block == block);
+        if shine {
+            self.shine = None;
+        }
+        if flash {
+            self.opened_link = None;
+        }
+        shine || flash
+    }
+
+    pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
+        self.scroll_rows.remove(block);
+        self.clear_scroll_overlays(block);
+        if let Some(t) = self.terms.get_mut(block) {
+            t.clear_fraction();
+        }
+    }
+
+    pub(crate) fn reset_scrolling(&mut self) {
+        self.scroll_rows.clear();
+        self.shine = None;
+        self.opened_link = None;
+        for t in self.terms.values_mut() {
+            t.clear_fraction();
+        }
+    }
+
+    /// Typing returns the pane to its live screen, not its copy-mode entry view.
+    pub(super) fn prepare_terminal_input(&mut self, block: &str, cx: &mut Context<Self>) {
+        if self.copy.as_ref().is_some_and(|copy| copy.block == block) {
+            self.copy = None;
+            self.cancel_copy_find(block, cx);
+            cx.notify();
+        }
+        self.reset_cursor_blink_at(Instant::now());
+        self.reset_pane_scroll(block);
+        if let Some(t) = self.terms.get_mut(block) {
+            t.pane.scroll_to_bottom();
+            t.pane.clear_selection();
+        }
+    }
+
+    /// The pane is named because a click that focuses it pastes before the
+    /// server has said it's focused.
+    pub fn paste_into(&mut self, block: &str, text: String, cx: &mut Context<Self>) {
+        if !self.is_terminal_block(block) {
+            return;
+        }
+        if self.focus_order.pane_input_pending(self.control_connection) {
+            self.queue_pane_text(block.to_owned(), text, cx);
+            return;
+        }
+        self.prepare_terminal_input(block, cx);
+        let bracketed = self.terms.get(block).is_some_and(|t| t.pane.bracketed_paste());
+        if let Some(input) = &self.input {
+            input.paste(&self.session_id, block, &text, bracketed);
+            if !text.is_empty() {
+                self.note_pane_key();
+            }
+        }
+    }
+}

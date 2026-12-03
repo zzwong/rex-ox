@@ -1,0 +1,342 @@
+//! Transfer on the originating connection; open a separately attached window only after acknowledgment.
+
+use super::*;
+use anyhow::{Result, ensure};
+use rex_core::session::create::{
+    CreateAction, CreateSession, MalformedCreateReply, is_create_unconfirmed, unconfirmed_create_method,
+};
+
+// Settings can prune SSH tunnels from a temporary runtime even with no workspace open.
+static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct PendingWindow(String);
+
+impl PendingWindow {
+    fn on(server: &str) -> Self {
+        PENDING.lock().unwrap().push(server.to_owned());
+        Self(server.to_owned())
+    }
+}
+
+impl Drop for PendingWindow {
+    fn drop(&mut self) {
+        let mut pending = PENDING.lock().unwrap();
+        if let Some(index) = pending.iter().position(|address| address == &self.0) {
+            pending.swap_remove(index);
+        }
+    }
+}
+
+pub(crate) fn quit_if_idle(cx: &mut App) {
+    if cx.windows().is_empty() && PENDING.lock().unwrap().is_empty() {
+        cx.quit();
+    }
+}
+
+pub(crate) fn pending_ssh_tunnels() -> Vec<String> {
+    PENDING.lock().unwrap().iter().map(|s| s.trim()).filter(|s| s.starts_with("ssh://")).map(str::to_owned).collect()
+}
+
+pub(super) struct MoveTab {
+    connection: u64,
+    session: String,
+    tab: String,
+    title: String,
+    create: Result<CreateAction>,
+    done: oneshot::Sender<Result<Destination>>,
+}
+
+#[derive(Debug)]
+struct Destination {
+    id: String,
+    name: String,
+    tab: String,
+}
+
+impl Destination {
+    fn open(self, window: impl FnOnce(Opening) -> Result<()>) -> Result<()> {
+        window(Opening::Transferred { id: self.id, tab: self.tab, name: self.name.clone() }).map_err(|error| {
+            crate::window_open::log_failure("the new Rex window", &error);
+            anyhow::anyhow!("Window didn’t open. Find {:?} in the session list.", self.name)
+        })
+    }
+}
+
+impl MoveTab {
+    pub(super) async fn run(self, ctl: &Control) {
+        let result = transfer(
+            &self.session,
+            &self.tab,
+            &self.title,
+            |method, args| ctl.request_on_connection(self.connection, method, args),
+            |input| async move { self.create?.with(input).session_id().await },
+        )
+        .await;
+        let _ = self.done.send(result);
+    }
+}
+
+impl Workspace {
+    pub(crate) fn move_active_tab_to_new_window(&mut self, event_time: Option<u32>, cx: &mut Context<Self>) {
+        match self.tab_for_new_window(None) {
+            Ok(tab) => self.move_tab_to_new_window(tab.to_owned(), event_time, cx),
+            Err(why) => {
+                self.toast(why.message(), false);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn move_tab_to_new_window(&mut self, tab: String, event_time: Option<u32>, cx: &mut Context<Self>) {
+        if let Err(why) = self.tab_for_new_window(Some(&tab)) {
+            self.toast(why.message(), false);
+            cx.notify();
+            return;
+        }
+        if super::SessionView::of(&self.view).active_window_id() == Some(&tab) {
+            self.selecting_focus();
+        }
+        let (done, receipt) = oneshot::channel();
+        let muted = self.tab_flags(&tab).muted;
+        let create =
+            self.ctl.as_ref().context("not connected").and_then(|ctl| ctl.prepare_creation(self.control_connection));
+        let job = MoveTab {
+            connection: self.control_connection,
+            session: self.session_id.clone(),
+            title: self.tab_title_by_id(&tab),
+            tab,
+            create,
+            done,
+        };
+        if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::MoveTab(job)).is_ok()) {
+            self.toast("Couldn't move the tab: not connected", true);
+            cx.notify();
+            return;
+        }
+        let stamp = transfer_tab::Stamp { incarnation: self.control_incarnation, connection: self.control_connection };
+        self.tab_transfers.start_new_window(stamp);
+        cx.notify();
+        // The server and the request belong to the originating workspace, even if the user
+        // switches hosts or closes that window while the transfer is in flight.
+        let (rt, home, server, cli) =
+            (self.rt.clone(), self.local_server.clone(), self.server.clone(), self.started_via_cli_server);
+        let pending = PendingWindow::on(&server);
+        cx.spawn(async move |source, cx| {
+            let result = receipt.await.context("Lost the move result").and_then(|result| result);
+            cx.update(|cx| {
+                let _ = source.update(cx, |ws, cx| {
+                    ws.tab_transfers.finish_new_window(stamp);
+                    if ws.control_incarnation == stamp.incarnation
+                        && ws.current_control(stamp.connection)
+                        && result.as_ref().is_err_and(|error| unconfirmed_create_method(error).is_some())
+                    {
+                        ws.refresh_sessions();
+                    }
+                    cx.notify();
+                });
+                let prune = server.trim().starts_with("ssh://").then(|| rt.clone());
+                let opened = result.and_then(|dest| {
+                    if muted {
+                        crate::attention::Store::open(&server).set_tab(
+                            &dest.id,
+                            &dest.tab,
+                            crate::attention::TabFlags { muted: true, unread: false },
+                        );
+                    }
+                    gpui_linux::with_x11_window_activation(event_time, || {
+                        dest.open(|opening| open_workspace(rt, home, server, opening, cli, cx))
+                    })
+                });
+                if let Err(error) = opened {
+                    let unknown = unconfirmed_create_method(&error).is_some();
+                    let text = if unknown {
+                        CreatedThing::Session.unconfirmed(&error)
+                    } else {
+                        format!("Move Tab to New Window: {}", creation_error_toast(&error))
+                    };
+                    let report = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+                        if unknown {
+                            ws.toast_unconfirmed_create(text.clone());
+                        } else {
+                            ws.toast(text.clone(), true);
+                        }
+                        cx.notify();
+                    };
+                    if source
+                        .update(cx, |ws, cx| {
+                            if unknown {
+                                ws.notice_unconfirmed_create(stamp.incarnation, text.clone());
+                                cx.notify();
+                            } else {
+                                report(ws, cx);
+                            }
+                        })
+                        .is_err()
+                        && !workspace_windows(cx)
+                            .into_iter()
+                            .any(|window| window.update(cx, |ws, _, cx| report(ws, cx)).is_ok())
+                    {
+                        eprintln!("rex-gui: Move Tab to New Window: {error:#}");
+                    }
+                }
+                drop(pending);
+                if let Some(rt) = prune {
+                    prune_all_ssh_tunnels(&rt, &crate::settings::Settings::load(), cx);
+                }
+                quit_if_idle(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+fn session_name(title: &str, labels: &HashSet<&str>) -> String {
+    const LIMIT: usize = 128;
+    let cleaned = title.replace(char::is_control, " ");
+    let title = cleaned.trim();
+    let base = if title.is_empty() { "Tab" } else { title };
+    for n in 1u64.. {
+        let suffix = if n == 1 { String::new() } else { format!(" ({n})") };
+        let mut label: String = base.chars().take(LIMIT - suffix.len()).collect();
+        label.truncate(label.trim_end().len());
+        label.push_str(&suffix);
+        if !labels.contains(label.as_str()) {
+            return label;
+        }
+    }
+    unreachable!("a server's session count is bounded")
+}
+
+pub(super) fn check_source(view: Value, source: &str, tab: &str) -> Result<()> {
+    let view = session::unwrap_view(view);
+    let view = SessionView::of(&view);
+    ensure!(view.session_id() == Some(source) && view.window(tab).is_some(), "The tab is no longer in this session");
+    ensure!(view.windows().take(2).count() == 2, "This is the session's only tab");
+    Ok(())
+}
+
+async fn transfer<F: Future<Output = Result<Value>>, C: Future<Output = Result<String>>>(
+    source: &str,
+    tab: &str,
+    title: &str,
+    mut call: impl FnMut(&'static str, Value) -> F,
+    create: impl FnOnce(CreateSession) -> C,
+) -> Result<Destination> {
+    let source_id = json!({"session_id": source});
+    check_source(call("session.view", source_id.clone()).await?, source, tab)?;
+    let list = call("session.list", json!({})).await?;
+    let labels: HashSet<_> = list["sessions"]
+        .as_array()
+        .context("Missing session list")?
+        .iter()
+        .map(|entry| entry["label"].as_str().context("Missing session label"))
+        .collect::<Result<_>>()?;
+    let name = session_name(title, &labels);
+    // Omitting initial_windows creates a genuinely empty session. There is no shell to kill
+    // and no close (undoable or otherwise) to record on either window's connection.
+    let dest = create(CreateSession { label: Some(name.clone()), initial_windows: None }).await.map_err(|e| {
+        if is_create_unconfirmed(&e) {
+            e.context(format!("Creation of {name:?} was not confirmed; check the session list"))
+        } else {
+            e.context(format!("Could not create {name:?}"))
+        }
+    })?;
+    if dest == source {
+        return Err(anyhow::Error::new(MalformedCreateReply::for_operation::<CreateSession>())
+            .context(format!("No destination ID in create reply; check the session list for {name:?}")));
+    }
+    let moved = async {
+        // Another local action or a second client may have closed the other tab during create.
+        check_source(call("session.view", source_id).await?, source, tab)?;
+        let reply = call(
+            "session.transfer_window",
+            json!({"session_id":source,"window_id":tab,"to_session_id":dest,"focus":true}),
+        )
+        .await?;
+        ensure!(reply["revision"].is_u64() && reply["to_revision"].is_u64(), "Unrecognized transfer reply");
+        anyhow::Ok(())
+    }
+    .await;
+    // session.destroy has no revision/empty precondition. Even a fresh empty view can race
+    // a different client's new tab (or an unanswered transfer). Never destroy on that evidence.
+    moved.with_context(|| format!("Move not confirmed; left {name:?} in the session list"))?;
+    Ok(Destination { id: dest, name, tab: tab.to_owned() })
+}
+
+/// Bootstrap sees creations that raced the source window's list. Use the destination's
+/// unique ID in the suffix only for that race; never overwrite a deliberate external rename.
+fn collision_label(id: &str, name: &str, sessions: &[SessionEntry]) -> Option<String> {
+    if !sessions.iter().any(|s| s.id == id && s.label == name)
+        || !sessions.iter().any(|s| s.id != id && s.label == name)
+    {
+        return None;
+    }
+    let suffix = format!(" ({})", id.strip_prefix("session:").unwrap_or(id));
+    let prefix: String = name.chars().take(128usize.saturating_sub(suffix.chars().count())).collect();
+    Some(session_name(&(prefix + &suffix), &sessions.iter().map(|s| s.label.as_str()).collect()))
+}
+
+pub(super) async fn attach<F: Future<Output = Result<Value>>>(
+    id: &str,
+    tab: &str,
+    name: &str,
+    sessions: &[SessionEntry],
+    mut call: impl FnMut(&'static str, Value) -> F,
+) -> Result<(Value, Option<String>)> {
+    fn exact_window<'v>(raw: &'v Value, id: &str, tab: &str) -> Result<rex_core::view::Window<'v>> {
+        let view = SessionView::of(raw);
+        ensure!(view.session_id() == Some(id), "Unexpected session in destination view");
+        view.window(tab).context("The tab is no longer in its destination")
+    }
+
+    let target = json!({"session_id": id});
+    let attached = call("session.attach", target.clone()).await?;
+    let client = attached["client_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+    let initial = session::unwrap_view(attached);
+    let window = exact_window(&initial, id, tab)?;
+    let blocks: Vec<_> = window.blocks().map(|b| b.id().context("Missing block ID")).collect::<Result<_>>()?;
+    let mut warnings = Vec::new();
+    if initial["label"].as_str() == Some(name)
+        && let Some(label) = collision_label(id, name, sessions)
+        && let Err(e) = call("session.set_label", json!({"session_id":id, "label":label})).await
+    {
+        warnings.push(format!("Session rename not confirmed: {e:#}"));
+    }
+    let claim_error = if blocks.is_empty() {
+        None
+    } else {
+        call("session.own_block", json!({"session_id":id,"block_ids":blocks,"mode":"take"})).await.err()
+    };
+    // Read after the follow-ups so we don't open on stale ownership or focus.
+    let mut fresh = session::unwrap_view(call("session.view", target.clone()).await?);
+    exact_window(&fresh, id, tab)?;
+    if SessionView::of(&fresh).active_window_id() != Some(tab) {
+        let focused = call("session.focus_window", json!({"session_id":id, "window_id":tab})).await;
+        fresh = session::unwrap_view(call("session.view", target).await?);
+        exact_window(&fresh, id, tab)?;
+        if SessionView::of(&fresh).active_window_id() != Some(tab) {
+            focused.context("Could not confirm the moved tab is active")?;
+            anyhow::bail!("The moved tab did not remain active");
+        }
+        if let Err(e) = focused {
+            warnings.push(format!("Tab focus request not confirmed: {e:#}"));
+        }
+    }
+    if let Some(e) = claim_error {
+        let view = SessionView::of(&fresh);
+        // on_view claims unowned blocks anywhere in this session, including panes
+        // that changed tabs. Don't hand it an unanswered claim to make again.
+        if control::is_unanswered(&e)
+            && blocks
+                .iter()
+                .any(|id| view.block(id).is_some_and(|b| client.as_deref().is_none_or(|ours| b.owner() != Some(ours))))
+        {
+            return Err(e.context("Could not reconcile pane ownership"));
+        }
+        warnings.push(format!("Pane ownership request not confirmed: {e:#}"));
+    }
+    Ok((fresh, (!warnings.is_empty()).then(|| warnings.join("; "))))
+}
+
+#[cfg(test)]
+mod tests;

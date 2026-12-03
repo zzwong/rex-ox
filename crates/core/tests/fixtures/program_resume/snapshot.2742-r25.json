@@ -1,0 +1,23 @@
+[
+  {
+    "event": {"reason": "detected", "records": [
+      {"source": "detected", "program": "resume-detect", "untrusted_reason": "extra_argument",
+       "reported_at": "2000-01-01T00:00:00Z"}
+    ]},
+    "reply": {"records": [
+      {"program": "resume-detect", "untrusted_reason": "extra_argument", "reported_at": "2000-01-01T00:00:00Z",
+       "command": ["resume-detect"]}
+    ]}
+  },
+  {
+    "event": {"reason": "rules_changed", "records": [
+      {"program": "resume-demo", "chosen": true, "trusted": true,
+       "rule": "fixture-rule", "reported_at": "2000-01-01T00:00:01Z"}
+    ]},
+    "reply": {"records": [
+      {"program": "resume-demo", "chosen": true, "trusted": true, "rule": "fixture-rule",
+       "reported_at": "2000-01-01T00:00:01Z", "command": ["resume-demo", "-I", "fixture.py", "--restored"],
+       "reported_command": ["resume-demo", "-I", "fixture.py", "--restored", "--demo-extra"]}
+    ]}
+  }
+]

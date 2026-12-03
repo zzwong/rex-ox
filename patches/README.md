@@ -1,0 +1,136 @@
+# Vendor patches
+
+## Verify all four trees offline
+
+From the repository root, pass local copies of the published crate archives
+and a local Git repository containing the renderer revision listed below:
+
+```sh
+scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gpui-pre-wgpu /path/to/accesskit_atspi_common-0.19.1.crate /path/to/gpui-pre-0.3.14.crate
+```
+
+The inputs can come from Cargo's `registry/cache/` and `git/db/` directories
+if those caches already have them. The renderer input can also be a local
+clone; its checked-out branch and working files are not used. The verifier
+checks the archives' SHA-256 sums, exports the pinned renderer files, and applies
+[`series`](series) in order with `patch -p3 --fuzz=0`. It works in a temporary
+directory and prints a diff against the checkout's `vendor/` on drift,
+including uncommitted changes. It never fetches; Cargo and CI builds still
+use the vendored files directly. Add new patches to `series` in replay order
+and describe them below.
+
+To exercise the verifier's success and failure paths with the same inputs:
+
+```sh
+sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gpui-pre-wgpu /path/to/accesskit_atspi_common-0.19.1.crate /path/to/gpui-pre-0.3.14.crate
+```
+
+## AT-SPI bridge
+
+`vendor/accesskit_atspi_common` starts from the published 0.19.1 archive
+(SHA-256 `023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636`).
+Exclude the standalone `Cargo.lock` and Cargo's `.cargo-ok` cache marker.
+This backports `6ee0558`; run `cargo test --locked -p accesskit_atspi_common`.
+Remove this backport when the locked AccessKit family includes that change
+and the same checks pass. Leave the separate GPUI patches in place.
+
+`accesskit_atspi_common-0.19.1-expanded.patch` reports an explicitly set
+expanded property as Expandable and either Expanded or Collapsed, including
+for non-tree disclosures. Keep it until independently verified redundant.
+Its unit tests cover both tree items and buttons with all three property values.
+
+## GPUI core
+
+`vendor/gpui-pre` starts from the published 0.3.14 crate without its standalone
+`Cargo.lock`. `gpui-pre-0.3.14-finger-scroll-dispatch.patch` consumes the native
+finger marker before opening the app update and scopes it to that window
+input dispatch, before GPUI flushes deferred effects. It does not change the
+scroll event type. `cargo test --locked -p rex-gui stage::pointer::tests::finger_provenance`
+runs real GPUI listeners, including nested dispatch and deferred redispatch.
+Remove the core patch and path override when the locked GPUI delivers equivalent
+provenance without leaking it into either case.
+
+## Linux platform
+
+Cargo builds the tracked `vendor/gpui-pre-linux` sources through
+`[patch.crates-io]`. The baseline is the published 0.3.14 crate without its
+standalone `Cargo.lock`. The patch series is:
+
+1. `gpui-pre-linux-0.3.14-activation.patch`: Wayland startup activation.
+2. `gpui-pre-linux-0.3.14-keycode.patch`: physical key data and repeat tracking.
+3. `gpui-pre-linux-0.3.14-x11-demand.patch`: wake X11 rendering on demand.
+4. `gpui-pre-linux-0.3.14-startup-token.patch`: accept a Wayland startup token captured by the caller.
+5. `gpui-pre-linux-0.3.14-x11-activation.patch`: carry an X11 input timestamp across an asynchronous window open and request focus once the window manager can show it, unless newer input supersedes it.
+6. `gpui-pre-linux-0.3.14-atlas-stats.patch`: report per-window atlas counters on X11 and Wayland with the optional `atlas-stats` feature.
+7. `gpui-pre-linux-0.3.14-glyph-paint-cache.patch`: expose the renderer's glyph tile reuse scope.
+8. `gpui-pre-linux-0.3.14-x11-file-drop.patch`: use the XDND event position and a complete URI list for file drops, and dispatch drag motion only after GPUI has the file payload.
+9. `gpui-pre-linux-0.3.14-wayland-file-drop.patch`: accept URI offers with the drag's enter serial and keep coordinates current while reading the paths.
+   The included `uri_read_uses_the_latest_drag_position` unit test is not run
+   by `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
+10. `gpui-pre-linux-0.3.14-notification-activation.patch`: activate an existing Wayland window with a token from an external user gesture.
+11. `gpui-pre-linux-0.3.14-altgr.patch`: report XKB LevelThree in key-down metadata on X11 and Wayland, and preserve the text it selects when Ctrl is held.
+    The new unit tests in `src/linux/x11/client.rs` are not run by
+    `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
+12. `gpui-pre-linux-0.3.14-x11-min-size.patch`: convert logical window minimums to device pixels using the fixed scale of the X11 connection, without exceeding the GPU size limit.
+13. `gpui-pre-linux-0.3.14-late-file-drop.patch`: retain released file drops until the URI list arrives, and reject stalled transfers on X11 and Wayland.
+    The new Wayland unit tests in `src/linux/wayland/client.rs` are not run by
+    `cargo test --workspace` because `gpui-pre-linux` is not a workspace member.
+14. `gpui-pre-linux-0.3.14-x11-key-release.patch`: request XKB detectable auto-repeat so the server reports only real releases; preserve consecutive releases in the fallback for servers that do not support it.
+15. `gpui-pre-linux-0.3.14-key-held.patch`: expose the current key-down's repeat flag to GPUI actions and keystroke interceptors, which get no raw key-down event.
+16. `gpui-pre-linux-0.3.14-key-up-code.patch`: expose the XKB keycode and raw modifiers during nonmodifier release dispatch on X11 and Wayland without replacing key-down metadata.
+17. `gpui-pre-linux-0.3.14-wayland-pane-clipboard.patch`: prefer supported images for pane paste on Wayland, request bytes only when the paste starts, bound the background read by size and time, and reject replaced selections. Ordinary clipboard and PRIMARY reads and X11 paste keep their existing behavior.
+18. `gpui-pre-linux-0.3.14-x11-pane-clipboard.patch`: negotiate and read pane paste data off the X11 event thread, page image data within the size and time limits without staging a second copy of the tail, and discard reads from replaced owners.
+    For the X11 integration tests, set `REX_TEST_PANE_X11_DISPLAY` and `XAUTHORITY` to a private lab's Xvfb display and authority file, then run `cargo test --locked -p gpui-pre-linux --lib pane_clipboard::tests::x11_ -- --ignored --nocapture` from the workspace root.
+19. `gpui-pre-linux-0.3.14-reveal-result.patch`: let callers opt into receiving the result of a folder reveal on X11 and Wayland without changing the existing `reveal_path` behavior.
+20. `gpui-pre-linux-0.3.14-pane-clipboard-properties.patch`: run Wayland's `read_bounded` loop with a scripted read closure and X11's `PropertyTransfer` loop with scripted property I/O. The fd adapter still polls and enforces its deadline; the X11 adapter still observes owner changes and takes the server grab for short tails. The tests use the repository's shared seed helper, so run them from the workspace root: `cargo test --locked -p gpui-pre-linux --lib pane_clipboard`.
+21. `gpui-pre-linux-0.3.14-finger-scroll.patch`: expose Wayland finger provenance to synchronous `ScrollSource::Pointer` listeners and send one zero-delta end when the last raw axis stops. The patch starts from the Linux tree with entries 1–20 applied. `cargo test --locked -p gpui-pre-linux --lib` covers frame assembly and axis stops. Remove it when the locked GPUI reports equivalent finger provenance and lifecycle boundaries without changing wheel or pixel deltas, and the same checks pass.
+22. `gpui-pre-linux-0.3.14-finger-scroll-boundaries.patch`: ignore zero-axis packets when deciding whether a finger stream is still active, and reset the stream when the pointer target is blocked by a modal or loses keyboard focus. Remember the blocked frame's source for wheel unit conversion without delivering its movement or advancing the gesture. Run `cargo test --locked -p gpui-pre-linux --lib wayland::scroll`. Remove this with the finger-scroll patch when the replacement passes the same boundary tests.
+23. `gpui-pre-linux-0.3.14-finger-scroll-dispatch.patch`: mark native finger input for the GPUI core dispatch patch rather than keeping it set across the platform callback. Apply after the core patch and Linux entries 1–22. Remove it with the matching core patch.
+24. `gpui-pre-linux-0.3.14-keyboard-preview.patch`: expose the focused window's Ctrl+Shift key-down candidates from the active XKB state. Apply after the finger-scroll dispatch patch. The preview excludes LevelThree and Compose-owned keys without changing live input state. Run `cargo test --locked -p gpui-pre-linux --lib keyboard_preview` to check layout mapping and Compose isolation.
+25. `gpui-pre-linux-0.3.14-x11-finger-scroll.patch` (#910): mark smooth scroll from X11 slave pointers that advertise at least two gesture or dependent-touch contacts. Devices with scroll axes alone and button-emulated motion keep ordinary pointer scrolling. Button-emulated scrolling interrupts a pending finger burst even on the same device. End a burst after 120 ms without scroll movement; this is an idle threshold, not a finger-lift signal. Track each XI2 master pointer's hovered window, reseed its scroll axes when a grab sends a leave, and read its paired modifiers at idle. Button-free motion confirms delivery when a grab ends over its own window without an enter. Preserve the deadline across restacks that do not change geometry. Apply after the core patch and Linux entries 1–24. Run `cargo test --locked -p gpui-pre-linux --lib` for the classifier, fractional deltas, idle deadline, emulated motion, ungrab and geometry checks. Remove this patch when the locked GPUI supplies equivalent provenance and boundaries without changing wheel deltas, and the same checks pass.
+
+26. `gpui-pre-linux-0.3.14-bounded-text-pane-clipboard.patch` (#1116): bind text-only pane pastes to the original selection without requesting images. On X11, cap text before reading property data and after Latin-1 conversion. Wayland keeps its bounded pipe read. Ordinary clipboard and PRIMARY reads are unchanged. Run the `pane_clipboard` tests and the private Xvfb tests described in entry 18.
+
+## Renderer
+
+Cargo also builds `vendor/gpui-pre-wgpu` through `[patch.crates-io]`. Its
+baseline is the previously pinned renderer revision
+`6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`, including Vulkan-first adapter
+selection, variable font weight, and a 1 MiB initial instance buffer (#213).
+Only `Cargo.toml`, `LICENSE-APACHE`, `src/`, and `benches/` from that revision
+are vendored. The patch series is:
+
+1. `gpui-pre-wgpu-0.3.14-atlas-stats.patch`: count atlas lookups and actual
+   queue writes, which aren't visible through `PlatformAtlas`.
+2. `gpui-pre-wgpu-0.3.14-glyph-paint-cache.patch`: reuse resolved glyph tiles
+   within a paint scope, keyed by the complete `RenderGlyphParams` and
+   invalidated when glyphs can be removed or the atlas is reset. This patch
+   also changes the `atlas-stats` workload guard from a boolean to a depth
+   counter so nested guards can drop in any order.
+3. `gpui-pre-wgpu-0.3.14-lazy-pipelines.patch`: prepare underline, color sprite,
+   and subpixel sprite pipelines only for a frame that will use them. Keep path
+   tiles eager and remove the unused WGPU surface pipeline. The renderer tests
+   count builds and binds and read back pixels on Linux. To run them, add
+   `vendor/gpui-pre-wgpu` to the workspace members in a scratch checkout and run
+   `cargo test -p gpui-pre-wgpu --features test-support --lib -- --test-threads=1`.
+   Run the tests serially because the renderers share a headless device. The
+   crate's text tests also need these Zed fixtures in the workspace's `assets/fonts/`:
+   `lilex/Lilex-Regular.ttf`, `lilex/Lilex-Bold.ttf`, and
+   `ibm-plex-sans/IBMPlexSans-Regular.ttf`.
+4. `gpui-pre-wgpu-0.3.14-concurrent-startup-pipelines.patch`: build the five
+   required pipelines in three scoped lanes for the first qualifying Linux
+   window on Vulkan RADV with at least four available logical CPUs. Leave
+   later windows, pipeline rebuilds, device recovery, and headless rendering
+   serial. The policy and grouped-builder tests run with the vendored renderer
+   tests above.
+
+The `gpui-base` fork stops caret timers in inactive windows; rex-gui sets the
+idle timeout through the published theme API. It remains pinned by revision in
+`Cargo.toml`.
+
+To regenerate a Linux patch, compare the edited vendor sources against that
+patch's baseline, with paths rooted at `vendor/gpui-pre-linux/`. On the
+baseline tree, `git apply --check <patch>` should succeed, and applying the
+patches in order should reproduce the tracked sources. For a follow-up patch,
+use the existing patched tree as the incremental baseline rather than
+recording previous changes again.

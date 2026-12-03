@@ -1,0 +1,61 @@
+# These pins bind the native licence snapshots to the sources used for release.
+ghostty_lock = "567f5ab369c548aac1f4626cd9bbe685a82507cac78fbd5880722e602e7a3b09"
+zig = "0.17.1"
+gpui_kit_assets = "0.11.0"
+reviewed_licences = [
+    "0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "CC0-1.0",
+    "CDLA-Permissive-2.0", "GCC-exception-3.1", "GPL-2.0-only", "ISC", "LLVM-exception",
+    "MIT", "MPL-2.0", "Unicode-3.0", "Unlicense", "Zlib",
+]
+
+# Names and bytes of the reviewed inputs. A matching digest records which
+# files were reviewed; it does not clear the open artwork or protocol rights.
+[file_set_sha256]
+marks = "c6ec7740e90ed29be4f53856f0710b74b95dd3a4aad80c8f398acc76a3993709"
+glyphs = "737f6ecd2ca0c9be7dd9f20f767f4f49d46e8d96f7b3637988823a5f83bfa24e"
+"settings masks" = "0f5649c4050300eb2e6ba587ca03c257406a9da20cac7d23fc8086946fb5da3e"
+launcher = "af6099025e652a6cc8d8159376f8c806643e413fbf5e47a572fddcd2ce432326"
+"GPUI Kit icons" = "39fb5727588d5295b4404f452c9b67403524298b9dca50f1ca761f9bcc7b018a"
+"notice snapshots" = "f49a6a4657d745b9494a951e3723e19d731f6315710b7e9a63633a69953bdd3c"
+"accesskit_atspi_common 0.19.1" = "0f695573c1e9eb5981cbfc4ff700996aa1bec91728e8e4f5c936d9ce3bfd6edc"
+"gpui-base 0.11.0" = "b9570ae496bb78eac364e835cb0be17bd28208d90f7a017b05116dca2d167215"
+"gpui-pre 0.3.14" = "be0655055570b8c1c740ab0210264bdc85523c63196b38494ca289ab9dc246c3"
+"gpui-pre-linux 0.3.14" = "4cb55e18a2823a359336ee4398ae253ddc435920bba4b99adbe8ced824b110ba"
+"gpui-pre-wgpu 0.3.14" = "cbcd1ef21e5a0a49e8b9f1bf9d5b06d6f033403392de065cede806845a25e30b"
+
+# Exact published versions lacking a primary licence file. Cargo declares the
+# terms; use the standard text and retain any attributions in the archive.
+[fallback]
+"accesskit 0.24.1" = "Apache-2.0"
+"accesskit_atspi_common 0.19.1" = "Apache-2.0"
+"accesskit_consumer 0.38.0" = "Apache-2.0"
+"accesskit_unix 0.22.1" = "Apache-2.0"
+"gpui-kit 0.11.0" = "Apache-2.0"
+"gpui-kit-assets 0.11.0" = "Apache-2.0"
+"lyon_geom 1.0.20" = "Apache-2.0"
+"lyon_path 1.0.19" = "Apache-2.0"
+"mac 0.1.1" = "Apache-2.0"
+"pathfinder_geometry 0.5.1" = "Apache-2.0"
+"pathfinder_simd 0.5.6" = "Apache-2.0"
+"profiling 1.0.18" = "Apache-2.0"
+"spirv 0.4.0+sdk-1.4.341.0" = "Apache-2.0"
+"svg_fmt 0.4.5" = "Apache-2.0"
+"zune-inflate 0.2.54" = "Apache-2.0"
+
+# Actual licence texts from source releases or distribution copyright records.
+[upstream]
+"harfrust 0.5.2" = ["harfrust-0.5.2-LICENSE.txt", "harfbuzz-COPYING.txt"]
+"rust-i18n-support 4.2.4" = ["rust-i18n-support-4.2.4-LICENSE.txt"]
+"seahash 4.1.0" = ["seahash-4.1.0-LICENSE.txt"]
+"taffy 0.15.1" = ["taffy-0.15.1-LICENSE.txt"]
+"xim-ctext 0.3.0" = ["xim-LICENSE.txt"]
+"xim-parser 0.2.2" = ["xim-LICENSE.txt"]
+
+# Non-root files that cover copied sources or data, not test fixtures.
+[extra]
+"freetype-sys 0.20.1" = ["freetype2/LICENSE.TXT", "freetype2/docs/FTL.TXT", "freetype2/src/gzip/zlib.h"]
+"regex-syntax 0.8.12" = ["src/unicode_tables/LICENSE-UNICODE"]
+"ring 0.17.14" = ["third_party/fiat/LICENSE", "src/polyfill/once_cell/LICENSE-APACHE", "src/polyfill/once_cell/LICENSE-MIT"]
+"tracing-core 0.1.36" = ["src/spin/LICENSE"]
+"wayland-protocols 0.32.13" = ["protocols/COPYING"]
+"wayland-protocols-plasma 0.3.12" = ["plasma-wayland-protocols/COPYING.LIB"]

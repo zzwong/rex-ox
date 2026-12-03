@@ -1,0 +1,78 @@
+use gpui_kit::Modifiers;
+
+use super::{Command, FocusOrder, Ordered, Value, focus_direction_payload, json};
+use crate::workspace::ordered_queue;
+
+#[::core::prelude::v1::test]
+fn directional_focus_only_disables_wrap_when_asked() {
+    let actions = crate::actions::ClientActions::new();
+    let mut args = json!({"direction": "left", "wrap": false});
+    let cmd = actions.command("pane.focus", Some(&args)).unwrap();
+    assert_eq!(
+        focus_direction_payload("s1", "left", &cmd),
+        json!({
+            "session_id": "s1", "direction": "left", "wrap": false,
+        })
+    );
+    args["wrap"] = json!(true);
+    let cmd = actions.command("pane.focus", Some(&args)).unwrap();
+    assert_eq!(focus_direction_payload("s1", "left", &cmd)["wrap"], true);
+    for (key, direction) in [("h", "left"), ("j", "down"), ("k", "up"), ("l", "right")] {
+        let row = actions.command(&format!("pane.focus.{direction}"), None).unwrap();
+        let stroke = gpui_kit::Keystroke { key: key.into(), key_char: None, modifiers: Modifiers::default() };
+        let leader = crate::hints::follow(&stroke, &Value::Null).unwrap();
+        for cmd in [row, leader] {
+            assert_eq!(cmd, Command::Focus(direction));
+            assert_eq!(focus_direction_payload("s1", direction, &cmd)["wrap"], true);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn tab_choices_wait_for_submission_of_queued_undo_and_focus() {
+    let mut order = FocusOrder::default();
+    assert!(!order.pending(1));
+
+    let undo_sent = order.track(1);
+    assert!(order.pending(1));
+    let focus_sent = order.track(1);
+    let _ = undo_sent.send(());
+    assert!(order.pending(1));
+    focus_sent.send(()).unwrap();
+    assert!(!order.pending(1));
+
+    let undo_sent = order.track(1);
+    undo_sent.send(()).unwrap();
+    assert!(!order.pending(1));
+}
+
+#[::core::prelude::v1::test]
+fn a_float_restore_waits_for_its_resize_and_keeps_a_later_focus_behind_it() {
+    let (tx, mut worker) = ordered_queue::channel();
+    tx.send(Ordered::Call("session.resize_layer".into(), json!({}))).unwrap();
+    let mut order = FocusOrder::default();
+    order.queue(&tx, 1, "session.set_layer_state", json!({"state":"normal", "focus":true}), None, false);
+    assert!(order.pending(1), "the later focus must use the same queue");
+    order.queue(&tx, 1, "session.focus_next_pane", json!({"wrap":true}), None, false);
+    assert!(matches!(worker.try_recv(), Ok(Ordered::Call(method, _)) if method == "session.resize_layer"));
+    for method in ["session.set_layer_state", "session.focus_next_pane"] {
+        assert!(order.pending(1));
+        let Ordered::Focus { connection: 1, method: queued, sent: receipt, .. } = worker.try_recv().unwrap() else {
+            panic!("expected a queued focus-changing {method}");
+        };
+        assert_eq!(queued, method);
+        receipt.send(()).ok();
+    }
+    assert!(!order.pending(1));
+}
+
+#[::core::prelude::v1::test]
+fn tab_choices_do_not_wait_for_a_skipped_undo_or_a_stale_connection() {
+    let mut order = FocusOrder::default();
+    drop(order.track(1));
+    assert!(!order.pending(1));
+
+    let old = order.track(1);
+    assert!(!order.pending(2));
+    assert!(old.send(()).is_err());
+}

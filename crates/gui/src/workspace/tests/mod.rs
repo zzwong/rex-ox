@@ -1,0 +1,1363 @@
+pub(super) mod drag_resize;
+mod script_question_routing;
+mod tab_transition;
+
+use std::sync::Arc;
+
+use gpui_kit::Modifiers;
+use serde_json::json;
+
+use super::*;
+use crate::settings::ToolbarLayout;
+
+#[::core::prelude::v1::test]
+fn new_windows_and_empty_servers_create_but_existing_sessions_only_attach() {
+    use InitialSession::{Attach, Create, Resolve, Transfer};
+
+    let existing = [session::SessionEntry { id: "id".into(), label: "work".into() }];
+    assert_eq!(Opening::NewSession.initial_session(&existing).unwrap(), Create(None));
+    assert_eq!(Opening::Pick(None).initial_session(&[]).unwrap(), Create(Some("main")));
+    assert_eq!(Opening::Restore("gone".into()).initial_session(&[]).unwrap(), Create(Some("main")));
+    assert_eq!(Opening::Pick(None).initial_session(&existing).unwrap(), Attach("id"));
+    assert_eq!(Opening::Pick(Some("work".into())).initial_session(&existing).unwrap(), Resolve("work"));
+    assert_eq!(Opening::Restore("id".into()).initial_session(&existing).unwrap(), Attach("id"));
+    assert_eq!(Opening::Restore("gone".into()).initial_session(&existing).unwrap(), Attach("id"));
+    assert_eq!(
+        Opening::Transferred { id: "id".into(), tab: "w".into(), name: "work".into() }.initial_session(&[]).unwrap(),
+        Transfer { id: "id", tab: "w", name: "work" }
+    );
+}
+
+#[::core::prelude::v1::test]
+fn remote_onboarding_disables_agents_and_cannot_submit_a_migration_split() {
+    use crate::onboarding::{MigrationChoice, MigrationPage};
+
+    let local = "/lab/local.sock";
+    let status = crate::agents::parse_status_json(r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#);
+    let local_page = MigrationPage::new("unix:///lab/local.sock", local, Some(&status), Some(true));
+    assert!(local_page.agent_enabled("pi"));
+    assert!(local_page.split("session", "walkthrough", "pi").is_some());
+    for destination in ["unix:///lab/remote.sock", "http://127.0.0.1:4321", "ssh://terminal.example"] {
+        let page = MigrationPage::new(destination, local, Some(&status), Some(true));
+        assert!(!page.agent_enabled("pi"));
+        assert!(!page.agent_enabled("agy"));
+        assert_eq!(page.agent_note("codex"), None);
+        assert_eq!(MigrationPage::new(destination, local, None, None).agent_note("pi"), None);
+        assert!(!page.can_continue(Some(MigrationChoice::Agent("pi"))));
+        assert!(page.can_continue(Some(MigrationChoice::Skip)));
+        assert_eq!(
+            page.caption(Some(MigrationChoice::Skip)),
+            "Agents start from here only on this computer's server. Copy the prompt to use one anywhere."
+        );
+        assert!(page.split("session", "walkthrough", "pi").is_none());
+    }
+}
+
+#[::core::prelude::v1::test]
+fn queued_chunks_join_per_block_in_order() {
+    let chunk = |b: &str, s: &str| DataMsg::Chunk { block: b.into(), bytes: s.as_bytes().to_vec() };
+    let bytes = |m: DataMsg| match m {
+        DataMsg::Chunk { block, bytes } => format!("{block}:{}", String::from_utf8(bytes).unwrap()),
+        _ => "other".into(),
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for m in [chunk("a", "2"), chunk("a", "3"), chunk("b", "x"), chunk("a", "4")] {
+        tx.send(m).unwrap();
+    }
+    let mut held = None;
+    assert_eq!(bytes(join_chunks(chunk("a", "1"), &mut rx, &mut held)), "a:123");
+    assert_eq!(bytes(join_chunks(held.take().unwrap(), &mut rx, &mut held)), "b:x");
+    assert_eq!(bytes(held.take().unwrap()), "a:4");
+    assert!(rx.try_recv().is_err());
+
+    let big = "y".repeat(MAX_JOINED);
+    tx.send(chunk("a", "z")).unwrap();
+    assert_eq!(bytes(join_chunks(chunk("a", &big), &mut rx, &mut held)).len(), MAX_JOINED + 2);
+    assert!(held.is_none());
+    assert_eq!(bytes(rx.try_recv().unwrap()), "a:z");
+}
+
+#[::core::prelude::v1::test]
+fn invisible_preedit_owns_its_key_and_the_next_key() {
+    with_activity_workspace("invisible_preedit_owns_its_key_and_the_next_key", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let enter = Keystroke::parse("enter").unwrap();
+                ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+                assert!(ws.marked_text.is_none());
+                assert!(ws.composition_owns_key(&enter));
+                assert!(ws.composition_owns_key(&enter));
+                assert!(!ws.composition_owns_key(&enter), "a canceled compose sequence must not leave the guard armed");
+                ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+                ws.replace_text_in_range(None, "é", window, cx);
+                assert!(!ws.composition_owns_key(&enter));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn compose_can_continue_invisibly_after_visible_preedit() {
+    with_activity_workspace("compose_can_continue_invisibly_after_visible_preedit", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let enter = Keystroke::parse("enter").unwrap();
+                for key in ["multi_key", "f", "dead_greek"] {
+                    let stroke = Keystroke { key: key.into(), key_char: None, modifiers: Modifiers::default() };
+                    ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+                    ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+                    assert!(ws.composition_owns_key(&stroke));
+                    assert!(ws.composition_owns_key(&enter), "the next key can cancel without a new mark");
+                    assert!(!ws.composition_owns_key(&enter));
+                }
+
+                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                let tab = KeyDownEvent {
+                    keystroke: Keystroke::parse("tab").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                let compose = Keystroke { key: "multi_key".into(), key_char: None, modifiers: Modifiers::default() };
+                ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
+                ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+                assert!(ws.composition_owns_key(&compose));
+                let before = ws.cursor_blink_gen;
+                ws.tab_key(false, Some(&tab), window, cx);
+                assert_eq!(ws.cursor_blink_gen, before, "Tab cancels Compose without reaching the terminal");
+                ws.tab_key(false, Some(&tab), window, cx);
+                assert_ne!(ws.cursor_blink_gen, before, "the next Tab reaches the terminal normally");
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn clearing_visible_preedit_leaves_enter_for_the_terminal() {
+    with_activity_workspace("clearing_visible_preedit_leaves_enter_for_the_terminal", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                assert!(ws.is_terminal_block("b1"));
+                let enter = Keystroke::parse("enter").unwrap();
+                for commit_first in [false, true] {
+                    ws.replace_and_mark_text_in_range(None, "編", None, window, cx);
+                    assert!(ws.composition_owns_key(&enter));
+                    if commit_first {
+                        ws.replace_text_in_range(None, "編", window, cx);
+                    }
+                    ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+
+                    let before = ws.cursor_blink_gen;
+                    ws.on_key_down(
+                        &KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false },
+                        window,
+                        cx,
+                    );
+                    assert_ne!(ws.cursor_blink_gen, before, "Enter must reach the terminal key path");
+                }
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn remote_send_key_requires_a_focused_terminal_with_or_without_a_target() {
+    with_activity_workspace("remote_send_key_requires_a_focused_terminal_with_or_without_a_target", |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                ws.view = focused_pane_view("com.superlogical.onboarding.onboarding");
+                for target in [None, Some("b1")] {
+                    assert_eq!(
+                        ws.check_remote_send_key(target),
+                        Err(Refusal::new(Code::Refused, "pane.send_key needs a terminal pane."))
+                    );
+                }
+                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                assert_eq!(ws.check_remote_send_key(None), Ok(()));
+                assert_eq!(ws.check_remote_send_key(Some("b1")), Ok(()));
+                assert_eq!(
+                    ws.check_remote_send_key(Some("b2")),
+                    Err(Refusal::new(Code::Refused, "pane.send_key only works on the focused pane."))
+                );
+            })
+            .unwrap();
+    });
+}
+
+pub(crate) fn feed_test_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) {
+    ws.streams.entry(block.to_owned()).or_insert_with(|| watch::channel(()).0.into());
+    ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: bytes.to_vec() });
+}
+
+pub(crate) fn replace_test_terminal_stream(ws: &mut Workspace, block: &str, snapshot: Vec<u8>) {
+    ws.streams.insert(block.to_owned(), watch::channel(()).0.into());
+    ws.on_data(DataMsg::Open { block: block.to_owned(), nonce: 1 });
+    ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: snapshot });
+}
+
+pub(crate) fn focused_pane_view(flavor: &str) -> Value {
+    json!({"active_window_id":"w1", "windows":[{
+        "window_id":"w1", "focused_block_id":"b1",
+        "layers":[{"blocks":[{"block_id":"b1", "flavor":flavor}]}],
+    }]})
+}
+
+#[::core::prelude::v1::test]
+fn escape_leaves_a_nonexclusive_mode_before_copy_mode() {
+    with_activity_workspace("escape_leaves_a_nonexclusive_mode_before_copy_mode", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                enter_scrolled_copy_mode(ws, window, cx);
+                ws.take_keymap(&json!({"modes": [{"name": "nav"}]}));
+                ws.key_state.enter("nav", false);
+
+                let key = KeyDownEvent {
+                    keystroke: Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.on_key_down(&key, window, cx);
+                assert!(ws.key_state.modes.is_empty());
+                assert!(ws.copy.is_some());
+
+                ws.on_key_down(&key, window, cx);
+                assert!(ws.copy.is_none());
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn paste_during_a_copy_mode_character_find_returns_to_live_output() {
+    assert_copy_mode_input(
+        "paste_during_a_copy_mode_character_find_returns_to_live_output",
+        "block.method",
+        json!({"block_id": "b1", "method": "write", "args": {"data": "paste once"}}),
+        Some("paste once"),
+        |ws, window, cx| {
+            ws.on_key_down(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse("f").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                window,
+                cx,
+            );
+            assert!(ws.copy.as_ref().unwrap().awaiting_find_char());
+            ws.on_key_down(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-shift-v").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                window,
+                cx,
+            );
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn local_send_key_leaves_copy_mode_and_returns_to_live_output() {
+    let key = rex_core::keys::RexKey::typed('j');
+    assert_copy_mode_input(
+        "local_send_key_leaves_copy_mode_and_returns_to_live_output",
+        "client.key",
+        json!({"key": key.to_json()}),
+        None,
+        |ws, window, cx| ws.command_in(Command::SendKey(key), window, cx),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn remote_send_key_leaves_copy_mode_and_returns_to_live_output() {
+    let key = rex_core::keys::RexKey::typed('j');
+    assert_copy_mode_input(
+        "remote_send_key_leaves_copy_mode_and_returns_to_live_output",
+        "client.key",
+        json!({"block_id": "b1", "key": key.to_json()}),
+        None,
+        |ws, window, cx| {
+            let plan = crate::remote::Plan::Command { command: Command::SendKey(key), block: Some("b1".into()) };
+            ws.perform(plan, window, cx).unwrap();
+        },
+    );
+}
+
+pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    connect_test_peer(&listener).await
+}
+
+pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+pub(crate) fn install_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, TestPeer) {
+    let (rt, _, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
+    (rt, peer)
+}
+
+pub(crate) fn install_test_terminal_peer_with_report(
+    ws: &mut Workspace,
+    report: impl Fn(String) + Send + Sync + 'static,
+) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
+    ws.server = format!("http://{}", listener.local_addr().unwrap());
+    install_test_terminal_control(ws, ctl, rt.handle().clone(), report);
+    (rt, listener, peer)
+}
+
+pub(crate) fn install_test_terminal_control(
+    ws: &mut Workspace,
+    ctl: Control,
+    rt: Handle,
+    report: impl Fn(String) + Send + Sync + 'static,
+) {
+    ws.session_id = "fixture".into();
+    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+    ws.link = Link::Up;
+    ws.control_incarnation += 1;
+    ws.control_connection = ctl.connection();
+    ws.attachment_connection = ws.control_connection;
+    ws.rt = rt;
+    ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), report));
+    ws.ctl = Some(ctl);
+}
+
+pub(crate) fn accept_test_terminal_generation(ws: &mut Workspace, attached: bool) {
+    ws.control_connection = ws.ctl.as_ref().unwrap().connection();
+    if attached {
+        ws.attachment_connection = ws.control_connection;
+    }
+}
+
+#[::core::prelude::v1::test]
+fn socket_loss_dismisses_a_loading_path_browser() {
+    with_test_workspace(module_path!(), "socket_loss_dismisses_a_loading_path_browser", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let (_rt, _peer) = install_test_terminal_peer(ws);
+                ws.open_palette(crate::palette::Mode::Dirs(crate::dirs::Purpose::Insert), window, cx);
+                let browser = ws.palette.as_ref().unwrap().browse.as_ref().unwrap();
+                assert!(browser.start.is_empty() && browser.listing.is_none());
+                ws.on_event(control::Event::Lost("fixture socket lost".into()), window, cx);
+                assert!(ws.palette.is_none());
+            })
+            .unwrap();
+    });
+}
+
+pub(crate) async fn connect_test_peer(
+    listener: &tokio::net::TcpListener,
+) -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (control, peer) = tokio::join!(Control::connect(&endpoint), accept_test_peer(listener, false));
+    let (ctl, events) = control.unwrap();
+    (ctl, events, peer)
+}
+
+pub(crate) async fn accept_test_peer(listener: &tokio::net::TcpListener, resumed: bool) -> TestPeer {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (stream, _) = listener.accept().await.unwrap();
+        accept_test_stream(stream, resumed).await
+    })
+    .await
+    .expect("test control handshake")
+}
+
+pub(crate) async fn accept_test_stream<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    resumed: bool,
+) -> tokio_tungstenite::WebSocketStream<S> {
+    accept_test_stream_with_limit(stream, resumed, 1_048_576).await
+}
+
+pub(super) async fn accept_test_stream_with_limit<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    resumed: bool,
+    max_message_bytes: usize,
+) -> tokio_tungstenite::WebSocketStream<S> {
+    use futures::{SinkExt, StreamExt};
+    use rex_core::control::CONTROL_SUBPROTOCOL;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+    };
+
+    #[allow(clippy::result_large_err)]
+    let mut socket = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+        response.headers_mut().insert("Sec-WebSocket-Protocol", CONTROL_SUBPROTOCOL.parse().unwrap());
+        Ok(response)
+    })
+    .await
+    .unwrap();
+    let hello = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    let hello: Value = serde_json::from_str(&hello).unwrap();
+    let revision = hello["api_revision"].as_u64().unwrap();
+    let welcome = json!({
+        "type": "welcome", "protocol": CONTROL_SUBPROTOCOL,
+        "api_revision": revision, "api_min_revision": revision, "api_server_revision": revision,
+        "client": {"id": "fixture", "reconnect_token": "fixture", "resumed": resumed},
+        "limits": {"max_message_bytes": max_message_bytes},
+    });
+    socket.send(Message::text(welcome.to_string())).await.unwrap();
+    socket
+}
+
+#[::core::prelude::v1::test]
+fn terminal_key_release_follows_the_press() {
+    check_terminal_key_tap("terminal_key_release_follows_the_press", Tap::Kitty);
+}
+
+#[::core::prelude::v1::test]
+fn terminal_key_release_follows_a_mode_blocked_press_that_reaches_the_terminal() {
+    check_terminal_key_tap("terminal_key_release_follows_a_mode_blocked_press_that_reaches_the_terminal", Tap::Blocked);
+}
+
+#[::core::prelude::v1::test]
+fn terminal_key_release_is_dropped_with_its_press_behind_a_refused_write() {
+    check_terminal_key_tap("terminal_key_release_is_dropped_with_its_press_behind_a_refused_write", Tap::Queued);
+}
+
+#[::core::prelude::v1::test]
+fn terminal_key_release_after_a_dropped_press_is_not_sent() {
+    check_terminal_key_tap("terminal_key_release_after_a_dropped_press_is_not_sent", Tap::Dropped);
+}
+
+#[::core::prelude::v1::test]
+fn terminal_key_release_is_not_sent_without_report_events() {
+    check_terminal_key_tap("terminal_key_release_is_not_sent_without_report_events", Tap::Legacy);
+}
+
+#[derive(PartialEq, Eq)]
+enum Tap {
+    Kitty,
+    Blocked,
+    Queued,
+    Dropped,
+    Legacy,
+}
+
+fn check_terminal_key_tap(name: &str, tap: Tap) {
+    use futures::{SinkExt, StreamExt};
+    use ghostty_vt::{Terminal, terminal::Options};
+    use gpui_kit::KeyUpEvent;
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_workspace(module_path!(), name, move |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+        let (report, mut reports) = mpsc::unbounded_channel();
+        let refuse_write = matches!(tap, Tap::Queued | Tap::Dropped);
+        let session = workspace
+            .update(cx, |ws, window, cx| {
+                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                ws.link = Link::Up;
+                ws.control_connection = ctl.connection();
+                ws.attachment_connection = ws.control_connection;
+                ws.ctl = Some(ctl.clone());
+                let input = TerminalInput::new(ctl.clone(), rt.handle().clone(), move |err| {
+                    let _ = report.send(err);
+                });
+                if refuse_write {
+                    input.write(&ws.session_id, "b1", b"paste");
+                }
+                ws.input = Some(input);
+                let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+                if tap != Tap::Legacy {
+                    terminal.vt_write(b"\x1b[>11u");
+                }
+                ws.terms.insert("b1".into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                if tap == Tap::Blocked {
+                    ws.take_keymap(&json!({"modes":[{"name":"nav", "blocked":[["a"]]}]}));
+                    ws.key_state.enter("nav", false);
+                }
+                ws.focus.focus(window, cx);
+                ws.session_id.clone()
+            })
+            .unwrap();
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            terminal_keys::TEST_DOWN.set(Some(38));
+            assert!(window.dispatch_keystroke(Keystroke::parse("a").unwrap(), cx));
+            terminal_keys::TEST_DOWN.set(None);
+        })
+        .unwrap();
+        if tap == Tap::Blocked {
+            workspace
+                .update(cx, |ws, _, _| {
+                    let map = ws.server_keymap.as_ref().unwrap();
+                    assert_eq!(map.held(&ws.key_state, |_| false), crate::server_keymap::Outcome::Blocked);
+                })
+                .unwrap();
+        }
+        let up = |cx: &mut App| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                let up =
+                    |key: &'static str| PlatformInput::KeyUp(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+                terminal_keys::TEST_UP.set(Some((56, Modifiers::default())));
+                window.dispatch_event(up("b"), cx);
+                terminal_keys::TEST_UP.set(Some((38, Modifiers { control: true, ..Modifiers::default() })));
+                window.dispatch_event(up("a"), cx);
+                window.dispatch_event(up("a"), cx);
+                terminal_keys::TEST_UP.set(None);
+            })
+            .unwrap();
+        };
+        if tap != Tap::Dropped {
+            up(cx);
+        }
+        rt.block_on(async {
+            let limit = Duration::from_secs(2);
+            let quiet = Duration::from_millis(100);
+            let request = tokio::time::timeout(limit, peer.next()).await.unwrap().unwrap().unwrap();
+            let request: Value = serde_json::from_str(&request.into_text().unwrap()).unwrap();
+            if refuse_write {
+                assert_eq!(request["method"], "block.method");
+                assert_eq!(request["payload"]["args"]["data"], "paste");
+                assert!(tokio::time::timeout(quiet, peer.next()).await.is_err(), "input overtook the write");
+                let reply = json!({"type":"response", "id":request["id"], "seq":0,
+                        "error":{"code":"busy", "message":"write refused"}});
+                peer.send(Message::text(reply.to_string())).await.unwrap();
+                let report = tokio::time::timeout(limit, reports.recv()).await.unwrap().unwrap();
+                assert!(report.contains("write refused"), "{report}");
+                if tap == Tap::Dropped {
+                    up(cx);
+                }
+            } else {
+                let press = rex_core::keys::RexKey::typed('a');
+                assert_eq!(request["method"], "client.key");
+                assert_eq!(request["payload"], json!({"session_id":session, "key":press.to_json()}));
+                assert!(tokio::time::timeout(quiet, peer.next()).await.is_err(), "release preceded press acceptance");
+                let reply = json!({"type":"response", "id":request["id"], "seq":0, "payload":{}});
+                peer.send(Message::text(reply.to_string())).await.unwrap();
+                if tap != Tap::Legacy {
+                    let msg = tokio::time::timeout(limit, peer.next()).await.expect("no release at mock peer");
+                    let release: Value = serde_json::from_str(&msg.unwrap().unwrap().into_text().unwrap()).unwrap();
+                    let key = rex_core::keys::RexKey { action: "release", ctrl: true, text: String::new(), ..press };
+                    assert_eq!(release["method"], "client.key");
+                    assert_eq!(release["payload"], json!({"session_id":session, "key":key.to_json()}));
+                }
+            }
+            assert!(tokio::time::timeout(quiet, peer.next()).await.is_err(), "unexpected extra terminal input");
+            ctl.close();
+        });
+    });
+}
+
+mod key_release;
+pub(crate) mod script_question_keys;
+
+fn assert_copy_mode_input(
+    name: &str,
+    method: &'static str,
+    mut payload: Value,
+    clipboard: Option<&'static str>,
+    send: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_workspace_using(module_path!(), name, clipboard.is_some(), move |workspace, cx| {
+        if let Some(text) = clipboard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, peer) = rt.block_on(test_control_peer());
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.session_id = "fixture".into();
+                payload["session_id"] = json!(ws.session_id);
+                ws.control_connection = ctl.connection();
+                ws.attachment_connection = ws.control_connection;
+                ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |err| panic!("{err}")));
+                enter_scrolled_copy_mode(ws, window, cx);
+                send(ws, window, cx);
+                assert!(ws.copy.is_none());
+                assert!(ws.terms["b1"].pane.scrolled().is_none());
+            })
+            .unwrap();
+        rt.block_on(async {
+            let mut peer = peer;
+            let request = tokio::time::timeout(Duration::from_secs(5), peer.next()).await.unwrap();
+            let request: Value = serde_json::from_str(&request.unwrap().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(request["method"], method);
+            assert_eq!(request["payload"], payload);
+            let reply = json!({"type": "response", "id": request["id"], "payload": {}});
+            peer.send(Message::text(reply.to_string())).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(100), peer.next()).await.is_err());
+            ctl.close();
+        });
+    });
+}
+
+fn enter_scrolled_copy_mode(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    use ghostty_vt::{Terminal, terminal::Options};
+
+    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+    let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+    terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
+    let mut pane = Pane::for_terminal(terminal).unwrap();
+    pane.scroll_to_top();
+    ws.terms.insert("b1".into(), Term::new(pane));
+    ws.command_in(Command::CopyMode, window, cx);
+    assert!(ws.copy.is_some());
+    assert!(ws.terms["b1"].pane.scrolled().is_some());
+}
+
+#[::core::prelude::v1::test]
+fn saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save() {
+    use crate::settings::Settings;
+
+    with_test_workspace(
+        module_path!(),
+        "saving_a_shortcut_replaces_a_non_object_and_allows_the_next_save",
+        |workspace, cx| {
+            let path = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, r#"{"shortcuts":"oops","future_setting":42}"#).unwrap();
+            let read_raw = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+
+            workspace
+                .update(cx, |ws, window, cx| {
+                    let mut shortcuts = ws.settings.shortcuts.clone();
+                    let entry = shortcuts.iter_mut().find(|entry| entry.id == "pane.float").unwrap();
+                    entry.custom_keys = Some(vec!["Alt+F".to_owned()]);
+                    ws.apply_shortcuts(shortcuts, window, cx);
+                    assert_eq!(read_raw(), json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42}));
+                    assert_eq!(ws.settings.shortcuts, ws.settings_base.shortcuts);
+                    assert!(!ws.toast.as_ref().is_some_and(|toast| toast.danger));
+
+                    ws.command_in(Command::TextSize(Some(1.0)), window, cx);
+                    assert_eq!(
+                        read_raw(),
+                        json!({"shortcuts": {"pane.float": "Alt+F"}, "future_setting": 42, "font_size": 15.0})
+                    );
+                })
+                .unwrap();
+        },
+    );
+}
+
+fn assert_font_size_reconciled(
+    name: &str,
+    save: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    key: &'static str,
+    value: serde_json::Value,
+) {
+    use crate::settings::Settings;
+
+    with_test_workspace(module_path!(), name, move |workspace, cx| {
+        let path = Settings::settings_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"future_setting":42}"#).unwrap();
+        let read_raw = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        workspace
+            .update(cx, |ws, window, cx| {
+                assert_eq!(ws.font_size.target(), 14.0);
+                Settings::update_committed(|s| s.font_size = Some(24.0)).unwrap();
+                save(ws, window, cx);
+                assert_eq!(read_raw()["font_size"], json!(24.0));
+                assert_eq!(ws.settings.font_size, Some(24.0));
+                assert_eq!(ws.font_size.target(), 24.0);
+                assert_eq!(ws.settings_base.font_size, Some(24.0));
+
+                ws.command_in(Command::TextSize(Some(1.0)), window, cx);
+                assert_eq!(ws.font_size.target(), 25.0);
+                let raw = read_raw();
+                assert_eq!(raw["font_size"], json!(25.0));
+                assert_eq!(raw["future_setting"], json!(42));
+                assert_eq!(raw[key], value);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_width_save_adopts_the_merged_font_size_in_the_saving_window() {
+    assert_font_size_reconciled(
+        "sidebar_width_save_adopts_the_merged_font_size_in_the_saving_window",
+        |ws, window, cx| {
+            ws.settings.sidebar_width = 260.0;
+            ws.save_settings(window, cx);
+        },
+        "sidebar_width",
+        json!(260.0),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn shortcut_save_adopts_the_merged_font_size_in_the_saving_window() {
+    assert_font_size_reconciled(
+        "shortcut_save_adopts_the_merged_font_size_in_the_saving_window",
+        |ws, window, cx| {
+            let mut shortcuts = ws.settings.shortcuts.clone();
+            let entry = shortcuts.iter_mut().find(|entry| entry.id == "pane.float").unwrap();
+            entry.custom_keys = Some(vec!["Alt+F".to_owned()]);
+            ws.apply_shortcuts(shortcuts, window, cx);
+        },
+        "shortcuts",
+        json!({"pane.float": "Alt+F"}),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn resuming_a_paused_host_while_merging_a_rename_reopens_once() {
+    use crate::settings::Settings;
+
+    with_test_workspace(
+        module_path!(),
+        "resuming_a_paused_host_while_merging_a_rename_reopens_once",
+        |workspace, cx| {
+            let path = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let sockets = crate::test_socket::private_tempdir_in(std::path::Path::new("/var/tmp"));
+            workspace
+                .update(cx, |ws, window, cx| {
+                    // Keep the replacement dial isolated and worker path delimiters out of the host label.
+                    ws.server = sockets.path().join("server.sock").to_str().unwrap().to_owned();
+                    ws.local_server = ws.server.clone();
+                    std::fs::write(
+                        &path,
+                        json!({"remote_hosts": [
+                            {"id": "test", "name": "Paused Host", "address": ws.server, "paused": true}
+                        ]})
+                        .to_string(),
+                    )
+                    .unwrap();
+                    ws.settings = Settings::load();
+                    ws.settings_base = ws.settings.clone();
+                    ws.link = Link::Paused { host_name: "Paused Host".into(), resume_session: None };
+                    Settings::update_committed(|s| s.remote_hosts[0].name = "Renamed Host".into()).unwrap();
+
+                    let navigation = ws.navigation;
+                    ws.resume_paused_host(window, cx);
+                    assert_eq!(ws.navigation, navigation + 1, "one reopen per Resume click");
+                    assert!(matches!(ws.link, Link::Connecting));
+                    assert_eq!(ws.settings.host_name(&ws.server).as_deref(), Some("Renamed Host"));
+                    let saved = Settings::read_committed().unwrap();
+                    assert_eq!(ws.settings_base, saved);
+                    assert!(!saved.is_host_paused(&ws.server));
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save() {
+    use crate::settings::{Settings, ToolbarLayout};
+
+    with_test_workspace(
+        module_path!(),
+        "a_failed_toolbar_toggle_does_not_go_live_or_leak_into_the_next_save",
+        |workspace, cx| {
+            let path = Settings::settings_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let broken = br#"{"color_scheme":"#;
+            std::fs::write(&path, broken).unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.command_in(Command::ToggleToolbarLayout, window, cx);
+                    let error = ws.toast.as_ref().unwrap();
+                    assert!(error.danger && error.text.starts_with("Saving settings:"));
+                    assert_eq!(std::fs::read(&path).unwrap(), broken);
+                    let layouts = (ws.settings.toolbar_layout, ws.settings_base.toolbar_layout);
+                    let target = ws.toolbar.layout.target();
+
+                    std::fs::write(&path, "{}").unwrap();
+                    ws.command_in(Command::TextSize(Some(1.0)), window, cx);
+                    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    assert_eq!(
+                        (layouts, target, raw),
+                        ((ToolbarLayout::Above, ToolbarLayout::Above), 1.0, json!({"font_size": 15.0}))
+                    );
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn toolbar_toggle_matches_the_window_even_if_the_committed_layout_differs() {
+    use crate::settings::{Settings, ToolbarLayout::*};
+
+    with_test_workspace(
+        module_path!(),
+        "toolbar_toggle_matches_the_window_even_if_the_committed_layout_differs",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    for (live, committed, expected) in
+                        [(Above, Above, Left), (Left, Left, Above), (Above, Right, Left), (Right, Below, Above)]
+                    {
+                        let loaded = Settings::update_committed(|s| s.toolbar_layout = live).unwrap();
+                        ws.apply_settings_from_window(loaded, window, cx);
+                        Settings::update_committed(|s| s.toolbar_layout = committed).unwrap();
+                        ws.command_in(Command::ToggleToolbarLayout, window, cx);
+                        assert_eq!(Settings::read_committed().unwrap().toolbar_layout, expected);
+                        assert_eq!(ws.settings.toolbar_layout, expected);
+                        assert_eq!(ws.settings_base.toolbar_layout, expected);
+                        assert_eq!(ws.toolbar.layout.target(), if expected.has_sidebar() { 0.0 } else { 1.0 });
+                    }
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn copy_debug_info_omits_the_connection_error() {
+    with_test_clipboard_workspace(module_path!(), "copy_debug_info_omits_the_connection_error", |workspace, app| {
+        app.update(|cx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.server = "ssh://fixture-user@private.example.invalid:2222/fixture/rex.sock".to_owned();
+                    ws.link = Link::Failed("Could not run fixture-command with token=fixture-secret".to_owned());
+                    ws.command_in(Command::CopyDebugInfo, window, cx);
+                    let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                    assert!(text.contains("\nEndpoint: Remote host (SSH)\nConnected: no\n"), "{text}");
+                    for private in [
+                        "fixture-user",
+                        "private.example.invalid",
+                        "/fixture/rex.sock",
+                        "fixture-command",
+                        "fixture-secret",
+                    ] {
+                        assert!(!text.contains(private), "{text}");
+                    }
+                })
+                .unwrap();
+        });
+    });
+}
+
+fn with_activity_workspace(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static) {
+    with_test_workspace(module_path!(), name, test);
+}
+
+/// Runs `test` on a headless workspace with no server, in a child
+/// process of the test named `name` in `module` (the caller's
+/// `module_path!()`).
+pub(crate) fn with_test_workspace(
+    module: &str,
+    name: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static,
+) {
+    with_test_workspace_using(module, name, false, test);
+}
+
+pub(crate) fn with_test_workspace_using(
+    module: &str,
+    name: &str,
+    with_clipboard: bool,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static,
+) {
+    with_test_workspace_then(module, name, with_clipboard, move |workspace, cx| {
+        test(workspace, cx);
+        |_: &mut App| {}
+    });
+}
+
+pub(crate) fn with_test_workspace_then<F: FnOnce(&mut App)>(
+    module: &str,
+    name: &str,
+    with_clipboard: bool,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut App) -> F + 'static,
+) {
+    if with_clipboard {
+        with_test_clipboard_workspace(module, name, move |workspace, app| {
+            let verify = app.update(|cx| test(workspace, cx));
+            app.update(verify);
+        });
+    } else if test_workspace_child(module, name, |_, _| {}) {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        Application::with_platform(gpui_linux::linux_platform(WindowingModes::HEADLESS))
+            .with_assets(crate::icons::AppIcons)
+            .with_windowing(WindowingRequest::Headless)
+            .run(move |cx| {
+                let workspace = open_test_workspace(rt.handle(), cx);
+                test(workspace, cx)(cx);
+                // Quit after the platform enters its event loop.
+                cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+            });
+    }
+}
+
+pub(crate) fn with_test_clipboard_workspace(
+    module: &str,
+    name: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
+) {
+    with_test_clipboard_workspace_configured(module, name, |_, _| {}, test);
+}
+
+pub(crate) fn with_test_clipboard_workspace_configured(
+    module: &str,
+    name: &str,
+    configure_child: impl FnOnce(&mut std::process::Command, &std::path::Path),
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
+) {
+    if !test_workspace_child(module, name, configure_child) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    // The Linux headless backend has no clipboard.
+    let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
+    let mut app =
+        gpui_kit::TestApp::with_text_system_and_assets(platform.text_system(), Arc::new(crate::icons::AppIcons));
+    let workspace = app.update(|cx| open_test_workspace(rt.handle(), cx));
+    app.update(|cx| workspace.update(cx, |_, window, _| window.activate_window()).unwrap());
+    test(workspace, &mut app);
+}
+
+pub(crate) fn with_test_native_input_workspace(
+    module: &str,
+    name: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::VisualTestContext),
+) {
+    if !test_workspace_child(module, name, |_, _| {}) {
+        return;
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
+    let app = gpui_kit::TestAppContext::build_with_text_system(
+        gpui_kit::TestDispatcher::new(0),
+        None,
+        platform.text_system(),
+    );
+    let workspace = app.update(|cx| open_test_workspace(rt.handle(), cx));
+    let mut window = gpui_kit::VisualTestContext::from_window(workspace.into(), &app);
+    window.update(|window, _| window.activate_window());
+    window.run_until_parked();
+    test(workspace, &mut window);
+}
+
+fn test_workspace_child(
+    module: &str,
+    name: &str,
+    configure_child: impl FnOnce(&mut std::process::Command, &std::path::Path),
+) -> bool {
+    // The child keeps the workspace's settings and state off the real user's paths.
+    const CHILD: &str = "REX_GUI_ACTIVITY_TEST_CHILD";
+    let module = module.split_once("::").unwrap().1;
+    let name = format!("{module}::{name}");
+    if std::env::var(CHILD).as_deref() != Ok(&name) {
+        let home = tempfile::Builder::new().prefix("rex-ox-notice-actions-").tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, &name)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .env_remove("REX_GUI_BOUNDS")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("XDG_ACTIVATION_TOKEN");
+        configure_child(&mut child, home.path());
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return false;
+    }
+    true
+}
+
+pub(crate) fn open_test_workspace(rt: &Handle, cx: &mut App) -> WindowHandle<Workspace> {
+    gpui_kit::init(cx);
+    cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| test_workspace_root(rt, window, cx))).unwrap()
+}
+
+pub(crate) fn test_workspace_root(rt: &Handle, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
+    let server = "activity-test".to_owned();
+    // Build the workspace without the server attachment started by Workspace::new.
+    let mut ws =
+        Workspace::build_base(rt.clone(), server.clone(), server, Default::default(), false, false, window, cx);
+    ws.motion = Style::Off;
+    ws
+}
+
+#[::core::prelude::v1::test]
+fn notification_preflight_keeps_old_attention_and_owns_its_connecting_notice() {
+    with_activity_workspace("notification_preflight_keeps_old_attention_and_owns_its_connecting_notice", |ws, cx| {
+        ws.update(cx, |ws, _, _| {
+            ws.window_active = true;
+            assert!(ws.front_tab_counts_as_seen());
+            ws.switches.host = Some(PendingHostSwitch {
+                seq: 7,
+                address: "ssh://lab.invalid".into(),
+                remote_control_host: None,
+                target: session::HostTarget::Default,
+                intent: SwitchIntent::Chosen,
+                handle: ws.rt.spawn(std::future::pending::<()>()),
+                sidebar_close: None,
+                notification_raise: Some(NotificationRaise::Requested),
+            });
+            ws.toast = Some(Toast { host_switch_seq: Some(7), ..Toast::message("Connecting", false) });
+            let lifetime = Duration::from_secs(10);
+            ws.prune_toast(Instant::now(), lifetime);
+            assert!(ws.toast.is_some());
+            assert!(!ws.front_tab_counts_as_seen());
+
+            let connecting = ws.toast.take();
+            ws.toast("New notice", false);
+            ws.choose_switch_target();
+            ws.prune_toast(Instant::now(), lifetime);
+            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "New notice");
+            assert!(ws.front_tab_counts_as_seen());
+
+            ws.toast = connecting;
+            ws.prune_toast(Instant::now(), lifetime);
+            assert!(ws.toast.is_none());
+        })
+        .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn dismiss_notice_keeps_the_activity_popover_and_its_filter_focus() {
+    with_activity_workspace("dismiss_notice_keeps_the_activity_popover_and_its_filter_focus", |workspace, cx| {
+        let filter = workspace
+            .update(cx, |ws, window, cx| {
+                ws.command_in(Command::ViewActivity, window, cx);
+                ws.toast("Test notice", false);
+                ws.activity_panel.as_ref().unwrap().filter.clone()
+            })
+            .unwrap();
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let filter_focus = filter.read(cx).focus_handle(cx);
+            assert!(filter_focus.is_focused(window));
+            let key = Keystroke::parse("ctrl-alt-shift-.").unwrap();
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent { keystroke: key, is_held: false, prefer_character_input: false }),
+                cx,
+            );
+            assert!(filter_focus.is_focused(window));
+        })
+        .unwrap();
+        let ws = workspace.read(cx).unwrap();
+        assert!(ws.toast.is_none(), "the Activity popover should dispatch Dismiss Notice");
+        assert!(ws.activity_open());
+        assert_eq!(ws.activity_panel.as_ref().unwrap().filter, filter);
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-shift-.").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        assert!(!workspace.read(cx).unwrap().activity_open(), "Toggle Activity should close the popover");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn session_step_lays_out_the_effective_new_session_hint() {
+    use crate::switcher::LAID_OUT_NEW_SESSION_HINT;
+
+    with_test_workspace(module_path!(), "session_step_lays_out_the_effective_new_session_hint", |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, _peer) = rt.block_on(test_control_peer());
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.open_palette(crate::palette::Mode::Sessions, window, cx);
+                ws.ctl = Some(ctl.clone());
+            })
+            .unwrap();
+        let hint = |cx: &mut App| {
+            LAID_OUT_NEW_SESSION_HINT.take();
+            cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            LAID_OUT_NEW_SESSION_HINT.take()
+        };
+        assert_eq!(hint(cx).as_deref(), Some("Ctrl+Shift+N"));
+
+        let id = "session.new";
+        let chord = crate::keybind::Chord::parse("Ctrl+Alt+Shift+J").unwrap();
+        workspace
+            .update(cx, |ws, _, _| {
+                crate::keybind::remove_key(&mut ws.settings.shortcuts, id, "Ctrl+Shift+N");
+                crate::keybind::record(&mut ws.settings.shortcuts, id, &chord).unwrap();
+                ws.keys = crate::keybind::Keymap::new(&ws.settings.shortcuts);
+            })
+            .unwrap();
+        assert_eq!(hint(cx).as_deref(), Some("Ctrl+Alt+Shift+J"));
+
+        workspace
+            .update(cx, |ws, _, _| {
+                crate::keybind::remove_key(&mut ws.settings.shortcuts, id, "Ctrl+Alt+Shift+J");
+                ws.keys = crate::keybind::Keymap::new(&ws.settings.shortcuts);
+            })
+            .unwrap();
+        assert_eq!(hint(cx), None);
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn session_step_shortcut_activates_the_named_footer() {
+    use futures::StreamExt;
+
+    with_test_workspace(module_path!(), "session_step_shortcut_activates_the_named_footer", |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+        let label = "palette-named-session";
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.open_palette(crate::palette::Mode::Sessions, window, cx);
+                ws.palette.as_ref().unwrap().input.update(cx, |input, cx| input.set_value(label, window, cx));
+                ws.rt = rt.handle().clone();
+                ws.control_connection = ctl.connection();
+                ws.attachments = Some(Attachments::new(ctl.clone(), ws.control_connection, ws.session_id.clone()));
+                ws.ctl = Some(ctl.clone());
+            })
+            .unwrap();
+        cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        for is_held in [true, false] {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse("ctrl-shift-n").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            let result = cx
+                .update_window(workspace.into(), |_, window, cx| {
+                    window.dispatch_event(PlatformInput::KeyDown(event), cx)
+                })
+                .unwrap();
+            assert!(!result.propagate);
+            assert_eq!(workspace.read(cx).unwrap().palette.is_some(), is_held);
+        }
+        rt.block_on(async {
+            let request = tokio::time::timeout(Duration::from_secs(5), peer.next()).await.unwrap();
+            let request: Value = serde_json::from_str(&request.unwrap().unwrap().into_text().unwrap()).unwrap();
+            assert_eq!(request["method"], "session.create");
+            assert_eq!(request["payload"]["label"], label);
+            ctl.close();
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn dismiss_notice_works_with_the_palette_focused() {
+    with_activity_workspace("dismiss_notice_works_with_the_palette_focused", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.command_in(Command::OpenPalette, window, cx);
+                ws.toast("Test notice", false);
+            })
+            .unwrap();
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("ctrl-alt-shift-.").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        let ws = workspace.read(cx).unwrap();
+        assert!(ws.toast.is_none());
+        assert!(ws.palette.is_some());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_setting_step_reads_a_unit_changed_while_it_is_open() {
+    const NAME: &str = "client.setting.terminal.advanced_fonts.character_spacing";
+    const PX: &str = "client.setting.terminal.advanced_fonts.character_spacing_px";
+    with_activity_workspace("a_setting_step_reads_a_unit_changed_while_it_is_open", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.open_palette(crate::palette::Mode::Setting(NAME), window, cx);
+                let p = ws.palette.as_mut().unwrap();
+                p.input.update(cx, |input, cx| input.set_value("3", window, cx));
+                p.refilter(cx);
+                assert_eq!(p.chosen(), Some(crate::palette::Action::Run(Command::Setting(NAME, Some(json!(3))))));
+
+                // The Settings window or another client changes the unit while the step stays open.
+                ws.settings.character_spacing_unit = crate::settings::CharacterSpacingUnit::Pixels;
+                ws.refresh_status_palette(window, cx);
+                let p = ws.palette.as_mut().unwrap();
+                assert_eq!(p.chosen(), Some(crate::palette::Action::Run(Command::Setting(PX, Some(json!(3))))));
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn view_activity_reopens_a_collapsed_sidebar_and_focuses_its_list() {
+    with_activity_workspace("view_activity_reopens_a_collapsed_sidebar_and_focuses_its_list", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                for layout in [ToolbarLayout::Left, ToolbarLayout::Right] {
+                    ws.settings.toolbar_layout = layout;
+                    ws.sidebar_open = true;
+                    ws.command_in(Command::ToggleSidebar, window, cx);
+                    assert!(!ws.sidebar_open && !ws.activity_open());
+
+                    ws.command_in(Command::ViewActivity, window, cx);
+                    assert!(ws.sidebar_open, "Activity must open the sidebar in {layout:?}");
+                    assert!(ws.activity_sidebar);
+                    assert!(ws.activity_focus.is_focused(window));
+
+                    ws.focus.focus(window, cx);
+                    ws.command_in(Command::ViewActivity, window, cx);
+                    assert!(ws.sidebar_open && ws.activity_sidebar);
+                    assert!(ws.activity_focus.is_focused(window));
+
+                    ws.command_in(Command::ToggleSidebar, window, cx);
+                    assert!(!ws.sidebar_open && !ws.activity_open());
+                    ws.command_in(Command::ViewActivity, window, cx);
+                    assert!(ws.sidebar_open && ws.activity_sidebar);
+                    assert!(ws.activity_focus.is_focused(window));
+
+                    ws.command_in(Command::ToggleSidebar, window, cx);
+                    assert!(!ws.sidebar_open);
+                    ws.command_in(Command::ShowActivity, window, cx);
+                    assert!(ws.sidebar_open && ws.activity_sidebar);
+                    ws.command_in(Command::ShowActivity, window, cx);
+                    assert!(ws.sidebar_open && !ws.activity_open());
+                }
+            })
+            .unwrap();
+    });
+}
+
+mod picker_install_tests;
+
+#[::core::prelude::v1::test]
+fn quick_switcher_routes_only_when_both_settings_are_on() {
+    use crate::palette::{Action, Mode};
+
+    with_activity_workspace("quick_switcher_routes_only_when_both_settings_are_on", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                ws.settings.toolbar_layout = ToolbarLayout::Above;
+                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                let session = ws.session_id.clone();
+                let current = Some(Action::Switch(session.clone()));
+                let tab = Some(Action::Go(session.clone(), crate::anything::Aim::Tab("w1".into())));
+                for (developer_mode, new_quick_switcher) in [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    ws.settings.developer_mode = developer_mode;
+                    ws.settings.new_quick_switcher = new_quick_switcher;
+                    let enabled = developer_mode && new_quick_switcher;
+
+                    ws.command_in(Command::OpenSessions, window, cx);
+                    assert_eq!(ws.switcher_is_open(), !enabled);
+                    assert_eq!(ws.palette.as_ref().map(|p| &p.mode), enabled.then_some(&Mode::Anything));
+                    if enabled {
+                        assert_eq!(ws.palette.as_ref().unwrap().chosen(), current);
+                    }
+                    ws.close_switcher(window, cx);
+                    ws.close_palette(window, cx);
+
+                    ws.command_in(Command::ViewActivity, window, cx);
+                    assert_eq!(ws.activity_open(), !enabled);
+                    assert_eq!(ws.palette.as_ref().map(|p| &p.mode), enabled.then_some(&Mode::Anything));
+                    if enabled {
+                        assert_eq!(ws.palette.as_ref().unwrap().chosen(), current);
+                    }
+                    ws.close_activity(window, cx);
+                    ws.close_palette(window, cx);
+                }
+
+                ws.activity.apply(&session, "b1", "program_status_changed", &json!({"record":{"state":"blocked"}}));
+                ws.command_in(Command::ViewActivity, window, cx);
+                assert_eq!(ws.palette.as_ref().unwrap().chosen(), tab);
+                ws.close_palette(window, cx);
+
+                ws.command_in(Command::ShowActivity, window, cx);
+                assert!(ws.activity_open());
+                ws.close_activity(window, cx);
+
+                ws.command_in(Command::OpenAnything, window, cx);
+                assert_eq!(ws.palette.as_ref().unwrap().chosen(), tab);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn quick_switcher_action_toggles_and_sets_boolean_values() {
+    with_activity_workspace("quick_switcher_action_toggles_and_sets_boolean_values", |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                let name = "client.setting.developer.experimental.new_quick_switcher";
+                let actions = crate::actions::ClientActions::new();
+                let developer = "client.setting.developer.mode.enabled";
+                let enable = actions.command(developer, Some(&json!({"value":true}))).unwrap();
+                ws.command_in(enable, window, cx);
+                for (args, enabled) in [
+                    (None, true),
+                    (None, false),
+                    (Some(json!({"value":true})), true),
+                    (Some(json!({"value":true})), true),
+                    (Some(json!({"value":false})), false),
+                    (Some(json!({"value":false})), false),
+                ] {
+                    ws.command_in(actions.command(name, args.as_ref()).unwrap(), window, cx);
+                    assert_eq!(ws.settings.new_quick_switcher, enabled);
+                    assert_eq!(crate::settings::Settings::load().new_quick_switcher, enabled);
+                }
+            })
+            .unwrap();
+    });
+}
+
+/// The keys and the menu act on the order the window shows, which can
+/// include a drop the server has not echoed yet.
+#[::core::prelude::v1::test]
+fn keys_follow_the_order_the_window_shows() {
+    use crate::chrome::tab_drag::{Move, TabReorder};
+    let mut reorder = TabReorder::default();
+    let mut ids: Vec<&str> = ["a", "b", "c"].to_vec();
+    assert_eq!(tab_number(&ids, 2), Some("b"));
+    // A drop of b to the end shows last; the second tab is then c.
+    reorder.submit("s".into(), Move { tab: "b".into(), before: None });
+    reorder.project("s", &mut ids, |id| *id);
+    assert_eq!(ids, ["a", "c", "b"]);
+    assert_eq!(tab_number(&ids, 2), Some("c"));
+    assert_eq!(tab_number(&ids, 4), None);
+    // Moving a forward in that order names c's neighbour, not the
+    // server's next window.
+    assert_eq!(
+        move_tab_payload(&ids, 0, true, &json!("s")),
+        Some(json!({"session_id": "s", "window_id": "a", "before_window_id": "b"}))
+    );
+}
+
+#[::core::prelude::v1::test]
+fn palette_commands_show_their_keys() {
+    let items = crate::commands::commands(&crate::keybind::Keymap::default(), &crate::settings::Settings::default());
+    for (title, keys) in [("Navigate Back", "Ctrl+Shift+'"), ("Select All in Pane", "Ctrl+Shift+A")] {
+        assert_eq!(items.iter().find(|i| i.title == title).and_then(|i| i.keys.as_deref()), Some(keys));
+    }
+    for cmd in [
+        Command::RenamePane,
+        Command::ClearTerminal,
+        Command::ResetTerminal,
+        Command::NewFloat,
+        Command::MinimizePane,
+        Command::PromptJump(true),
+        Command::PromptJump(false),
+        Command::SplitLeft,
+        Command::SplitUp,
+        Command::RevealHeader,
+        Command::RevealToolbar,
+    ] {
+        assert!(items.iter().any(|i| i.action == crate::palette::Action::Run(cmd.clone())), "{cmd:?}");
+    }
+}

@@ -1,0 +1,116 @@
+#[path = "../src/startup.rs"]
+mod startup;
+#[path = "../src/test_socket.rs"]
+mod test_socket;
+
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io,
+    os::unix::{ffi::OsStringExt, net::UnixListener},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+fn main() {
+    const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+    const FIXTURE: &str = "startup-test-token";
+
+    if let Some(expected) = std::env::args().nth(1).and_then(|arg| match arg.as_str() {
+        "--fixture-valid" => Some(Some(FIXTURE)),
+        "--fixture-invalid" => Some(None),
+        _ => None,
+    }) {
+        // SAFETY: This executable has no test harness and has not started any threads.
+        let token = unsafe { startup::take_activation_token() };
+        assert_eq!(token.as_deref(), expected);
+        assert!(std::env::var_os(TOKEN).is_none());
+
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        runtime.block_on(async {
+            tokio::spawn(async { assert!(std::env::var_os(TOKEN).is_none()) }).await.unwrap();
+        });
+        return;
+    }
+
+    let exe = std::env::current_exe().unwrap();
+    let mut absent = Command::new(&exe);
+    assert!(absent.arg("--fixture-invalid").env_remove(TOKEN).status().unwrap().success());
+    for (value, scenario) in [
+        (OsString::from(FIXTURE), "--fixture-valid"),
+        (OsString::new(), "--fixture-invalid"),
+        (OsString::from_vec(vec![0xff]), "--fixture-invalid"),
+    ] {
+        assert!(Command::new(&exe).arg(scenario).env(TOKEN, value).status().unwrap().success());
+    }
+    println!("startup token: 4 cases passed");
+    migrates_script_question_permissions_before_connecting();
+}
+
+fn migrates_script_question_permissions_before_connecting() {
+    let profile = tempfile::tempdir().unwrap();
+    let dir = profile.path();
+    let settings_dir = dir.join("config/rex-gui");
+    fs::create_dir_all(&settings_dir).unwrap();
+    let path = settings_dir.join("settings.json");
+    let sockets = test_socket::socket_dir(&["attachment.sock"]);
+    let socket = sockets.path().join("attachment.sock");
+    let address = format!("unix://{}", dir.join("saved.sock").display());
+    fs::write(
+        &path,
+        json!({"onboarded":true, "remote_hosts":[
+            {"id":"saved", "name":"Saved", "address":address},
+            {"id":"relative", "name":"Relative", "address":"./rex.sock"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+
+    // Accept only the connection attempt, not the protocol. This proves the
+    // binary got past startup without talking to any Rex server.
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let log = dir.join("stderr");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rex-gui"))
+        .arg("-S")
+        .arg(&socket)
+        .env_clear()
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("REX_RUNTIME_DIR", dir)
+        .env("TMPDIR", dir)
+        .env("ZED_HEADLESS", "1")
+        .current_dir(dir)
+        .stderr(File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let stop = Instant::now() + Duration::from_secs(10);
+    let connected = loop {
+        match listener.accept() {
+            Ok(peer) => break Ok(peer),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock && Instant::now() < stop => match child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Ok(Some(status)) => break Err(format!("rex-gui exited: {status}")),
+                Err(err) => break Err(err.to_string()),
+            },
+            Err(err) => break Err(format!("no startup connection: {err}")),
+        }
+    };
+    // Wait before inspecting the result so a failing assertion never leaves a child running.
+    let _ = child.kill();
+    child.wait().unwrap();
+    let _peer = connected.unwrap_or_else(|err| panic!("{err}\n{}", fs::read_to_string(&log).unwrap()));
+
+    let raw: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(raw["script_questions_version"], 1, "startup must migrate before connecting");
+    assert_eq!(raw["remote_hosts"][0]["script_questions_endpoint"], address);
+    assert!(raw["remote_hosts"][1].get("script_questions_endpoint").is_none());
+    assert_eq!(raw["remote_hosts"][1]["address"], "./rex.sock");
+    println!("startup permissions: saved endpoint granted, relative socket unchanged and denied");
+}

@@ -1,0 +1,1012 @@
+use super::{tests::*, *};
+use crate::settings::Settings;
+use futures::{SinkExt, StreamExt};
+use rex_core::{server, tunnel};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+
+const SHORT: Duration = Duration::from_secs(4);
+
+#[::core::prelude::v1::test]
+fn switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input() {
+    let name = "switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input";
+    workspace_case(name, |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+        let session = ws.session_id.clone();
+        let tx = ws.msg_tx.clone();
+        let (ordered, jobs) = ordered_queue::channel();
+        ws.ordered_tx = Some(ordered);
+        rt.spawn(run_ordered(
+            jobs,
+            ws.ctl.clone().unwrap(),
+            ws.attachments.clone().unwrap(),
+            tx.clone(),
+            ws.control_incarnation,
+        ));
+        let mut view = ws.view.clone();
+        view["session_id"] = json!(session);
+        view["revision"] = json!(2);
+        ws.streams.insert("b1".into(), watch::channel(()).0.into());
+
+        ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
+        let unanswered = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(unanswered["payload"]["key"]["text"], "x");
+        ws.switch_to("destination".into());
+        let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(attach["method"], "session.attach");
+        assert_eq!(attach["payload"]["session_id"], "destination");
+        drop(peer);
+        let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+        assert!(matches!(lost, control::Event::Lost(_)));
+        ws.on_event(lost, window, cx);
+        ws.send_key(rex_core::keys::RexKey::typed('j'), cx);
+        ws.queue_pane_paste(None, image_paste::PasteContent::Text("paste".into()), cx);
+
+        let mut peer = rt.block_on(accept_test_peer(&listener, true));
+        let back = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+        ws.on_event(back, window, cx);
+        let mut received = Vec::new();
+        loop {
+            let msg = rt.block_on(message_while_answering(&mut rx, &mut peer, |rpc| {
+                let payload = &rpc["payload"];
+                match rpc["method"].as_str().unwrap() {
+                    "session.attach" => panic!("repeated the switch attach: {rpc}"),
+                    "session.attach_all" => return restored_inventory(&session),
+                    "session.view" => return json!({"payload": view}),
+                    "client.key" => {
+                        assert_eq!(payload["session_id"], session);
+                        received.push(payload["key"]["text"].as_str().unwrap().to_owned());
+                    }
+                    "block.method" if payload["method"] == "write" => {
+                        assert_eq!((&payload["session_id"], &payload["block_id"]), (&json!(session), &json!("b1")));
+                        received.push(payload["args"]["data"].as_str().unwrap().to_owned());
+                        tx.send(Msg::Note("received paste".into())).unwrap();
+                    }
+                    _ => {}
+                }
+                json!({"payload": {}})
+            }));
+            if matches!(&msg, Msg::Note(text) if text == "received paste") {
+                break;
+            }
+            ws.on_msg(msg, cx);
+        }
+        assert_eq!(received, ["j", "paste"]);
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn abandoning_switch_input_records_a_local_discard() {
+    workspace_case("abandoning_switch_input_records_a_local_discard", |ws, window, cx, rt, _, mut peer, _, _| {
+        let destination = ws.receipt_destination(window.window_handle().window_id(), cx.entity_id());
+        ws.start_receipt(destination, cx).unwrap();
+        ws.switches.reconnect_input = Some(Vec::new());
+        ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
+        ws.queue_pane_paste(None, image_paste::PasteContent::Text("fixture-canary".into()), cx);
+        ws.recover_switch_input(false, cx);
+        assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+
+        let receipt = ws.copy_receipt().unwrap();
+        assert_eq!(receipt.lines().count(), 4);
+        assert_eq!(receipt.lines().last().unwrap().split_once(' ').unwrap().1, "waiting input discarded C1");
+    });
+}
+
+pub(super) async fn request(peer: &mut TestPeer) -> Value {
+    loop {
+        let frame = peer.next().await.unwrap().unwrap();
+        if let Message::Text(text) = frame {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+pub(super) async fn answer(peer: &mut TestPeer, rpc: &Value, result: Value) {
+    let mut response = json!({"type":"response", "id":rpc["id"], "seq":2});
+    response.as_object_mut().unwrap().extend(result.as_object().unwrap().clone());
+    peer.send(Message::text(response.to_string())).await.unwrap();
+}
+
+async fn gone(peer: &mut TestPeer, rpc: &Value) {
+    answer(peer, rpc, json!({"error":{"code":"session_not_found", "message":"fixture session gone"}})).await;
+}
+
+async fn message(rx: &mut mpsc::UnboundedReceiver<Msg>) -> Msg {
+    timeout(SHORT, rx.recv()).await.expect("workspace message timed out").unwrap()
+}
+
+async fn message_while_answering(
+    rx: &mut mpsc::UnboundedReceiver<Msg>,
+    peer: &mut TestPeer,
+    mut response: impl FnMut(&Value) -> Value,
+) -> Msg {
+    timeout(SHORT, async {
+        loop {
+            tokio::select! {
+                msg = rx.recv() => break msg.unwrap(),
+                rpc = request(peer) => answer(peer, &rpc, response(&rpc)).await,
+            }
+        }
+    })
+    .await
+    .expect("workspace message timed out")
+}
+
+fn workspace_case(
+    name: &str,
+    run: impl FnOnce(
+        &mut Workspace,
+        &mut Window,
+        &mut Context<Workspace>,
+        &tokio::runtime::Runtime,
+        TcpListener,
+        TestPeer,
+        mpsc::UnboundedReceiver<control::Event>,
+        mpsc::UnboundedReceiver<Msg>,
+    ) + 'static,
+) {
+    with_test_workspace(module_path!(), name, move |window, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
+        window
+            .update(app, |ws, window, cx| {
+                install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                ws.server = format!("http://{}", listener.local_addr().unwrap());
+                ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
+                ws.control_client_since = ctl.connection();
+                let (tx, rx) = mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                run(ws, window, cx, &rt, listener, peer, events, rx);
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_attach_after_undo_is_not_sent_again() {
+    workspace_case("a_refused_attach_after_undo_is_not_sent_again", |ws, _, cx, rt, _, mut peer, _, mut rx| {
+        refuse_attach_after_undo(ws, cx, rt, &mut peer, &mut rx);
+        ws.switch_to(ws.session_id.clone());
+        let rpc = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+        assert_eq!(rpc["method"], "session.attach", "a fresh choice can attach");
+    });
+}
+
+fn refuse_attach_after_undo(
+    ws: &mut Workspace,
+    cx: &mut Context<Workspace>,
+    rt: &tokio::runtime::Runtime,
+    peer: &mut TestPeer,
+    rx: &mut mpsc::UnboundedReceiver<Msg>,
+) {
+    let session = ws.session_id.clone();
+    ws.shown_destroyed = true;
+    let inventory = vec![SessionEntry { id: session.clone(), label: "Restored".into() }];
+    ws.on_msg(
+        Msg::UndoFinished {
+            connection: 1,
+            navigation: ws.navigation,
+            outcome: UndoOutcome::Restored(session.clone()),
+            settled: watch::channel(()).0,
+        },
+        cx,
+    );
+    ws.set_sessions(inventory.clone(), 1, ws.sessions.epoch(), Instant::now());
+    rt.block_on(async {
+        let rpc = timeout(SHORT, request(peer)).await.unwrap();
+        assert_eq!(rpc["method"], "session.attach");
+        assert_eq!(rpc["payload"]["session_id"], session);
+        answer(peer, &rpc, json!({"error":{"code":"forbidden", "message":"fixture refusal"}})).await;
+    });
+    let failed = rt.block_on(message(rx));
+    assert!(matches!(failed, Msg::SwitchFailed { .. }));
+    ws.on_msg(failed, cx);
+    ws.set_sessions(inventory, 2, ws.sessions.epoch(), Instant::now());
+    let extra = rt.block_on(timeout_request(peer));
+    assert!(extra.is_none(), "a failed attach sent another request: {extra:?}");
+    assert!(ws.shown_destroyed, "a failure must not make the old view live");
+}
+
+#[::core::prelude::v1::test]
+fn restored_session_becomes_usable_when_reconnect_attaches_it() {
+    reconnect_after_undo("restored_session_becomes_usable_when_reconnect_attaches_it", false, true);
+}
+
+#[::core::prelude::v1::test]
+fn restored_session_gets_a_direct_attach_even_when_the_connection_resumes() {
+    reconnect_after_undo("restored_session_gets_a_direct_attach_even_when_the_connection_resumes", true, true);
+}
+
+#[::core::prelude::v1::test]
+fn a_second_attach_refusal_after_undo_does_not_loop_on_reconnect() {
+    reconnect_after_undo("a_second_attach_refusal_after_undo_does_not_loop_on_reconnect", true, false);
+}
+
+fn reconnect_after_undo(name: &str, resumed: bool, accepted: bool) {
+    workspace_case(name, move |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+        refuse_attach_after_undo(ws, cx, rt, &mut peer, &mut rx);
+        drop(peer);
+        let mut peer = rt.block_on(async {
+            assert!(matches!(events.recv().await, Some(control::Event::Lost(_))));
+            accept_test_peer(&listener, resumed).await
+        });
+        let back = rt.block_on(events.recv()).unwrap();
+        assert!(matches!(back, control::Event::Back { connection: 2, resumed: r } if r == resumed));
+        ws.on_event(back, window, cx);
+        let session = ws.session_id.clone();
+        let mut attaches = 0;
+        loop {
+            let msg =
+                rt.block_on(message_while_answering(&mut rx, &mut peer, |rpc| match rpc["method"].as_str().unwrap() {
+                    "session.attach_all" => {
+                        json!({"payload":{"sessions":[{"session_id":session, "label":"Restored"}]}})
+                    }
+                    "session.list_clients" => json!({"payload":{"clients":[]}}),
+                    "session.attach" => {
+                        attaches += 1;
+                        assert_eq!(rpc["payload"]["session_id"], session);
+                        if accepted {
+                            json!({"payload":{"view":{"session_id":session,"revision":3,"label":"Restored"}}})
+                        } else {
+                            json!({"error":{"code":"forbidden", "message":"fixture refusal"}})
+                        }
+                    }
+                    _ => json!({"payload":{}}),
+                }));
+            let listed = matches!(&msg, Msg::Sessions(..));
+            ws.on_msg(msg, cx);
+            if listed {
+                break;
+            }
+        }
+        assert_eq!(ws.shown_destroyed, !accepted, "only the successful reconnect attach revives the shown session");
+        if accepted {
+            assert_eq!((ws.attachment_connection, ws.session_label()), (2, "Restored".into()));
+            assert!(ws.switches.restore == RestoreAttach::Idle);
+        }
+        assert!(!ws.is_switching());
+        assert_eq!(attaches, 1);
+    });
+}
+
+async fn resume_undo(
+    listener: &TcpListener,
+    peer: TestPeer,
+    events: &mut mpsc::UnboundedReceiver<control::Event>,
+    connection: u64,
+) -> (TestPeer, control::Event, control::Event) {
+    drop(peer);
+    let lost = timeout(SHORT, events.recv()).await.unwrap().unwrap();
+    assert!(matches!(lost, control::Event::Lost(_)));
+    let peer = accept_test_peer(listener, true).await;
+    let back = timeout(SHORT, events.recv()).await.unwrap().unwrap();
+    assert!(matches!(back, control::Event::Back { connection: c, resumed: true } if c == connection));
+    (peer, lost, back)
+}
+
+fn restored_inventory(session: &str) -> Value {
+    json!({"payload":{"sessions":[{"session_id":session, "label":"Restored"}]}})
+}
+
+#[::core::prelude::v1::test]
+fn resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach() {
+    workspace_case(
+        "resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach",
+        |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+            refuse_attach_after_undo(ws, cx, rt, &mut peer, &mut rx);
+            ws.start_receipt(ws.receipt_destination(window.window_handle().window_id(), cx.entity_id()), cx).unwrap();
+            let (mut peer, lost, back) = rt.block_on(resume_undo(&listener, peer, &mut events, 2));
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+            let session = ws.session_id.clone();
+            let timed_out = rt.block_on(async {
+                timeout(Duration::from_secs(20), async {
+                    loop {
+                        tokio::select! {
+                            msg = rx.recv() => {
+                                if let msg @ Msg::RecoveredView { .. } = msg.unwrap() {
+                                    break msg;
+                                }
+                            }
+                            rpc = request(&mut peer) => match rpc["method"].as_str().unwrap() {
+                                "session.attach" => assert_eq!(rpc["payload"]["session_id"], session),
+                                "session.attach_all" => answer(&mut peer, &rpc, restored_inventory(&session)).await,
+                                "session.list_clients" => answer(&mut peer, &rpc, json!({"payload":{"clients":[]}})).await,
+                                _ => answer(&mut peer, &rpc, json!({"payload":{}})).await,
+                            }
+                        }
+                    }
+                }).await.unwrap()
+            });
+            assert!(matches!(&timed_out, Msg::RecoveredView { lease: ShownLease::Unanswered, view: Err(_), .. }));
+            ws.on_msg(timed_out, cx);
+            loop {
+                let msg = rt.block_on(message(&mut rx));
+                let listed = matches!(&msg, Msg::Sessions(..));
+                ws.on_msg(msg, cx);
+                if listed {
+                    break;
+                }
+            }
+            let (mut peer, lost, back) = rt.block_on(resume_undo(&listener, peer, &mut events, 3));
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+            let mut checked = false;
+            loop {
+                let msg = rt.block_on(message_while_answering(&mut rx, &mut peer, |rpc| {
+                    match rpc["method"].as_str().unwrap() {
+                        "session.attach_all" => restored_inventory(&session),
+                        "session.list_clients" => {
+                            assert_eq!(rpc["payload"]["session_id"], session);
+                            checked = true;
+                            json!({"payload":{"clients":[{"client_id":"fixture"}]}})
+                        }
+                        "session.attach" => panic!("repeated the unanswered attach without reading direct attachment"),
+                        "session.view" => json!({"payload":{"session_id":session,"revision":4,"label":"Restored"}}),
+                        _ => json!({"payload":{}}),
+                    }
+                }));
+                let listed = matches!(&msg, Msg::Sessions(..));
+                ws.on_msg(msg, cx);
+                if listed {
+                    break;
+                }
+            }
+            assert!(checked);
+            assert!(!ws.shown_destroyed);
+            assert_eq!((ws.attachment_connection, ws.session_label()), (3, "Restored".into()));
+            let text = ws.copy_receipt().unwrap();
+            let rows: Vec<_> = text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect();
+            assert_eq!(
+                rows,
+                [
+                    "connected C1",
+                    "control lost C1",
+                    "back C2 handshake resumed",
+                    "A1 recovery start",
+                    "A1 attach no reply: deadline",
+                    "A1 lease unconfirmed",
+                    "A1 view unavailable",
+                    "control lost C2",
+                    "back C3 handshake resumed",
+                    "A2 recovery start",
+                    "A2 lease confirmed",
+                    "A2 view installed",
+                ]
+            );
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused() {
+    workspace_case(
+        "fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused",
+        |ws, window, cx, rt, listener, peer, mut events, mut rx| {
+            ws.start_receipt(ws.receipt_destination(window.window_handle().window_id(), cx.entity_id()), cx).unwrap();
+            drop(peer);
+            let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            let mut peer = rt.block_on(accept_test_peer(&listener, false));
+            let back = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            assert!(matches!(back, control::Event::Back { connection: 2, resumed: false }));
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+            let session = ws.session_id.clone();
+            let mut calls = Vec::new();
+            loop {
+                let msg = rt.block_on(message_while_answering(&mut rx, &mut peer, |rpc| {
+                    let method = rpc["method"].as_str().unwrap();
+                    match method {
+                        "session.attach_all" => restored_inventory(&session),
+                        "session.attach" => {
+                            calls.push("attach");
+                            assert_eq!(rpc["payload"]["session_id"], session);
+                            json!({"payload":{"view":{"session_id":session,"revision":3,"windows":[]}}})
+                        }
+                        "session.own_block" => {
+                            calls.push("claim");
+                            json!({"error":{"code":"denied","message":"private ownership reason"}})
+                        }
+                        _ => json!({"payload":{}}),
+                    }
+                }));
+                let recovered = matches!(msg, Msg::RecoveredView { .. });
+                ws.on_msg(msg, cx);
+                if recovered {
+                    break;
+                }
+            }
+            assert_eq!(calls, ["attach", "claim"]);
+            let text = ws.copy_receipt().unwrap();
+            let rows: Vec<_> = text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect();
+            assert_eq!(
+                rows,
+                [
+                    "connected C1",
+                    "control lost C1",
+                    "back C2 handshake fresh",
+                    "A1 recovery start",
+                    "A1 attach replied",
+                    "A1 lease confirmed",
+                    "A1 view installed"
+                ]
+            );
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn fresh_recovery_receipt_keeps_the_attach_outcome_when_control_drops_again() {
+    workspace_case(
+        "fresh_recovery_receipt_keeps_the_attach_outcome_when_control_drops_again",
+        |ws, window, cx, rt, listener, peer, mut events, mut rx| {
+            ws.start_receipt(ws.receipt_destination(window.window_handle().window_id(), cx.entity_id()), cx).unwrap();
+            drop(peer);
+            let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            let mut peer = rt.block_on(accept_test_peer(&listener, false));
+            let back = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            assert!(matches!(back, control::Event::Back { connection: 2, resumed: false }));
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+            let session = ws.session_id.clone();
+            rt.block_on(async {
+                timeout(SHORT, async {
+                    loop {
+                        let rpc = request(&mut peer).await;
+                        match rpc["method"].as_str().unwrap() {
+                            "session.attach_all" => answer(&mut peer, &rpc, restored_inventory(&session)).await,
+                            "session.attach" => {
+                                assert_eq!(rpc["payload"]["session_id"], session);
+                                break;
+                            }
+                            _ => answer(&mut peer, &rpc, json!({"payload":{}})).await,
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            drop(peer);
+            let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            assert!(matches!(lost, control::Event::Lost(_)));
+            ws.on_event(lost, window, cx);
+            loop {
+                let msg = rt.block_on(message(&mut rx));
+                let recovered = matches!(
+                    msg,
+                    Msg::RecoveredView {
+                        attach_outcome: Some(session::AttachOutcome::ConnectionLost),
+                        view: Err(_),
+                        ..
+                    }
+                );
+                ws.on_msg(msg, cx);
+                if recovered {
+                    break;
+                }
+            }
+            let receipt = ws.copy_receipt().unwrap();
+            let rows: Vec<_> = receipt.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect();
+            assert_eq!(
+                rows,
+                [
+                    "connected C1",
+                    "control lost C1",
+                    "back C2 handshake fresh",
+                    "A1 recovery start",
+                    "control lost C2",
+                    "A1 attach no reply: connection lost",
+                    "A1 view unavailable",
+                ]
+            );
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn destruction_wins_over_a_recovered_restore_view() {
+    workspace_case(
+        "destruction_wins_over_a_recovered_restore_view",
+        |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+            refuse_attach_after_undo(ws, cx, rt, &mut peer, &mut rx);
+            let (mut peer, lost, back) = rt.block_on(resume_undo(&listener, peer, &mut events, 2));
+            ws.on_event(lost, window, cx);
+            ws.on_event(back, window, cx);
+            let session = ws.session_id.clone();
+            let previous_label = ws.session_label();
+            let destroyed = rt
+                .block_on(async {
+                    timeout(SHORT, async {
+                        loop {
+                            let rpc = request(&mut peer).await;
+                            let reply = match rpc["method"].as_str().unwrap() {
+                                "session.attach_all" => restored_inventory(&session),
+                                "session.list_clients" => json!({"payload":{"clients":[]}}),
+                                "session.attach" => {
+                                    json!({"payload":{"view":{"session_id":session,"revision":3,"label":"Stale"}}})
+                                }
+                                "session.own_block" => {
+                                    peer.send(Message::text(
+                                        json!({"type":"event", "seq":3, "payload": {
+                                            "type":"session_destroyed", "payload":{"session_id":session},
+                                        }})
+                                        .to_string(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                                    gone(&mut peer, &rpc).await;
+                                    break events.recv().await.unwrap();
+                                }
+                                _ => json!({"payload":{}}),
+                            };
+                            answer(&mut peer, &rpc, reply).await;
+                        }
+                    })
+                    .await
+                })
+                .unwrap();
+            ws.on_event(destroyed, window, cx);
+            loop {
+                let msg = rt.block_on(message(&mut rx));
+                let recovered = matches!(&msg, Msg::RecoveredView { view: Ok(_), .. });
+                ws.on_msg(msg, cx);
+                if recovered {
+                    break;
+                }
+            }
+            assert!(ws.shown_destroyed);
+            assert_eq!((ws.attachment_connection, ws.session_label()), (1, previous_label));
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_refused_successor_attach_is_not_repeated_on_the_same_connection() {
+    workspace_case(
+        "a_refused_successor_attach_is_not_repeated_on_the_same_connection",
+        |ws, _, cx, rt, _, mut peer, _, mut rx| {
+            assert!(ws.sessions.load(
+                vec![SessionEntry { id: "next".into(), label: "Next".into() }],
+                1,
+                ws.sessions.epoch()
+            ));
+            ws.shown_destroyed = true;
+            ws.shown_session_closed();
+            rt.block_on(async {
+                let attach = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(attach["method"], "session.attach");
+                assert_eq!(attach["payload"]["session_id"], "next");
+                answer(&mut peer, &attach, json!({"error":{"code":"forbidden", "message":"fixture refusal"}})).await;
+            });
+            let failed = rt.block_on(message(&mut rx));
+            assert!(matches!(failed, Msg::SwitchFailed { .. }));
+            ws.on_msg(failed, cx);
+            rt.block_on(async {
+                let probe = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(probe["method"], "session.view");
+                gone(&mut peer, &probe).await;
+            });
+            ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            let extra = rt.block_on(timeout_request(&mut peer));
+            assert!(extra.is_none(), "a failed successor attach sent another request: {extra:?}");
+        },
+    );
+}
+
+async fn timeout_request(peer: &mut TestPeer) -> Option<Value> {
+    timeout(Duration::from_millis(150), request(peer)).await.ok()
+}
+
+#[::core::prelude::v1::test]
+fn new_session_notices_a_lost_create_reply_on_normal_close() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+
+    workspace_case(
+        "new_session_notices_a_lost_create_reply_on_normal_close",
+        |ws, window, cx, rt, _, mut peer, mut events, mut rx| {
+            ws.new_session();
+            rt.block_on(async {
+                assert_eq!(timeout(SHORT, request(&mut peer)).await.unwrap()["method"], "session.create");
+                peer.send(Message::Close(Some(CloseFrame { code: CloseCode::Normal, reason: "".into() })))
+                    .await
+                    .unwrap();
+            });
+            let gone = rt.block_on(events.recv()).unwrap();
+            assert!(matches!(gone, control::Event::Gone(_)));
+            ws.on_event(gone, window, cx);
+            ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            assert!(ws.toast.as_ref().is_some_and(|toast| toast.wrap && toast.text.as_ref() == SESSION_NOTICE));
+            assert!(ws.pending_create_notices.is_empty());
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn rex_open_notices_a_lost_dial_block_reply() {
+    with_test_clipboard_workspace(module_path!(), "rex_open_notices_a_lost_dial_block_reply", |workspace, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+        app.update(|app| {
+            workspace
+                .update(app, |ws, _, cx| {
+                    install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                    ws.server = format!("http://{}", listener.local_addr().unwrap());
+                    let epoch = ctl.connection();
+                    ws.attachments = Some(Attachments::new(ctl.clone(), epoch, ws.session_id.clone()));
+                    let path = Settings::settings_path().unwrap();
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(
+                        &path,
+                        json!({
+                            "remote_control": true, "remote_control_grants_version": 1,
+                            "remote_hosts": [{"id": "build", "name": "Build Lab", "address": ws.server}],
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
+                    let settings = Settings::load_from_path_checked(&path).unwrap();
+                    let host = settings.remote_control_source(&ws.local_server, &ws.server).unwrap();
+                    ws.settings = Settings::set_remote_control_grant(&path, &host, true).unwrap();
+                    ws.remote_control = remote_control::State::new(&ws.settings, &ws.local_server, &ws.server);
+                    ws.open_requested(
+                        epoch,
+                        &json!({
+                            "call_id":"fixture-call", "action":"client.url.open", "origin":"cli",
+                            "args":{"url":"http://localhost:48123/check"}, "session_id":ws.session_id,
+                            "requester":{"info":{"kind":"cli","name":"rex"},
+                                         "principal":{"kind":"peer","transport":"unix","uid":1000}}
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+        });
+        app.run_until_parked();
+        rt.block_on(async {
+            let preflight = timeout(SHORT, request(&mut peer)).await.unwrap();
+            assert_eq!(preflight["method"], "block_creator.list");
+            answer_forward_preflight(&mut peer, &preflight).await;
+        });
+        // The preflight result crosses back to GPUI before the create is started.
+        let create = drive_until(app, &rt, |_| rt.block_on(timeout_request(&mut peer)));
+        assert_eq!(create["method"], "session.new_block");
+        assert_eq!(create["payload"]["flavor"], tunnel::DIAL);
+        drop(peer);
+        let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+        assert!(matches!(lost, control::Event::Lost(_)));
+        app.update(|app| workspace.update(app, |ws, window, cx| ws.on_event(lost, window, cx)).unwrap());
+        drive_until(app, &rt, |app| app.update(|app| workspace.read(app).unwrap().toast.is_some().then_some(())));
+        app.update(|app| {
+            let ws = workspace.read(app).unwrap();
+            assert!(matches!(ws.link, Link::Lost(_)));
+            assert!(ws.forwards.is_empty());
+            let toast = ws.toast.as_ref().unwrap();
+            assert!(toast.danger && toast.wrap);
+            assert_eq!(toast.text.as_ref(), "Rex didn't confirm the link, so it didn't open. You can try again.");
+        });
+        ctl.close();
+    });
+}
+
+pub(super) fn drive_until<T>(
+    app: &mut gpui_kit::TestApp,
+    rt: &tokio::runtime::Runtime,
+    mut probe: impl FnMut(&mut gpui_kit::TestApp) -> Option<T>,
+) -> T {
+    let end = Instant::now() + SHORT;
+    loop {
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(2)).await });
+        app.run_until_parked();
+        if let Some(value) = probe(app) {
+            return value;
+        }
+        assert!(Instant::now() < end, "workspace did not report the result");
+    }
+}
+
+async fn answer_forward_preflight(peer: &mut TestPeer, rpc: &Value) {
+    let payload = if rpc["method"] == "block_creator.list" {
+        json!({"creators":[{"flavors":[{"flavor":"com.superlogical.tunnel.dial"}]}]})
+    } else if rpc["method"] == "session.attach_all" {
+        json!({"sessions":[{"session_id":"fixture", "label":"Fixture"}]})
+    } else {
+        json!({})
+    };
+    answer(peer, rpc, json!({"payload":payload})).await;
+}
+
+fn forward_across_reconnect(name: &str, pending_create: bool, resumed: bool) {
+    with_test_clipboard_workspace(module_path!(), name, move |workspace, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+        let gate = app.update(|app| {
+            workspace
+                .update(app, |ws, _, _| {
+                    install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                    ws.server = format!("http://{}", listener.local_addr().unwrap());
+                    ws.attachments = Some(Attachments::new(ctl.clone(), 1, ws.session_id.clone()));
+                    ws.control_client_since = 1;
+                    ws.forward_gate.clone()
+                })
+                .unwrap()
+        });
+        let start = |app: &mut gpui_kit::TestApp| {
+            app.update(|app| {
+                workspace.update(app, |ws, _, cx| ws.start_forward("127.0.0.1".into(), 5173, cx)).unwrap();
+            })
+        };
+        if pending_create {
+            start(app);
+            app.run_until_parked();
+            rt.block_on(async {
+                let preflight = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(preflight["method"], "block_creator.list");
+                answer_forward_preflight(&mut peer, &preflight).await;
+                let create = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(create["method"], "session.new_block");
+            });
+        }
+        drop(peer);
+        let mut peer = rt.block_on(async {
+            assert!(matches!(events.recv().await, Some(control::Event::Lost(_))));
+            if pending_create {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            accept_test_peer(&listener, resumed).await
+        });
+        let back = rt.block_on(events.recv()).unwrap();
+        assert!(matches!(back, control::Event::Back { connection: 2, resumed: r } if r == resumed));
+        let gate = gate.try_lock().ok();
+        if !pending_create {
+            assert!(gate.is_some());
+            start(app);
+            app.run_until_parked(); // The action saw generation 1, the supervisor already sees 2.
+        }
+        app.update(|app| workspace.update(app, |ws, window, cx| ws.on_event(back, window, cx)).unwrap());
+        drop(gate);
+        app.run_until_parked();
+        let mut creates = 0;
+        let mut inventories = 0;
+        rt.block_on(async {
+            let _ = timeout(Duration::from_millis(200), async {
+                loop {
+                    let rpc = request(&mut peer).await;
+                    match rpc["method"].as_str().unwrap() {
+                        "session.new_block" => creates += 1,
+                        "session.list_blocks" => inventories += 1,
+                        _ => {}
+                    }
+                    answer_forward_preflight(&mut peer, &rpc).await;
+                }
+            })
+            .await;
+        });
+        app.run_until_parked();
+        assert_eq!(creates, 0, "an old action must not create on the new generation");
+        if pending_create {
+            assert_eq!(inventories, usize::from(resumed), "only the original server can reconcile this block");
+            app.update(|app| {
+                workspace
+                    .update(app, |ws, _, _| {
+                        let toast = ws.toast.as_ref().unwrap();
+                        assert!(toast.danger && toast.wrap);
+                        assert_eq!(
+                            toast.text.as_ref(),
+                            "Port forward not started. Rex didn't confirm it, so nothing is listening on this computer. You can try again."
+                        );
+                    })
+                    .unwrap()
+            });
+        }
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn forward_port_does_not_migrate_before_back() {
+    forward_across_reconnect("forward_port_does_not_migrate_before_back", false, true);
+}
+
+#[::core::prelude::v1::test]
+fn forward_port_notices_a_lost_create_reply_after_back() {
+    forward_across_reconnect("forward_port_notices_a_lost_create_reply_after_back", true, true);
+}
+
+#[::core::prelude::v1::test]
+fn forward_port_does_not_send_old_session_inventory_to_a_fresh_client() {
+    forward_across_reconnect("forward_port_does_not_send_old_session_inventory_to_a_fresh_client", true, false);
+}
+
+#[::core::prelude::v1::test]
+fn an_unanswered_replacement_is_not_created_again_on_an_empty_reconnect() {
+    workspace_case(
+        "an_unanswered_replacement_is_not_created_again_on_an_empty_reconnect",
+        |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+            let session = ws.session_id.clone();
+            ws.on_msg(
+                Msg::Sessions(
+                    vec![SessionEntry { id: session.clone(), label: "last".into() }],
+                    0,
+                    ws.sessions.epoch(),
+                    Instant::now(),
+                ),
+                cx,
+            );
+            ws.on_event(
+                control::Event::Server {
+                    connection: 1,
+                    seq: 1,
+                    received_at: Instant::now(),
+                    event: json!({
+                        "type":"session_destroyed", "payload":{"session_id":session}
+                    }),
+                },
+                window,
+                cx,
+            );
+            rt.block_on(async {
+                let probe = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(probe["method"], "session.view");
+                gone(&mut peer, &probe).await;
+            });
+            ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            let mut creates = 0;
+            let unconfirmed = rt.block_on(async {
+                let create = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(create["method"], "session.create");
+                creates += 1;
+                // Keep the old socket open until the deadline, with no create reply.
+                timeout(Duration::from_secs(18), rx.recv()).await.unwrap().unwrap()
+            });
+            assert!(
+                matches!(&unconfirmed, Msg::SessionCreateUnconfirmed { text, .. } if text.starts_with("Rex did not confirm the new session."))
+            );
+            ws.on_msg(unconfirmed, cx);
+            ws.on_msg(rt.block_on(message(&mut rx)), cx); // SwitchFailed
+            drop(peer);
+            let mut peer = rt.block_on(async {
+                assert!(matches!(events.recv().await, Some(control::Event::Lost(_))));
+                accept_test_peer(&listener, false).await
+            });
+            let back = rt.block_on(events.recv()).unwrap();
+            assert!(matches!(back, control::Event::Back { connection: 2, resumed: false }));
+            ws.on_event(back, window, cx);
+
+            // Let actual reconnect reads drive the GUI through the fresh empty
+            // list and a second session_not_found probe, not just a state reset.
+            let mut probed = false;
+            while !probed {
+                let msg = rt.block_on(message_while_answering(&mut rx, &mut peer, |rpc| {
+                    match rpc["method"].as_str().unwrap() {
+                        "session.attach_all" => json!({"payload":{"sessions":[]}}),
+                        "session.attach" | "session.view" => {
+                            json!({"error":{"code":"session_not_found", "message":"fixture session gone"}})
+                        }
+                        "session.create" => {
+                            creates += 1;
+                            json!({"payload":{}})
+                        }
+                        _ => json!({"payload":{}}),
+                    }
+                }));
+                probed = matches!(&msg, Msg::Probed { connection: 2, gone: true, .. });
+                ws.on_msg(msg, cx);
+            }
+            rt.block_on(async {
+                let _ = timeout(Duration::from_millis(150), async {
+                    loop {
+                        let rpc = request(&mut peer).await;
+                        if rpc["method"] == "session.create" {
+                            creates += 1;
+                        }
+                        answer(&mut peer, &rpc, json!({"payload":{}})).await;
+                    }
+                })
+                .await;
+            });
+            assert_eq!(creates, 1, "an empty server is not permission to replay the replacement");
+        },
+    );
+}
+
+const SESSION_NOTICE: &str = "The connection dropped before Rex confirmed the new session. It may have been created, so check the sidebar before trying again.";
+const TAB_NOTICE: &str = "The connection dropped before Rex confirmed the new tab. It may have been created, so check the sidebar before trying again.";
+
+fn lost_create_notice(new_tab: bool, name: &str) {
+    workspace_case(name, move |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+        let (method, notice) = if new_tab {
+            ws.new_tab_in("other".into(), cx);
+            rt.block_on(async {
+                let view = timeout(SHORT, request(&mut peer)).await.unwrap();
+                assert_eq!(view["method"], "session.view");
+                answer(&mut peer, &view, json!({"payload":{}})).await;
+            });
+            ("session.new_window", TAB_NOTICE)
+        } else {
+            ws.new_session();
+            ("session.create", SESSION_NOTICE)
+        };
+        rt.block_on(async {
+            assert_eq!(timeout(SHORT, request(&mut peer)).await.unwrap()["method"], method);
+        });
+        drop(peer);
+        let lost = rt.block_on(events.recv()).unwrap();
+        assert!(matches!(lost, control::Event::Lost(_)));
+        ws.on_event(lost, window, cx);
+        let mut msg = Some(rt.block_on(message(&mut rx)));
+        if !new_tab {
+            ws.on_msg(msg.take().unwrap(), cx);
+            ws.on_msg(rt.block_on(message(&mut rx)), cx); // SwitchFailed
+            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), SESSION_NOTICE);
+            assert!(ws.pending_create_notices.is_empty());
+        }
+        let _peer = rt.block_on(accept_test_peer(&listener, true));
+        let back = rt.block_on(events.recv()).unwrap();
+        assert!(matches!(back, control::Event::Back { connection: 2, .. }));
+        ws.on_event(back, window, cx);
+        // Exercise both orders: the create result may reach the UI before or after Back.
+        if let Some(msg) = msg {
+            assert!(matches!(msg, Msg::NewTabIn { .. }));
+            ws.on_msg(msg, cx);
+        }
+        assert!(ws.toast.as_ref().is_some_and(|toast| toast.danger && toast.wrap && toast.text.as_ref() == notice));
+        assert!(ws.pending_create_notices.is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn new_session_notices_a_lost_create_reply_on_reconnect() {
+    lost_create_notice(false, "new_session_notices_a_lost_create_reply_on_reconnect");
+}
+
+#[::core::prelude::v1::test]
+fn new_session_notices_a_lost_create_reply_while_the_remote_host_stays_offline() {
+    workspace_case(
+        "new_session_notices_a_lost_create_reply_while_the_remote_host_stays_offline",
+        |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
+            assert!(!server::is_local(&ws.server));
+            ws.new_session();
+            rt.block_on(async {
+                assert_eq!(timeout(SHORT, request(&mut peer)).await.unwrap()["method"], "session.create");
+            });
+            drop(peer);
+            // The notice doesn't have to wait for the workspace to drain the socket event.
+            ws.on_msg(rt.block_on(message(&mut rx)), cx);
+            assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), SESSION_NOTICE);
+            let lost = rt.block_on(async { timeout(SHORT, events.recv()).await.unwrap().unwrap() });
+            assert!(matches!(lost, control::Event::Lost(_)));
+            ws.on_event(lost, window, cx);
+            // Accept a reconnect attempt, but do not let a handshake complete.
+            let _pending = rt.block_on(async { timeout(SHORT, listener.accept()).await.unwrap().unwrap() });
+            assert!(matches!(ws.link, Link::Lost(_)));
+            assert!(events.try_recv().is_err(), "neither Back nor Gone was delivered");
+            assert!(ws.toast.as_ref().is_some_and(|t| t.danger && t.wrap && t.text.as_ref() == SESSION_NOTICE));
+            assert!(ws.pending_create_notices.is_empty());
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn new_tab_in_session_notices_a_lost_create_reply_on_reconnect() {
+    lost_create_notice(true, "new_tab_in_session_notices_a_lost_create_reply_on_reconnect");
+}
+
+#[::core::prelude::v1::test]
+fn new_session_shows_the_server_refusal_in_a_toast() {
+    workspace_case("new_session_shows_the_server_refusal_in_a_toast", |ws, _, cx, rt, _, mut peer, _, mut rx| {
+        ws.new_session();
+        rt.block_on(async {
+            let rpc = timeout(SHORT, request(&mut peer)).await.unwrap();
+            assert_eq!(rpc["method"], "session.create");
+            answer(&mut peer, &rpc, json!({"error":{"code":"bad_request", "message":"Cannot start fixture shell"}}))
+                .await;
+        });
+        ws.on_msg(rt.block_on(message(&mut rx)), cx);
+        assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Cannot start fixture shell");
+    });
+}

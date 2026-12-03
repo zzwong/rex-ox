@@ -1,0 +1,39 @@
+App chrome embeds the selected outlines in crates/gui/src/icons.rs and the
+fallback set from gpui-kit-assets. The Lucide ISC and Feather MIT terms and
+copyrights appear below with gpui-kit-assets (LICENSE-LUCIDE). Lucide 1.43.0
+supplies 137 byte-identical SVGs and six retained variants: close.svg,
+dash.svg, inspector.svg, sort-ascending.svg, sort-descending.svg and
+star-fill.svg. The crate also embeds five retained GPUI drawings
+(resize-corner.svg, window-close.svg, window-maximize.svg, window-minimize.svg
+and window-restore.svg) and github.svg; their individual licensing origins are
+not recorded in the crate. The Apache-2.0 crate text does not grant permission
+for the GitHub mark.
+
+The eight hicolor launcher PNGs are sizes of the same robot dinosaur artwork;
+rex-gui also embeds the 256 px PNG for About and the launcher badge. The artwork
+entered the repository in #652, which does not record its source or a licence.
+The Rex name and the program marks are not licensed as trademarks by this file.
+The Aider placeholder, six Settings glyphs drawn from scratch, and two Settings
+tile masks are repository artwork. The other 16 Settings glyphs have a Fluent
+UI System Icons attribution (the count includes the two redrawn command signs).
+
+Modified crates (see patches/README.md in the source checkout):
+* vendor/gpui-pre 0.3.14: published crate with the Wayland finger-scroll dispatch patch.
+* vendor/gpui-pre-linux 0.3.14: published crate with Linux platform patches.
+* vendor/gpui-pre-wgpu 0.3.14: renderer fork revision
+  6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5, with local renderer patches.
+* gpui-base 0.11.0: fork revision 87468a82a8df7794561b8f82e13e8b24c8711bfe,
+  with a change to caret timers in inactive windows.
+These crates use Apache-2.0. Their upstream licence files appear in the Rust
+notices below.
+* vendor/accesskit_atspi_common 0.19.1: published crate with disabled-state and
+  expanded-state accessibility backports. It offers MIT or Apache-2.0; this
+  package uses Apache-2.0. The crate archive has no root licence text, so the
+  Rust notices below include the standard Apache-2.0 text and the upstream
+  copyright lines from the source.
+
+No font files are shipped. The clients load fonts from the system. The RPM
+requires DejaVu Sans and DejaVu Sans Mono, which Fedora packages separately
+under the DejaVu/Bitstream Vera terms. The weight-test.ttf fixture and GPUI test
+fonts are not release inputs. A Rex server and system shared libraries and other
+runtime dependencies (including OpenSSH and graphics drivers) are not included.

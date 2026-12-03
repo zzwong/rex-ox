@@ -1,0 +1,637 @@
+//! Host sidebar and picker regression tests. Workspace transfer tests also use the shared fold fixture here.
+
+use super::{
+    Arc, HostSidebar, HostSnapshot, HostState, HostStatus, NARROW_WIDTH, RemoteHost, SessionEntry, SessionTabsState,
+    control, listed_sidebar_hosts, narrow_sidebar_step, observed_host_note, observed_picker_state, observed_tab_name,
+    observed_tab_status,
+};
+use crate::{
+    activity::TabStatusMark as Mark,
+    attention::{Store, TabFlags},
+    settings::Settings,
+};
+use serde_json::json;
+
+pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, builder: &str) {
+    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+    ws.session_id = "same".into();
+    let session = |id: &str, name: &str| SessionEntry { id: id.into(), label: name.into() };
+    ws.sessions.entries = vec![session("same", "bench"), session("spare", "spare")];
+    let remote = |id: &str, address: &str| RemoteHost {
+        id: id.into(),
+        name: id.into(),
+        address: address.into(),
+        icon: crate::settings::HostIcon::Globe,
+        paused: false,
+        home_key: None,
+        allow_script_questions: false,
+        script_questions_identity: None,
+    };
+    ws.settings.remote_hosts = vec![remote("builder", builder), remote("unknown", "unix:///unknown.sock")];
+    ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts);
+    let (_, active_window_id, tabs) = crate::sidebar::parse_view_tabs(&json!({
+        "windows": [{"window_id": "w", "label": "terminal"}]
+    }));
+    ws.host_sidebar.cache.seed(
+        &rex_core::server::canonical_address(builder),
+        HostSnapshot {
+            status: HostStatus::Offline(control::ProbeError::TimedOut),
+            sessions: vec![session("same", "compile"), session("logs", "logs")],
+            tabs: ["same", "logs"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id.into(),
+                        SessionTabsState::Loaded {
+                            revision: 1,
+                            active_window_id: active_window_id.clone(),
+                            tabs: tabs.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            ..HostSnapshot::default()
+        },
+    );
+}
+
+fn with_fold_workspace(
+    name: &str,
+    test: impl FnOnce(&mut super::Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<super::Workspace>) + 'static,
+) {
+    super::super::tests::with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                seed_fold_workspace(ws, "unix:///builder.sock");
+                test(ws, window, cx);
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn observer_receipt_records_only_the_selected_subscription_and_revokes_it_when_hidden() {
+    use crate::{
+        sidebar::HostFilter,
+        sidebar_hosts::{RetryDelay, SidebarHostUpdate},
+        workspace::{AttemptKey, ReceiptTransition},
+    };
+
+    with_fold_workspace(
+        "observer_receipt_records_only_the_selected_subscription_and_revokes_it_when_hidden",
+        |ws, window, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            ws.rt = rt.handle().clone();
+            ws.sidebar_open = true;
+            ws.sidebar_window_visible = true;
+            ws.reconcile_sidebar_hosts();
+            let (builder, _, _) = ws.receipt_observers().find(|(_, name, _)| *name == "builder").unwrap();
+            let (other, _, _) = ws.receipt_observers().find(|(_, name, _)| *name == "unknown").unwrap();
+            let update = |host, id, status, delay| SidebarHostUpdate::fixture(host, id, status, delay);
+
+            let destination = ws.receipt_destination(window.window_handle().window_id(), cx.entity_id());
+            ws.start_receipt(destination, cx).unwrap();
+            ws.apply_sidebar_host_update(update("/builder.sock", builder, HostStatus::Connected, None), cx);
+            assert_eq!(ws.copy_receipt().unwrap(), "receipt v1\nW1 H1\n0 connecting\n");
+
+            ws.start_observer_receipt(destination, builder, cx).unwrap();
+            ws.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
+            ws.connection_receipt.start_attempt(AttemptKey::Startup(1));
+            let offline = HostStatus::Offline(control::ProbeError::TimedOut);
+            ws.apply_sidebar_host_update(update("/unknown.sock", other, offline, Some(RetryDelay::Seconds240)), cx);
+            ws.apply_sidebar_host_update(update("/builder.sock", builder, offline, Some(RetryDelay::Seconds60)), cx);
+            ws.apply_sidebar_host_update(update("/builder.sock", builder, offline, Some(RetryDelay::Seconds60)), cx);
+            ws.apply_sidebar_host_update(update("/builder.sock", builder, HostStatus::Connected, None), cx);
+            let text = ws.copy_receipt().unwrap();
+            assert_eq!(
+                text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect::<Vec<_>>(),
+                ["observer connected", "observer offline/backoff, retry scheduled 60 s", "observer connected"]
+            );
+
+            ws.set_sidebar_host_filter(HostFilter::Only(Default::default()), cx);
+            assert!(ws.copy_receipt().is_none());
+            ws.set_sidebar_host_filter(HostFilter::All, cx);
+            let (replacement, _, _) = ws.receipt_observers().find(|(_, name, _)| *name == "builder").unwrap();
+            assert_ne!(builder, replacement);
+            assert!(ws.start_observer_receipt(destination, builder, cx).is_err());
+            assert!(ws.copy_receipt().is_none());
+            ws.start_observer_receipt(destination, replacement, cx).unwrap();
+            assert!(!ws.apply_sidebar_host_update(update("/builder.sock", builder, offline, None), cx));
+            assert_eq!(ws.copy_receipt().unwrap(), "receipt v1\nW1 H1\n0 observer not connected\n");
+            ws.settings.remote_hosts.retain(|host| host.name != "builder");
+            ws.reconcile_sidebar_hosts();
+            assert!(ws.copy_receipt().is_none());
+        },
+    );
+}
+
+#[test]
+fn anything_finds_a_tab_already_observed_by_the_sidebar() {
+    with_fold_workspace("anything_finds_a_tab_already_observed_by_the_sidebar", |ws, _, _| {
+        let items = crate::anything::items(ws, false);
+        let matches = crate::anything::rank("builder compile terminal", items.iter().map(|i| i.place.as_deref()));
+        assert_eq!(matches.len(), 1, "the sidebar already knows the builder's compile tab");
+        let tab = &items[matches[0].0];
+        assert_eq!(tab.title, "terminal");
+        assert_eq!(tab.sub.as_deref(), Some("builder · Last seen · Tab 1 · compile"));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.title == "compile" && i.sub.as_deref() == Some("builder · Last seen · Session · 1 tab"))
+        );
+        assert!(!items.iter().any(|i| i.sub.as_deref().is_some_and(|s| s.contains("unknown"))));
+        assert!(!ws.sidebar_host_watched("/builder.sock"), "search does not wake a hidden observer");
+    });
+}
+
+#[test]
+fn anything_keeps_the_exact_host_after_reorder_and_refuses_a_removed_result() {
+    use crate::palette::{Action, Mode, PendingAction};
+
+    with_fold_workspace(
+        "anything_keeps_the_exact_host_after_reorder_and_refuses_a_removed_result",
+        |ws, window, cx| {
+            let second = &mut ws.settings.remote_hosts[1];
+            second.name = "builder".into();
+            let snapshot = ws.host_sidebar.cache.get("/builder.sock").unwrap().clone();
+            ws.host_sidebar.cache.seed("/unknown.sock", HostSnapshot { status: HostStatus::Connected, ..snapshot });
+            ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts);
+            // The live host can have those same IDs too, but must not see either action.
+            ws.view = json!({"windows": [{"window_id": "w", "label": "terminal"}]});
+
+            let exact =
+                Action::GoObserved { host: "/unknown.sock".into(), session: "same".into(), tab: Some("w".into()) };
+            let items = crate::anything::items(ws, false);
+            let matches =
+                crate::anything::rank("builder (2) compile terminal", items.iter().map(|i| i.place.as_deref()));
+            assert_eq!(matches.len(), 1);
+            assert_eq!(items[matches[0].0].action, exact);
+            assert_eq!(items[matches[0].0].sub.as_deref(), Some("builder (2) · Last seen · Tab 1 · compile"));
+
+            ws.open_palette(Mode::Anything, window, cx);
+            let p = ws.palette.as_mut().unwrap();
+            p.input.update(cx, |i, cx| i.set_value("builder compile terminal", window, cx));
+            p.refilter(cx);
+            p.move_selection(1);
+            assert_eq!(p.chosen(), Some(exact.clone()));
+            ws.host_sidebar.listed.swap(1, 2);
+            ws.palette.as_mut().unwrap().stale = true;
+            ws.palette_accept(window, cx);
+            assert!(matches!(ws.pending_action.take(), Some(PendingAction::Run(action)) if action == exact));
+            assert_eq!(ws.observed_place_host("/unknown.sock", "same", Some("w")).unwrap().name, "builder (2)");
+            assert!(ws.observed_place_host("/unknown.sock", "same", Some("missing")).is_none());
+
+            ws.settings.remote_hosts[1].paused = true;
+            assert!(ws.observed_place_host("/unknown.sock", "same", Some("w")).is_none());
+            ws.palette.as_mut().unwrap().stale = true;
+            ws.palette_accept(window, cx);
+            assert!(ws.pending_action.is_none(), "Enter must not choose the other builder");
+            let p = ws.palette.as_mut().unwrap();
+            assert!(p.chosen().is_none());
+            p.move_selection(1);
+            assert_eq!(
+                p.chosen(),
+                Some(Action::GoObserved {
+                    host: "/builder.sock".into(),
+                    session: "same".into(),
+                    tab: Some("w".into())
+                })
+            );
+
+            p.input.update(cx, |i, cx| i.set_value("terminal", window, cx));
+            p.refilter(cx);
+            let local = Action::Go("same".into(), crate::anything::Aim::Tab("w".into()));
+            assert_eq!(p.chosen(), Some(local.clone()));
+            p.move_selection(1);
+            assert!(matches!(p.chosen(), Some(Action::GoObserved { host, .. }) if host == "/builder.sock"));
+            ws.settings.remote_hosts.remove(0);
+            assert!(ws.observed_place_host("/builder.sock", "same", Some("w")).is_none());
+            ws.palette.as_mut().unwrap().stale = true;
+            ws.palette_accept(window, cx);
+            assert!(ws.pending_action.is_none(), "Enter must not choose the local tab with the same ID");
+            let p = ws.palette.as_mut().unwrap();
+            p.move_selection(1);
+            assert_eq!(p.chosen(), Some(local));
+        },
+    );
+}
+
+#[test]
+fn anything_selects_the_first_match_when_the_query_had_none() {
+    use crate::palette::{Action, Mode, PendingAction};
+
+    with_fold_workspace("anything_selects_the_first_match_when_the_query_had_none", |ws, window, cx| {
+        let snapshot = ws.host_sidebar.cache.take("/builder.sock").unwrap();
+        ws.open_palette(Mode::Anything, window, cx);
+        let p = ws.palette.as_mut().unwrap();
+        p.input.update(cx, |i, cx| i.set_value("builder compile terminal", window, cx));
+        p.refilter(cx);
+        assert!(p.chosen().is_none());
+        ws.host_sidebar.cache.seed("/builder.sock", snapshot);
+        ws.palette.as_mut().unwrap().stale = true;
+        ws.palette_accept(window, cx);
+        assert!(matches!(ws.pending_action.take(), Some(PendingAction::Run(Action::GoObserved { host, session, tab }))
+            if host == "/builder.sock" && session == "same" && tab.as_deref() == Some("w")));
+    });
+}
+
+#[test]
+fn anything_search_is_passive_and_only_selection_preflights_a_stale_tab() {
+    use super::super::{
+        Msg,
+        tests::{
+            accept_test_peer,
+            drag_resize::{reply, request, request_method},
+            with_test_clipboard_workspace,
+        },
+    };
+    use crate::palette::{Action, Mode};
+    use futures::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio::{net::TcpListener, sync::mpsc, time::timeout};
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "anything_search_is_passive_and_only_selection_preflights_a_stale_tab",
+        |workspace, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+            let address = format!("http://{}", listener.local_addr().unwrap());
+            let mut connections = 0;
+            let (messages, mut rx) = mpsc::unbounded_channel();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        seed_fold_workspace(ws, &address);
+                        ws.rt = rt.handle().clone();
+                        ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
+                        let mut snapshot = ws.host_sidebar.cache.take(&address).unwrap();
+                        snapshot.status = HostStatus::Reconnecting(control::ProbeError::TimedOut);
+                        let Some(SessionTabsState::Loaded { tabs, .. }) = snapshot.tabs.get_mut("same") else {
+                            unreachable!()
+                        };
+                        let (_, _, mut other) =
+                            crate::sidebar::parse_view_tabs(&json!({"windows":[{"window_id":"keep", "label":"Desk"}]}));
+                        tabs.append(&mut other);
+                        ws.host_sidebar.cache.seed(&address, snapshot);
+                        ws.open_palette(Mode::Anything, window, cx);
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        let p = ws.palette.as_mut().unwrap();
+                        p.stale = true;
+                        p.input.update(cx, |i, cx| i.replace_all("builder compile terminal", window, cx));
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        let p = ws.palette.as_mut().unwrap();
+                        p.stale = true;
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+            if rt.block_on(async { timeout(Duration::from_millis(100), listener.accept()).await }).is_ok() {
+                connections += 1;
+            }
+            assert_eq!(connections, 0, "opening, typing and painting must not dial the hidden host");
+
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        let p = ws.palette.as_ref().unwrap();
+                        assert!(!p.stale, "the palette was repainted");
+                        assert!(matches!(p.chosen(), Some(Action::GoObserved { host, session, tab })
+                if host == address && session == "same" && tab.as_deref() == Some("w")));
+                        assert_eq!(ws.anything_hosts().next().unwrap().2, Some("Last seen"));
+                        ws.msg_tx = messages;
+                        ws.palette_accept(window, cx);
+                        ws.run_pending(window, cx);
+                        assert!(ws.switches.host.is_some());
+                    })
+                    .unwrap()
+            });
+
+            let failure = rt.block_on(async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            connections += 1;
+            let bootstrap = request_method(&mut peer, "session.bootstrap").await;
+            reply(&mut peer, bootstrap["id"].clone(), json!({"attach_all":{"sessions":[{"session_id":"same", "label":"compile"}]}})).await;
+            let exact = json!({"session_id":"same"});
+            let id = request(&mut peer, "session.attach", exact.clone()).await;
+            let view = json!({"session_id":"same", "revision":2, "windows":[{"window_id":"keep"}], "active_window_id":"keep"});
+            reply(&mut peer, id, json!({"view":view})).await;
+            let id = request(&mut peer, "session.focus_window", json!({"session_id":"same", "window_id":"w"})).await;
+            peer.send(Message::text(json!({"type":"response", "id":id, "seq":3, "error":{"code":"not_found", "message":"gone"}}).to_string())).await.unwrap();
+            let id = request(&mut peer, "session.view", exact).await;
+            reply(&mut peer, id, view).await;
+            assert!(matches!(timeout(Duration::from_secs(2), peer.next()).await.unwrap(), Some(Ok(Message::Close(_)))));
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    let msg = rx.recv().await.unwrap();
+                    if matches!(msg, Msg::HostSwitchFailed { .. } | Msg::HostSwitchReady { .. }) {
+                        break msg;
+                    }
+                }
+            }).await.unwrap()
+        });
+            assert!(matches!(
+                failure,
+                Msg::HostSwitchFailed { error: rex_core::session::HostSwitchError::TabGone { revision: 2 }, .. }
+            ));
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.on_msg(failure, cx);
+                        assert_eq!(ws.server, ws.local_server);
+                        assert_eq!(ws.session_id, "same");
+                        let toast = ws.toast.as_ref().unwrap();
+                        assert_eq!(toast.text.as_ref(), "That tab on builder has closed or moved.");
+                        assert!(ws.observed_place_host(&address, "same", Some("w")).is_none());
+                        assert!(ws.observed_place_host(&address, "same", Some("keep")).is_some());
+                        assert!(ws.observed_place_host(&address, "logs", Some("w")).is_some());
+                        ws.open_palette(Mode::Anything, window, cx);
+                        let p = ws.palette.as_mut().unwrap();
+                        p.input.update(cx, |i, cx| i.replace_all("builder compile terminal", window, cx));
+                    })
+                    .unwrap()
+            });
+            app.run_until_parked();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        assert!(ws.palette.as_ref().unwrap().chosen().is_none());
+                    })
+                    .unwrap()
+            });
+            if rt.block_on(async { timeout(Duration::from_millis(100), listener.accept()).await }).is_ok() {
+                connections += 1;
+            }
+            assert_eq!(connections, 1, "only the explicit selection may connect");
+        },
+    );
+}
+
+#[test]
+fn collapse_other_sessions_folds_known_sessions_across_hosts() {
+    with_fold_workspace("collapse_other_sessions_folds_known_sessions_across_hosts", |ws, _, cx| {
+        use crate::{
+            motion::{SIDEBAR_SHOW, Spring, Style},
+            workspace::Command,
+        };
+
+        let hosts = ws.sidebar_hosts();
+        let [current, builder, unknown] = hosts.as_slice() else { panic!("expected three hosts") };
+        assert!(current.is_current);
+        assert_ne!(current.canonical, builder.canonical);
+        assert_ne!(builder.address, builder.canonical);
+        ws.motion = Style::Natural;
+        ws.sidebar = Spring::new(200.0, SIDEBAR_SHOW);
+        ws.sidebar_state.collapse("same");
+        ws.sidebar_state.toggle_host_collapsed(&builder.canonical);
+        ws.sidebar_state.set_filter_query("compile".into());
+        let inputs = ws.host_sidebar_session_inputs(builder);
+        let matching =
+            |ws: &super::Workspace| ws.sidebar_state.build_tree_for(&inputs, ws.host_sidebar_state(builder)).navigable;
+        assert_eq!(matching(ws), [("same".to_owned(), "w".to_owned())]);
+
+        ws.command(Command::CollapseOtherSessions, cx);
+        assert!(!ws.sidebar_state.is_collapsed("same"));
+        assert!(ws.sidebar_state.is_collapsed("spare"));
+        let state = ws.host_sidebar_state(builder).expect("cached host should have fold state");
+        assert!(state.is_collapsed("same"));
+        assert!(state.is_collapsed("logs"));
+        assert!(ws.host_sidebar_state(unknown).is_none());
+        let key = super::session_fold_key(Some(&builder.canonical), "same");
+        assert_eq!(ws.session_folds[&key].1.target(), 0.0);
+        assert_eq!(ws.sidebar_state.filter_query(), "compile");
+        assert!(ws.sidebar_state.is_host_collapsed(&builder.canonical));
+        assert_eq!(matching(ws), [("same".to_owned(), "w".to_owned())]);
+
+        ws.session_folds.clear();
+        ws.command(Command::CollapseOtherSessions, cx);
+        assert!(ws.session_folds.is_empty(), "a repeated collapse must not animate folded rows");
+        assert!(ws.host_sidebar_state(unknown).is_none());
+        ws.sidebar_state.clear_filter();
+        let tree = ws.sidebar_state.build_tree_for(&inputs, ws.host_sidebar_state(builder));
+        assert_eq!(tree.sessions.len(), 2);
+        assert!(tree.sessions.iter().all(|session| session.collapsed));
+        assert!(tree.navigable.is_empty());
+    });
+}
+
+#[test]
+fn named_collapse_other_sessions_stays_local_and_requires_a_sidebar() {
+    with_fold_workspace("named_collapse_other_sessions_stays_local_and_requires_a_sidebar", |ws, _, cx| {
+        use crate::{actions::ClientActions, settings::ToolbarLayout, workspace::Command};
+
+        let explicit =
+            ClientActions::new().command("session.collapse_others", Some(&json!({"session_id": "spare"}))).unwrap();
+        ws.sidebar_state.collapse("spare");
+        for layout in [ToolbarLayout::Above, ToolbarLayout::Below] {
+            ws.settings.toolbar_layout = layout;
+            for cmd in [Command::CollapseOtherSessions, explicit.clone()] {
+                ws.command(cmd, cx);
+                assert!(ws.sidebar_state.is_collapsed("spare"));
+                assert!(!ws.sidebar_state.is_collapsed("same"));
+                assert!(ws.host_sidebar.states.is_empty());
+            }
+        }
+        ws.settings.toolbar_layout = ToolbarLayout::Left;
+        ws.command(explicit, cx);
+        assert!(!ws.sidebar_state.is_collapsed("spare"));
+        assert!(ws.sidebar_state.is_collapsed("same"));
+        assert!(ws.host_sidebar.states.is_empty());
+    });
+}
+
+#[test]
+fn observed_inputs_are_reused_until_the_settings_or_snapshot_changes() {
+    let mut sidebar = HostSidebar::default();
+    sidebar.cache.seed("/remote", HostSnapshot::default());
+    let empty = sidebar.observed_inputs("/remote", 1, true);
+    assert!(Arc::ptr_eq(&empty, &sidebar.observed_inputs("/remote", 1, true)));
+    let changed_limit = sidebar.observed_inputs("/remote", 2, true);
+    assert!(!Arc::ptr_eq(&empty, &changed_limit));
+    let changed_titles = sidebar.observed_inputs("/remote", 2, false);
+    assert!(!Arc::ptr_eq(&changed_limit, &changed_titles));
+    sidebar.note_sessions("/remote", &[SessionEntry { id: "s".into(), label: "Tests".into() }]);
+    let changed_snapshot = sidebar.observed_inputs("/remote", 2, false);
+    assert!(!Arc::ptr_eq(&changed_titles, &changed_snapshot));
+    assert_eq!(changed_snapshot[0].name, "Tests");
+}
+
+#[test]
+fn observed_tabs_keep_the_same_names_and_control_pairs_at_handoff() {
+    let view = json!({"windows": [
+        {"window_id": "w1", "focused_block_id": "b", "layers": [{"blocks": [{"block_id": "b"}]}]},
+        {"window_id": "w2", "label": "Editor", "focused_block_id": "c", "layers": [{"blocks": [{"block_id": "c", "label": "pane"}]}]},
+        {"window_id": "w3", "focused_block_id": "d", "layers": [{"blocks": [{"block_id": "d", "label": "Build"}]}]},
+        {"window_id": "w4", "focused_block_id": "e", "layers": [{"blocks": [{"block_id": "e", "flavor": "example.widget", "label": "Widget"}]}]}
+    ]});
+    let (_, _, tabs) = crate::sidebar::parse_view_tabs(&view);
+    let mut activity = crate::activity::Activity::default();
+    assert_eq!(tabs[0].name_after_handoff(0, &activity, true), "Tab 1");
+    activity.load_front(
+        "s",
+        "b",
+        &json!({"foreground": {"pid": 7, "name": "bash", "cwd": "/home/lab"}, "home": "/home/lab"}),
+        10,
+    );
+    activity.sample_title("s", "b", &json!({"title": "Shell title", "owner": {"pid": 7, "name": "bash"}}), 11, false);
+    activity.sample_title("s", "c", &json!({"title": "Other"}), 11, false);
+    activity.sample_title("s", "d", &json!({"title": "Old"}), 11, false);
+    activity.carry_mirror_title("s", "b", Some("Delayed mirror".into()));
+    for (index, tab) in tabs.iter().enumerate() {
+        for (prefer, first) in [(true, "bash ~"), (false, "Shell title")] {
+            let expected = [first, "Editor", "Build", "Widget"][index];
+            assert_eq!(observed_tab_name(tab, index, &activity, prefer), expected);
+            assert_eq!(tab.name_after_handoff(index, &activity, prefer), expected);
+        }
+    }
+    activity.stale();
+    assert_eq!(tabs[0].name_after_handoff(0, &activity, false), "Shell title");
+    activity.sample_title("s", "b", &json!({"title": ""}), 1, true);
+    assert_eq!(tabs[0].name_after_handoff(0, &activity, false), "bash ~");
+}
+
+#[test]
+fn paused_removed_host_keeps_its_own_list_when_no_other_remote_is_active() {
+    let mut remote = RemoteHost {
+        id: "other".into(),
+        name: "Other".into(),
+        address: "/other".into(),
+        icon: crate::settings::HostIcon::Globe,
+        paused: true,
+        home_key: None,
+        allow_script_questions: false,
+        script_questions_identity: None,
+    };
+    let hosts = listed_sidebar_hosts("/local", "/removed", std::slice::from_ref(&remote), true);
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].canonical, "/removed");
+    assert!(hosts[0].is_current);
+
+    remote.paused = false;
+    let hosts = listed_sidebar_hosts("/local", "/removed", &[remote], true);
+    assert_eq!(hosts.iter().map(|h| h.canonical.as_str()).collect::<Vec<_>>(), ["/local", "/other"]);
+    assert!(hosts.iter().all(|h| !h.is_current));
+}
+
+#[test]
+fn offline_headers_do_not_hide_cached_picker_sessions_or_mask_ssh_without_a_forward() {
+    let error = control::ProbeError::TimedOut;
+    let mut snapshot = HostSnapshot::default();
+    for (status, note) in [
+        (HostStatus::NotConnected, "Not connected"),
+        (HostStatus::Reconnecting(error), "Reconnecting…"),
+        (HostStatus::Offline(error), "Offline"),
+    ] {
+        snapshot.status = status;
+        assert_eq!(observed_host_note(&snapshot), Some(note));
+        assert_eq!(observed_picker_state(&snapshot, true, false), None);
+        assert_eq!(observed_picker_state(&snapshot, true, true), status.probe_error().map(HostState::Failed));
+    }
+    snapshot.has_list = true;
+    assert_eq!(observed_picker_state(&snapshot, true, false), None, "an empty list must not hide SSH Retry");
+    snapshot.sessions.push(SessionEntry { id: "s".into(), label: "Tests".into() });
+    assert_eq!(
+        observed_picker_state(&snapshot, false, false),
+        Some(HostState::Loaded { sessions: &snapshot.sessions, refreshing: false })
+    );
+}
+
+#[test]
+fn observed_status_uses_the_listed_hosts_flags_and_seen_times_without_hiding_muted_marks() {
+    let flags = TabFlags { unread: true, muted: true };
+    let mut local = Store::at(None, "/local");
+    local.set_tab("s", "w", flags);
+    let view = json!({"windows":[{"window_id":"w", "layers":[{"blocks":[{"block_id":"b"}]}]}]});
+    let (_, active_window_id, tabs) = crate::sidebar::parse_view_tabs(&view);
+    let mut snapshot = HostSnapshot::default();
+    snapshot.tabs.insert("s".into(), SessionTabsState::Loaded { revision: 1, active_window_id, tabs });
+    snapshot.activity.load(
+        "s",
+        "b",
+        &json!({"records":[
+            {"id":"work", "state":"working", "progress":43},
+            {"id":"error", "state":"error", "updated_at":"2026-01-01T00:00:00Z"},
+            {"id":"done", "state":"done", "updated_at":"2026-01-01T00:00:00Z"}
+        ]}),
+    );
+    let settings = Settings::default();
+    let mut masked = settings.clone();
+    masked.error_rule.enabled = false;
+    assert_eq!(
+        observed_tab_status(&snapshot, "/remote", "s", ("w", 0), &local, &masked).mark,
+        Some(Mark::Progress(43))
+    );
+    masked.working_rule.enabled = false;
+    assert_eq!(observed_tab_status(&snapshot, "/remote", "s", ("w", 0), &local, &masked).mark, Some(Mark::Done));
+    masked.done_rule.enabled = false;
+    assert_eq!(observed_tab_status(&snapshot, "/remote", "s", ("w", 0), &local, &masked).mark, None);
+    let status = |snapshot: &HostSnapshot, tab| observed_tab_status(snapshot, "/remote", "s", tab, &local, &settings);
+    let local_fallback = status(&snapshot, ("w", 0));
+    assert_eq!(local_fallback.mark, Some(Mark::Error));
+    assert!(!local_fallback.muted, "matching IDs on another server do not match its flags");
+    for tab in [("different-window", 0), ("w", 1)] {
+        assert_eq!(status(&snapshot, tab).mark, None);
+    }
+
+    let mut remote = Store::at(None, "/remote");
+    remote.set_tab("s", "w", flags);
+    snapshot.attention = Some(Arc::new(remote));
+    let muted_status = status(&snapshot, ("w", 0));
+    assert!(muted_status.muted);
+    assert_eq!(muted_status.mark, Some(Mark::Error));
+
+    let remote = Arc::make_mut(snapshot.attention.as_mut().unwrap());
+    remote.see("s", "b", crate::activity::parse_rfc3339("2026-01-01T00:00:00Z").unwrap());
+    let seen_status = status(&snapshot, ("w", 0));
+    assert!(seen_status.muted);
+    assert_eq!(seen_status.mark, Some(Mark::Progress(43)));
+
+    snapshot.activity.load("s", "b", &json!({"records": []}));
+    assert_eq!(status(&snapshot, ("w", 0)).mark, Some(Mark::Done), "the manual unread mark remains");
+}
+
+#[::core::prelude::v1::test]
+fn narrow_sidebar_collapses_below_threshold_and_restores_when_widened() {
+    let mut was_narrow = false;
+    let mut open = true;
+    let mut before = true;
+
+    assert_eq!(narrow_sidebar_step(800.0, &mut was_narrow, &mut open, &mut before), None);
+    assert!(open);
+
+    assert_eq!(narrow_sidebar_step(NARROW_WIDTH - 10.0, &mut was_narrow, &mut open, &mut before), Some(false));
+    assert!(was_narrow);
+    assert!(!open);
+    assert!(before);
+
+    assert_eq!(narrow_sidebar_step(NARROW_WIDTH, &mut was_narrow, &mut open, &mut before), Some(true));
+    assert!(!was_narrow);
+    assert!(open);
+}
+
+#[::core::prelude::v1::test]
+fn narrow_sidebar_respects_manually_closed_sidebar() {
+    let mut was_narrow = false;
+    let mut open = false;
+    let mut before = true;
+
+    assert_eq!(narrow_sidebar_step(480.0, &mut was_narrow, &mut open, &mut before), None);
+    assert!(!before);
+    assert_eq!(narrow_sidebar_step(900.0, &mut was_narrow, &mut open, &mut before), None);
+    assert!(!open);
+}

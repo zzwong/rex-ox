@@ -1,0 +1,1376 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/x11.rs b/vendor/gpui-pre-linux/src/linux/x11.rs
+index 0f10865afa951ccbc443fc0db00e4cafbb93b234..6bb61e3b953d5f01e334cebd67346ba80e4d1877 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11.rs
+@@ -4,6 +4,7 @@ mod clipboard;
+ mod display;
+ mod event;
+ pub(super) mod pane_clipboard;
++mod scroll;
+ mod window;
+ mod xim_handler;
+ 
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 33535c8792ec9bcde44c85cac86d3aea96da4d8d..905d99dfb37aaeac21ec59c7d761dbab1da6bdcf 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -45,8 +45,9 @@ use super::{
+     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
+     XimHandler, activation::RequestSequence, button_or_scroll_from_event_detail, check_reply,
+     clipboard::{self, Clipboard},
+-    get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
+-    pressed_button_from_mask, xcb_flush,
++    get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state, pressed_button_from_mask,
++    scroll::{Burst, BurstId, FingerScroll, ScrollTarget},
++    xcb_flush,
+ };
+ 
+ use crate::linux::{
+@@ -65,7 +66,7 @@ use gpui::{
+     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
+     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
+-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
++    RequestFrameOptions, ScrollDelta, TouchPhase, WindowButtonLayout, WindowParams,
+     WindowVisibility, point, px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+@@ -172,8 +173,10 @@ pub struct Xdnd {
+ 
+ #[derive(Debug)]
+ struct PointerDeviceState {
++    master: xinput::DeviceId,
+     horizontal: ScrollAxisState,
+     vertical: ScrollAxisState,
++    finger_scroll: bool,
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -245,6 +248,8 @@ pub struct X11ClientState {
+     pub(crate) cursor_hidden_window: Option<xproto::Window>,
+ 
+     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
++    finger_scroll: FingerScroll,
++    finger_scroll_timer: Option<RegistrationToken>,
+ 
+     pub(crate) supports_xinput_gestures: bool,
+ 
+@@ -296,6 +301,7 @@ impl X11ClientStatePtr {
+         if state.xdnd_state.target_window == x_window {
+             state.cancel_xdnd();
+         }
++        state.forget_finger_scroll_window(x_window);
+         if let Some(window_ref) = state.windows.remove(&x_window)
+             && let Some(RefreshState::PeriodicRefresh {
+                 event_loop_token, ..
+@@ -378,6 +384,7 @@ impl Drop for X11Connection {
+     fn drop(&mut self) {
+         let mut state = self.0.0.borrow_mut();
+         state.cancel_xdnd();
++        state.cancel_finger_scroll();
+         state.common.borrow_mut().after_runnable = None;
+         for token in std::mem::take(&mut state.registrations) {
+             state.loop_handle.remove(token);
+@@ -608,6 +615,8 @@ impl X11Connection {
+                 invisible_cursor_cache: None,
+ 
+                 pointer_device_states,
++                finger_scroll: FingerScroll::default(),
++                finger_scroll_timer: None,
+ 
+                 supports_xinput_gestures,
+ 
+@@ -943,6 +952,97 @@ impl X11Client {
+             .map(|window_reference| window_reference.window.clone())
+     }
+ 
++    fn dispatch_smooth_scroll(
++        &self,
++        event: &xinput::MotionEvent,
++        window: X11WindowStatePtr,
++        position: Point<Pixels>,
++        modifiers: Modifiers,
++    ) {
++        let target = ScrollTarget { device: event.sourceid, window: event.event };
++        let mut state = self.0.borrow_mut();
++        let X11ClientState { pointer_device_states, finger_scroll, .. } = &mut *state;
++        let Some(pointer) = pointer_device_states.get_mut(&target.device) else {
++            return;
++        };
++        let interrupted = cancel_on_emulated_scroll(finger_scroll, pointer, event);
++        let scroll = smooth_scroll_event(pointer, event, position, modifiers);
++        if interrupted {
++            state.remove_finger_scroll_timer();
++        }
++        let Some((mut scroll, finger)) = scroll else {
++            return;
++        };
++        if !finger || !state.scroll_target_is_live(target) {
++            drop(state);
++            window.handle_input(PlatformInput::Scroll(scroll));
++            return;
++        }
++
++        let (ended, phase) = state.finger_scroll.sample(target, position, event.time, Instant::now());
++        let burst = state.finger_scroll.active().unwrap();
++        if phase == TouchPhase::Started {
++            state.arm_finger_scroll_timer(burst);
++        }
++        let armed = state.finger_scroll.active().is_some();
++        drop(state);
++
++        if ended {
++            window.handle_finger_scroll(finger_scroll_end(position, modifiers));
++            // An end listener can close the window, open a modal or dispatch newer input.
++            let state = self.0.borrow();
++            if !state.scroll_target_is_live(target)
++                || (armed && !state.finger_scroll.active().is_some_and(|active| active.id == burst.id))
++            {
++                return;
++            }
++        }
++        if armed {
++            scroll.touch_phase = phase;
++            window.handle_finger_scroll(scroll);
++        } else {
++            window.handle_input(PlatformInput::Scroll(scroll));
++        }
++    }
++
++    fn finish_idle_finger_scroll(&self, id: BurstId) -> TimeoutAction {
++        let (connection, master) = {
++            let mut state = self.0.borrow_mut();
++            let Some(burst) = state.finger_scroll.active().filter(|burst| burst.id == id) else {
++                return TimeoutAction::Drop;
++            };
++            if Instant::now() < burst.deadline {
++                return TimeoutAction::ToInstant(burst.deadline);
++            }
++            let master = state.pointer_device_states[&id.target.device].master;
++            state.finger_scroll_timer = None;
++            (state.xcb_connection.clone(), master)
++        };
++        // Each master has its own paired keyboard. Read its modifiers at idle, then
++        // drain any motion, leave or focus loss queued while waiting for the reply.
++        let pointer = get_reply(
++            || "Failed to query the X11 scroll pointer",
++            connection.xinput_xi_query_pointer(id.target.window, master),
++        )
++        .log_err();
++        let input_ok = self.process_x11_events(&connection).log_err().is_some();
++        let mut state = self.0.borrow_mut();
++        let Some(ended) = state.finger_scroll.expire(id, Instant::now()) else {
++            return TimeoutAction::Drop;
++        };
++        let Some(pointer) = pointer.filter(|reply| reply.same_screen) else {
++            return TimeoutAction::Drop;
++        };
++        if !input_ok || !state.scroll_target_is_live(id.target) {
++            return TimeoutAction::Drop;
++        }
++        let window = state.windows[&id.target.window].window.clone();
++        let end = finger_scroll_end(ended.position, modifiers_from_xinput_info(pointer.mods));
++        drop(state);
++        window.handle_finger_scroll(end);
++        TimeoutAction::Drop
++    }
++
+     fn handle_event(&self, event: Event, sequence: Option<RequestSequence>) -> Option<()> {
+         super::activation::with_input_time(event, |event| self.dispatch_event(event, sequence))
+     }
+@@ -982,6 +1082,7 @@ impl X11Client {
+         match event {
+             Event::UnmapNotify(event) => {
+                 let mut state = self.0.borrow_mut();
++                state.forget_finger_scroll_window(event.window);
+                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
+                     window_ref.is_mapped = false;
+                     window_ref.window.cancel_initial_activation();
+@@ -1183,22 +1284,21 @@ impl X11Client {
+                 }
+             }
+             Event::ConfigureNotify(event) => {
+-                let bounds = Bounds {
+-                    origin: Point {
+-                        x: event.x.into(),
+-                        y: event.y.into(),
+-                    },
+-                    size: Size {
+-                        width: event.width.into(),
+-                        height: event.height.into(),
+-                    },
+-                };
+                 let window = self.get_window(event.window)?;
++                let (bounds, geometry_changed) = window.configure_scroll_bounds(event);
++                if geometry_changed {
++                    self.0.borrow_mut().cancel_finger_scroll_in(event.window);
++                }
+                 window
+                     .set_bounds(bounds)
+                     .context("X11: Failed to set window bounds")
+                     .log_err();
+             }
++            Event::ReparentNotify(event) => {
++                let window = self.get_window(event.window)?;
++                window.reparent_scroll_bounds(event.x, event.y);
++                self.0.borrow_mut().cancel_finger_scroll_in(event.window);
++            }
+             Event::PropertyNotify(event) => {
+                 let state = self.0.borrow();
+                 let window = state.windows.get(&event.window)?;
+@@ -1229,6 +1329,7 @@ impl X11Client {
+             Event::FocusOut(event) => {
+                 let window = self.get_window(event.event)?;
+                 clear_keyboard_preview();
++                self.0.borrow_mut().cancel_finger_scroll_in(event.event);
+                 window.set_active(false);
+                 let mut state = self.0.borrow_mut();
+                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
+@@ -1405,6 +1506,7 @@ impl X11Client {
+                 }
+                 match button_or_scroll_from_event_detail(event.detail) {
+                     Some(ButtonOrScroll::Button(button)) => {
++                        state.observe_scroll_pointer(event.sourceid, event.event, position);
+                         let click_elapsed = state.last_click.elapsed();
+                         if click_elapsed < DOUBLE_CLICK_INTERVAL
+                             && state
+@@ -1432,24 +1534,10 @@ impl X11Client {
+                         }));
+                     }
+                     Some(ButtonOrScroll::Scroll(direction)) => {
+-                        drop(state);
+-                        // Emulated scroll button presses are sent simultaneously with smooth scrolling XinputMotion events.
+-                        // Since handling those events does the scrolling, they are skipped here.
+-                        if !event
+-                            .flags
+-                            .contains(xinput::PointerEventFlags::POINTER_EMULATED)
+-                        {
+-                            let scroll_delta = match direction {
+-                                ScrollDirection::Up => Point::new(0.0, SCROLL_LINES),
+-                                ScrollDirection::Down => Point::new(0.0, -SCROLL_LINES),
+-                                ScrollDirection::Left => Point::new(SCROLL_LINES, 0.0),
+-                                ScrollDirection::Right => Point::new(-SCROLL_LINES, 0.0),
+-                            };
+-                            window.handle_input(PlatformInput::Scroll(make_scroll_wheel_event(
+-                                position,
+-                                scroll_delta,
+-                                modifiers,
+-                            )));
++                        if let Some(scroll) = button_scroll(&direction, &event, position, modifiers) {
++                            state.cancel_finger_scroll();
++                            drop(state);
++                            window.handle_input(PlatformInput::Scroll(scroll));
+                         }
+                     }
+                     None => {
+@@ -1469,6 +1557,7 @@ impl X11Client {
+                 );
+                 match button_or_scroll_from_event_detail(event.detail) {
+                     Some(ButtonOrScroll::Button(button)) => {
++                        state.observe_scroll_pointer(event.sourceid, event.event, position);
+                         let click_count = state.current_count;
+                         drop(state);
+                         window.handle_input(PlatformInput::MouseUp(gpui::MouseUpEvent {
+@@ -1485,6 +1574,7 @@ impl X11Client {
+             Event::XinputMotion(event) => {
+                 let window = self.get_window(event.event)?;
+                 let mut state = self.0.borrow_mut();
++                state.finger_scroll.observe_motion(&event);
+                 state.restore_cursor_after_hide();
+                 if window.is_blocked() {
+                     // We want to set the cursor to the default arrow
+@@ -1513,16 +1603,17 @@ impl X11Client {
+                         state.xcb_connection.flush().log_err();
+                     };
+                 }
+-                let pressed_button = pressed_button_from_mask(event.button_mask[0]);
++                let pressed_button = pressed_button_from_mask(event.button_mask.first().copied().unwrap_or(0));
+                 let position = point(
+                     px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+                     px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                 );
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
++                state.observe_scroll_pointer(event.sourceid, event.event, position);
+                 drop(state);
+ 
+-                if event.valuator_mask[0] & 3 != 0 {
++                if event.valuator_mask.first().is_some_and(|mask| mask & 3 != 0) {
+                     window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                         position,
+                         pressed_button,
+@@ -1530,31 +1621,30 @@ impl X11Client {
+                     }));
+                 }
+ 
+-                state = self.0.borrow_mut();
+-                if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
+-                    let scroll_delta = get_scroll_delta_and_update_state(pointer, &event);
+-                    drop(state);
+-                    if let Some(scroll_delta) = scroll_delta {
+-                        window.handle_input(PlatformInput::Scroll(make_scroll_wheel_event(
+-                            position,
+-                            scroll_delta,
+-                            modifiers,
+-                        )));
+-                    }
+-                }
++                self.dispatch_smooth_scroll(&event, window, position, modifiers);
+             }
+-            Event::XinputEnter(event) if event.mode == xinput::NotifyMode::NORMAL => {
++            Event::XinputEnter(event) => {
+                 let window = self.get_window(event.event)?;
+-                window.set_hovered(true);
+                 let mut state = self.0.borrow_mut();
+-                state.mouse_focused_window = Some(event.event);
+-                state.restore_cursor_after_hide();
++                state.finger_scroll.enter_window(event.deviceid, event.event, event.mode);
++                state.cancel_unhovered_finger_scroll();
++                if event.mode == xinput::NotifyMode::NORMAL {
++                    state.mouse_focused_window = Some(event.event);
++                    state.restore_cursor_after_hide();
++                    drop(state);
++                    window.set_hovered(true);
++                }
+             }
+-            Event::XinputLeave(event) if event.mode == xinput::NotifyMode::NORMAL => {
++            Event::XinputLeave(event) => {
+                 let mut state = self.0.borrow_mut();
++                state.finger_scroll.leave_window(event.deviceid, event.event);
++                state.cancel_unhovered_finger_scroll();
++                // The master can scroll elsewhere while a grab redirects its input.
++                reset_master_scroll_positions(&mut state.pointer_device_states, event.deviceid);
++                if event.mode != xinput::NotifyMode::NORMAL {
++                    return Some(());
++                }
+ 
+-                // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
+-                reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
+                 state.mouse_focused_window = None;
+                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
+                 let position = point(
+@@ -1575,9 +1665,13 @@ impl X11Client {
+             }
+             Event::XinputHierarchy(event) => {
+                 let mut state = self.0.borrow_mut();
++                state.cancel_finger_scroll();
+                 // Temporarily use `state.pointer_device_states` to only store pointers that still have valid scroll values.
+                 // Any change to a device invalidates its scroll values.
+                 for info in event.infos {
++                    if !info.enabled || info.flags.contains(xinput::HierarchyMask::MASTER_REMOVED) {
++                        state.finger_scroll.forget_master(info.deviceid);
++                    }
+                     if is_pointer_device(info.type_) {
+                         state.pointer_device_states.remove(&info.deviceid);
+                     }
+@@ -1594,10 +1688,35 @@ impl X11Client {
+                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
+                     reset_pointer_device_scroll_positions(pointer);
+                 }
++                // SLAVE_SWITCH also arrives when the active keyboard changes. Its classes
++                // describe the new source, not a change to the cached device capabilities.
++                if event.reason == xinput::ChangeReason::DEVICE_CHANGE {
++                    state.cancel_finger_scroll();
++                    for id in [event.deviceid, event.sourceid] {
++                        if let Some(pointer) = state.pointer_device_states.get_mut(&id) {
++                            reset_pointer_device_scroll_positions(pointer);
++                            pointer.finger_scroll = false;
++                        }
++                    }
++                    if let Some(pointers) =
++                        current_pointer_device_states(&state.xcb_connection, &state.pointer_device_states)
++                    {
++                        state.pointer_device_states = pointers;
++                    }
++                } else if event.classes.iter().any(|class| {
++                    matches!(class.data, xinput::DeviceClassData::Button(_) | xinput::DeviceClassData::Valuator(_))
++                }) && state
++                    .finger_scroll
++                    .active()
++                    .is_some_and(|burst| burst.id.target.device != event.sourceid)
++                {
++                    state.cancel_finger_scroll();
++                }
+             }
+             Event::XinputGesturePinchBegin(event) => {
+                 let window = self.get_window(event.event)?;
+                 let mut state = self.0.borrow_mut();
++                state.cancel_finger_scroll();
+                 state.pinch_scale = 1.0;
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+@@ -1853,6 +1972,11 @@ impl X11Client {
+         let atoms = state.atoms;
+         let scale_factor = state.scale_factor;
+         let appearance = state.common.borrow().appearance;
++        if params.kind == gpui::WindowKind::Dialog
++            && let Some(parent) = &parent_window
++        {
++            state.cancel_finger_scroll_in(parent.x_window);
++        }
+         let compositor_gpu = state.compositor_gpu.take();
+         let supports_xinput_gestures = state.supports_xinput_gestures;
+         let is_bgr = state
+@@ -2097,6 +2221,71 @@ impl X11Client {
+ }
+ 
+ impl X11ClientState {
++    fn scroll_target_is_live(&self, target: ScrollTarget) -> bool {
++        self.pointer_device_states
++            .get(&target.device)
++            .is_some_and(|pointer| self.finger_scroll.is_over(pointer.master, target.window))
++            && self.windows.get(&target.window).is_some_and(|window| window.is_mapped && !window.is_blocked())
++    }
++
++    fn cancel_unhovered_finger_scroll(&mut self) {
++        if self.finger_scroll.active().is_some_and(|burst| !self.scroll_target_is_live(burst.id.target)) {
++            self.cancel_finger_scroll();
++        }
++    }
++
++    fn observe_scroll_pointer(
++        &mut self,
++        device: xinput::DeviceId,
++        window: xproto::Window,
++        position: Point<Pixels>,
++    ) {
++        if let Some(burst) = self.finger_scroll.active() {
++            if burst.id.target == (ScrollTarget { device, window }) && self.scroll_target_is_live(burst.id.target) {
++                self.finger_scroll.update_position(position);
++            } else {
++                self.cancel_finger_scroll();
++            }
++        }
++    }
++
++    fn forget_finger_scroll_window(&mut self, window: xproto::Window) {
++        self.finger_scroll.forget_window(window);
++        self.cancel_finger_scroll_in(window);
++    }
++
++    fn cancel_finger_scroll_in(&mut self, window: xproto::Window) {
++        if self.finger_scroll.active().is_some_and(|burst| burst.id.target.window == window) {
++            self.cancel_finger_scroll();
++        }
++    }
++
++    fn cancel_finger_scroll(&mut self) {
++        self.finger_scroll.clear();
++        self.remove_finger_scroll_timer();
++    }
++
++    fn remove_finger_scroll_timer(&mut self) {
++        if let Some(timer) = self.finger_scroll_timer.take() {
++            self.loop_handle.remove(timer);
++        }
++    }
++
++    fn arm_finger_scroll_timer(&mut self, burst: Burst) {
++        self.remove_finger_scroll_timer();
++        let this = self.this.clone();
++        // Motion only updates the deadline. An early wake moves this one source forward.
++        self.finger_scroll_timer = self
++            .loop_handle
++            .insert_source(Timer::from_deadline(burst.deadline), move |_, _, _| {
++                this.get_client().map_or(TimeoutAction::Drop, |client| client.finish_idle_finger_scroll(burst.id))
++            })
++            .log_err();
++        if self.finger_scroll_timer.is_none() {
++            self.finger_scroll.clear();
++        }
++    }
++
+     fn take_xdnd(&mut self) -> Xdnd {
+         let mut drag = std::mem::take(&mut self.xdnd_state);
+         if let Some(token) = drag.drop_timeout.take() {
+@@ -2700,41 +2889,10 @@ fn current_pointer_device_states(
+ 
+     let mut pointer_device_states = BTreeMap::new();
+     pointer_device_states.extend(
+-        devices_query_result
+-            .infos
+-            .iter()
+-            .filter(|info| is_pointer_device(info.type_))
+-            .filter_map(|info| {
+-                let scroll_data = info
+-                    .classes
+-                    .iter()
+-                    .filter_map(|class| class.data.as_scroll())
+-                    .copied()
+-                    .rev()
+-                    .collect::<Vec<_>>();
+-                let old_state = scroll_values_to_preserve.get(&info.deviceid);
+-                let old_horizontal = old_state.map(|state| &state.horizontal);
+-                let old_vertical = old_state.map(|state| &state.vertical);
+-                let horizontal = scroll_data
+-                    .iter()
+-                    .find(|data| data.scroll_type == xinput::ScrollType::HORIZONTAL)
+-                    .map(|data| scroll_data_to_axis_state(data, old_horizontal));
+-                let vertical = scroll_data
+-                    .iter()
+-                    .find(|data| data.scroll_type == xinput::ScrollType::VERTICAL)
+-                    .map(|data| scroll_data_to_axis_state(data, old_vertical));
+-                if horizontal.is_none() && vertical.is_none() {
+-                    None
+-                } else {
+-                    Some((
+-                        info.deviceid,
+-                        PointerDeviceState {
+-                            horizontal: horizontal.unwrap_or_else(Default::default),
+-                            vertical: vertical.unwrap_or_else(Default::default),
+-                        },
+-                    ))
+-                }
+-            }),
++        devices_query_result.infos.iter().filter(|info| is_pointer_device(info.type_)).filter_map(|info| {
++            pointer_device_state(info, scroll_values_to_preserve.get(&info.deviceid))
++                .map(|state| (info.deviceid, state))
++        }),
+     );
+     if pointer_device_states.is_empty() {
+         log::error!("Found no xinput mouse pointers.");
+@@ -2742,6 +2900,44 @@ fn current_pointer_device_states(
+     Some(pointer_device_states)
+ }
+ 
++fn pointer_device_state(
++    info: &xinput::XIDeviceInfo,
++    old_state: Option<&PointerDeviceState>,
++) -> Option<PointerDeviceState> {
++    let axis = |scroll_type, old| {
++        info.classes
++            .iter()
++            .rev()
++            .filter_map(|class| class.data.as_scroll())
++            .find(|data| data.scroll_type == scroll_type)
++            .map(|data| scroll_data_to_axis_state(data, old))
++    };
++    let horizontal = axis(xinput::ScrollType::HORIZONTAL, old_state.map(|state| &state.horizontal));
++    let vertical = axis(xinput::ScrollType::VERTICAL, old_state.map(|state| &state.vertical));
++    if horizontal.is_none() && vertical.is_none() {
++        return None;
++    }
++    // These classes identify a capable device, not the contact count of a motion event.
++    let finger_scroll = info.enabled
++        && is_pointer_device(info.type_)
++        && info.classes.iter().any(|class| {
++            class.sourceid == info.deviceid
++                && match &class.data {
++                    xinput::DeviceClassData::Gesture(gesture) => gesture.num_touches >= 2,
++                    xinput::DeviceClassData::Touch(touch) => {
++                        touch.mode == xinput::TouchMode::DEPENDENT && touch.num_touches >= 2
++                    }
++                    _ => false,
++                }
++        });
++    Some(PointerDeviceState {
++        master: info.attachment,
++        horizontal: horizontal.unwrap_or_default(),
++        vertical: vertical.unwrap_or_default(),
++        finger_scroll,
++    })
++}
++
+ /// Returns true if the device is a pointer device. Does not include pointer device groups.
+ fn is_pointer_device(type_: xinput::DeviceType) -> bool {
+     type_ == xinput::DeviceType::SLAVE_POINTER
+@@ -2766,6 +2962,15 @@ fn reset_all_pointer_device_scroll_positions(
+         .for_each(|(_, device_state)| reset_pointer_device_scroll_positions(device_state));
+ }
+ 
++fn reset_master_scroll_positions(
++    pointers: &mut BTreeMap<xinput::DeviceId, PointerDeviceState>,
++    master: xinput::DeviceId,
++) {
++    for pointer in pointers.values_mut().filter(|pointer| pointer.master == master) {
++        reset_pointer_device_scroll_positions(pointer);
++    }
++}
++
+ fn reset_pointer_device_scroll_positions(pointer: &mut PointerDeviceState) {
+     pointer.horizontal.scroll_value = None;
+     pointer.vertical.scroll_value = None;
+@@ -2803,6 +3008,66 @@ fn get_axis_scroll_delta_and_update_state(
+     }
+ }
+ 
++fn cancel_on_emulated_scroll(
++    burst: &mut FingerScroll,
++    pointer: &PointerDeviceState,
++    event: &xinput::MotionEvent,
++) -> bool {
++    // A wheel can interrupt a burst even when its axis has no previous value to subtract.
++    if burst.active().is_some()
++        && event.flags.contains(xinput::PointerEventFlags::POINTER_EMULATED)
++        && [pointer.horizontal.valuator_number, pointer.vertical.valuator_number]
++            .into_iter()
++            .flatten()
++            .any(|axis| get_valuator_axis_index(&event.valuator_mask, axis).is_some())
++    {
++        burst.clear();
++        return true;
++    }
++    false
++}
++
++fn smooth_scroll_event(
++    pointer: &mut PointerDeviceState,
++    event: &xinput::MotionEvent,
++    position: Point<Pixels>,
++    modifiers: Modifiers,
++) -> Option<(gpui::ScrollEvent, bool)> {
++    let delta = get_scroll_delta_and_update_state(pointer, event)?;
++    let scroll = make_scroll_wheel_event(position, delta, modifiers);
++    // Xorg can also convert discrete buttons into scroll valuator motion.
++    let finger = pointer.finger_scroll
++        && !event.flags.contains(xinput::PointerEventFlags::POINTER_EMULATED)
++        && matches!(scroll.delta, ScrollDelta::Lines(delta)
++        if delta.x.is_finite() && delta.y.is_finite() && delta != point(0.0, 0.0));
++    Some((scroll, finger))
++}
++
++fn button_scroll(
++    direction: &ScrollDirection,
++    event: &xinput::ButtonPressEvent,
++    position: Point<Pixels>,
++    modifiers: Modifiers,
++) -> Option<gpui::ScrollEvent> {
++    // Ignore the button copy of a detent already handled by smooth motion.
++    if event.flags.contains(xinput::PointerEventFlags::POINTER_EMULATED) {
++        return None;
++    }
++    let delta = match direction {
++        ScrollDirection::Up => point(0.0, SCROLL_LINES),
++        ScrollDirection::Down => point(0.0, -SCROLL_LINES),
++        ScrollDirection::Left => point(SCROLL_LINES, 0.0),
++        ScrollDirection::Right => point(-SCROLL_LINES, 0.0),
++    };
++    Some(make_scroll_wheel_event(position, delta, modifiers))
++}
++
++fn finger_scroll_end(position: Point<Pixels>, modifiers: Modifiers) -> gpui::ScrollEvent {
++    let mut end = make_scroll_wheel_event(position, point(0.0, 0.0), modifiers);
++    end.touch_phase = TouchPhase::Ended;
++    end
++}
++
+ fn make_scroll_wheel_event(
+     position: Point<Pixels>,
+     scroll_delta: Point<f32>,
+@@ -3131,6 +3396,246 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+ mod tests {
+     use super::*;
+ 
++    const TEST_POSITION: Point<Pixels> = point(px(10.0), px(20.0));
++
++    fn fp(integral: i32) -> xinput::Fp3232 {
++        xinput::Fp3232 { integral, frac: 0 }
++    }
++
++    fn scroll_device() -> xinput::XIDeviceInfo {
++        let mut classes = Vec::new();
++        for (number, scroll_type) in [(2, xinput::ScrollType::VERTICAL), (3, xinput::ScrollType::HORIZONTAL)] {
++            classes.push(xinput::DeviceClass {
++                len: 6,
++                sourceid: 10,
++                data: xinput::DeviceClassData::Scroll(xinput::DeviceClassDataScroll {
++                    number,
++                    scroll_type,
++                    flags: xinput::ScrollFlags::default(),
++                    increment: fp(6),
++                }),
++            });
++        }
++        xinput::XIDeviceInfo {
++            deviceid: 10,
++            type_: xinput::DeviceType::SLAVE_POINTER,
++            attachment: 2,
++            enabled: true,
++            // The name and the fractional deltas are the same in every test case.
++            name: b"Generic pointer".to_vec(),
++            classes,
++        }
++    }
++
++    fn gesture_class(num_touches: u8) -> xinput::DeviceClassData {
++        xinput::DeviceClassData::Gesture(xinput::DeviceClassDataGesture { num_touches })
++    }
++
++    fn touch_class(mode: xinput::TouchMode, num_touches: u8) -> xinput::DeviceClassData {
++        xinput::DeviceClassData::Touch(xinput::DeviceClassDataTouch { mode, num_touches })
++    }
++
++    fn motion(vertical: i32, horizontal: i32) -> xinput::MotionEvent {
++        xinput::MotionEvent {
++            sourceid: 10,
++            event: 100,
++            valuator_mask: vec![(1 << 2) | (1 << 3)],
++            axisvalues: vec![fp(vertical), fp(horizontal)],
++            ..Default::default()
++        }
++    }
++
++    fn assert_lines(event: &gpui::ScrollEvent, x: f32, y: f32) {
++        assert!(matches!(event.delta, ScrollDelta::Lines(delta) if delta == point(x, y)));
++        assert_eq!(event.source, gpui::ScrollSource::Pointer);
++    }
++
++    #[test]
++    fn first_smooth_finger_delta_starts_a_burst() {
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(2) });
++        let mut pointer = pointer_device_state(&info, None).unwrap();
++        let event = |pointer: &mut PointerDeviceState, sample: &xinput::MotionEvent| {
++            smooth_scroll_event(pointer, sample, TEST_POSITION, Modifiers::default())
++        };
++        assert!(event(&mut pointer, &motion(1, 2)).is_none());
++        let (delta, finger) = event(&mut pointer, &motion(2, 1)).unwrap();
++        assert!(finger);
++        assert_lines(&delta, 0.5, -0.5);
++        let mut burst = FingerScroll::default();
++        let target = ScrollTarget { device: 10, window: 100 };
++        let now = Instant::now();
++        assert_eq!(burst.sample(target, TEST_POSITION, 100, now), (false, TouchPhase::Started));
++
++        let (delta, finger) = event(&mut pointer, &motion(2, 1)).unwrap();
++        assert!(!finger);
++        assert_lines(&delta, 0.0, 0.0);
++        let (delta, finger) = event(&mut pointer, &motion(1, 2)).unwrap();
++        assert!(finger);
++        assert_lines(&delta, -0.5, 0.5);
++        assert_eq!(burst.sample(target, TEST_POSITION, 110, now), (false, TouchPhase::Moved));
++    }
++
++    #[test]
++    fn emulated_motion_keeps_its_delta_and_baseline_without_finger_provenance() {
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(2) });
++        let mut pointer = pointer_device_state(&info, None).unwrap();
++        let mut detent = motion(7, 2);
++        detent.flags = xinput::PointerEventFlags::POINTER_EMULATED;
++        let scroll = |pointer: &mut PointerDeviceState, sample: &xinput::MotionEvent| {
++            smooth_scroll_event(pointer, sample, TEST_POSITION, Modifiers::default())
++        };
++
++        assert!(scroll(&mut pointer, &motion(1, 2)).is_none());
++        let (event, finger) = scroll(&mut pointer, &detent).unwrap();
++        assert_lines(&event, 0.0, -SCROLL_LINES);
++        assert_eq!(event.touch_phase, TouchPhase::Moved);
++        assert!(!finger);
++        let (event, finger) = scroll(&mut pointer, &motion(6, 3)).unwrap();
++        assert_lines(&event, -0.5, 0.5);
++        assert!(finger);
++    }
++
++    #[test]
++    fn first_emulated_sample_on_another_axis_also_interrupts_the_burst() {
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(2) });
++        let mut pointer = pointer_device_state(&info, None).unwrap();
++        let sample = |axis, value, flags| xinput::MotionEvent {
++            flags, valuator_mask: vec![1u32 << axis], axisvalues: vec![fp(value)], ..motion(0, 0)
++        };
++        let smooth = |pointer: &mut PointerDeviceState, event: &xinput::MotionEvent| {
++            smooth_scroll_event(pointer, event, TEST_POSITION, Modifiers::default())
++        };
++        let target = ScrollTarget { device: 10, window: 100 };
++        let now = Instant::now();
++        let mut burst = FingerScroll::default();
++        let flags = xinput::PointerEventFlags::default();
++        assert!(smooth(&mut pointer, &sample(2, 1, flags)).is_none());
++        let vertical = sample(2, 2, flags);
++        assert!(smooth(&mut pointer, &vertical).unwrap().1);
++        burst.sample(target, TEST_POSITION, 0, now);
++        let old = burst.active().unwrap();
++        assert!(!cancel_on_emulated_scroll(&mut burst, &pointer, &vertical));
++
++        let emulated = xinput::PointerEventFlags::POINTER_EMULATED;
++        assert!(!cancel_on_emulated_scroll(&mut burst, &pointer, &sample(0, 1, emulated)));
++        let wheel = sample(3, 10, emulated);
++        assert!(cancel_on_emulated_scroll(&mut burst, &pointer, &wheel));
++        assert!(smooth(&mut pointer, &wheel).is_none());
++        assert!(smooth(&mut pointer, &sample(2, 3, flags)).unwrap().1);
++        assert_eq!(burst.sample(target, TEST_POSITION, 10, now).1, TouchPhase::Started);
++        assert!(burst.expire(old.id, old.deadline).is_none());
++    }
++
++    #[test]
++    fn losing_pointer_delivery_reseeds_only_the_departing_masters_axes() {
++        let mut pointers = BTreeMap::new();
++        for (device, master) in [(10, 2), (11, 2), (12, 8)] {
++            let mut info = scroll_device();
++            info.deviceid = device;
++            info.attachment = master;
++            let mut pointer = pointer_device_state(&info, None).unwrap();
++            assert!(get_scroll_delta_and_update_state(&mut pointer, &motion(1, 2)).is_none());
++            pointers.insert(device, pointer);
++        }
++        reset_master_scroll_positions(&mut pointers, 2);
++        for (device, pointer) in &mut pointers {
++            let delta = get_scroll_delta_and_update_state(pointer, &motion(51, 72));
++            assert_eq!(delta.is_some(), *device == 12);
++        }
++    }
++
++    #[test]
++    fn only_scroll_devices_with_positive_xi_capability_qualify() {
++        for (classes, expected) in [
++            (vec![], false),
++            (vec![(10, gesture_class(1))], false),
++            (vec![(10, gesture_class(2))], true),
++            (vec![(11, gesture_class(2))], false),
++            (vec![(10, touch_class(xinput::TouchMode::DEPENDENT, 1))], false),
++            (vec![(10, touch_class(xinput::TouchMode::DEPENDENT, 2))], true),
++            (vec![(10, touch_class(xinput::TouchMode::DIRECT, 10))], false),
++            (vec![(10, touch_class(xinput::TouchMode::from(0u8), 10))], false),
++        ] {
++            let mut info = scroll_device();
++            for (sourceid, data) in classes {
++                info.classes.push(xinput::DeviceClass { len: 2, sourceid, data });
++            }
++            let mut pointer = pointer_device_state(&info, None).unwrap();
++            let scroll = |pointer: &mut PointerDeviceState, sample: &xinput::MotionEvent| {
++                smooth_scroll_event(pointer, sample, TEST_POSITION, Modifiers::default())
++            };
++            assert!(scroll(&mut pointer, &motion(1, 2)).is_none());
++            let (event, tagged) = scroll(&mut pointer, &motion(2, 1)).unwrap();
++            assert_eq!(tagged, expected);
++            assert_lines(&event, 0.5, -0.5);
++        }
++
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(4) });
++        info.type_ = xinput::DeviceType::MASTER_POINTER;
++        assert!(!pointer_device_state(&info, None).unwrap().finger_scroll);
++        info.type_ = xinput::DeviceType::SLAVE_POINTER;
++        info.enabled = false;
++        assert!(!pointer_device_state(&info, None).unwrap().finger_scroll);
++        info.enabled = true;
++        info.classes.retain(|class| class.data.as_scroll().is_none());
++        assert!(pointer_device_state(&info, None).is_none());
++    }
++
++    #[test]
++    fn changed_device_reseeds_valuators_and_rechecks_capability() {
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(2) });
++        let mut pointer = pointer_device_state(&info, None).unwrap();
++        assert!(pointer.finger_scroll);
++        assert!(get_scroll_delta_and_update_state(&mut pointer, &motion(1, 2)).is_none());
++        reset_pointer_device_scroll_positions(&mut pointer);
++        info.classes.pop();
++        let mut pointer = pointer_device_state(&info, Some(&pointer)).unwrap();
++        assert!(!pointer.finger_scroll);
++        assert!(get_scroll_delta_and_update_state(&mut pointer, &motion(5, 7)).is_none());
++    }
++
++    #[test]
++    fn xi_buttons_keep_their_discrete_deltas_and_ignore_emulated_duplicates() {
++        for (button, x, y) in
++            [(4, 0.0, SCROLL_LINES), (5, 0.0, -SCROLL_LINES), (6, SCROLL_LINES, 0.0), (7, -SCROLL_LINES, 0.0)]
++        {
++            let Some(ButtonOrScroll::Scroll(direction)) = button_or_scroll_from_event_detail(button) else {
++                panic!("not a scroll button: {button}");
++            };
++            let mut event = xinput::ButtonPressEvent { detail: button, ..Default::default() };
++            let scroll = button_scroll(&direction, &event, TEST_POSITION, Modifiers::default()).unwrap();
++            assert_eq!(scroll.touch_phase, TouchPhase::Moved);
++            assert_lines(&scroll, x, y);
++            event.flags = xinput::PointerEventFlags::POINTER_EMULATED;
++            assert!(button_scroll(&direction, &event, TEST_POSITION, Modifiers::default()).is_none());
++        }
++    }
++
++    #[test]
++    fn shift_remapping_and_idle_end_keep_line_units() {
++        let mut info = scroll_device();
++        info.classes.push(xinput::DeviceClass { len: 2, sourceid: 10, data: gesture_class(2) });
++        let mut pointer = pointer_device_state(&info, None).unwrap();
++        let mods = Modifiers { shift: true, alt: true, ..Default::default() };
++        assert!(smooth_scroll_event(&mut pointer, &motion(1, 2), TEST_POSITION, mods).is_none());
++        let (event, finger) = smooth_scroll_event(&mut pointer, &motion(2, 1), TEST_POSITION, mods).unwrap();
++        assert!(finger);
++        assert_lines(&event, -0.5, 0.0);
++        let (event, finger) = smooth_scroll_event(&mut pointer, &motion(2, 3), TEST_POSITION, mods).unwrap();
++        assert!(!finger);
++        assert_lines(&event, 0.0, 0.0);
++        let end = finger_scroll_end(TEST_POSITION, mods);
++        assert_eq!(end.touch_phase, TouchPhase::Ended);
++        assert_eq!(end.modifiers, mods);
++        assert_eq!(end.position, TEST_POSITION);
++        assert_lines(&end, 0.0, 0.0);
++    }
++
+     fn test_keymap(layouts: &str) -> xkbc::Keymap {
+         test_keymap_with_variant(layouts, "")
+     }
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/scroll.rs b/vendor/gpui-pre-linux/src/linux/x11/scroll.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dcf9a778eda332e094b01227e8a37701bbc37ac3
+--- /dev/null
++++ b/vendor/gpui-pre-linux/src/linux/x11/scroll.rs
+@@ -0,0 +1,165 @@
++use std::collections::BTreeMap;
++use std::time::{Duration, Instant};
++
++use gpui::{Bounds, Pixels, Point, TouchPhase, point, size};
++use x11rb::protocol::{xinput, xproto};
++
++const IDLE_MS: u32 = 120;
++const IDLE: Duration = Duration::from_millis(IDLE_MS as u64);
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct ScrollTarget {
++    pub device: xinput::DeviceId,
++    pub window: xproto::Window,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct BurstId {
++    pub target: ScrollTarget,
++    generation: u64,
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Burst {
++    pub id: BurstId,
++    pub deadline: Instant,
++    pub position: Point<Pixels>,
++    last_xi_time: xproto::Timestamp,
++}
++
++#[derive(Default)]
++pub(super) struct FingerScroll {
++    pointer_windows: BTreeMap<xinput::DeviceId, PointerWindow>,
++    active: Option<Burst>,
++    generation: u64,
++}
++
++struct PointerWindow {
++    window: xproto::Window,
++    confirmed: bool,
++}
++
++impl FingerScroll {
++    pub fn enter_window(&mut self, master: xinput::DeviceId, window: xproto::Window, mode: xinput::NotifyMode) {
++        let confirmed = match mode {
++            xinput::NotifyMode::NORMAL | xinput::NotifyMode::UNGRAB => true,
++            // A grab crossing names the grab window even when the pointer is elsewhere.
++            xinput::NotifyMode::GRAB | xinput::NotifyMode::PASSIVE_GRAB => false,
++            _ => return,
++        };
++        self.pointer_windows.insert(master, PointerWindow { window, confirmed });
++    }
++
++    pub fn observe_motion(&mut self, event: &xinput::MotionEvent) {
++        // A foreign grab released over its grab window sends no ungrab enter. This client
++        // only takes implicit button grabs, so button-free motion confirms normal delivery.
++        if let Some(target) = self.pointer_windows.get_mut(&event.deviceid)
++            && !target.confirmed
++            && target.window == event.event
++            && event.button_mask.iter().all(|&buttons| buttons == 0)
++        {
++            target.confirmed = true;
++        }
++    }
++
++    pub fn leave_window(&mut self, master: xinput::DeviceId, window: xproto::Window) {
++        if self.pointer_windows.get(&master).is_some_and(|target| target.window == window) {
++            self.forget_master(master);
++        }
++    }
++
++    pub fn forget_master(&mut self, master: xinput::DeviceId) {
++        self.pointer_windows.remove(&master);
++    }
++
++    pub fn forget_window(&mut self, window: xproto::Window) {
++        self.pointer_windows.retain(|_, target| target.window != window);
++    }
++
++    pub fn is_over(&self, master: xinput::DeviceId, window: xproto::Window) -> bool {
++        self.pointer_windows.get(&master).is_some_and(|target| target.confirmed && target.window == window)
++    }
++
++    pub fn active(&self) -> Option<Burst> {
++        self.active
++    }
++
++    pub fn clear(&mut self) {
++        self.active = None;
++    }
++
++    pub fn update_position(&mut self, position: Point<Pixels>) {
++        if let Some(burst) = &mut self.active {
++            burst.position = position;
++        }
++    }
++
++    /// Accepts only nonzero smooth scroll from a known finger device.
++    pub fn sample(
++        &mut self,
++        target: ScrollTarget,
++        position: Point<Pixels>,
++        xi_time: xproto::Timestamp,
++        now: Instant,
++    ) -> (bool, TouchPhase) {
++        let previous = self.active.filter(|burst| burst.id.target == target);
++        let ended = previous.is_some_and(|burst| {
++            // XI timestamps distinguish queued bursts even when the GUI handles them together.
++            let elapsed = xi_time.wrapping_sub(burst.last_xi_time);
++            now >= burst.deadline || (IDLE_MS..(1 << 31)).contains(&elapsed)
++        });
++        let (id, phase) = match previous.filter(|_| !ended) {
++            Some(burst) => (burst.id, TouchPhase::Moved),
++            None => {
++                self.generation += 1;
++                (BurstId { target, generation: self.generation }, TouchPhase::Started)
++            }
++        };
++        self.active = Some(Burst { id, deadline: now + IDLE, position, last_xi_time: xi_time });
++        (ended, phase)
++    }
++
++    pub fn expire(&mut self, id: BurstId, now: Instant) -> Option<Burst> {
++        if self.active.is_some_and(|burst| burst.id == id && now >= burst.deadline) { self.active.take() } else { None }
++    }
++}
++
++/// Geometry as sent by X11, before GPUI adjusts its bounds for layout.
++pub(super) struct ConfigureGeometry {
++    native_origin: Point<i32>,
++    root_origin: Option<Point<i32>>,
++    size: gpui::Size<i32>,
++}
++
++impl ConfigureGeometry {
++    pub fn new(x: i16, y: i16, width: u16, height: u16) -> Self {
++        let origin = point(x.into(), y.into());
++        Self { native_origin: origin, root_origin: Some(origin), size: size(width.into(), height.into()) }
++    }
++
++    pub fn reparent(&mut self, x: i16, y: i16) {
++        self.native_origin = point(x.into(), y.into());
++        self.root_origin = None;
++    }
++
++    pub fn update(&mut self, event: xproto::ConfigureNotifyEvent) -> (Bounds<i32>, bool) {
++        let origin = point(event.x.into(), event.y.into());
++        let size = size(event.width.into(), event.height.into());
++        // A window manager's synthetic configure reports root coordinates; a
++        // server configure (including a restack) reports parent-relative ones.
++        let moved = if event.response_type & 0x80 != 0 {
++            self.root_origin.replace(origin) != Some(origin)
++        } else if self.native_origin != origin {
++            self.native_origin = origin;
++            self.root_origin = None;
++            true
++        } else {
++            false
++        };
++        let resized = std::mem::replace(&mut self.size, size) != size;
++        (Bounds { origin, size }, moved || resized)
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/scroll/tests.rs b/vendor/gpui-pre-linux/src/linux/x11/scroll/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..924abb8cfc649df0bfa988dfda6534e3a0d0eb79
+--- /dev/null
++++ b/vendor/gpui-pre-linux/src/linux/x11/scroll/tests.rs
+@@ -0,0 +1,208 @@
++use super::*;
++use gpui::{point, px};
++
++const TARGET: ScrollTarget = ScrollTarget { device: 10, window: 100 };
++
++fn position(x: f32) -> Point<Pixels> {
++    point(px(x), px(20.0))
++}
++
++fn ms(n: u64) -> Duration {
++    Duration::from_millis(n)
++}
++
++#[test]
++fn idle_deadline_tracks_the_last_scroll_and_ends_once() {
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    assert_eq!(scroll.sample(TARGET, position(10.0), 0, now), (false, TouchPhase::Started));
++    let id = scroll.active().unwrap().id;
++    assert!(scroll.expire(id, now + ms(119)).is_none());
++    assert_eq!(scroll.sample(TARGET, position(11.0), 119, now + ms(119)), (false, TouchPhase::Moved));
++    assert_eq!(scroll.active().unwrap().deadline, now + ms(239));
++    // Pointer movement updates the end location, not its deadline.
++    let latest = position(50.0);
++    scroll.update_position(latest);
++    assert!(scroll.expire(id, now + ms(120)).is_none());
++    assert!(scroll.expire(id, now + ms(238)).is_none());
++    let end = scroll.expire(id, now + ms(239)).unwrap();
++    assert_eq!(end.position, latest);
++    assert!(scroll.expire(id, now + ms(240)).is_none());
++    assert_eq!(scroll.sample(TARGET, position(12.0), 250, now + ms(250)), (false, TouchPhase::Started));
++    assert_ne!(scroll.active().unwrap().id, id);
++}
++
++#[test]
++fn queued_xi_motion_splits_at_120_ms_across_timestamp_wrap() {
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    let near_wrap = u32::MAX - 31;
++    assert_eq!(scroll.sample(TARGET, position(10.0), near_wrap, now), (false, TouchPhase::Started));
++    assert_eq!(scroll.sample(TARGET, position(11.0), 87, now), (false, TouchPhase::Moved));
++    let old = scroll.active().unwrap().id;
++    assert_eq!(scroll.sample(TARGET, position(12.0), 207, now), (true, TouchPhase::Started));
++    let new = scroll.active().unwrap().id;
++    assert_ne!(old, new);
++    assert!(scroll.expire(old, now + IDLE).is_none());
++    assert!(scroll.expire(new, now + IDLE).is_some());
++}
++
++#[test]
++fn expired_loop_deadline_is_checked_before_motion() {
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    scroll.sample(TARGET, position(1.0), 10, now);
++    let old = scroll.active().unwrap().id;
++    assert_eq!(scroll.sample(TARGET, position(2.0), 20, now + IDLE), (true, TouchPhase::Started));
++    assert!(scroll.expire(old, now + IDLE * 2).is_none());
++}
++
++#[test]
++fn devices_and_windows_do_not_inherit_each_others_burst() {
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    scroll.sample(TARGET, position(1.0), 0, now);
++    let old = scroll.active().unwrap().id;
++    let other_device = ScrollTarget { device: 11, ..TARGET };
++    assert_eq!(scroll.sample(other_device, position(2.0), 121, now), (false, TouchPhase::Started));
++    let device = scroll.active().unwrap().id;
++    let other_window = ScrollTarget { window: 101, ..other_device };
++    assert_eq!(scroll.sample(other_window, position(3.0), 122, now), (false, TouchPhase::Started));
++    assert!(scroll.expire(old, now + IDLE).is_none());
++    assert!(scroll.expire(device, now + IDLE).is_none());
++    assert_eq!(scroll.active().unwrap().id.target, other_window);
++}
++
++#[test]
++fn invalidation_and_return_to_same_target_leave_old_timer_stale() {
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    scroll.sample(TARGET, position(1.0), 0, now);
++    let old = scroll.active().unwrap().id;
++    scroll.clear();
++    assert!(scroll.expire(old, now + IDLE).is_none());
++    assert_eq!(scroll.sample(TARGET, position(2.0), 10, now), (false, TouchPhase::Started));
++    assert!(scroll.expire(old, now + IDLE).is_none());
++    let current = scroll.active().unwrap().id;
++    assert!(scroll.expire(current, now + IDLE).is_some());
++}
++
++#[test]
++fn ungrab_enter_restores_the_scroll_target_without_a_normal_enter() {
++    let mut scroll = FingerScroll::default();
++    let window = TARGET.window;
++    let now = Instant::now();
++    let master = 2;
++    scroll.enter_window(master, window, xinput::NotifyMode::GRAB);
++    assert!(!scroll.is_over(master, window));
++    scroll.enter_window(master, window, xinput::NotifyMode::UNGRAB);
++    assert!(scroll.is_over(master, window));
++    assert_eq!(scroll.sample(TARGET, position(5.0), 1, now), (false, TouchPhase::Started));
++    let burst = scroll.active().unwrap();
++    scroll.enter_window(master, window, xinput::NotifyMode::NORMAL);
++    scroll.leave_window(master, window + 1);
++    assert!(scroll.is_over(master, window));
++    assert!(scroll.expire(burst.id, now + IDLE).is_some());
++    scroll.leave_window(master, window);
++    assert!(!scroll.is_over(master, window));
++}
++
++#[test]
++fn motion_confirms_a_grab_window_when_release_sends_no_enter() {
++    let mut scroll = FingerScroll::default();
++    let master = 2;
++    let window = TARGET.window;
++    scroll.enter_window(master, window, xinput::NotifyMode::GRAB);
++    let mut motion = xinput::MotionEvent { deviceid: master, event: window, button_mask: vec![2], ..Default::default() };
++    scroll.observe_motion(&motion);
++    assert!(!scroll.is_over(master, window), "a drag may be delivered outside the window");
++
++    motion.button_mask[0] = 0;
++    scroll.observe_motion(&motion);
++    assert!(scroll.is_over(master, window), "ordinary motion resumes without another crossing");
++    scroll.enter_window(master, window, xinput::NotifyMode::GRAB);
++    scroll.leave_window(master, window);
++    scroll.observe_motion(&motion);
++    assert!(!scroll.is_over(master, window), "leaving discards the unconfirmed target");
++}
++
++#[test]
++fn independent_master_pointers_keep_their_own_scroll_windows() {
++    let mut scroll = FingerScroll::default();
++    let normal = xinput::NotifyMode::NORMAL;
++    scroll.enter_window(2, 100, normal);
++    scroll.enter_window(8, 101, normal);
++    assert!(scroll.is_over(2, 100));
++    assert!(scroll.is_over(8, 101));
++    assert!(!scroll.is_over(2, 101));
++    scroll.enter_window(8, 100, normal);
++    scroll.leave_window(8, 100);
++    assert!(scroll.is_over(2, 100));
++    assert!(!scroll.is_over(8, 100));
++    scroll.enter_window(8, 100, normal);
++    scroll.forget_window(100);
++    assert!(!scroll.is_over(2, 100));
++    assert!(!scroll.is_over(8, 100));
++    scroll.enter_window(2, 101, normal);
++    scroll.forget_master(2);
++    assert!(!scroll.is_over(2, 101));
++}
++
++#[test]
++fn restacking_preserves_geometry_in_both_coordinate_spaces() {
++    let mut geometry = ConfigureGeometry::new(10, 20, 100, 200);
++    let window = TARGET.window;
++    let mut event = xproto::ConfigureNotifyEvent {
++        response_type: xproto::CONFIGURE_NOTIFY_EVENT,
++        window,
++        x: 10,
++        y: 20,
++        width: 100,
++        height: 200,
++        ..Default::default()
++    };
++    event.above_sibling = window + 1;
++    assert!(!geometry.update(event).1, "initial restack must not cancel the burst");
++
++    geometry.reparent(0, 24);
++    let root = xproto::ConfigureNotifyEvent { response_type: event.response_type | 0x80, ..event };
++    assert!(geometry.update(root).1, "root origin after reparenting was unknown");
++    let native = xproto::ConfigureNotifyEvent { x: 0, y: 24, ..event };
++    assert!(!geometry.update(native).1, "restacking must preserve the idle deadline");
++    assert!(!geometry.update(root).1, "a synthetic restack notification must preserve it too");
++    assert!(geometry.update(xproto::ConfigureNotifyEvent { x: 11, ..root }).1);
++    assert!(geometry.update(xproto::ConfigureNotifyEvent { width: 110, ..native }).1);
++    assert!(!geometry.update(xproto::ConfigureNotifyEvent { width: 110, ..native }).1);
++    assert!(geometry.update(xproto::ConfigureNotifyEvent { x: 2, width: 110, ..native }).1);
++}
++
++#[test]
++fn calloop_delivers_idle_deadline_without_another_input_event() {
++    use calloop::{
++        EventLoop,
++        timer::{TimeoutAction, Timer},
++    };
++
++    let mut event_loop = EventLoop::try_new().unwrap();
++    let mut scroll = FingerScroll::default();
++    let now = Instant::now();
++    scroll.sample(TARGET, position(5.0), 0, now);
++    let burst = scroll.active().unwrap();
++    event_loop
++        .handle()
++        .insert_source(Timer::from_deadline(burst.deadline), move |deadline, _, count| {
++            assert_eq!(deadline, burst.deadline);
++            assert!(scroll.expire(burst.id, Instant::now()).is_some());
++            *count += 1;
++            TimeoutAction::Drop
++        })
++        .unwrap();
++    let limit = now + Duration::from_secs(2);
++    let mut count = 0;
++    while count == 0 && Instant::now() < limit {
++        event_loop.dispatch(ms(200), &mut count).unwrap();
++    }
++    assert_eq!(count, 1);
++    event_loop.dispatch(Duration::ZERO, &mut count).unwrap();
++    assert_eq!(count, 1);
++}
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/window.rs b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+index a6a06008874d381bad3d5ea72808f234287d4c23..a25cd73648d52a1e128a9f75ee2e1414436f88de 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/window.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/window.rs
+@@ -35,7 +35,7 @@ use std::{
+     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+ };
+ 
+-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES, activation};
++use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES, activation, scroll::ConfigureGeometry};
+ use activation::RequestSequence;
+ 
+ x11rb::atom_manager! {
+@@ -273,6 +273,7 @@ pub struct X11WindowState {
+     pub(crate) counter_id: sync::Counter,
+     pub(crate) last_sync_counter: Option<sync::Int64>,
+     bounds: Bounds<Pixels>,
++    configure_geometry: ConfigureGeometry,
+     scale_factor: f32,
+     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
+     /// outlive the window, which a display mode switch relies on.
+@@ -600,7 +601,8 @@ impl X11WindowState {
+             )?;
+ 
+             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
+-            if reply.x == 0 && reply.y == 0 {
++            let mut origin = (reply.x, reply.y);
++            if origin == (0, 0) {
+                 bounds.origin.x.0 += 2;
+                 // Work around a bug where our rendered content appears
+                 // outside the window bounds when opened at the default position
+@@ -611,6 +613,7 @@ impl X11WindowState {
+                     || format!("X11 ConfigureWindow failed. x: {}, y: {}", x, y),
+                     xcb.configure_window(x_window, &xproto::ConfigureWindowAux::new().x(x).y(y)),
+                 )?;
++                origin = (x as i16, y as i16);
+             }
+             if let Some(titlebar) = params.titlebar
+                 && let Some(title) = titlebar.title
+@@ -862,6 +865,7 @@ impl X11WindowState {
+                 x_screen_index,
+                 visual_id: visual.id,
+                 bounds: bounds.to_pixels(scale_factor),
++                configure_geometry: ConfigureGeometry::new(origin.0, origin.1, reply.width, reply.height),
+                 scale_factor,
+                 renderer: Some(renderer),
+                 atoms: *atoms,
+@@ -1292,12 +1296,21 @@ impl X11WindowStatePtr {
+     }
+ 
+     pub fn handle_input(&self, input: PlatformInput) {
++        self.dispatch_input(input, false);
++    }
++
++    pub(super) fn handle_finger_scroll(&self, event: gpui::ScrollEvent) {
++        self.dispatch_input(PlatformInput::Scroll(event), true);
++    }
++
++    fn dispatch_input(&self, input: PlatformInput, finger: bool) {
+         if self.is_blocked() {
+             return;
+         }
+         let callback = self.callbacks.borrow_mut().input.take();
+         if let Some(mut fun) = callback {
+-            let result = fun(input.clone());
++            let result =
++                if finger { gpui::with_finger_pointer_scroll(|| fun(input.clone())) } else { fun(input.clone()) };
+             self.callbacks.borrow_mut().input = Some(fun);
+             if !result.propagate {
+                 return;
+@@ -1389,6 +1402,14 @@ impl X11WindowStatePtr {
+         bounds.map(|b| b.scale(scale_factor))
+     }
+ 
++    pub(super) fn configure_scroll_bounds(&self, event: xproto::ConfigureNotifyEvent) -> (Bounds<i32>, bool) {
++        self.state.borrow_mut().configure_geometry.update(event)
++    }
++
++    pub(super) fn reparent_scroll_bounds(&self, x: i16, y: i16) {
++        self.state.borrow_mut().configure_geometry.reparent(x, y);
++    }
++
+     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+         let (is_resize, content_size, scale_factor) = {
+             let mut state = self.state.borrow_mut();
