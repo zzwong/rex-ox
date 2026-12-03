@@ -75,6 +75,54 @@ class ActivationLabOwnershipTests(unittest.TestCase):
         with self.lab.try_lock_name() as locked:
             self.assertTrue(locked)
 
+    def reject_output(self):
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as exc:
+            activation.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn('choose a fresh, unused evidence directory', stderr.getvalue())
+
+    def test_existing_output_is_untouched_before_lab_start(self):
+        logs = self.out / 'logs'
+        logs.mkdir(parents=True)
+        files = {self.out / 'checkpoint.png': b'old image', logs / 'gui.log': b'old log'}
+        for path, data in files.items():
+            path.write_bytes(data)
+        with patch.object(activation, '_server_start') as start, patch.object(activation, '_down') as down:
+            self.reject_output()
+            start.assert_not_called()
+            down.assert_not_called()
+        self.assertFalse(self.lab.dir.exists())
+        self.assertEqual({p for p in self.out.rglob('*') if p.is_file()}, set(files))
+        for path, data in files.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_different_lab_name_cannot_share_reserved_output(self):
+        other = activation.RendererLab('other-activation-test')
+        image = self.out / 'checkpoint.png'
+
+        def run():
+            image.write_bytes(b'first run')
+            competitor = sys.argv.copy()
+            competitor[1] = other.name
+            with patch.object(sys, 'argv', competitor + ['--smoke']):
+                self.reject_output()
+            self.assertFalse(other.dir.exists())
+            self.assertEqual(image.read_bytes(), b'first run')
+
+        with patch.object(activation, '_server_start') as start, \
+             patch.object(activation, '_down', return_value=0) as down, \
+             patch.object(activation, 'check', return_value=0), \
+             patch.object(activation, 'x11_start') as x11, patch.object(activation, 'Trial') as trial:
+            trial.return_value.run.side_effect = run
+            activation.main()
+            start.assert_called_once()
+            x11.assert_called_once()
+            trial.assert_called_once()
+            down.assert_called_once()
+        self.assertFalse(self.lab.dir.exists())
+        self.assertEqual(list(self.out.iterdir()), [image])
+        self.assertEqual(image.read_bytes(), b'first run')
+
     def test_existing_unreserved_lab_is_not_modified(self):
         self.lab.make()
         marker = self.lab.dir / 'existing'

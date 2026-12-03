@@ -388,7 +388,8 @@ def main():
     p.add_argument('--wm', default='openbox', help='EWMH window manager executable for private Xvfb')
     p.add_argument('--api-revision', type=api_revision, help='expected Rex workspace and observer revision (required for full runs)')
     p.add_argument('--smoke', action='store_true', help='only cold and warm startup')
-    p.add_argument('--out', type=lambda s: Path(s).resolve(), required=True)
+    p.add_argument('--out', type=lambda s: Path(s).resolve(), required=True,
+                   help='fresh evidence directory; must not already exist')
     args = p.parse_args()
     if not args.smoke and args.api_revision is None:
         p.error('--api-revision is required unless you use --smoke')
@@ -402,7 +403,10 @@ def main():
     with lab.try_lock_name() as locked:
         if not locked or os.path.lexists(lab.dir):
             p.error('choose a fresh, unreserved lab name')
-        args.out.mkdir(parents=True, exist_ok=True)
+        try:
+            args.out.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            p.error('choose a fresh, unused evidence directory')
         lab.dir.mkdir(mode=0o700)
         try:
             _server_start(lab, str(args.rex))
@@ -416,7 +420,7 @@ def main():
                 lab.stop(role)
             clean = _down(lab) == 0 and check(lab) == 0
             if (logs := lab.dir / 'logs').is_dir():
-                shutil.copytree(logs, args.out / 'logs', dirs_exist_ok=True)
+                shutil.copytree(logs, args.out / 'logs')
             if clean:
                 shutil.rmtree(lab.dir)
             else:
