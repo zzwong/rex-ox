@@ -457,6 +457,11 @@ impl Workspace {
                 .is_some_and(|snapshot| matches!(snapshot.status, HostStatus::Loading | HostStatus::Connected))
     }
 
+    pub(crate) fn sidebar_host_awaiting_first_list(&self, host: &SidebarHost) -> bool {
+        self.host_sidebar.cache.awaiting_first_list(&host.canonical)
+            && !crate::host_link::is_disconnected(&host.address)
+    }
+
     pub(crate) fn sidebar_host_watched(&self, canonical: &str) -> bool {
         self.host_sidebar.cache.is_watching(canonical)
     }

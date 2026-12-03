@@ -75,6 +75,7 @@ struct TerminalRead {
 
 enum HostRead {
     Sessions(Vec<SessionEntry>),
+    AwaitingFirstList(bool),
     ListSampleAt(Instant),
     Attention(Arc<Store>),
     View(String, Result<ViewRead, ProbeError>),
@@ -93,6 +94,9 @@ impl HostSnapshot {
                 } else {
                     false
                 }
+            }
+            HostRead::AwaitingFirstList(pending) => {
+                std::mem::replace(&mut self.awaiting_first_list, *pending) != *pending
             }
             HostRead::ListSampleAt(at) => {
                 self.badge_list_at = Some(*at);
@@ -253,9 +257,11 @@ impl Publisher {
 
     fn install(&mut self, baseline: Baseline) -> bool {
         if self.baseline_at.is_some_and(|at| at >= baseline.at) {
+            self.publish(vec![HostRead::AwaitingFirstList(false)]);
             return false;
         }
         let state = Arc::make_mut(&mut self.snapshot);
+        state.awaiting_first_list = false;
         // The channel can carry a definitive list already ingested before a
         // later poll. An offline seed must not replay it over that newer list.
         if baseline.snapshot.has_list
@@ -309,6 +315,7 @@ impl Publisher {
                     && ObserverPhase::from_status(*status, *delay) == self.snapshot.observer_phase
             }
             HostRead::Attention(attention) => self.snapshot.attention.as_ref() == Some(attention),
+            HostRead::AwaitingFirstList(pending) => self.snapshot.awaiting_first_list == *pending,
             _ => false,
         }) {
             return;
@@ -375,8 +382,9 @@ pub(super) async fn watch_host(
                 wake = Tick::now();
                 since = recovery_hint::generation();
                 if direct.is_some() || ssh_forward(&address).is_some() {
-                    publisher.publish(vec![HostRead::Status(HostStatus::Loading, None)]);
+                    publisher.publish(vec![HostRead::AwaitingFirstList(false), HostRead::Status(HostStatus::Loading, None)]);
                 } else {
+                    publisher.publish(vec![HostRead::AwaitingFirstList(false)]);
                     publisher.clear_scheduled_retry();
                 }
                 continue;
@@ -442,7 +450,7 @@ pub(super) async fn watch_host(
             wake = now + delay;
             (status, Some(RetryDelay::from_base(delay)))
         };
-        publisher.publish(vec![HostRead::Status(status, delay)]);
+        publisher.publish(vec![HostRead::AwaitingFirstList(false), HostRead::Status(status, delay)]);
     }
 }
 
@@ -989,6 +997,10 @@ where
     if refresh.inventory {
         let requested_at = Instant::now();
         let list = if subscription.is_some() {
+            // A reconnect keeps its failure label until the list succeeds.
+            if !publisher.snapshot.has_list {
+                publisher.publish(vec![HostRead::AwaitingFirstList(true)]);
+            }
             // Needed for session.view on r9; 'all' is also needed for block_events.
             // This subscribes the client without joining a session or owning a pane.
             rpc("session.attach_all", json!({"event_scope": "all"})).await.and_then(|(v, _)| parse_sessions(&v))
@@ -1735,24 +1747,44 @@ mod tests {
         backoff.lock().unwrap().failure(Tick::now().into_std(), ProbeError::ConnectionRefused);
         let mut setup = InitialSubscription { recovery: Some(&backoff), ..Default::default() };
         setup.reserve(&queue).await;
-        let (tx, _rx) = watch::channel(None);
-        let mut publisher = Publisher::new(Arc::default(), tx);
-        read_host(
-            |method, payload| async move {
-                assert_eq!(method, "session.attach_all");
-                assert_eq!(payload, json!({"event_scope": "all"}));
-                Ok((json!({"sessions": []}), 1))
-            },
-            || Ok(true),
-            "example.test",
-            Some(&mut setup),
-            &mut Refresh::full(),
-            &mut publisher,
-        )
-        .await
-        .unwrap();
-        assert_eq!(publisher.snapshot.cached_sessions(), Some(&[][..]));
-        assert_eq!(publisher.snapshot.status, HostStatus::Connected);
+        let (tx, rx) = watch::channel(None);
+        let status = HostStatus::Offline(ProbeError::ConnectionRefused);
+        let mut publisher = Publisher::new(Arc::new(HostSnapshot { status, ..Default::default() }), tx);
+        let (release, reply) = tokio::sync::oneshot::channel();
+        let reply = Mutex::new(Some(reply));
+        {
+            let mut refresh = Refresh::full();
+            let read = read_host(
+                |method, payload| {
+                    let reply = reply.lock().unwrap().take().unwrap();
+                    async move {
+                        assert_eq!(method, "session.attach_all");
+                        assert_eq!(payload, json!({"event_scope": "all"}));
+                        Ok((reply.await.unwrap(), 1))
+                    }
+                },
+                || Ok(true),
+                "example.test",
+                Some(&mut setup),
+                &mut refresh,
+                &mut publisher,
+            );
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            {
+                let current = rx.borrow();
+                let snapshot = &current.as_ref().unwrap().snapshot;
+                assert_eq!(snapshot.status, status);
+                assert!(snapshot.awaiting_first_list);
+            }
+            release.send(json!({"sessions": []})).unwrap();
+            read.await.unwrap();
+        }
+        let current = rx.borrow();
+        let snapshot = &current.as_ref().unwrap().snapshot;
+        assert!(!snapshot.awaiting_first_list);
+        assert_eq!(snapshot.cached_sessions(), Some(&[][..]));
+        assert_eq!(snapshot.status, HostStatus::Connected);
         assert_eq!(queue.available_permits(), 1);
         let connected = setup.connected_at.unwrap();
         let lost = connected + Duration::from_secs(600);

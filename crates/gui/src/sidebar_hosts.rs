@@ -186,6 +186,7 @@ pub struct HostSnapshot {
     pub program_resume: Option<program_resume::Model>,
     pub attention: Option<Arc<Store>>,
     pub(crate) has_list: bool,
+    pub(crate) awaiting_first_list: bool,
     pub(crate) badge_connection: Option<Instant>,
     pub(crate) badge_list_at: Option<Instant>,
     pub(crate) badge_views: HashMap<String, Instant>,
@@ -216,7 +217,9 @@ impl HostSnapshot {
     }
 
     fn replace_sessions(&mut self, sessions: &[SessionEntry]) -> bool {
-        let mut changed = !std::mem::replace(&mut self.has_list, true);
+        let mut changed = !self.has_list || self.awaiting_first_list;
+        self.has_list = true;
+        self.awaiting_first_list = false;
         if self.sessions != sessions {
             changed = true;
             let ids: HashSet<_> = sessions.iter().map(|s| s.id.as_str()).collect();
@@ -249,6 +252,7 @@ impl Clone for HostSnapshot {
             program_resume: self.program_resume.clone(),
             attention: self.attention.clone(),
             has_list: self.has_list,
+            awaiting_first_list: self.awaiting_first_list,
             badge_connection: self.badge_connection,
             badge_list_at: self.badge_list_at,
             badge_views: self.badge_views.clone(),
@@ -480,8 +484,14 @@ pub struct SidebarHostUpdate {
 #[cfg(test)]
 impl SidebarHostUpdate {
     pub(crate) fn fixture(canonical: &str, id: ObserverId, status: HostStatus, delay: Option<RetryDelay>) -> Self {
-        let snapshot =
-            HostSnapshot { status, observer_phase: ObserverPhase::from_status(status, delay), ..Default::default() };
+        Self::with_snapshot(
+            canonical,
+            id,
+            HostSnapshot { status, observer_phase: ObserverPhase::from_status(status, delay), ..Default::default() },
+        )
+    }
+
+    pub(crate) fn with_snapshot(canonical: &str, id: ObserverId, snapshot: HostSnapshot) -> Self {
         Self {
             canonical: canonical.into(),
             generation: id.0,
@@ -498,6 +508,11 @@ impl SidebarHostCache {
 
     pub fn is_watching(&self, canonical: &str) -> bool {
         self.watchers.get(canonical).is_some_and(|w| !w.is_finished())
+    }
+
+    pub(crate) fn awaiting_first_list(&self, canonical: &str) -> bool {
+        // Use the accepted snapshot: a reply queued for the UI has not added its rows yet.
+        self.get(canonical).is_some_and(|snapshot| snapshot.awaiting_first_list) && self.is_watching(canonical)
     }
 
     pub(crate) fn observer(&self, canonical: &str) -> Option<(ObserverId, ObserverPhase)> {
@@ -655,11 +670,13 @@ impl SidebarHostCache {
             }
             let snapshot = self.snapshots.entry(canonical.clone()).or_default();
             if self.watchers.get(canonical).is_none_or(Subscription::is_finished) {
-                Arc::make_mut(snapshot).observer_phase = ObserverPhase::default();
+                let state = Arc::make_mut(snapshot);
+                state.observer_phase = ObserverPhase::default();
+                state.awaiting_first_list = false;
                 if host.address.trim().starts_with("ssh://") && observer::ssh_forward(&host.address).is_none() {
-                    Arc::make_mut(snapshot).status = HostStatus::NotConnected;
-                } else if snapshot.status == HostStatus::Idle {
-                    Arc::make_mut(snapshot).status = HostStatus::Loading;
+                    state.status = HostStatus::NotConnected;
+                } else if state.status == HostStatus::Idle {
+                    state.status = HostStatus::Loading;
                 }
                 self.generation += 1;
                 let generation = self.generation;
@@ -685,11 +702,11 @@ impl SidebarHostCache {
         let Observation { snapshot: mut incoming, baseline_at } = update.observation;
         if let Some(baseline) = self.baselines.get(&update.canonical) {
             if baseline_at.is_none_or(|at| at < baseline.at) {
-                return update_status(snapshot, incoming.status, incoming.observer_phase);
+                return update_observer_state(snapshot, &incoming);
             }
             self.baselines.remove(&update.canonical);
         } else if !incoming.has_list && snapshot.has_list {
-            return update_status(snapshot, incoming.status, incoming.observer_phase);
+            return update_observer_state(snapshot, &incoming);
         }
         if Arc::ptr_eq(snapshot, &incoming) {
             return false;
@@ -719,13 +736,18 @@ impl SidebarHostCache {
     }
 }
 
-fn update_status(snapshot: &mut Arc<HostSnapshot>, status: HostStatus, phase: ObserverPhase) -> bool {
-    if snapshot.status == status && snapshot.observer_phase == phase {
+fn update_observer_state(snapshot: &mut Arc<HostSnapshot>, incoming: &HostSnapshot) -> bool {
+    let awaiting_first_list = !snapshot.has_list && incoming.awaiting_first_list;
+    if snapshot.status == incoming.status
+        && snapshot.observer_phase == incoming.observer_phase
+        && snapshot.awaiting_first_list == awaiting_first_list
+    {
         return false;
     }
     let state = Arc::make_mut(snapshot);
-    state.status = status;
-    state.observer_phase = phase;
+    state.status = incoming.status;
+    state.observer_phase = incoming.observer_phase;
+    state.awaiting_first_list = awaiting_first_list;
     true
 }
 

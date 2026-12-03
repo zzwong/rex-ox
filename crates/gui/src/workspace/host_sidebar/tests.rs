@@ -12,12 +12,8 @@ use crate::{
 };
 use serde_json::json;
 
-pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, builder: &str) {
-    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
-    ws.session_id = "same".into();
-    let session = |id: &str, name: &str| SessionEntry { id: id.into(), label: name.into() };
-    ws.sessions.entries = vec![session("same", "bench"), session("spare", "spare")];
-    let remote = |id: &str, address: &str| RemoteHost {
+fn remote(id: &str, address: &str) -> RemoteHost {
+    RemoteHost {
         id: id.into(),
         name: id.into(),
         address: address.into(),
@@ -26,7 +22,14 @@ pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, build
         home_key: None,
         allow_script_questions: false,
         script_questions_identity: None,
-    };
+    }
+}
+
+pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, builder: &str) {
+    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+    ws.session_id = "same".into();
+    let session = |id: &str, name: &str| SessionEntry { id: id.into(), label: name.into() };
+    ws.sessions.entries = vec![session("same", "bench"), session("spare", "spare")];
     ws.settings.remote_hosts = vec![remote("builder", builder), remote("unknown", "unix:///unknown.sock")];
     ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts);
     let (_, active_window_id, tabs) = crate::sidebar::parse_view_tabs(&json!({
@@ -123,6 +126,124 @@ fn observer_receipt_records_only_the_selected_subscription_and_revokes_it_when_h
             assert!(ws.copy_receipt().is_none());
         },
     );
+}
+
+#[test]
+fn fresh_selection_waits_for_an_earlier_hosts_first_list_on_reconnect() {
+    check_first_inventory_reveal("fresh_selection_waits_for_an_earlier_hosts_first_list_on_reconnect", true);
+}
+
+#[test]
+fn earlier_host_recovery_does_not_restart_a_settled_reveal() {
+    check_first_inventory_reveal("earlier_host_recovery_does_not_restart_a_settled_reveal", false);
+}
+
+fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
+    use crate::{motion::Style, sidebar_hosts::SidebarHostUpdate, workspace::Link};
+    use gpui_kit::{App, AppContext, px, size};
+
+    super::super::tests::with_test_workspace_using(module_path!(), name, true, move |workspace, cx| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let draw = |cx: &mut App| {
+            cx.update_window(workspace.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.resize(size(px(1280.), px(800.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        let (earlier, observer, scroll) = workspace
+            .update(cx, |ws, _, _| {
+                ws.rt = rt.handle().clone();
+                ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
+                ws.server = "unix:///later-reveal-fixture.sock".into();
+                ws.settings.remote_hosts = vec![remote("later", &ws.server)];
+                ws.motion = Style::Off;
+                ws.link = Link::Up;
+                ws.sidebar_open = true;
+                ws.sidebar_window_visible = true;
+                ws.session_id = "shown".into();
+                ws.sessions.load(
+                    vec![SessionEntry { id: "shown".into(), label: "Shown".into() }],
+                    0,
+                    ws.sessions.epoch(),
+                );
+                ws.reconcile_sidebar_hosts();
+                let earlier = ws.sidebar_hosts().into_iter().next().unwrap();
+                assert!(earlier.is_local && !earlier.is_current);
+                let (observer, _, _) = ws.receipt_observers().next().unwrap();
+                (earlier.canonical, observer, ws.sidebar_scroll.clone())
+            })
+            .unwrap();
+        let show = |cx: &mut App, active, revision| {
+            let windows: Vec<_> = (0..32).map(|n| json!({"window_id": format!("shown-{n}")})).collect();
+            workspace
+                .update(cx, |ws, _, _| {
+                    ws.on_view(json!({"session_id": "shown", "active_window_id": format!("shown-{active}"),
+                        "windows": windows, "revision": revision}));
+                })
+                .unwrap();
+            draw(cx);
+        };
+        let deliver =
+            |cx: &mut App, snapshot| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        assert!(ws.apply_sidebar_host_update(
+                            SidebarHostUpdate::with_snapshot(&earlier, observer, snapshot),
+                            cx
+                        ));
+                    })
+                    .unwrap();
+            };
+        let failure = HostStatus::Reconnecting(control::ProbeError::Unavailable);
+        deliver(cx, HostSnapshot { status: failure, ..Default::default() });
+        show(cx, if fresh_selection { 0 } else { 31 }, 1);
+        draw(cx);
+        draw(cx);
+        assert!(!workspace.read(cx).unwrap().sidebar_reveal_pending);
+
+        // The handshake succeeded but the first inventory has not answered yet.
+        deliver(cx, HostSnapshot { status: failure, awaiting_first_list: true, ..Default::default() });
+        if fresh_selection {
+            show(cx, 31, 2);
+        }
+        // The highlight, two host headers, host gap and shown session header precede the tabs.
+        let last_slot = 5 + 31;
+        let visible = |slot| {
+            let row = scroll.bounds_for_item(slot).expect("selected row laid out");
+            let viewport = scroll.bounds();
+            let offset = scroll.offset().y;
+            viewport.top() <= row.top() + offset && row.bottom() + offset <= viewport.bottom()
+        };
+        draw(cx);
+        let before = scroll.offset();
+        assert!(visible(last_slot));
+        draw(cx);
+        assert_eq!(scroll.offset(), before);
+        assert!(visible(last_slot));
+
+        let upper_windows: Vec<_> = (0..40).map(|n| json!({"window_id": format!("upper-{n}")})).collect();
+        let (revision, active_window_id, tabs) = crate::sidebar::parse_view_tabs(&json!({"windows": upper_windows}));
+        deliver(
+            cx,
+            HostSnapshot {
+                status: HostStatus::Connected,
+                has_list: true,
+                sessions: vec![SessionEntry { id: "upper".into(), label: "Upper".into() }],
+                tabs: [("upper".into(), SessionTabsState::Loaded { revision, active_window_id, tabs })].into(),
+                ..Default::default()
+            },
+        );
+        draw(cx);
+        draw(cx);
+        assert_eq!(visible(last_slot + 41), fresh_selection, "only a fresh selection owns the reveal");
+        assert_eq!(scroll.offset() != before, fresh_selection);
+    });
 }
 
 #[test]

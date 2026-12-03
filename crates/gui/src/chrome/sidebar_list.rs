@@ -1053,6 +1053,12 @@ impl Workspace {
             && !filtering
             && !self.tab_reorder.carrying()
             && (changed || self.sidebar_reveal_pending);
+        if self.sidebar_reveal_pending && !loading_above {
+            // Until the first inventory arrives, a host has no session rows to wait for.
+            loading_above = groups.iter().map(|group| &group.host).take_while(|host| !host.is_current).any(|host| {
+                !self.sidebar_state.is_host_collapsed(&host.canonical) && self.sidebar_host_awaiting_first_list(host)
+            });
+        }
         if changed || !self.sidebar_reveal_pending {
             self.sidebar_reveal_layout = None;
         }
