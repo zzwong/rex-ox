@@ -156,6 +156,14 @@ impl Socket {
         async move { create?.session_id().await }
     }
 
+    pub(crate) fn new_window(
+        &self,
+        input: rex_core::session::create::NewWindow,
+    ) -> impl Future<Output = anyhow::Result<rex_core::session::create::CreatedWindow>> + Send + use<> {
+        let create = self.control.prepare_creation(self.connection).map(|action| action.with(input));
+        async move { create?.send().await }
+    }
+
     pub(crate) async fn list_sessions(&self) -> anyhow::Result<(Vec<rex_core::session::SessionEntry>, u64)> {
         rex_core::session::list_sessions_on_connection(&self.control, self.connection).await
     }

@@ -11,6 +11,7 @@ use std::{
 };
 
 mod appearance;
+mod reopen;
 
 pub(crate) use appearance::ThemeStrip;
 
@@ -20,7 +21,7 @@ use rex_core::{
     control,
     session::{
         self,
-        create::{Create, CreateSession, Direction, InitialWindow, NewSplit, Side, is_create_unconfirmed},
+        create::{Create, Direction, NewSplit, Side, is_create_unconfirmed},
     },
 };
 use serde_json::{Value, json};
@@ -526,42 +527,6 @@ fn keycaps(theme: &Theme, hint: &str) -> AnyElement {
 }
 
 impl Workspace {
-    /// The session the walkthrough shows in, if the server has one.
-    pub fn onboarding_session(&self) -> Option<String> {
-        self.sessions.entries.iter().find(|s| s.label == SESSION_LABEL).map(|s| s.id.clone())
-    }
-
-    /// Shows the walkthrough, creating its session on the first run. The
-    /// session it was opened from is where finishing returns to.
-    pub fn start_onboarding(&mut self) {
-        self.onboarding_themes.reset();
-        if let Some(id) = self.onboarding_session() {
-            if id != self.session_id {
-                self.onboarding_return = Some(self.session_id.clone());
-            }
-            self.switch_to(id);
-            return;
-        }
-        if self.ctl.is_none() || self.is_switching() {
-            return;
-        }
-        self.choose_switch_target();
-        if !self.sessions.entries.iter().any(|s| s.id == self.session_id && s.label == SESSION_LABEL) {
-            self.onboarding_return = Some(self.session_id.clone());
-        }
-        let user = std::env::var("USER").unwrap_or_default();
-        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        let label = tab_title(first_name(&passwd, &user).as_deref());
-        let input = CreateSession {
-            label: Some(SESSION_LABEL.into()),
-            initial_windows: Some(vec![InitialWindow {
-                window_label: Some(label),
-                layout: json!({"block": {"flavor": FLAVOR, "label": "Get Started with Rex"}}),
-            }]),
-        };
-        self.spawn_session_creation(input, false);
-    }
-
     /// Leaves the walkthrough for good: the session it came from, else any
     /// other one, else a new one.
     pub fn finish_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -587,15 +552,13 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let onboarding = if self.sessions.entries.iter().any(|s| s.id == self.session_id && s.label == SESSION_LABEL) {
-            Some(self.session_id.clone())
-        } else {
-            self.onboarding_session()
-        };
-        let target =
-            self.onboarding_return.take().filter(|id| self.sessions.position(id).is_some()).or_else(|| {
-                self.sessions.entries.iter().map(|s| s.id.clone()).find(|id| Some(id) != onboarding.as_ref())
-            });
+        // The walkthrough is the only pane here, so this session goes, whatever it is called.
+        let onboarding = (!walkthrough.is_empty()).then(|| self.session_id.clone());
+        let target = self
+            .onboarding_return
+            .take()
+            .filter(|id| self.sessions.position(id).is_some() && Some(id) != onboarding.as_ref())
+            .or_else(|| self.sessions.entries.iter().map(|s| s.id.clone()).find(|id| Some(id) != onboarding.as_ref()));
         // The session goes once the switch away has landed, so it's never
         // the shown session when it closes.
         self.onboarding_done = onboarding;
