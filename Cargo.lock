@@ -6202,6 +6202,7 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "usvg 0.46.0",
+ "x11rb",
  "zbus 6.5.0",
 ]
 

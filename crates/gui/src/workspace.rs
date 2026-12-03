@@ -891,13 +891,17 @@ pub fn open_workspace(
     server: String,
     opening: Opening,
     started_via_cli_server: bool,
+    publication: crate::activation::Publication,
     cx: &mut App,
 ) -> anyhow::Result<()> {
     // Only a launch falls back; a host resumed or switched to on purpose
     // shows why it failed.
     let falls_back = crate::last_session::falls_back(&opening, &server, &local_server, started_via_cli_server);
-    cx.open_window(window_options(cx), |window, cx| {
-        if matches!(opening, Opening::Transferred { .. })
+    let activation_runtime = rt.clone();
+    let transferred = matches!(opening, Opening::Transferred { .. });
+    let first_run = Workspace::walkthrough_on_open(&opening);
+    let handle = cx.open_window(window_options(cx), |window, cx| {
+        if transferred
             && raw_window_handle::HasWindowHandle::window_handle(window)
                 .is_ok_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
         {
@@ -907,13 +911,41 @@ pub fn open_workspace(
             });
         }
         cx.new(|cx| {
-            let mut ws = Workspace::new(rt, local_server, server, opening, started_via_cli_server, window, cx);
-            ws.falls_back = falls_back && !matches!(ws.link, Link::Paused { .. });
-            ws
+            Workspace::build_base(
+                rt,
+                local_server,
+                server,
+                Default::default(),
+                first_run,
+                started_via_cli_server,
+                window,
+                cx,
+            )
         })
     })?;
-    Ok(())
+    // A bare starter must publish before it can attach or create a session.
+    let warning = match crate::activation::publish(handle, &activation_runtime, cx) {
+        Ok(()) => false,
+        Err(error) if matches!(publication, crate::activation::Publication::Required) => {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            return Err(error.context(crate::activation::Unpublished));
+        }
+        Err(error) => {
+            eprintln!("rex-gui: {}: {error:#}", crate::activation::Unpublished);
+            true
+        }
+    };
+    handle.update(cx, |ws, _, cx| {
+        ws.start_opening(opening);
+        ws.falls_back = falls_back && !matches!(ws.link, Link::Paused { .. });
+        if warning {
+            ws.toast("Desktop relaunch is unavailable for this window.", true);
+            cx.notify();
+        }
+    })
 }
+
+pub(crate) use notifications::raise_window;
 
 /// Every workspace window, to apply a change of settings to all of them.
 pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
@@ -921,52 +953,36 @@ pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
 }
 
 impl Workspace {
-    pub fn new(
-        rt: Handle,
-        local_server: String,
-        server: String,
-        opening: Opening,
-        started_via_cli_server: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn walkthrough_on_open(opening: &Opening) -> bool {
         // The walkthrough must not take over a window opened on an explicit session.
-        let first_run = !matches!(&opening, Opening::Pick(Some(_))) && !crate::settings::Settings::file_exists();
-        let mut ws = Self::build_base(
-            rt,
-            local_server,
-            server,
-            Default::default(),
-            first_run,
-            started_via_cli_server,
-            window,
-            cx,
-        );
+        !matches!(opening, Opening::Pick(Some(_))) && !crate::settings::Settings::file_exists()
+    }
+
+    fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
-        if ws.settings.is_host_paused(&ws.server) {
-            let host_name = ws.settings.host_name(&ws.server).unwrap_or_else(|| "Remote Host".to_owned());
+        if self.settings.is_host_paused(&self.server) {
+            let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
                 Opening::Restore(id) | Opening::Transferred { id, .. } => Some(id.clone()),
                 _ => None,
             };
-            ws.link = Link::Paused { host_name, resume_session };
-            ws.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
-            return ws;
+            self.link = Link::Paused { host_name, resume_session };
+            self.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
+            return;
         }
         // A window opened on a host the user disconnected from waits to be
         // told to connect, as one on a paused host does.
-        if crate::host_link::is_disconnected(&ws.server) {
-            let host_name = ws.settings.host_name(&ws.server).unwrap_or_else(|| "Remote Host".to_owned());
+        if crate::host_link::is_disconnected(&self.server) {
+            let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
                 Opening::Restore(id) | Opening::Transferred { id, .. } => Some(id.clone()),
                 _ => None,
             };
-            ws.link = Link::Disconnected { host_name, resume_session };
-            ws.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
-            return ws;
+            self.link = Link::Disconnected { host_name, resume_session };
+            self.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
+            return;
         }
-        ws.start_attach(RetryTarget::Original(opening));
-        ws
+        self.start_attach(RetryTarget::Original(opening));
     }
 
     /// A window on a host already attached to. `fallback` is the toast of a
@@ -1069,6 +1085,7 @@ impl Workspace {
         cx.observe_window_activation(window, |ws, window, cx| {
             ws.window_active = window.is_window_active();
             ws.badge_front_changed(cx);
+            crate::activation::focus_changed(window, cx);
             // With several windows, the one used last is the one to reopen.
             if ws.window_active {
                 crate::global_shortcut::focused(window, cx);
@@ -2885,7 +2902,9 @@ impl Workspace {
                 (ws.take_transfer_notice(cx), std::mem::take(&mut ws.question_notices), ws.file_choice.take())
             });
             window.replace_root(cx, move |window, cx| {
-                let mut ws = Workspace::new(rt, local_server, server, opening, cli, window, cx);
+                let first_run = Self::walkthrough_on_open(&opening);
+                let mut ws = Self::build_base(rt, local_server, server, Default::default(), first_run, cli, window, cx);
+                ws.start_opening(opening);
                 ws.image_paste = image_paste;
                 ws.file_choice = file_choice;
                 ws.question_notices = question_notices;

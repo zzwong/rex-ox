@@ -144,7 +144,17 @@ impl Workspace {
                         );
                     }
                     gpui_linux::with_x11_window_activation(event_time, || {
-                        dest.open(|opening| open_workspace(rt, home, server, opening, cli, cx))
+                        dest.open(|opening| {
+                            open_workspace(
+                                rt,
+                                home,
+                                server,
+                                opening,
+                                cli,
+                                crate::activation::Publication::BestEffort,
+                                cx,
+                            )
+                        })
                     })
                 });
                 if let Err(error) = opened {

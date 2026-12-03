@@ -77,10 +77,14 @@ pub(crate) fn activate_notification(activation: crate::notify::NotificationActiv
             } else if ws.switch_to_notification_host(target, token, window, cx) {
                 return;
             }
-            if !token.is_some_and(|token| gpui_linux::activate_wayland_window(window, token)) {
-                activate_notification_window(window, cx);
-            }
+            raise_window(window, token, cx);
         });
+    }
+}
+
+pub(crate) fn raise_window(window: &mut Window, token: Option<&str>, cx: &mut App) {
+    if !token.is_some_and(|token| gpui_linux::activate_wayland_window(window, token)) {
+        activate_notification_window(window, cx);
     }
 }
 

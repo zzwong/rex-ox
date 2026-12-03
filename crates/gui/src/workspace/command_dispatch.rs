@@ -675,7 +675,15 @@ impl Workspace {
                     (self.rt.clone(), self.local_server.clone(), self.server.clone(), self.started_via_cli_server);
                 let source = cx.weak_entity();
                 cx.defer(move |cx| {
-                    if let Err(error) = open_workspace(rt, local_server, server, Opening::NewSession, cli, cx) {
+                    if let Err(error) = open_workspace(
+                        rt,
+                        local_server,
+                        server,
+                        Opening::NewSession,
+                        cli,
+                        crate::activation::Publication::BestEffort,
+                        cx,
+                    ) {
                         let message = crate::window_open::report_failure("a new Rex window", &error);
                         let _ = source.update(cx, |ws, cx| {
                             ws.toast(message, true);

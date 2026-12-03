@@ -3,6 +3,7 @@
 mod a11y;
 mod about;
 mod actions;
+mod activation;
 mod activity;
 mod activity_panel;
 mod agents;
@@ -105,15 +106,16 @@ use rex_core::{copy_mode as copymode, server};
 pub(crate) const DESKTOP_APP_ID: &str = "io.github.zzwong.RexOx";
 
 const USAGE: &str = "\
-usage: rex-gui [-S SERVER] [SESSION]
+usage: rex-gui [--new-process] [-S SERVER] [SESSION]
        rex-gui --settings [SECTION]
        rex-gui --version
 
-Opens a window on a Rex session (label, ID, or ID suffix). Without one, it
-opens the host and session last on screen, if that host is This Computer or
-a configured remote host and the session is still there; otherwise the
-first session, or a new one named main. Settings > General > Reopen the
-last session on launch turns the reopening off.
+With no arguments or server override, raises the last focused workspace
+on this desktop and profile, if one is open. --new-process always opens a
+separate process and opts it out of desktop relaunch activation.
+A new window opens on the named session (label, ID, or ID suffix) or tries
+the host and session last on screen. Settings > General > Reopen the last
+session on launch turns the reopening off.
 
 --settings opens standalone Settings instead of a workspace, defaulting to
 General; for example, rex-gui --settings themes. Also accepts --settings=SECTION.
@@ -153,7 +155,9 @@ fn main() -> Result<ExitCode> {
         println!("rex-gui {}", rex_core::build_version!());
         return Ok(ExitCode::SUCCESS);
     }
+    let bare = startup::bare(&args, |key| std::env::var_os(key));
     let mut explicit_server = server::env_server();
+    let mut new_process = false;
     let mut target = None;
     let mut settings_section = None;
     let mut args = args.into_iter().peekable();
@@ -163,6 +167,7 @@ fn main() -> Result<ExitCode> {
                 println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
             }
+            "--new-process" => new_process = true,
             "-S" | "--server" | "--socket" => match args.next() {
                 Some(s) => explicit_server = Some(s),
                 None => bail!("{a} needs a server address\n\n{USAGE}"),
@@ -188,6 +193,14 @@ fn main() -> Result<ExitCode> {
             _ => bail!("too many arguments\n\n{USAGE}"),
         }
     }
+
+    let scope = if new_process || settings_section.is_some() { None } else { activation::Scope::for_launch(bare)? };
+    let gate = if let Some(scope) = scope.as_ref().filter(|_| bare) {
+        let Some(gate) = scope.elect(activation_token.as_deref())? else { return Ok(ExitCode::SUCCESS) };
+        Some(gate)
+    } else {
+        None
+    };
 
     if let Some(path) = settings::Settings::settings_path()
         && let Err(err) = settings::Settings::migrate_script_questions(&path)
@@ -280,10 +293,28 @@ fn main() -> Result<ExitCode> {
         // A reopened remote host behaves as one the window switched to.
         let started_via_cli_server =
             explicit_server.is_some() && !(server::is_local(&server) && server::same_server(&server, &local_server));
-        if let Err(error) =
-            workspace::open_workspace(handle.clone(), local_server.clone(), server, opening, started_via_cli_server, cx)
-        {
-            window_open::fail_launch("the Rex window", &error, &launch_exit_code, cx);
+        // Closing the source during a transfer can leave no windows until its reply arrives.
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        activation::install(scope, cx);
+        let publication =
+            if gate.is_some() { activation::Publication::Required } else { activation::Publication::BestEffort };
+        let opened = workspace::open_workspace(
+            handle.clone(),
+            local_server.clone(),
+            server,
+            opening,
+            started_via_cli_server,
+            publication,
+            cx,
+        );
+        drop(gate);
+        if let Err(error) = opened {
+            if error.is::<activation::Unpublished>() {
+                eprintln!("rex-gui: {error:#}");
+                window_open::exit_failed_launch(&launch_exit_code, cx);
+            } else {
+                window_open::fail_launch("the Rex window", &error, &launch_exit_code, cx);
+            }
             return;
         }
         // The local notification watcher signs in even when no workspace can open.
@@ -293,8 +324,6 @@ fn main() -> Result<ExitCode> {
                 ws.show_remote_control_notice(settings::remote_control::MIGRATION_NOTICE.into(), cx)
             });
         }
-        // Closing the source during a transfer can leave no windows until its reply arrives.
-        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
             badge::refresh_badge(cx);
             workspace::quit_if_idle(cx);

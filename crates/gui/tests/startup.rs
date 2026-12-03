@@ -46,7 +46,37 @@ fn main() {
         assert!(Command::new(&exe).arg(scenario).env(TOKEN, value).status().unwrap().success());
     }
     println!("startup token: 4 cases passed");
+    bare_sender_predicate();
     migrates_script_question_permissions_before_connecting();
+}
+
+fn bare_sender_predicate() {
+    for (args, vars, bare) in [
+        (&[][..], &[][..], true),
+        (&[], &[("REX_RUNTIME_DIR", "/lab/run")], true),
+        (&[], &[("REX_SERVER", ""), ("REX_SOCKET", "/lab/run/server.sock")], false),
+        (&[], &[("REX_SERVER", "remote.example.test")], false),
+        (&[], &[("REX_SOCKET", "")], false),
+        (&[], &[(rex_core::ssh::ASKPASS_SOCKET_ENV, "/lab/ask.sock")], false),
+        (&[""], &[], false),
+        (&["one"], &[], false),
+        (&["-S", ""], &[], false),
+        (&["--server", "unix:///lab/server.sock"], &[], false),
+        (&["--socket", "/lab/server.sock"], &[], false),
+        (&["--settings"], &[], false),
+        (&["--settings", "themes"], &[], false),
+        (&["--settings=themes"], &[], false),
+        (&["--new-process"], &[], false),
+        (&["--help"], &[], false),
+        (&["--version"], &[], false),
+    ] {
+        let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            startup::bare(&args, |k| vars.iter().find(|(key, _)| *key == k).map(|(_, v)| (*v).into())),
+            bare,
+            "{args:?} {vars:?}"
+        );
+    }
 }
 
 fn migrates_script_question_permissions_before_connecting() {

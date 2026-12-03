@@ -16,6 +16,10 @@ pub(crate) fn report_failure(window: &str, error: &anyhow::Error) -> String {
 
 pub(crate) fn fail_launch(window: &str, error: &anyhow::Error, exit_code: &Cell<ExitCode>, cx: &App) {
     log_failure(window, error);
+    exit_failed_launch(exit_code, cx);
+}
+
+pub(crate) fn exit_failed_launch(exit_code: &Cell<ExitCode>, cx: &App) {
     exit_code.set(ExitCode::FAILURE);
     // The Linux event loop clears its stop signal when it starts, after the launch callback.
     cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();

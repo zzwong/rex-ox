@@ -6,7 +6,8 @@ How rex-gui looks, behaves and is driven, with the rest of the project in
 ## Launching and session restore
 
 ```sh
-rex-gui                   # the host and session last on screen
+rex-gui                   # raise the last focused workspace, or open one
+rex-gui --new-process     # open a separate process using session restore
 rex-gui work              # a session by label, ID, or ID suffix
 rex-gui -S rex.example.test  # replace with your Rex server's address
 rex-gui --settings themes # open standalone Settings at Themes
@@ -33,7 +34,19 @@ lookup does not open a different session or host or create a new session.
 On a fresh profile, a named launch goes straight to that session instead
 of opening the walkthrough.
 
-With no session named, the window opens on the host and session that were
+A bare `rex-gui` launch with no `REX_SERVER` or `REX_SOCKET` asks the last
+focused workspace on the same graphical session, display, and profile to
+come forward, even if minimized. On X11, the `DISPLAY` spelling must match
+exactly: `:0` and `:0.0` are treated as separate displays. Relaunch does not
+attach again or change the workspace's session. The window manager or compositor decides whether to
+give it focus. If no workspace can receive the request, Rex opens one.
+If Rex cannot tell whether a workspace received the request, it reports an
+error instead of opening another window.
+`--new-process` skips this check and keeps the new process out of future
+relaunch activation. A named session or explicit server still opens a new
+window. In-app **New Window** still creates a new session.
+
+When opening a new window with no session named, it opens on the host and session that were
 last on screen, provided that host is This Computer or a configured remote
 host. If that session has closed since, it opens the host's first session,
 or a new one named main. If reopening a remote host fails, rex-gui tries
