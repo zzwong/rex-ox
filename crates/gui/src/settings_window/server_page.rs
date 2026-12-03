@@ -1323,6 +1323,15 @@ mod listener_render_tests {
 
                             let report = sw.report.clone();
                             sw.set_server_context("unix:///fixture/new.sock", report, cx);
+                            let shown = sw.report.server.clone();
+                            let version = rex_core::session::ServerVersion {
+                                rex_version: "fixture".into(),
+                                ..Default::default()
+                            };
+                            sw.set_server_version(&endpoint, version.clone(), cx);
+                            assert_eq!(sw.report.server, shown, "another endpoint cannot update the Developer report");
+                            sw.set_server_version("/fixture/new.sock", version.clone(), cx);
+                            assert_eq!(sw.report.server, Some(version), "the displayed endpoint can update its report");
                             let _ = sw.render_server_page(&theme, cx);
                             assert_eq!(sw.server_state.load, ServerLiveLoad::Unchecked);
                             sw.finish_server_check(

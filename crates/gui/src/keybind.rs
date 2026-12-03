@@ -12,6 +12,7 @@ use gpui_kit::{Keystroke, Modifiers};
 use crate::{
     keymap,
     keys::{self, Physical},
+    server_keymap::BindingSource,
     settings::{ShortcutEntry, default_shortcuts},
     workspace::Command,
 };
@@ -437,25 +438,127 @@ fn lua_args(args: Option<&serde_json::Value>) -> String {
     format!(", {{ {} }}", fields.join(", "))
 }
 
-/// The chord a Settings > Shortcuts filter names, when it names one: a
-/// modifier and a key, such as `ctrl+k`, `cmd+k` or `ctrl shift p`. A plain
-/// word is a search for a name, not a key.
+/// A Settings > Shortcuts query can name a chord or an explicit position.
+/// A plain word is a search for a name, not a key.
 pub fn parse_filter_chord(text: &str) -> Option<Chord> {
     let normalized = text.trim().replace(' ', "+");
     let chord = Chord::parse(&normalized)?;
     let modifier = chord.ctrl || chord.alt || chord.sup || chord.shift;
-    (modifier || chord.is_function_key()).then_some(chord)
+    (modifier || chord.is_function_key() || chord.physical_key().is_some()).then_some(chord)
 }
 
-/// The entries whose keys include `chord`, the one the key runs first so a
-/// filtered page reads top to bottom as the key would. An action listed
-/// twice keeps the first place.
-pub fn entries_for_chord<'a>(entries: &'a [ShortcutEntry], chord: &Chord) -> Vec<&'a ShortcutEntry> {
-    let runs = Keymap::new(entries).chord_command(chord);
-    let mut holding: Vec<&ShortcutEntry> = entries.iter().filter(|e| effective_chords(e).contains(chord)).collect();
-    // Stable, so everything the key doesn't run stays in page order.
-    holding.sort_by_key(|e| command(&e.id) != runs);
-    holding
+#[derive(Debug, PartialEq, Eq)]
+pub enum LookupWinner<'a> {
+    Editable(&'a ShortcutEntry),
+    ReadOnly { title: String, source: BindingSource },
+    Prefix,
+    Handled,
+    Unbound,
+}
+
+#[derive(Debug)]
+pub struct ShortcutLookup<'a> {
+    pub winner: LookupWinner<'a>,
+    pub inactive: Vec<&'a ShortcutEntry>,
+    /// A name and a position can describe the same press. These bindings can go first.
+    pub alternatives: Vec<(Chord, LookupWinner<'a>)>,
+}
+
+/// The normal-mode winner for the named chord and any Settings rows holding it.
+/// An effective action is editable only if Settings has that exact binding.
+pub fn lookup_chord<'a>(entries: &'a [ShortcutEntry], chord: &Chord, workspace: Option<&Keymap>) -> ShortcutLookup<'a> {
+    let local;
+    let keys = match workspace {
+        Some(keys) => keys,
+        None => {
+            local = Keymap::new(entries);
+            &local
+        }
+    };
+    let exact = keys.by_chord.get(chord);
+    let (winner, inactive) = lookup_binding(entries, chord, exact);
+    let mut alternatives: Vec<_> = keys
+        .by_chord
+        .iter()
+        .filter(|(other, binding)| {
+            exact.is_none_or(|exact| binding.order < exact.order) && may_share_press(chord, other)
+        })
+        .collect();
+    alternatives.sort_by_key(|(_, binding)| binding.order);
+    let alternatives = alternatives
+        .into_iter()
+        .map(|(chord, binding)| (chord.clone(), lookup_binding(entries, chord, Some(binding)).0))
+        .collect();
+    ShortcutLookup { winner, inactive, alternatives }
+}
+
+fn may_share_press(a: &Chord, b: &Chord) -> bool {
+    let (logical, physical, key) = match (&a.key, &b.key) {
+        (Key::Logical(key), Key::Physical(_)) => (a, b, key),
+        (Key::Physical(_), Key::Logical(key)) => (b, a, key),
+        _ => return false,
+    };
+    if (a.ctrl, a.alt, a.sup) != (b.ctrl, b.alt, b.sup) {
+        return false;
+    }
+    if logical.shift == physical.shift {
+        return true;
+    }
+    // GPUI strips Shift from single-character symbols. Normalizing a known
+    // shifted symbol can also add Shift, even if its layout didn't need it.
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if logical.shift => shifted_symbol(c).is_some(),
+        (Some(c), None) => !c.is_alphabetic(),
+        _ => false,
+    }
+}
+
+fn lookup_binding<'a>(
+    entries: &'a [ShortcutEntry],
+    chord: &Chord,
+    binding: Option<&Binding>,
+) -> (LookupWinner<'a>, Vec<&'a ShortcutEntry>) {
+    let mut inactive: Vec<_> = entries.iter().filter(|e| effective_chords(e).contains(chord)).collect();
+    let winner = match binding {
+        Some(binding) => match &binding.lookup {
+            BindingLookup::Local(id) => {
+                let index = inactive.iter().position(|e| e.id == *id);
+                index.map_or(LookupWinner::Unbound, |index| LookupWinner::Editable(inactive.remove(index)))
+            }
+            BindingLookup::Action { entry, args, source } => {
+                let index = inactive.iter().position(|e| {
+                    match source {
+                        BindingSource::Default if e.custom_keys.is_none() => {}
+                        BindingSource::Settings if e.custom_keys.is_some() => {}
+                        _ => return false,
+                    }
+                    crate::commands::shortcut_action(&e.id).is_some_and(|(name, expected)| {
+                        entry.name == Some(name) && action_args(&expected) == action_args(args)
+                    })
+                });
+                if let Some(index) = index {
+                    LookupWinner::Editable(inactive.remove(index))
+                } else {
+                    let title = crate::commands::without_ellipsis(&entry.title);
+                    let title = match binding.command {
+                        Some(Command::GoToTabNumber(index)) => format!("{title} {index}"),
+                        Some(Command::GoToLastTab) => "Go to Last Tab".to_owned(),
+                        _ => title.to_owned(),
+                    };
+                    LookupWinner::ReadOnly { title, source: *source }
+                }
+            }
+            BindingLookup::Prefix => LookupWinner::Prefix,
+            BindingLookup::Handled => LookupWinner::Handled,
+        },
+        None => LookupWinner::Unbound,
+    };
+    (winner, inactive)
+}
+
+fn action_args(args: &Option<serde_json::Value>) -> Option<&serde_json::Value> {
+    args.as_ref().filter(|value| !value.as_object().is_some_and(|map| map.is_empty()))
 }
 
 #[derive(Debug, PartialEq)]
@@ -467,8 +570,24 @@ pub enum PressBinding {
 }
 
 #[derive(Clone, Debug)]
+struct Binding {
+    order: usize,
+    command: Option<Command>,
+    lookup: BindingLookup,
+}
+
+#[derive(Clone, Debug)]
+enum BindingLookup {
+    Local(String),
+    Action { entry: &'static crate::commands::Entry, args: Option<serde_json::Value>, source: BindingSource },
+    Prefix,
+    Handled,
+}
+
+#[derive(Clone, Debug)]
 pub struct Keymap {
-    by_chord: HashMap<Chord, (usize, Option<Command>)>,
+    from_server: bool,
+    by_chord: HashMap<Chord, Binding>,
     /// The chord each command's hint shows.
     hints: Vec<(Command, Chord)>,
 }
@@ -480,15 +599,19 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    pub fn is_resolved(&self) -> bool {
+        self.from_server
+    }
+
     /// A saved binding wins over a default, as it does in the server keymap.
     pub fn new(entries: &[ShortcutEntry]) -> Self {
-        let mut keys = Self { by_chord: HashMap::new(), hints: Vec::new() };
+        let mut keys = Self { from_server: false, by_chord: HashMap::new(), hints: Vec::new() };
         let custom = entries.iter().filter(|e| e.custom_keys.is_some());
         let defaults = entries.iter().filter(|e| e.custom_keys.is_none());
         for e in custom.chain(defaults) {
             let Some(cmd) = command(&e.id) else { continue };
             for chord in effective_chords(e) {
-                keys.insert(chord, Some(cmd.clone()));
+                keys.insert(chord, Some(cmd.clone()), BindingLookup::Local(e.id.clone()));
             }
         }
         keys
@@ -498,17 +621,30 @@ impl Keymap {
     /// client's commands, from a keymap the server resolved. The first
     /// available binding on a key wins, as in key handling.
     pub fn from_server(map: &crate::server_keymap::ServerKeymap, actions: &crate::actions::ClientActions) -> Self {
-        let mut keys = Self { by_chord: HashMap::new(), hints: Vec::new() };
+        let mut keys = Self { from_server: true, by_chord: HashMap::new(), hints: Vec::new() };
         // Sequences and server-only actions reserve their place in the
         // order without running a command in the app shortcut lookup.
         for b in map.first_keys(|name| actions.performs(name)) {
-            let cmd = if b.keys.len() == 1 { actions.command(&b.action, b.args.as_ref()) } else { None };
-            keys.insert(b.keys[0].clone(), cmd);
+            if b.keys.len() != 1 {
+                keys.insert(b.keys[0].clone(), None, BindingLookup::Prefix);
+                continue;
+            }
+            let cmd = actions.command(&b.action, b.args.as_ref());
+            let lookup = match actions.entry(&b.action) {
+                Some(entry)
+                    if cmd.is_some()
+                        || matches!(entry.run, crate::commands::Run::Mode | crate::commands::Run::EnterMode) =>
+                {
+                    BindingLookup::Action { entry, args: b.args.clone(), source: b.source }
+                }
+                _ => BindingLookup::Handled,
+            };
+            keys.insert(b.keys[0].clone(), cmd, lookup);
         }
         keys
     }
 
-    fn insert(&mut self, chord: Chord, cmd: Option<Command>) {
+    fn insert(&mut self, chord: Chord, cmd: Option<Command>, lookup: BindingLookup) {
         let order = self.by_chord.len();
         if let Entry::Vacant(entry) = self.by_chord.entry(chord) {
             if let Some(cmd) = &cmd
@@ -516,13 +652,13 @@ impl Keymap {
             {
                 self.hints.push((cmd.clone(), entry.key().clone()));
             }
-            entry.insert((order, cmd));
+            entry.insert(Binding { order, command: cmd, lookup });
         }
     }
 
     /// What the keymap runs for `chord`, whether or not a key press made it.
     pub fn chord_command(&self, chord: &Chord) -> Option<Command> {
-        self.by_chord.get(chord).and_then(|(_, cmd)| cmd.clone())
+        self.by_chord.get(chord).and_then(|binding| binding.command.clone())
     }
 
     pub fn lookup(&self, k: &Keystroke) -> Option<Command> {
@@ -531,9 +667,9 @@ impl Keymap {
 
     pub fn lookup_press(&self, press: &KeyPress) -> PressBinding {
         // Either candidate can win, in binding order rather than candidate order.
-        match press.candidates().filter_map(|chord| self.by_chord.get(chord)).min_by_key(|(order, _)| *order) {
-            Some((_, Some(cmd))) => PressBinding::Command(cmd.clone()),
-            Some((_, None)) => PressBinding::Reserved,
+        match press.candidates().filter_map(|chord| self.by_chord.get(chord)).min_by_key(|binding| binding.order) {
+            Some(Binding { command: Some(cmd), .. }) => PressBinding::Command(cmd.clone()),
+            Some(_) => PressBinding::Reserved,
             None => PressBinding::Unbound,
         }
     }
@@ -644,18 +780,210 @@ mod tests {
         assert_eq!(parse_filter_chord("split"), None);
         assert_eq!(parse_filter_chord("k"), None, "a bare key is a name search");
         assert_eq!(parse_filter_chord("ctrl"), None);
+        assert_eq!(parse_filter_chord("[not-a-key]"), None);
+    }
 
+    #[test]
+    fn a_bare_position_query_finds_its_binding() {
+        let chord = parse_filter_chord("[KeyK]").expect("an explicit position is a chord query");
+        assert_eq!(chord.to_string(), "[KeyK]");
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["[KeyK]"], "action":"client.tab.new", "source":"init.lua:1"}
+        ]));
+        assert_eq!(
+            lookup_chord(&default_shortcuts(), &chord, Some(&keys)).winner,
+            LookupWinner::ReadOnly { title: "New Tab".to_owned(), source: BindingSource::Configuration }
+        );
+    }
+
+    fn workspace_map(bindings: serde_json::Value) -> Keymap {
+        Keymap::from_server(
+            &crate::server_keymap::ServerKeymap::parse(&serde_json::json!({"bindings": bindings})),
+            &crate::actions::ClientActions::new(),
+        )
+    }
+
+    #[test]
+    fn a_file_binding_on_a_new_chord_is_read_only() {
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["alt+shift+j"], "action":"client.tab.new", "source":"init.lua:4"}
+        ]));
+        let entries = default_shortcuts();
+        let found = lookup_chord(&entries, &Chord::parse("alt+shift+j").unwrap(), Some(&keys)).winner;
+        assert_eq!(found, LookupWinner::ReadOnly { title: "New Tab".to_owned(), source: BindingSource::Configuration });
+    }
+
+    #[test]
+    fn a_file_binding_on_a_default_chord_comes_before_the_shadowed_row() {
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["ctrl+shift+d"], "action":"client.tab.new", "source":"init.lua:6"},
+            {"keys":["ctrl+shift+d"], "action":"pane.split.right", "source":"default"}
+        ]));
+        let entries = default_shortcuts();
+        let found = lookup_chord(&entries, &Chord::parse("ctrl+shift+d").unwrap(), Some(&keys));
+        assert_eq!(
+            found.winner,
+            LookupWinner::ReadOnly { title: "New Tab".to_owned(), source: BindingSource::Configuration }
+        );
+        assert_eq!(found.inactive.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["pane.split_right"]);
+    }
+
+    #[test]
+    fn both_chords_for_one_action_find_the_editable_row() {
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["ctrl+pagedown"], "action":"client.tab.next", "source":"default"},
+            {"keys":["ctrl+shift+]"], "action":"client.tab.next", "source":"default"}
+        ]));
+        let entries = default_shortcuts();
+        for chord in ["ctrl+pagedown", "ctrl+shift+]"] {
+            let found = lookup_chord(&entries, &Chord::parse(chord).unwrap(), Some(&keys));
+            assert!(matches!(found.winner, LookupWinner::Editable(e) if e.id == "tab.next"), "{found:?}");
+            assert!(found.inactive.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_file_binding_is_read_only_even_when_it_runs_the_same_action_as_the_default() {
+        let entries = default_shortcuts();
+        let chord = Chord::parse("ctrl+shift+t").unwrap();
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["ctrl+shift+t"], "action":"client.tab.new", "source":"config/init.lua:6"},
+            {"keys":["ctrl+shift+t"], "action":"client.tab.new", "source":"default"}
+        ]));
+        let found = lookup_chord(&entries, &chord, Some(&keys));
+        assert_eq!(
+            found.winner,
+            LookupWinner::ReadOnly { title: "New Tab".to_owned(), source: BindingSource::Configuration }
+        );
+        assert_eq!(found.inactive.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["tab.new"]);
+    }
+
+    #[test]
+    fn a_saved_mode_action_remains_editable_even_without_a_dispatch_command() {
         let mut entries = default_shortcuts();
-        // Two actions on one key: the page puts the one that runs first.
-        entries.iter_mut().find(|e| e.id == "pane.float").unwrap().custom_keys = Some(vec!["Ctrl+Shift+D".to_owned()]);
-        let found = entries_for_chord(&entries, &Chord::parse("Ctrl+Shift+D").unwrap());
-        let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["pane.float", "pane.split_right"], "the key runs Float Pane");
+        let mode = entries.iter_mut().find(|entry| entry.id == "client.mode.exit").unwrap();
+        mode.custom_keys = Some(vec!["Alt+Shift+X".to_owned()]);
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["alt+shift+x"], "action":"client.mode.exit", "source":"settings", "args":{}},
+            {"keys":["alt+shift+m"], "action":"client.mode.exit", "source":"init.lua:10"}
+        ]));
+        let saved = Chord::parse("alt+shift+x").unwrap();
+        assert_eq!(keys.chord_command(&saved), None);
+        let found = lookup_chord(&entries, &saved, Some(&keys));
+        assert!(matches!(found.winner, LookupWinner::Editable(e) if e.id == "client.mode.exit"));
+        assert!(found.inactive.is_empty());
+        let file = lookup_chord(&entries, &Chord::parse("alt+shift+m").unwrap(), Some(&keys));
+        assert_eq!(
+            file.winner,
+            LookupWinner::ReadOnly { title: "Exit Mode".to_owned(), source: BindingSource::Configuration }
+        );
+    }
 
-        // An action with two keys is found by either.
-        let found = entries_for_chord(&entries, &Chord::parse("Ctrl+Shift+]").unwrap());
-        assert_eq!(found.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["tab.next"]);
-        assert!(entries_for_chord(&entries, &Chord::parse("Alt+F12").unwrap()).is_empty());
+    #[test]
+    fn typed_lookup_lists_possible_positions_in_dispatch_order() {
+        use crate::{
+            actions::ClientActions,
+            server_keymap::{KeyState, Outcome, ServerKeymap},
+        };
+        let actions = ClientActions::new();
+        let physical =
+            serde_json::json!({"keys":["alt+shift+[KeyJ]"], "action":"client.tab.new", "source":"init.lua:3"});
+        let logical = serde_json::json!({"keys":["alt+shift+j"], "action":"client.tab.next", "source":"init.lua:2"});
+        let other =
+            serde_json::json!({"keys":["alt+shift+[KeyK]"], "action":"client.tab.previous", "source":"init.lua:1"});
+        let press = KeyPress::new(
+            &Keystroke {
+                modifiers: Modifiers { alt: true, shift: true, ..Modifiers::default() },
+                key: "j".into(),
+                key_char: None,
+            },
+            Some(keys::test_physical("key_j", true, Some('j'))),
+        )
+        .unwrap();
+        let entries = default_shortcuts();
+        let chord = press.logical().unwrap();
+        for (bindings, expected, positions) in [
+            (vec![physical.clone(), logical.clone(), other.clone()], "client.tab.new", vec!["key_j"]),
+            (vec![other.clone(), physical.clone(), logical.clone()], "client.tab.new", vec!["key_k", "key_j"]),
+            (vec![logical, physical, other], "client.tab.next", vec![]),
+        ] {
+            let map = ServerKeymap::parse(&serde_json::json!({"bindings": bindings}));
+            let outcome = map.resolve(&mut KeyState::default(), &press, |name| actions.performs(name));
+            assert!(matches!(outcome, Outcome::Run { action, .. } if action == expected));
+            let found = lookup_chord(&entries, chord, Some(&Keymap::from_server(&map, &actions)));
+            assert_eq!(
+                found.winner,
+                LookupWinner::ReadOnly { title: "Show Next Tab".to_owned(), source: BindingSource::Configuration }
+            );
+            assert_eq!(
+                found.alternatives.iter().map(|(chord, _)| chord.physical_key().unwrap()).collect::<Vec<_>>(),
+                positions
+            );
+            if let Some((_, binding)) = found.alternatives.iter().find(|(chord, _)| press.matches(chord)) {
+                assert_eq!(
+                    binding,
+                    &LookupWinner::ReadOnly { title: "New Tab".to_owned(), source: BindingSource::Configuration }
+                );
+            } else {
+                assert_eq!(expected, "client.tab.next");
+            }
+        }
+    }
+
+    #[test]
+    fn only_symbols_can_compete_across_shift_states() {
+        let cases = [
+            ("alt+shift+j", "alt+[KeyJ]", false),
+            ("alt+j", "alt+shift+[KeyJ]", false),
+            ("alt+shift+j", "alt+shift+[KeyJ]", true),
+            ("alt+enter", "alt+shift+[Enter]", false),
+            // An unshifted layout key can type a symbol that normalizes to Shift+1.
+            ("alt+!", "alt+[Digit1]", true),
+            // Shift can select a symbol without a special normalized form.
+            ("alt+;", "alt+shift+[Semicolon]", true),
+        ];
+        let entries = default_shortcuts();
+        for (query, physical, competes) in cases {
+            let keys = workspace_map(serde_json::json!([
+                {"keys":[physical], "action":"client.tab.new", "source":"init.lua:2"},
+                {"keys":[query], "action":"client.tab.next", "source":"init.lua:1"}
+            ]));
+            let chord = parse_filter_chord(query).unwrap();
+            let found = lookup_chord(&entries, &chord, Some(&keys));
+            assert_eq!(!found.alternatives.is_empty(), competes, "{query} vs {physical}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_and_a_script_key_are_not_unbound() {
+        let keys = workspace_map(serde_json::json!([
+            {"keys":["ctrl+shift+d", "j"], "action":"client.tab.new"},
+            {"keys":["ctrl+shift+d"], "action":"client.tab.new"},
+            {"keys":["alt+f9"], "action":"client.key.forward", "args":{"lua":"not displayed"}},
+            {"keys":["alt+f10"], "action":"client.tab.new", "mode":"nav"}
+        ]));
+        let entries = default_shortcuts();
+        let lookup = |text| lookup_chord(&entries, &Chord::parse(text).unwrap(), Some(&keys));
+        let prefix = lookup("ctrl+shift+d");
+        assert_eq!(prefix.winner, LookupWinner::Prefix);
+        assert_eq!(prefix.inactive[0].id, "pane.split_right");
+        assert_eq!(lookup("alt+f9").winner, LookupWinner::Handled);
+        assert_eq!(lookup("alt+f10").winner, LookupWinner::Unbound);
+    }
+
+    #[test]
+    fn without_a_workspace_map_local_overrides_still_win() {
+        let mut entries = default_shortcuts();
+        entries.iter_mut().find(|e| e.id == "pane.float").unwrap().custom_keys = Some(vec!["Ctrl+Shift+D".to_owned()]);
+        let lookup = |text| lookup_chord(&entries, &Chord::parse(text).unwrap(), None);
+        let found = lookup("ctrl+shift+d");
+        assert!(matches!(found.winner, LookupWinner::Editable(e) if e.id == "pane.float"));
+        assert_eq!(found.inactive[0].id, "pane.split_right");
+        assert_eq!(lookup("alt+f12").winner, LookupWinner::Unbound);
+        let empty = workspace_map(serde_json::json!([]));
+        let found = lookup_chord(&entries, &Chord::parse("ctrl+shift+d").unwrap(), Some(&empty));
+        assert_eq!(found.winner, LookupWinner::Unbound);
+        assert_eq!(found.inactive.len(), 2);
     }
 
     /// Go to Tab shows a place, so the page lists one row per index under

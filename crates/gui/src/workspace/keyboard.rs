@@ -78,8 +78,10 @@ impl Workspace {
 
     /// Asks the server for this client's keymap: the built-in shortcuts and
     /// the Settings ones, layered with `init.lua`.
-    pub fn fetch_keymap(&self) {
+    pub fn fetch_keymap(&mut self) {
         let (Some(ctl), Some(revision)) = (self.ctl.clone(), self.current_control_revision()) else { return };
+        self.keymap_request += 1;
+        let request = self.keymap_request;
         let epoch = self.control_connection;
         let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
         if revision < rex_core::open_request::MIN_REVISION
@@ -92,7 +94,7 @@ impl Workspace {
             // A server without client.keymap leaves the built-in shortcuts
             // in charge.
             if let Ok(value) = ctl.call_on_connection(epoch, "client.keymap", req).await {
-                let _ = tx.send(Msg::Keymap { client: ctl.client_id.clone(), connection: epoch, value });
+                let _ = tx.send(Msg::Keymap { client: ctl.client_id.clone(), connection: epoch, request, value });
             }
         });
     }
@@ -153,24 +155,26 @@ impl Workspace {
         }
     }
 
-    pub(super) fn apply_current_keymap(&mut self, value: Value, cx: &mut Context<Self>) {
+    pub(super) fn apply_current_keymap(&mut self, request: u64, value: Value, cx: &mut Context<Self>) {
         self.take_keymap(&value);
+        self.keymap_stamp = Some((self.control_connection, request));
         if let Some(palette) = &mut self.palette {
             palette.refresh_key_hints(&self.keys);
         }
         self.refresh_mode_step(cx);
-        if let Some(handle) = self.settings_window {
-            let keys = self.keys.clone();
-            let _ = handle.update(cx, |sw, _, cx| {
-                sw.effective_shortcuts = Some(keys);
-                cx.notify();
-            });
-        }
     }
 
-    pub(super) fn on_keymap_changed(&self, ev: &Value) {
+    pub(crate) fn current_shortcut_map(&self) -> Option<((u64, u64), &Keymap)> {
+        let stamp = self.keymap_stamp?;
+        (self.keys.is_resolved() && self.current_control(stamp.0)).then_some((stamp, &self.keys))
+    }
+
+    pub(super) fn on_keymap_changed(&mut self, ev: &Value) {
         let hash = ev["payload"]["hash"].as_str();
-        if self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash) {
+        // Returning to the displayed hash still supersedes any outstanding reply.
+        if self.keymap_stamp != Some((self.control_connection, self.keymap_request))
+            || self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash)
+        {
             self.fetch_keymap();
         }
     }

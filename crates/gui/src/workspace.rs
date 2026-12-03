@@ -315,6 +315,7 @@ pub enum Msg {
     Keymap {
         client: String,
         connection: u64,
+        request: u64,
         value: Value,
     },
     /// The ports the target pane's programs listen on, for Forward Port.
@@ -752,6 +753,10 @@ pub struct Workspace {
     /// The keymap the server resolved with `init.lua`. Until it answers,
     /// and on a server without `client.keymap`, `keys` alone decides.
     pub server_keymap: Option<crate::server_keymap::ServerKeymap>,
+    /// Newest keymap request, including one whose reply has not arrived.
+    keymap_request: u64,
+    /// Connection and request number of the last resolved shortcut map.
+    keymap_stamp: Option<(u64, u64)>,
     pub key_state: crate::server_keymap::KeyState,
     key_repeat: Option<(RepeatKey, KeyRepeat)>,
     /// Commands a script's action asked for. They run at the next frame,
@@ -1350,6 +1355,8 @@ impl Workspace {
             keys: crate::keybind::Keymap::new(&settings.shortcuts),
             actions: crate::actions::ClientActions::new(),
             server_keymap: None,
+            keymap_request: 0,
+            keymap_stamp: None,
             key_state: Default::default(),
             key_repeat: None,
             queued: Vec::new(),
@@ -1890,11 +1897,14 @@ impl Workspace {
             Msg::OnboardingStep { block, step } => {
                 self.onboarding_steps.insert(block, step);
             }
-            Msg::Keymap { client, connection, value } => {
-                if !self.current_control(connection) || self.ctl.as_ref().is_none_or(|c| c.client_id != client) {
+            Msg::Keymap { client, connection, request, value } => {
+                if request != self.keymap_request
+                    || !self.current_control(connection)
+                    || self.ctl.as_ref().is_none_or(|c| c.client_id != client)
+                {
                     return;
                 }
-                self.apply_current_keymap(value, cx);
+                self.apply_current_keymap(request, value, cx);
             }
             Msg::PortHints(request, list, seq) => self.receive_forward_hints(request, list, seq),
             Msg::ForwardCleanupReady(connection) => self.close_retired_open_forwards(connection),
@@ -2014,6 +2024,7 @@ impl Workspace {
                     ctl.close();
                 }
                 let settings = self.settings_window.take();
+                let settings_source = cx.entity_id();
                 let rt = self.rt.clone();
                 let local_server = self.local_server.clone();
                 let win_handle = self.window_handle.downcast::<Workspace>().expect("workspace window");
@@ -2056,15 +2067,20 @@ impl Workspace {
                                 ws.image_paste = image_paste;
                                 ws.file_choice = file_choice;
                                 ws.question_notices = question_notices;
+                                let source = cx.entity();
                                 if let Some(handle) = settings
                                     && handle
                                         .update(cx, |sw, settings_window, cx| {
+                                            if !sw.shortcut_source_is(settings_source) {
+                                                return false;
+                                            }
                                             // Edit Host targets a saved host, not the workspace's active server.
                                             if !sw.is_editing_host() {
                                                 settings_window.remove_window();
                                                 return false;
                                             }
-                                            sw.follow_workspace(&ws.server, ws.report(window), ws.keys.clone(), cx);
+                                            sw.set_shortcut_source(&source, ws.current_shortcut_map(), cx);
+                                            sw.follow_workspace(&ws.server, ws.report(window), cx);
                                             true
                                         })
                                         .unwrap_or(false)

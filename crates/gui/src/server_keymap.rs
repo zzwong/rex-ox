@@ -19,6 +19,29 @@ pub struct Binding {
     pub action: String,
     pub args: Option<Value>,
     pub mode: Option<String>,
+    pub source: BindingSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingSource {
+    Default,
+    Settings,
+    Configuration,
+    Other,
+}
+
+impl BindingSource {
+    fn parse(source: &Value) -> Self {
+        match source.as_str() {
+            Some("default") => Self::Default,
+            Some("settings") => Self::Settings,
+            // The other named layers are not files. A file source ends in its line number.
+            Some(source) if source.rsplit_once(':').is_some_and(|(_, line)| line.parse::<u64>().is_ok()) => {
+                Self::Configuration
+            }
+            _ => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +105,7 @@ impl ServerKeymap {
                     action: b["action"].as_str()?.to_owned(),
                     args: b.get("args").filter(|a| !a.is_null()).cloned(),
                     mode: b["mode"].as_str().map(str::to_owned),
+                    source: BindingSource::parse(&b["source"]),
                 })
             })
             .collect();
@@ -749,6 +773,7 @@ mod tests {
             action: "client.tab.next".to_owned(),
             args: None,
             mode: None,
+            source: BindingSource::Other,
         });
 
         st.enter("pick", false);

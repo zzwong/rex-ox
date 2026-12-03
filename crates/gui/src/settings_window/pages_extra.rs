@@ -21,7 +21,8 @@ use crate::{
         ActionKind, ActionOutput, HarnessStatus, InstallRequest, RollupTone, StatusLoad, agent_program, harness_meta,
         integration_logo_ids,
     },
-    keybind::Chord,
+    keybind::{Chord, LookupWinner},
+    server_keymap::BindingSource,
     settings::{ActivityRule, SOUND_VOLUME_STEP, TerminalAnchoring},
     stage::FONT_FAMILY,
     theme::{Theme, alpha, color},
@@ -58,6 +59,28 @@ fn shortcut_note(button: &str, server_chord: Option<Option<&Chord>>) -> Option<S
         None if !button.is_empty() => Some(format!("{button} does not run this in the server's keymap")),
         None => None,
     }
+}
+
+fn shortcut_lookup_summary(winner: LookupWinner<'_>, theme: &Theme) -> Option<AnyElement> {
+    let row = |label: &str, note: &str| kit::row(label, Some(note), div(), theme).into_any_element();
+    Some(match winner {
+        LookupWinner::Editable(entry) => row(entry.label(), "From Settings. Search for this shortcut to edit it."),
+        LookupWinner::ReadOnly { title, source } => row(
+            &title,
+            match source {
+                BindingSource::Configuration => {
+                    "From the workspace’s Lua configuration. Edit it to change this shortcut."
+                }
+                BindingSource::Default => "Default shortcut. You can’t edit this binding here.",
+                _ => "From the workspace. You can’t edit this binding here.",
+            },
+        ),
+        LookupWinner::Prefix => row("Starts a shortcut sequence", "Press the rest of the sequence in the workspace."),
+        LookupWinner::Handled => {
+            row("Handled by the workspace", "Check the workspace configuration to see what it runs.")
+        }
+        LookupWinner::Unbound => return None,
+    })
 }
 
 fn rule_mut(sw: &mut SettingsWindow, kind: ActivityKind) -> &mut ActivityRule {
@@ -315,31 +338,13 @@ impl SettingsWindow {
     pub fn render_shortcuts_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let query = self.shortcut_filter.trim().to_ascii_lowercase();
         let mut col = div().flex().flex_col().child(kit::footnote(
-            "An in-app shortcut recorded here takes priority over file-based configuration. Search for a key, such as \
-             ctrl+k, to see its in-app bindings. The first result is the one the key performs.",
+            "Shortcuts you record here take priority over shortcuts in your configuration file. Search for a key, \
+             such as ctrl+k, to see what it runs in your workspace.",
             theme,
         ));
 
-        // Typing a key, such as ctrl+k, lists everything bound to it under
-        // that key, the action it runs first.
         if let Some(chord) = crate::keybind::parse_filter_chord(&self.shortcut_filter) {
-            let clashes = crate::keybind::conflicts(&self.data.shortcuts);
-            let label_of = |id: &str| -> String {
-                self.data.shortcuts.iter().find(|e| e.id == id).map_or_else(|| id.to_owned(), |e| e.label().to_owned())
-            };
-            let entries = crate::keybind::entries_for_chord(&self.data.shortcuts, &chord);
-            if entries.is_empty() {
-                col = col.child(kit::footnote(&format!("No in-app shortcut is bound to {chord}."), theme));
-                return col.into_any_element();
-            }
-            let mut rows = Vec::with_capacity(entries.len());
-            for entry in entries {
-                rows.push(self.shortcut_row(entry, &clashes, &label_of, theme, cx));
-            }
-            return col
-                .child(kit::section_heading(&chord.to_string(), true, theme))
-                .child(kit::card(theme, rows))
-                .into_any_element();
+            return col.child(self.shortcut_lookup(&chord, theme, cx)).into_any_element();
         }
 
         let clashes = crate::keybind::conflicts(&self.data.shortcuts);
@@ -394,7 +399,7 @@ impl SettingsWindow {
             matched_any = true;
             let mut rows = Vec::with_capacity(entries.len());
             for entry in entries {
-                rows.push(self.shortcut_row(entry, &clashes, &label_of, theme, cx));
+                rows.push(self.shortcut_row(entry, &clashes, &label_of, None, theme, cx));
             }
             col = col.child(kit::section_heading(group, true, theme)).child(kit::card(theme, rows));
         }
@@ -449,6 +454,64 @@ impl SettingsWindow {
         col.into_any_element()
     }
 
+    fn shortcut_lookup(&self, chord: &Chord, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let resolved = self.effective_shortcuts.as_ref();
+        let result = crate::keybind::lookup_chord(&self.data.shortcuts, chord, resolved);
+        let mut col = div().flex().flex_col();
+        if resolved.is_none() {
+            col = col.child(kit::footnote(
+                "Showing local shortcuts only. Open Settings from a connected workspace to see what its keys run.",
+                theme,
+            ));
+        }
+        let competing = !result.alternatives.is_empty();
+        if competing {
+            col = col.child(kit::footnote(
+                "Listed in priority order. Which shortcut runs depends on the key you press and your keyboard layout.",
+                theme,
+            ));
+            for (other, winner) in result.alternatives {
+                if let Some(row) = shortcut_lookup_summary(winner, theme) {
+                    col = col
+                        .child(kit::section_heading(&other.to_string(), true, theme))
+                        .child(kit::card(theme, vec![row]));
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let editable = |entry: &crate::settings::ShortcutEntry, note: &str, cx: &mut Context<Self>| {
+            self.shortcut_row(entry, &[], &str::to_owned, Some(note), theme, cx)
+        };
+        let inactive = if matches!(result.winner, LookupWinner::Unbound) {
+            let note = if competing {
+                format!("No shortcut is bound to {chord} exactly.")
+            } else if resolved.is_some() {
+                format!("No workspace shortcut is bound to {chord}.")
+            } else {
+                format!("No local shortcut is bound to {chord}.")
+            };
+            col = col.child(kit::footnote(&note, theme));
+            "Not active in this workspace"
+        } else {
+            if let LookupWinner::Editable(entry) = result.winner {
+                let note = match (competing, resolved.is_some()) {
+                    (true, _) => "From Settings",
+                    (false, true) => "Runs in this workspace · From Settings",
+                    (false, false) => "Runs locally",
+                };
+                rows.push(editable(entry, note, cx));
+            } else if let Some(row) = shortcut_lookup_summary(result.winner, theme) {
+                rows.push(row);
+            }
+            if resolved.is_some() { "Shadowed in this workspace" } else { "Shadowed by another local shortcut" }
+        };
+        rows.extend(result.inactive.into_iter().map(|entry| editable(entry, inactive, cx)));
+        if !rows.is_empty() {
+            col = col.child(kit::section_heading(&chord.to_string(), true, theme)).child(kit::card(theme, rows));
+        }
+        col
+    }
+
     /// The IDs of the rows that name one of `id`'s argument values.
     fn shortcut_value_ids(&self, id: &str) -> Vec<String> {
         if id.contains('=') {
@@ -469,27 +532,32 @@ impl SettingsWindow {
         entry: &crate::settings::ShortcutEntry,
         clashes: &[(String, String, crate::keybind::Chord)],
         label_of: &dyn Fn(&str) -> String,
+        lookup_note: Option<&str>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let (_, Some(value)) = crate::commands::split_shortcut_id(&entry.id) {
-            return self.shortcut_value_row(entry, value, clashes, label_of, theme, cx);
-        }
-        let mark = super::search::shortcut_mark(entry);
-        let mut notes = Vec::new();
-        let mut other = None;
-        for (a, b, _) in clashes {
+        let mut notes: Vec<String> = lookup_note.into_iter().map(str::to_owned).collect();
+        let (_, value) = crate::commands::split_shortcut_id(&entry.id);
+        let mut others = clashes.iter().filter_map(|(a, b, _)| {
             if *a == entry.id {
-                other = Some(b);
+                Some(b)
             } else if *b == entry.id {
-                other = Some(a);
+                Some(a)
+            } else {
+                None
             }
-        }
+        });
+        let other = if value.is_some() { others.next() } else { others.next_back() };
         if let Some(other) = other {
             notes.push(format!("Also bound to {}", label_of(other)));
         }
+        if let Some(value) = value {
+            return self.shortcut_value_row(entry, value, &notes, lookup_note.is_some(), theme, cx);
+        }
+        let mark = super::search::shortcut_mark(entry);
         let cmd = crate::keybind::command(&entry.id);
-        if let Some(cmd) = &cmd
+        if lookup_note.is_none()
+            && let Some(cmd) = &cmd
             && let Some(note) = shortcut_note(
                 entry.first_key().unwrap_or_default(),
                 self.effective_shortcuts.as_ref().map(|keys| keys.hint_chord(cmd)),
@@ -553,25 +621,14 @@ impl SettingsWindow {
         &self,
         entry: &crate::settings::ShortcutEntry,
         value: &str,
-        clashes: &[(String, String, crate::keybind::Chord)],
-        label_of: &dyn Fn(&str) -> String,
+        notes: &[String],
+        filtered: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let argument = crate::commands::shortcut_argument(&entry.id).unwrap_or("value");
-        let label = format!("{argument}: {value}");
-        let mut notes = Vec::new();
-        if let Some(other) = clashes.iter().find_map(|(a, b, _)| {
-            if *a == entry.id {
-                Some(b.as_str())
-            } else if *b == entry.id {
-                Some(a.as_str())
-            } else {
-                None
-            }
-        }) {
-            notes.push(format!("Also bound to {}", label_of(other)));
-        }
+        let label =
+            if filtered { format!("{} · {argument}: {value}", entry.label()) } else { format!("{argument}: {value}") };
         let right = self.shortcut_key_controls(entry, theme, cx);
         self.marked(
             &super::search::shortcut_mark(entry),

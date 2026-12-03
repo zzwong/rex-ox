@@ -50,6 +50,7 @@ use self::model::{Modal, NavHistory, Page, ServerSnapshot};
 use self::search_marks::{ScrollId, SearchLanding};
 use self::ssh_agent::SshAgentCheck;
 use crate::{
+    keybind::Keymap,
     settings::Settings,
     stage::{FONT_FAMILY, Metrics},
     theme::Theme,
@@ -65,6 +66,12 @@ pub(crate) enum PairRequest {
 
 fn can_open_pair(modal: Option<&Modal>, theme_write_pending: bool, theme_import_active: bool) -> bool {
     matches!(modal, None | Some(Modal::Pair)) && !theme_write_pending && !theme_import_active
+}
+
+struct ShortcutSource {
+    id: EntityId,
+    _updated: Subscription,
+    _closed: Subscription,
 }
 
 pub struct SettingsWindow {
@@ -201,7 +208,9 @@ pub struct SettingsWindow {
     /// cached says what it looked like; Save waits for it.
     pub host_guard_loading: bool,
 
-    pub effective_shortcuts: Option<crate::keybind::Keymap>,
+    effective_shortcuts: Option<Keymap>,
+    shortcut_source: Option<ShortcutSource>,
+    shortcut_map_stamp: Option<(u64, u64)>,
     pub shortcut_filter: String,
     pub shortcut_filter_input: Entity<InputState>,
     /// The shortcut whose button waits for the next key press.
@@ -610,6 +619,8 @@ impl SettingsWindow {
             host_add_id: 0,
             host_guard_loading: false,
             effective_shortcuts: None,
+            shortcut_source: None,
+            shortcut_map_stamp: None,
             shortcut_filter: String::new(),
             shortcut_filter_input,
             recording_shortcut: None,
@@ -1061,15 +1072,57 @@ impl SettingsWindow {
         }
     }
 
+    pub(crate) fn shortcut_source_is(&self, id: EntityId) -> bool {
+        self.shortcut_source.as_ref().is_some_and(|source| source.id == id)
+    }
+
+    pub(crate) fn set_shortcut_source(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        map: Option<((u64, u64), &Keymap)>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = workspace.entity_id();
+        if !self.shortcut_source_is(id) {
+            self.shortcut_map_stamp = None;
+            self.effective_shortcuts = None;
+            self.shortcut_source = Some(ShortcutSource {
+                id,
+                _updated: cx.observe(workspace, move |sw, workspace, cx| {
+                    if sw.shortcut_source_is(id) && sw.update_shortcut_map(workspace.read(cx).current_shortcut_map()) {
+                        cx.notify();
+                    }
+                }),
+                _closed: cx.observe_release(workspace, move |sw, _, cx| {
+                    if sw.shortcut_source_is(id) {
+                        sw.shortcut_source = None;
+                        sw.update_shortcut_map(None);
+                        cx.notify();
+                    }
+                }),
+            });
+        }
+        self.update_shortcut_map(map);
+        cx.notify();
+    }
+
+    fn update_shortcut_map(&mut self, map: Option<((u64, u64), &Keymap)>) -> bool {
+        let stamp = map.map(|(stamp, _)| stamp);
+        if stamp == self.shortcut_map_stamp {
+            return false;
+        }
+        self.shortcut_map_stamp = stamp;
+        self.effective_shortcuts = map.map(|(_, keys)| keys.clone());
+        true
+    }
+
     /// Keeps the host form open without leaving the Server page aimed at the old endpoint.
     pub(crate) fn follow_workspace(
         &mut self,
         endpoint: &str,
         report: crate::diagnostics::Report,
-        keys: crate::keybind::Keymap,
         cx: &mut Context<Self>,
     ) {
-        self.effective_shortcuts = Some(keys);
         self.set_server_context(endpoint, report, cx);
     }
 
@@ -1087,11 +1140,17 @@ impl SettingsWindow {
         }
     }
 
-    /// The server's version arrived after this window opened; the rest of
-    /// the report, read when it opened, still holds.
-    pub fn set_server_version(&mut self, server: Option<rex_core::session::ServerVersion>, cx: &mut Context<Self>) {
-        self.report.server = server;
-        cx.notify();
+    /// The displayed server context can outlive a change of shortcut source.
+    pub fn set_server_version(
+        &mut self,
+        endpoint: &str,
+        version: rex_core::session::ServerVersion,
+        cx: &mut Context<Self>,
+    ) {
+        if rex_core::server::same_server(&self.server.local_endpoint, endpoint) {
+            self.report.server = Some(version);
+            cx.notify();
+        }
     }
 
     fn interface_theme(&self) -> Theme {

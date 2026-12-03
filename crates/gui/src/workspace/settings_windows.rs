@@ -186,11 +186,11 @@ impl Workspace {
         // write the settings file over each other.
         let open: Vec<WindowHandle<crate::settings_window::SettingsWindow>> =
             cx.windows().into_iter().filter_map(|w| w.downcast()).collect();
+        let source = cx.entity();
         for handle in open {
             let home_sync = self.home_sync.clone();
-            let keys = self.keys.clone();
             let reopened = handle.update(cx, |sw, w, cx| {
-                sw.effective_shortcuts = Some(keys);
+                sw.set_shortcut_source(&source, self.current_shortcut_map(), cx);
                 sw.sync_home_state_from_workspace(home_sync, cx);
                 if let Some(page) = crate::settings_window::model::page_on_invoke(
                     requested,
@@ -202,6 +202,7 @@ impl Workspace {
                 w.activate_window();
             });
             if reopened.is_ok() {
+                self.settings_window = Some(handle);
                 return;
             }
         }
@@ -232,10 +233,8 @@ impl Workspace {
             cx,
         ) {
             Ok(handle) => {
-                let keys = self.keys.clone();
                 let _ = handle.update(cx, |sw, _, cx| {
-                    sw.effective_shortcuts = Some(keys);
-                    cx.notify();
+                    sw.set_shortcut_source(&source, self.current_shortcut_map(), cx);
                 });
                 self.settings_window = Some(handle);
             }
@@ -302,13 +301,15 @@ impl Workspace {
     }
 
     pub(super) fn publish_server_version(&mut self, v: session::ServerVersion, cx: &mut Context<Self>) {
-        self.server_version = Some(v);
-        if let Some(handle) = self.settings_window {
-            let server = self.server_version.clone();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |sw, _, cx| sw.set_server_version(server, cx));
-            });
-        }
+        self.server_version = Some(v.clone());
+        let endpoint = self.server.clone();
+        cx.defer(move |cx| {
+            let settings =
+                cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>());
+            if let Some(handle) = settings {
+                let _ = handle.update(cx, |sw, _, cx| sw.set_server_version(&endpoint, v, cx));
+            }
+        });
     }
 
     pub(super) fn on_tailscale_status(&mut self, ev: &Value, cx: &mut Context<Self>) {
