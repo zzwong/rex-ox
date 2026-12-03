@@ -7,7 +7,9 @@ use x11rb::{
 };
 
 use super::*;
-use crate::linux::x11::clipboard::{Clipboard, ClipboardKind, WaitConfig, wait_for_clipboard_handovers};
+use crate::linux::x11::clipboard::{
+    Clipboard, ClipboardKind, Error as ClipboardError, WaitConfig, wait_for_clipboard_handovers,
+};
 
 const LIMIT: usize = 16 * 1024 * 1024;
 // A reply page overlaps the assembled result until it is dropped.
@@ -93,6 +95,15 @@ impl Owner {
         answer: impl Fn(Atom) -> Answer + Send + 'static,
         stamp_override: impl Fn(u32, usize) -> Option<u32> + Send + 'static,
     ) -> Self {
+        Self::with_selection(lab, lab.atoms.CLIPBOARD, answer, stamp_override)
+    }
+
+    fn with_selection(
+        lab: &Lab,
+        selection: Atom,
+        answer: impl Fn(Atom) -> Answer + Send + 'static,
+        stamp_override: impl Fn(u32, usize) -> Option<u32> + Send + 'static,
+    ) -> Self {
         let (conn, screen) = RustConnection::connect(Some(&lab.display)).unwrap();
         let conn = Arc::new(conn);
         let window = window(&conn, screen, EventMask::PROPERTY_CHANGE);
@@ -101,8 +112,8 @@ impl Owner {
         conn.flush().unwrap();
         let Event::PropertyNotify(event) = conn.wait_for_event().unwrap() else { panic!("missing fixture clock") };
         let stamp = event.time;
-        conn.set_selection_owner(window, atoms.CLIPBOARD, stamp).unwrap().check().unwrap();
-        assert_eq!(conn.get_selection_owner(atoms.CLIPBOARD).unwrap().reply().unwrap().owner, window);
+        conn.set_selection_owner(window, selection, stamp).unwrap().check().unwrap();
+        assert_eq!(conn.get_selection_owner(selection).unwrap().reply().unwrap().owner, window);
         let stop = Arc::new(AtomicBool::new(false));
         let requested = Arc::new(Mutex::new(Vec::new()));
         let deletions = Arc::new(Mutex::new(0));
@@ -190,7 +201,7 @@ impl Owner {
                                     notify(&conn, r, true);
                                 }
                                 Answer::Reclaim => {
-                                    reclaim(&conn, window, atoms.CLIPBOARD);
+                                    reclaim(&conn, window, selection);
                                     notify(&conn, r, false);
                                 }
                             }
@@ -374,6 +385,50 @@ fn x11_priority_self_owned_and_ordinary() {
     validation.validate().unwrap();
     drop(item);
     assert_eq!(validation.validate(), Err(Error::Changed));
+}
+
+#[test]
+#[ignore = "requires the private Xvfb lab"]
+fn x11_primary_requests_only_text() {
+    let lab = Lab::new();
+    let a = lab.atoms;
+    let cases: [(&str, &[Atom], Option<_>); 5] = [
+        ("image first", &[a.PNG__MIME, a.UTF8_STRING], Some((a.UTF8_STRING, "%%%"))),
+        ("text first", &[a.UTF8_STRING, a.PNG__MIME], Some((a.UTF8_STRING, "%%%"))),
+        ("text only", &[a.UTF8_STRING], Some((a.UTF8_STRING, "%%%"))),
+        ("image only", &[a.PNG__MIME], None),
+        ("Latin-1", &[a.STRING], Some((a.STRING, "aé"))),
+    ];
+    for (name, targets, text) in cases {
+        let mut prefix = [NONE; 4];
+        prefix[..targets.len()].copy_from_slice(targets);
+        let targets = targets.len();
+        let owner = Owner::with_selection(
+            &lab,
+            a.PRIMARY,
+            move |target| {
+                if target == a.TARGETS {
+                    Answer::Atoms(targets, prefix)
+                } else if target == a.STRING && prefix.contains(&target) {
+                    Answer::Latin1
+                } else if prefix[..targets].contains(&target) {
+                    Answer::Direct { atom: target, len: 3 }
+                } else {
+                    Answer::Refuse
+                }
+            },
+            |stamp, _| Some(stamp),
+        );
+        let result = lab.clipboard.get_any(ClipboardKind::Primary);
+        let requests = owner.requested.lock();
+        if let Some((atom, expected)) = text {
+            assert_eq!(result.unwrap().text().as_deref(), Some(expected), "{name}");
+            assert_eq!(*requests, [a.TARGETS, atom], "{name}");
+        } else {
+            assert!(matches!(result, Err(ClipboardError::ContentNotAvailable)), "{name}");
+            assert!(!requests.contains(&a.PNG__MIME), "{name}: {requests:?}");
+        }
+    }
 }
 
 #[test]

@@ -1057,10 +1057,6 @@ impl Clipboard {
     }
 
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
-        let image_entries = ImageFormat::iter()
-            .map(|format| (self.image_format_atom(format), format))
-            .collect::<Vec<_>>();
-
         let text_format_atoms: &[Atom] = &[
             self.inner.atoms.UTF8_STRING,
             self.inner.atoms.UTF8_MIME_0,
@@ -1069,6 +1065,15 @@ impl Clipboard {
             self.inner.atoms.TEXT,
             self.inner.atoms.TEXT_MIME_UNKNOWN,
         ];
+
+        // Middle-click inserts text, so don't request image data from PRIMARY.
+        if matches!(selection, ClipboardKind::Primary) {
+            return self.text_item(self.inner.read(text_format_atoms, selection)?);
+        }
+
+        let image_entries = ImageFormat::iter()
+            .map(|format| (self.image_format_atom(format), format))
+            .collect::<Vec<_>>();
 
         // image formats first, as they are more specific, and read will return the first
         // format that the contents can be converted to
@@ -1095,6 +1100,10 @@ impl Clipboard {
             }
         }
 
+        self.text_item(result)
+    }
+
+    fn text_item(&self, result: ClipboardData) -> Result<ClipboardItem> {
         let text = if result.format == self.inner.atoms.STRING {
             // ISO Latin-1
             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
