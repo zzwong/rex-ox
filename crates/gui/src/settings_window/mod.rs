@@ -209,6 +209,7 @@ pub struct SettingsWindow {
     pub home_sync: crate::home_sync::HomeSyncState,
     pub home_sync_seq: u64,
     pub host_edit_guard: Option<HostEditContext>,
+    local_edit_base: Option<crate::settings::RemoteHost>,
     pub host_saving: bool,
     host_add_id: u64,
     /// Reading the host the form edits from its server, because nothing
@@ -625,6 +626,7 @@ impl SettingsWindow {
             home_sync,
             home_sync_seq: 0,
             host_edit_guard: None,
+            local_edit_base: None,
             host_saving: false,
             host_add_id: 0,
             host_guard_loading: false,
@@ -990,6 +992,14 @@ impl SettingsWindow {
     }
 
     pub fn save_and_notify(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Err(err) = self.save_and_notify_result(cx) {
+            self.toast(format!("Could not save settings: {err}"), cx);
+            return false;
+        }
+        true
+    }
+
+    fn save_and_notify_result(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
         let previous_command = self.saved_base.startup_command.clone();
         let previous_socket = self.saved_base.ssh_agent_socket.clone();
         let (next, error) = match self.data.save_changes(&self.saved_base) {
@@ -1020,8 +1030,7 @@ impl SettingsWindow {
             }
         }
         if let Some(err) = error {
-            self.toast(format!("Could not save settings: {err}"), cx);
-            return false;
+            return Err(err);
         }
         if self.data.ssh_agent_socket != previous_socket {
             self.ssh_agent_custom = !self.data.ssh_agent_socket.trim().is_empty();
@@ -1041,7 +1050,7 @@ impl SettingsWindow {
             }
         });
         cx.notify();
-        true
+        Ok(())
     }
 
     pub fn sync_from_workspace(&mut self, next: Settings, window: &mut Window, cx: &mut Context<Self>) {

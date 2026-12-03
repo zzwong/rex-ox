@@ -190,6 +190,12 @@ fn finish_shared_edit(
     SettingsWindow::prune_after_host_rpc(&edit.origin_address, cx);
 }
 
+fn same_host_details(a: &RemoteHost, b: &RemoteHost) -> bool {
+    a.id == b.id && a.name == b.name && a.address == b.address && a.icon == b.icon && a.home_key == b.home_key
+}
+
+const LOCAL_EDIT_CONFLICT: &str = "That host changed in another window. Reopen Edit to see its current settings.";
+
 impl SettingsWindow {
     pub(crate) fn is_editing_host(&self) -> bool {
         matches!(self.modal, Some(Modal::Host { editing: Some(_) }))
@@ -292,6 +298,7 @@ impl SettingsWindow {
         self.host_saving = false;
         self.host_guard_loading = false;
         self.host_edit_guard = host.as_ref().and_then(|h| self.host_edit_context(h));
+        self.local_edit_base = host.as_ref().filter(|h| h.home_key.is_none()).cloned();
         self.modal = Some(Modal::Host { editing: host.map(|h| h.id) });
         if self.host_edit_guard.as_ref().is_some_and(|c| !c.guard.has_baseline()) {
             self.load_edit_baseline(window, cx);
@@ -426,24 +433,24 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
+        let expected = self.data.remote_hosts.iter().find(|host| host.id == id).cloned();
+        if let Err(err) = self.save_and_notify_result(cx) {
+            self.host_error = Some(format!("Could not save settings: {err}"));
+            cx.notify();
+            return;
+        }
+        let saved = self.data.remote_hosts.iter().find(|h| h.id == id);
+        if !saved.zip(expected.as_ref()).is_some_and(|(row, draft)| same_host_details(row, draft)) {
+            self.host_error = Some(LOCAL_EDIT_CONFLICT.to_owned());
+            cx.notify();
+            return;
+        }
         self.modal = None;
         self.host_edit_guard = None;
         self.host_saving = false;
         self.host_error = None;
-        if self.confirm_host_details(id, cx) {
-            self.refresh_single_host_status(id, cx);
-            self.toast("Saved host", cx);
-        }
-    }
-
-    fn confirm_host_details(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let expected = self.data.remote_hosts.iter().find(|host| host.id == id).cloned();
-        self.save_host_change(id, cx, |host| {
-            expected.as_ref().is_some_and(|e| {
-                host.name == e.name && host.address == e.address && host.icon == e.icon && host.home_key == e.home_key
-            })
-        })
-        .is_some()
+        self.refresh_single_host_status(id, cx);
+        self.toast("Saved host", cx);
     }
 
     // A merge can succeed while dropping an edit to a host removed by another writer.
@@ -624,7 +631,16 @@ impl SettingsWindow {
             return;
         }
 
-        // Editing a client-local host stays local.
+        // A settings merge may have advanced the saved row while this draft stayed open.
+        if !self
+            .local_edit_base
+            .as_ref()
+            .is_some_and(|base| same_host_details(base, &self.data.remote_hosts[editing_idx]))
+        {
+            self.host_error = Some(LOCAL_EDIT_CONFLICT.to_owned());
+            cx.notify();
+            return;
+        }
         self.save_host_locally(&id, name, address, cx);
     }
 
@@ -822,6 +838,65 @@ mod host_edit_tests {
                 let saved = Settings::load();
                 assert_eq!(saved.remote_hosts[0].name, "Saved with Settings closed");
                 assert!(saved.remote_hosts[0].paused);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn local_edit_survives_a_locked_settings_file() {
+        with_saved_remote(module_path!(), "local_edit_survives_a_locked_settings_file", |settings, cx| {
+            let path = Settings::settings_path().unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let lock = std::fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))
+                .unwrap();
+            lock.lock().unwrap();
+            settings
+                .update(cx, |sw, window, cx| {
+                    sw.open_host_modal(Some("remote".into()), window, cx);
+                    sw.host_name_input.update(cx, |input, cx| input.set_value("Spare-Edited", window, cx));
+                    sw.save_host(Some("remote".into()), window, cx);
+                    assert!(sw.is_editing_host());
+                    assert_eq!(sw.host_name_input.read(cx).value(), "Spare-Edited");
+                    assert!(sw.host_error.as_deref().is_some_and(|e| e.contains("settings are being saved")));
+                })
+                .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            drop(lock);
+            settings
+                .update(cx, |sw, window, cx| {
+                    sw.save_host(Some("remote".into()), window, cx);
+                    assert!(!sw.is_editing_host());
+                })
+                .unwrap();
+            assert_eq!(Settings::load().remote_hosts[0].name, "Spare-Edited");
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn retrying_a_local_rename_preserves_a_concurrent_address_change() {
+        with_saved_remote(
+            module_path!(),
+            "retrying_a_local_rename_preserves_a_concurrent_address_change",
+            |settings, cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        sw.open_host_modal(Some("remote".into()), window, cx);
+                        sw.host_name_input.update(cx, |input, cx| input.set_value("New name", window, cx));
+                        Settings::update_committed(|data| data.remote_hosts[0].address = "new.example.test".into())
+                            .unwrap();
+                        for _ in 0..2 {
+                            sw.save_host(Some("remote".into()), window, cx);
+                            assert!(sw.is_editing_host());
+                            assert_eq!(sw.host_error.as_deref(), Some(super::LOCAL_EDIT_CONFLICT));
+                            assert_eq!(sw.host_name_input.read(cx).value(), "New name");
+                            assert_eq!(Settings::load().remote_hosts[0].address, "new.example.test");
+                        }
+                    })
+                    .unwrap();
             },
         );
     }
