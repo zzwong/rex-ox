@@ -58,6 +58,12 @@ in `rex-gui/last-session.json` under an absolute `$XDG_STATE_HOME` or
 `~/.local/state`. Settings > General > Reopen the last session on launch
 turns the reopening off.
 
+On launch, rex-gui restores the last active workspace’s window size where
+it fits on the current display. Wayland also restores maximized or full
+screen mode. On X11, a maximized or full screen window reopens at its last
+known normal size. Your desktop still places the window and can adjust its
+size to fit. Settings and About do not change the saved size.
+
 ## Startup recovery
 
 When startup cannot connect or open the session you named, a recovery

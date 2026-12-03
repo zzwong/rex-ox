@@ -121,6 +121,7 @@ mod transfer_tab;
 mod undo_close;
 pub use undo_close::UndoOutcome;
 mod window_resize;
+mod window_state;
 pub(crate) use move_tab::{pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
@@ -866,21 +867,23 @@ impl Opening {
     }
 }
 
-/// The options every workspace window opens with.
-pub fn window_options(cx: &App) -> WindowOptions {
+fn window_options(cx: &App) -> (WindowOptions, window_state::Launch) {
     let shadow = if cx.compositor_name() == "X11" { 2.0 * crate::chrome::WINDOW_SHADOW } else { 0.0 };
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(820.)), cx))),
-        // X11 measures the minimum against the CSD buffer; reserve the shared shadow on both sides
-        // so its visible frame matches Wayland's 720 × 524 minimum.
-        window_min_size: Some(size(px(720. + shadow), px(524. + shadow))),
+    // X11 measures the minimum against the CSD buffer; reserve the shared shadow on both sides
+    // so its visible frame matches Wayland's 720 × 524 minimum.
+    let minimum = size(px(720. + shadow), px(524. + shadow));
+    let launch = window_state::Launch::new(cx, minimum);
+    let options = WindowOptions {
+        window_bounds: Some(launch.bounds),
+        window_min_size: Some(minimum),
         app_id: Some(crate::DESKTOP_APP_ID.into()),
         icon: crate::icons::window_icon(cx.compositor_name()),
         window_decorations: Some(WindowDecorations::Client),
         // Required for client-side rounded corners and drop shadows on Linux.
         window_background: WindowBackgroundAppearance::Transparent,
         ..gpui_kit::component::TitleBar::window_options()
-    }
+    };
+    (options, launch)
 }
 
 /// Opens a workspace window on `server`. Each window has its own
@@ -900,7 +903,9 @@ pub fn open_workspace(
     let activation_runtime = rt.clone();
     let transferred = matches!(opening, Opening::Transferred { .. });
     let first_run = Workspace::walkthrough_on_open(&opening);
-    let handle = cx.open_window(window_options(cx), |window, cx| {
+    window_state::install(cx);
+    let (options, launch) = window_options(cx);
+    let handle = cx.open_window(options, |window, cx| {
         if transferred
             && raw_window_handle::HasWindowHandle::window_handle(window)
                 .is_ok_and(|handle| matches!(handle.as_raw(), raw_window_handle::RawWindowHandle::Wayland(_)))
@@ -911,6 +916,7 @@ pub fn open_workspace(
             });
         }
         cx.new(|cx| {
+            launch.apply(window, cx);
             Workspace::build_base(
                 rt,
                 local_server,
@@ -1074,6 +1080,7 @@ impl Workspace {
 
         // A platform resize can be followed by mouse-up before another layout.
         cx.observe_window_bounds(window, |ws, window, cx| {
+            window_state::observe(window, cx, false);
             if ws.geometry_bounds_changed(window) {
                 cx.notify();
             }
@@ -1088,9 +1095,11 @@ impl Workspace {
             crate::activation::focus_changed(window, cx);
             // With several windows, the one used last is the one to reopen.
             if ws.window_active {
+                window_state::observe(window, cx, true);
                 crate::global_shortcut::focused(window, cx);
                 ws.remember_shown();
             } else {
+                window_state::blur(window, cx);
                 // Ctrl can be released while another window has the keyboard.
                 ws.link_ctrl = false;
                 ws.sidebar_swipe = Default::default();
