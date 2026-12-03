@@ -379,6 +379,15 @@ pub(super) async fn accept_test_stream_with_limit<S: tokio::io::AsyncRead + toki
     resumed: bool,
     max_message_bytes: usize,
 ) -> tokio_tungstenite::WebSocketStream<S> {
+    accept_test_stream_as(stream, resumed, max_message_bytes, "fixture").await
+}
+
+pub(super) async fn accept_test_stream_as<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S,
+    resumed: bool,
+    max_message_bytes: usize,
+    client: &str,
+) -> tokio_tungstenite::WebSocketStream<S> {
     use futures::{SinkExt, StreamExt};
     use rex_core::control::CONTROL_SUBPROTOCOL;
     use tokio_tungstenite::tungstenite::{
@@ -399,7 +408,7 @@ pub(super) async fn accept_test_stream_with_limit<S: tokio::io::AsyncRead + toki
     let welcome = json!({
         "type": "welcome", "protocol": CONTROL_SUBPROTOCOL,
         "api_revision": revision, "api_min_revision": revision, "api_server_revision": revision,
-        "client": {"id": "fixture", "reconnect_token": "fixture", "resumed": resumed},
+        "client": {"id": client, "reconnect_token": "fixture", "resumed": resumed},
         "limits": {"max_message_bytes": max_message_bytes},
     });
     socket.send(Message::text(welcome.to_string())).await.unwrap();

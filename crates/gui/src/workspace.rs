@@ -314,9 +314,11 @@ pub enum Msg {
     /// What `client.keymap` answered.
     Keymap {
         client: String,
+        incarnation: u64,
         connection: u64,
         request: u64,
-        value: Value,
+        value: Option<Value>,
+        ready: Option<oneshot::Sender<()>>,
     },
     /// The ports the target pane's programs listen on, for Forward Port.
     PortHints(crate::forward::Stamp, crate::forward::PortList, Option<u64>),
@@ -402,6 +404,7 @@ pub struct Workspace {
     pub(crate) attachments: Option<Attachments>,
     /// The socket whose state the UI has accepted.
     control_connection: u64,
+    clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
     /// The socket for which attachment setup or recovery has completed.
     attachment_connection: u64,
@@ -815,6 +818,7 @@ const MAX_JOINED: usize = 1 << 20;
 
 pub struct Attachment {
     connection: u64,
+    instance_id: Option<String>,
     ctl: Control,
     events: mpsc::UnboundedReceiver<control::Event>,
     session_id: String,
@@ -1000,6 +1004,7 @@ impl Workspace {
         ws.finish_attached(
             Attachment {
                 connection: attached.connection,
+                instance_id: attached.instance_id,
                 ctl: attached.ctl,
                 events: attached.events,
                 session_id: attached.session_id,
@@ -1102,7 +1107,7 @@ impl Workspace {
         let settings = crate::settings::Settings::load();
         use_ssh_agent(&settings);
         Self::read_terminal_faces(terminal_family(&settings), cx);
-        Self::pump_msgs(msg_rx, cx);
+        Self::pump_msgs(window.window_handle(), msg_rx, cx);
         Self::pump_data(0, data_rx, cx);
         // Settings > Remote Hosts connects to and disconnects from hosts the
         // window observes or shows, so a change there reaches every window.
@@ -1195,6 +1200,7 @@ impl Workspace {
             file_choice: None,
             attachments: None,
             control_connection: 0,
+            clipboard_binding: None,
             sidebar_control_since: None,
             attachment_connection: 0,
             control_incarnation: 0,
@@ -1427,10 +1433,12 @@ impl Workspace {
         }
     }
 
-    fn pump_msgs(mut rx: mpsc::UnboundedReceiver<Msg>, cx: &mut Context<Self>) {
+    fn pump_msgs(window: AnyWindowHandle, mut rx: mpsc::UnboundedReceiver<Msg>, cx: &mut Context<Self>) {
+        let origin = cx.entity_id();
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
-                let handled = this.update(cx, |ws, cx| {
+                let is_keymap = matches!(msg, Msg::Keymap { .. });
+                let apply = |ws: &mut Self, cx: &mut Context<Self>| {
                     let front_changed =
                         matches!(msg, Msg::TabOrderView { .. } | Msg::Activity { .. } | Msg::SessionActivity { .. });
                     let inventory_changed = matches!(
@@ -1450,7 +1458,16 @@ impl Workspace {
                     if let Some(p) = ws.palette.as_mut() {
                         p.stale = true;
                     }
-                });
+                };
+                let handled = if is_keymap {
+                    cx.update_window(window, |_, window, cx| {
+                        if let Some(root) = window.root::<Self>().flatten().filter(|root| root.entity_id() == origin) {
+                            root.update(cx, apply);
+                        }
+                    })
+                } else {
+                    this.update(cx, apply)
+                };
                 if handled.is_err() {
                     break;
                 }
@@ -1540,7 +1557,7 @@ impl Workspace {
     fn finish_attached(&mut self, att: Attachment, cx: &mut Context<Self>) -> bool {
         self.clear_geometry_drags();
         self.pending_attach = None;
-        let Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at } = att;
+        let Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id } = att;
         self.control_connection = connection;
         self.sidebar_control_since = Some(Instant::now());
         self.attachment_connection = connection;
@@ -1568,6 +1585,7 @@ impl Workspace {
         ));
         crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(self.control_connection));
         self.ctl = Some(ctl);
+        self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
         if self.palette.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Commands) {
             self.probe_server_restart(cx);
@@ -1899,14 +1917,25 @@ impl Workspace {
             Msg::OnboardingStep { block, step } => {
                 self.onboarding_steps.insert(block, step);
             }
-            Msg::Keymap { client, connection, request, value } => {
-                if request != self.keymap_request
+            Msg::Keymap { client, incarnation, connection, request, value, ready } => {
+                if incarnation != self.control_incarnation
                     || !self.current_control(connection)
-                    || self.ctl.as_ref().is_none_or(|c| c.client_id != client)
+                    || self.ctl.as_ref().is_none_or(|ctl| ctl.client_id != client)
                 {
                     return;
                 }
-                self.apply_current_keymap(request, value, cx);
+                if let Some(value) = value {
+                    // The connection's instance proof is independent of shortcut freshness.
+                    if let Some(id) = value["config"]["instance_id"].as_str() {
+                        self.bind_clipboard(id, connection, cx);
+                    }
+                    if request == self.keymap_request {
+                        self.apply_current_keymap(request, value, cx);
+                    }
+                }
+                if let Some(ready) = ready {
+                    let _ = ready.send(());
+                }
             }
             Msg::PortHints(request, list, seq) => self.receive_forward_hints(request, list, seq),
             Msg::ForwardCleanupReady(connection) => self.close_retired_open_forwards(connection),
@@ -2179,7 +2208,7 @@ impl Workspace {
                 Some("client_perform_requested") => self.perform_requested(connection, &event["payload"], cx),
                 _ => {
                     self.forward_port_event(connection, seq, &event);
-                    self.on_server_event(seq, &event, window, cx);
+                    self.on_server_event(seq, &event, (connection, received_at, window), cx);
                 }
             },
             control::Event::Lost(why) => {
@@ -2203,6 +2232,7 @@ impl Workspace {
             }
             control::Event::Back { resumed, connection } => self.on_back(connection, resumed, cx),
             control::Event::Gone(why) => {
+                self.clipboard_binding = None;
                 self.connection_receipt.observe(ReceiptTransition::Gone, cx);
                 self.connection_receipt.supersede(AttemptKind::Session);
                 self.connection_receipt.supersede(AttemptKind::Recovery);
@@ -2233,7 +2263,7 @@ impl Workspace {
     /// Events from every session arrive here. Only the shown session's
     /// change the tabs and panes; the others' change the list of sessions
     /// and their activity.
-    fn on_server_event(&mut self, seq: u64, ev: &Value, window: &Window, cx: &mut Context<Self>) {
+    fn on_server_event(&mut self, seq: u64, ev: &Value, source: clipboard::Source<'_>, cx: &mut Context<Self>) {
         let before = self.sessions.entries.clone();
         let sessions_changed = self.sessions.apply(seq, ev);
         if sessions_changed {
@@ -2299,7 +2329,7 @@ impl Workspace {
                     self.view_revisions.note(session, rev);
                 }
                 if session == self.session_id {
-                    self.on_shown_session_event(seq, inner, window, cx);
+                    self.on_shown_session_event(seq, inner, source, cx);
                 } else {
                     self.on_other_session_event(seq, session, inner, cx);
                 }
@@ -2311,7 +2341,7 @@ impl Workspace {
         }
     }
 
-    fn on_shown_session_event(&mut self, seq: u64, ev: &Value, window: &Window, cx: &mut Context<Self>) {
+    fn on_shown_session_event(&mut self, seq: u64, ev: &Value, source: clipboard::Source<'_>, cx: &mut Context<Self>) {
         match ev["type"].as_str() {
             Some("session_view_changed") => {
                 let rev = ev["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
@@ -2319,7 +2349,7 @@ impl Workspace {
                     self.refresh_view();
                 }
             }
-            Some("block_event") => self.on_block_event(seq, &ev["payload"], window, cx),
+            Some("block_event") => self.on_block_event(seq, &ev["payload"], source, cx),
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
                     self.closed.insert(b.to_owned());
@@ -2444,7 +2474,7 @@ impl Workspace {
         }
     }
 
-    fn on_block_event(&mut self, seq: u64, ev: &Value, window: &Window, cx: &mut Context<Self>) {
+    fn on_block_event(&mut self, seq: u64, ev: &Value, source: clipboard::Source<'_>, cx: &mut Context<Self>) {
         let fields = &ev["payload"];
         match ev["name"].as_str() {
             Some("child_exited") => {
@@ -2452,7 +2482,7 @@ impl Workspace {
                     self.ends.child_exited(block);
                 }
             }
-            Some("clipboard_written") => self.on_clipboard_written(ev, window, cx),
+            Some("clipboard_written") => self.on_clipboard_written(ev, source, cx),
             Some("desktop_notification") => self.on_shown_desktop_notification(ev, fields, cx),
             Some(name @ ("program_status_changed" | "program_status_removed")) => {
                 self.on_shown_program_status(seq, ev, fields, name, cx);
@@ -2546,8 +2576,9 @@ impl Workspace {
             self.data_tx = data_tx;
             Self::pump_data(self.stream_gen, data_rx, cx);
         }
-        // A restarted server has read init.lua afresh.
-        self.fetch_keymap();
+        // On an unproven socket, install the keymap's process identity before subscribing.
+        let (ready, proof) = (!self.resume_clipboard(&ctl, connection)).then(oneshot::channel).unzip();
+        self.fetch_keymap_with_completion(ready);
         self.sync_home_hosts(true, cx);
         for t in self.terms.values_mut() {
             t.requested = None;
@@ -2562,6 +2593,11 @@ impl Workspace {
         let sidebar_epoch = self.sidebar_state.on_reconnect();
         let (tx, epoch) = (self.msg_tx.clone(), self.sessions.epoch());
         self.rt.spawn(async move {
+            if let Some(proof) = proof
+                && proof.await.is_err()
+            {
+                return;
+            }
             let Ok(mut attach) = attachments.reconnect(connection, client_since).await else { return };
             // Other sessions can be read only once this has answered.
             let list_at = Instant::now();
@@ -2784,6 +2820,7 @@ impl Workspace {
         self.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.sidebar_control_since = None;
+        self.clipboard_binding = None;
         if let Some(ctl) = self.ctl.take() {
             ctl.close();
         }

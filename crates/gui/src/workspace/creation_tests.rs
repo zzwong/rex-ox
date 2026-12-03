@@ -156,6 +156,7 @@ fn workspace_case(
                 ws.server = format!("http://{}", listener.local_addr().unwrap());
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
                 ws.control_client_since = ctl.connection();
+                ws.bind_clipboard("fixture-run", ctl.connection(), cx);
                 let (tx, rx) = mpsc::unbounded_channel();
                 ws.msg_tx = tx;
                 run(ws, window, cx, &rt, listener, peer, events, rx);
@@ -451,6 +452,14 @@ fn fresh_recovery_receipt_keeps_the_attach_outcome_when_control_drops_again() {
             assert!(matches!(back, control::Event::Back { connection: 2, resumed: false }));
             ws.on_event(lost, window, cx);
             ws.on_event(back, window, cx);
+            loop {
+                let msg = rt.block_on(message_while_answering(&mut rx, &mut peer, |_| json!({"payload":{}})));
+                let keymap = matches!(msg, Msg::Keymap { .. });
+                ws.on_msg(msg, cx);
+                if keymap {
+                    break;
+                }
+            }
             let session = ws.session_id.clone();
             rt.block_on(async {
                 timeout(SHORT, async {

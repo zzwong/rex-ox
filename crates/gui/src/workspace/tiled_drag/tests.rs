@@ -934,7 +934,7 @@ fn source_close_and_session_switch_cancel_and_keep_the_captured_release() {
                 ws.on_shown_session_event(
                     1,
                     &json!({"type":"block_closed", "payload":{"block_id":"source"}}),
-                    window,
+                    (ws.control_connection, Instant::now(), window),
                     cx,
                 );
             })

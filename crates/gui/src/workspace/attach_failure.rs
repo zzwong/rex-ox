@@ -501,13 +501,8 @@ async fn attempt(
         let connection = ctl.connection();
         let list_at = Instant::now();
         let named = matches!(retry, RetryTarget::Original(Opening::Pick(Some(_))) | RetryTarget::NamedSession(_));
-        let (sessions, seq) = if named {
-            phase = Phase::Resolve;
-            session::bootstrap_launch_targets(&ctl, connection).await?
-        } else {
-            phase = Phase::List;
-            session::bootstrap_on_connection(&ctl, connection).await?
-        };
+        phase = if named { Phase::Resolve } else { Phase::List };
+        let (sessions, seq, instance_id) = session::bootstrap_inventory(&ctl, connection, named).await?;
         let session_id = match retry.initial_session(&sessions)? {
             InitialSession::Resolve(query) => {
                 let id = unique(session::pick_launch_target(&sessions, query))?;
@@ -552,8 +547,9 @@ async fn attempt(
                 .await;
                 *attach_outcome = transfer_outcome.into_inner().unwrap();
                 let (view, warning) = result?;
+                let session_id = id.to_owned();
                 return Ok((
-                    Attachment { connection, ctl, events, session_id: id.to_owned(), view, sessions, seq, list_at },
+                    Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
                     warning,
                 ));
             }
@@ -574,7 +570,10 @@ async fn attempt(
         };
         phase = if named { Phase::AttachNamed } else { Phase::Attach };
         let view = session::attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await?;
-        anyhow::Ok((Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at }, None))
+        anyhow::Ok((
+            Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
+            None,
+        ))
     };
     attached.await.map_err(|e| StartupFailure::classify(&e, phase, progress.target().unwrap_or(retry)))
 }

@@ -235,7 +235,7 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
                     .update(cx, |ws, _, cx| {
                         let rx = fixture(ws, &rt, &a);
                         ws.control_incarnation = 1;
-                        Workspace::pump_msgs(rx, cx);
+                        Workspace::pump_msgs(handle.into(), rx, cx);
                         ws.on_view(source("left", 1));
                         ws.local_server = host.into();
                         ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
@@ -261,6 +261,7 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
                                 list_at: Instant::now(),
                                 attached: session::AttachedHost {
                                     server: host.into(),
+                                    instance_id: None,
                                     connection,
                                     ctl: b.clone(),
                                     events,

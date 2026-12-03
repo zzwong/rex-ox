@@ -396,7 +396,7 @@ fn fallback_after_destroy_cancels_back_but_keeps_surviving_forward() {
                     ws.on_server_event(
                         2,
                         &json!({"type":"session_destroyed", "payload":{"session_id":"other"}}),
-                        window,
+                        (ctl.connection(), std::time::Instant::now(), window),
                         cx,
                     );
                     assert!(!held.is_live());

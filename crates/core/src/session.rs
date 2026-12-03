@@ -19,6 +19,7 @@ pub use attachment::{
     pick_session, pick_session_on_connection, read_exact_host_view, select_attached_pane, switch,
 };
 use create::{CreateSession, NewWindow, is_create_unconfirmed};
+pub use list::bootstrap_inventory;
 pub use list::{
     SessionEntry, SessionList, attach_all, attach_all_on_connection, bootstrap, bootstrap_on_connection,
     checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection, list_sessions_seq, probe_sessions,

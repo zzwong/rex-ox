@@ -1307,6 +1307,7 @@ mod receipt_tests {
                                 host_name: "Host B".into(),
                                 attached: session::AttachedHost {
                                     server: endpoint.clone(),
+                                    instance_id: None,
                                     connection: ctl.connection(),
                                     ctl,
                                     events,

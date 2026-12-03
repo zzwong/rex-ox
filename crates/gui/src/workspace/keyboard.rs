@@ -79,6 +79,10 @@ impl Workspace {
     /// Asks the server for this client's keymap: the built-in shortcuts and
     /// the Settings ones, layered with `init.lua`.
     pub fn fetch_keymap(&mut self) {
+        self.fetch_keymap_with_completion(None);
+    }
+
+    pub(super) fn fetch_keymap_with_completion(&mut self, ready: Option<tokio::sync::oneshot::Sender<()>>) {
         let (Some(ctl), Some(revision)) = (self.ctl.clone(), self.current_control_revision()) else { return };
         self.keymap_request += 1;
         let request = self.keymap_request;
@@ -90,11 +94,19 @@ impl Workspace {
             actions.retain(|action| action["name"] != rex_core::open_request::ACTION);
         }
         let tx = self.msg_tx.clone();
+        let incarnation = self.control_incarnation;
         self.rt.spawn(async move {
-            // A server without client.keymap leaves the built-in shortcuts
-            // in charge.
-            if let Ok(value) = ctl.call_on_connection(epoch, "client.keymap", req).await {
-                let _ = tx.send(Msg::Keymap { client: ctl.client_id.clone(), connection: epoch, request, value });
+            // If keymap lookup fails, recovery still proceeds with built-in shortcuts.
+            let value = ctl.call_on_connection(epoch, "client.keymap", req).await.ok();
+            if value.is_some() || ready.is_some() {
+                let _ = tx.send(Msg::Keymap {
+                    client: ctl.client_id.clone(),
+                    incarnation,
+                    connection: epoch,
+                    request,
+                    value,
+                    ready,
+                });
             }
         });
     }

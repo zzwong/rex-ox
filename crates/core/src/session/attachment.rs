@@ -9,8 +9,7 @@ use crate::view::{SessionView, Window};
 
 use super::create::{NewWindow, is_create_unconfirmed};
 use super::list::{
-    SessionEntry, bootstrap, bootstrap_reply, entries, entry, list_sessions, list_sessions_on_connection,
-    list_sessions_seq,
+    SessionEntry, bootstrap_inventory, entries, entry, list_sessions, list_sessions_on_connection, list_sessions_seq,
 };
 use super::{
     SOURCE_READ_TIMEOUT, block_cwd_on_connection, create_session_on_connection, create_session_with_command,
@@ -157,6 +156,7 @@ pub struct AttachedHost {
     pub view: Value,
     pub sessions: Vec<SessionEntry>,
     pub seq: u64,
+    pub instance_id: Option<String>,
 }
 
 /// Sanitized error when switching to another host fails before replacing the
@@ -232,8 +232,8 @@ pub async fn connect_host_target_observed(
             .map_err(|e| HostSwitchError::Connect(control::classify_probe_error(&e)))?;
 
         let connection = ctl.connection();
-        let (sessions, seq) = match bootstrap(&ctl).await {
-            Ok(pair) => pair,
+        let (sessions, seq, instance_id) = match bootstrap_inventory(&ctl, connection, false).await {
+            Ok(bootstrap) => bootstrap,
             Err(e) => {
                 ctl.close();
                 return Err(HostSwitchError::Connect(control::classify_probe_error(&e)));
@@ -358,6 +358,7 @@ pub async fn connect_host_target_observed(
         } else {
             view
         };
+        let server = server.to_owned();
         let exact_tab = matches!(target, HostTarget::ExactTab { .. });
         // Never hand the destination's previous tab to the window as a temporary
         // selection: displaying it acknowledges its unread and program status marks.
@@ -412,7 +413,7 @@ pub async fn connect_host_target_observed(
                 };
                 return match confirmed.await {
                     Ok(Some(view)) => Ok(AttachedHost {
-                        server: server.to_owned(),
+                        server,
                         connection,
                         ctl,
                         events,
@@ -420,6 +421,7 @@ pub async fn connect_host_target_observed(
                         view,
                         sessions,
                         seq,
+                        instance_id,
                     }),
                     _ => {
                         ctl.close();
@@ -479,7 +481,7 @@ pub async fn connect_host_target_observed(
         } else {
             view
         };
-        Ok(AttachedHost { server: server.to_owned(), connection, ctl, events, session_id, view, sessions, seq })
+        Ok(AttachedHost { server, connection, ctl, events, session_id, view, sessions, seq, instance_id })
     };
 
     let result = tokio::time::timeout(timeout, run).await.unwrap_or(Err(deadline_error));
@@ -533,9 +535,8 @@ async fn missing_host_session(ctl: &Control, connection: u64, session: &str, lab
 
 /// A partial inventory cannot establish that a desktop launch target is unique.
 pub async fn bootstrap_launch_targets(ctl: &Control, connection: u64) -> Result<(Vec<SessionEntry>, u64)> {
-    let (r, seq) = bootstrap_reply(ctl, connection).await?;
-    let rows = r["attach_all"]["sessions"].as_array().context("missing launch target inventory")?;
-    Ok((super::list::checked_entries(rows)?, seq))
+    let (sessions, seq, _) = bootstrap_inventory(ctl, connection, true).await?;
+    Ok((sessions, seq))
 }
 
 /// The session named by `target` (label, ID, or ID suffix), else the first

@@ -464,6 +464,7 @@ fn host_replaced_during_dial_does_not_take_over_at_handoff() {
                             list_at: Instant::now(),
                             attached: session::AttachedHost {
                                 server: BUILD.into(),
+                                instance_id: None,
                                 session_id: "s1".into(),
                                 connection: ctl.connection(),
                                 ctl,
@@ -629,7 +630,7 @@ fn announced_view_blocks_relative_focus_until_it_arrives() {
                         &json!({"type":"session_event", "payload":{"session_id":"s1", "event":{
                             "type":"session_view_changed", "payload":{"revision":8}
                         }}}),
-                        window,
+                        (ws.control_connection, std::time::Instant::now(), window),
                         cx,
                     );
                     assert_eq!(ws.revision, 7);

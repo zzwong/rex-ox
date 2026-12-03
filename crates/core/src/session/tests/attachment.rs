@@ -223,7 +223,8 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                             "type": "response",
                             "id": id,
                             "seq": 10,
-                            "payload": {"attach_all": {"sessions": sessions_json(&current_sessions)}}
+                            "payload": {"attach_all": {"sessions": sessions_json(&current_sessions)},
+                                        "server_status": {"instance_id": "fixture-run"}}
                         }),
                         "session.list" if script.drop_list_reply => break,
                         "session.list" => {
@@ -993,6 +994,7 @@ async fn connect_host_target_create_session_named_and_unnamed() {
     .await
     .unwrap();
     assert_eq!(attached.session_id, "s-new");
+    assert_eq!(attached.instance_id.as_deref(), Some("fixture-run"));
     assert!(attached.sessions.iter().any(|s| s.id == "s-new" && s.label == "deploy"));
     attached.ctl.close();
     let log = srv.await.unwrap();

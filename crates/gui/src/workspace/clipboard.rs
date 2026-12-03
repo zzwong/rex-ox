@@ -1,13 +1,16 @@
 //! OSC 52 writes belong to the pane the user is looking at and must not replace a newer copy.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, VecDeque},
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
 use gpui_kit::{prelude::*, *};
 use rex_core::{
     clipboard::{Chunk, Write},
+    control::Control,
     server::canonical_address,
     view::SessionView,
 };
@@ -17,6 +20,8 @@ use super::Workspace;
 
 const BLOCKED_NOTICE_INTERVAL: Duration = Duration::from_secs(10);
 const CLIPBOARD_HISTORY: usize = 1024;
+
+pub(super) type Source<'a> = (u64, Instant, &'a Window);
 
 #[derive(PartialEq, Eq, Hash)]
 enum Origin {
@@ -30,7 +35,7 @@ type PaneKey = (SessionKey, String);
 #[derive(Default)]
 struct ClipboardState {
     blocked_until: HashMap<PaneKey, Instant>,
-    accepted: HashMap<SessionKey, VecDeque<(String, u64)>>,
+    instances: HashMap<String, Weak<RefCell<History>>>,
     next_copy: u64,
     last_written: u64,
 }
@@ -42,20 +47,14 @@ impl ClipboardState {
         claim(&mut self.blocked_until, pane, now, BLOCKED_NOTICE_INTERVAL)
     }
 
-    fn begin_copy(&mut self, (session, block): PaneKey, id: Option<u64>) -> Option<u64> {
-        if let Some(id) = id {
-            // An inline event can still be queued in another window after Rex drops its text.
-            let history = self.accepted.entry(session).or_default();
-            let event = (block, id);
-            if history.contains(&event) {
-                return None;
-            }
-            if history.len() == CLIPBOARD_HISTORY {
-                history.pop_front();
-            }
-            history.push_back(event);
-        }
-        Some(self.reserve_copy())
+    fn history(&mut self, instance: &str) -> Rc<RefCell<History>> {
+        self.instances.retain(|_, history| history.strong_count() != 0);
+        let entry = self.instances.entry(instance.to_owned()).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let history = Rc::default();
+            *entry = Rc::downgrade(&history);
+            history
+        })
     }
 
     fn reserve_copy(&mut self) -> u64 {
@@ -69,6 +68,30 @@ pub(crate) fn write_explicit_clipboard(text: String, cx: &mut App) {
     let state = cx.default_global::<ClipboardState>();
     state.last_written = state.reserve_copy();
     cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+#[derive(Default)]
+struct History(HashMap<String, VecDeque<(String, u64)>>);
+
+impl History {
+    fn claim(&mut self, session: &str, block: &str, id: u64) -> bool {
+        let history = self.0.entry(session.to_owned()).or_default();
+        if history.iter().any(|(pane, copy)| pane == block && *copy == id) {
+            return false;
+        }
+        if history.len() == CLIPBOARD_HISTORY {
+            history.pop_front();
+        }
+        history.push_back((block.to_owned(), id));
+        true
+    }
+}
+
+pub(super) struct Binding {
+    history: Rc<RefCell<History>>,
+    connection: u64,
+    client: Option<String>,
+    admitted_at: Instant,
 }
 
 fn claim<K: Eq + std::hash::Hash>(claims: &mut HashMap<K, Instant>, key: K, now: Instant, ttl: Duration) -> bool {
@@ -91,6 +114,30 @@ struct ReadSource {
 }
 
 impl Workspace {
+    pub(super) fn bind_clipboard(&mut self, instance: &str, connection: u64, cx: &mut Context<Self>) {
+        if instance.trim().is_empty() || self.clipboard_binding.as_ref().is_some_and(|b| b.connection == connection) {
+            return;
+        }
+        self.clipboard_binding = Some(Binding {
+            // Join before releasing the dormant scope: it may be the same one.
+            history: cx.default_global::<ClipboardState>().history(instance),
+            connection,
+            client: self.ctl.as_ref().and_then(|ctl| ctl.client_on_connection(connection)),
+            admitted_at: Instant::now(),
+        });
+    }
+
+    pub(super) fn resume_clipboard(&mut self, ctl: &Control, connection: u64) -> bool {
+        let Some(binding) = &mut self.clipboard_binding else { return false };
+        if ctl.same_client_on_connection(binding.connection, connection)
+            && binding.client.as_ref().is_some_and(|id| ctl.client_on_connection(connection).as_ref() == Some(id))
+        {
+            binding.connection = connection;
+            return true;
+        }
+        false
+    }
+
     fn clipboard_pane(&self, block: &str) -> PaneKey {
         // The same pane may be reached through different server addresses.
         let host = SessionView::of(&self.view)
@@ -143,19 +190,30 @@ impl Workspace {
             && self.accept_clipboard_write(&source.block, window, cx)
     }
 
-    pub(super) fn on_clipboard_written(&mut self, ev: &Value, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn on_clipboard_written(&mut self, ev: &Value, source: Source<'_>, cx: &mut Context<Self>) {
+        let (connection, received_at, window) = source;
+        if !self.current_control(connection) || matches!(self.link, super::Link::Lost(_)) {
+            return;
+        }
         let Some(block) = ev["block_id"].as_str() else { return };
         let fields = &ev["payload"];
         let Some(write) = Write::parse(fields) else { return };
+        let id = fields["id"].as_u64();
+        if id.is_some()
+            && self.clipboard_binding.as_ref().is_none_or(|b| b.connection != connection || received_at < b.admitted_at)
+        {
+            return;
+        }
         if !self.accept_clipboard_write(block, window, cx) {
             return;
         }
-        // Windows can receive the same event on different turns of the UI loop,
-        // with focus moving between deliveries.
-        let id = fields["id"].as_u64();
-        let Some(copy) = cx.default_global::<ClipboardState>().begin_copy(self.clipboard_pane(block), id) else {
+        // Focus can move between windows while another delivery is still queued.
+        if let (Some(id), Some(binding)) = (id, &self.clipboard_binding)
+            && !binding.history.borrow_mut().claim(&self.session_id, block, id)
+        {
             return;
-        };
+        }
+        let copy = cx.default_global::<ClipboardState>().reserve_copy();
         let mut read = match write {
             Write::Inline(text) => {
                 self.write_osc_clipboard(copy, text.to_owned(), cx);
@@ -171,7 +229,7 @@ impl Workspace {
             session: self.session_id.clone(),
             block: block.to_owned(),
             control_incarnation: self.control_incarnation,
-            connection: self.control_connection,
+            connection,
             copy,
         };
         cx.spawn(async move |_, cx| {
@@ -211,7 +269,7 @@ pub(super) mod tests {
     use futures::{SinkExt, StreamExt};
     use rex_core::control::{Control, Event};
     use serde_json::json;
-    use tokio::{runtime::Runtime, sync::mpsc};
+    use tokio::{io::AsyncWriteExt, net::TcpListener, runtime::Runtime, sync::mpsc};
     use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
@@ -220,14 +278,15 @@ pub(super) mod tests {
         workspace::{
             Command, Link,
             tests::{
-                TestPeer, open_test_workspace, test_control_peer, with_test_clipboard_workspace,
-                with_test_workspace_using,
+                TestPeer, accept_test_stream_as, open_test_workspace, test_workspace_root,
+                with_test_clipboard_workspace, with_test_workspace_using,
             },
         },
     };
 
     struct Peer {
         rt: Runtime,
+        listener: TcpListener,
         socket: TestPeer,
         events: mpsc::UnboundedReceiver<Event>,
         ctl: Control,
@@ -236,8 +295,31 @@ pub(super) mod tests {
     impl Peer {
         fn new() -> Self {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let (ctl, events, socket) = rt.block_on(test_control_peer());
-            Self { rt, socket, events, ctl }
+            let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (ctl, socket) =
+                rt.block_on(async { tokio::join!(Control::connect(&endpoint), Self::accept(&listener, false)) });
+            let (ctl, events) = ctl.unwrap();
+            Self { rt, listener, socket, events, ctl }
+        }
+
+        async fn accept(listener: &TcpListener, resumed: bool) -> TestPeer {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (stream, _) = listener.accept().await.unwrap();
+                accept_test_stream_as(stream, resumed, 1_048_576, &listener.local_addr().unwrap().to_string()).await
+            })
+            .await
+            .unwrap()
+        }
+
+        fn reconnect(&mut self, resumed: bool) -> [Event; 2] {
+            self.rt.block_on(async {
+                self.socket.get_mut().shutdown().await.unwrap();
+                self.socket = Self::accept(&self.listener, resumed).await;
+                let events = [self.events.recv().await.unwrap(), self.events.recv().await.unwrap()];
+                assert!(matches!(events, [Event::Lost(_), Event::Back { resumed: actual, .. }] if actual == resumed));
+                events
+            })
         }
 
         fn install(&self, ws: &mut Workspace) {
@@ -248,16 +330,24 @@ pub(super) mod tests {
         }
 
         fn request(&mut self, method: &str) -> Value {
-            let message =
-                self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), self.socket.next()).await });
-            let message = message.unwrap_or_else(|_| panic!("missing {method} request")).unwrap().unwrap();
-            let value: Value = serde_json::from_str(message.into_text().unwrap().as_str()).unwrap();
+            let value = self.next_request();
             assert_eq!(value["method"], method, "{value}");
             value
         }
 
+        fn next_request(&mut self) -> Value {
+            let message =
+                self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), self.socket.next()).await });
+            serde_json::from_str(message.expect("missing request").unwrap().unwrap().into_text().unwrap().as_str())
+                .unwrap()
+        }
+
         fn send_event(&mut self, event: Value) -> Event {
-            let wire = json!({"type": "event", "seq": 1, "payload": event});
+            self.send_event_at(1, event)
+        }
+
+        fn send_event_at(&mut self, seq: u64, event: Value) -> Event {
+            let wire = json!({"type": "event", "seq": seq, "payload": event});
             self.rt.block_on(async {
                 tokio::time::timeout(Duration::from_secs(2), async {
                     self.socket.send(Message::text(wire.to_string())).await.unwrap();
@@ -280,6 +370,17 @@ pub(super) mod tests {
             self.rt.block_on(tokio::task::yield_now());
         }
 
+        fn expect_no_subscription(&mut self) {
+            if let Some(req) = self
+                .rt
+                .block_on(async { tokio::time::timeout(Duration::from_millis(50), self.socket.next()).await.ok() })
+            {
+                let req: Value = serde_json::from_str(req.unwrap().unwrap().into_text().unwrap().as_str()).unwrap();
+                assert_eq!(req["method"], "help.all");
+                self.expect_quiet();
+            }
+        }
+
         fn expect_quiet(&mut self) {
             assert!(self.rt.block_on(async {
                 tokio::time::timeout(Duration::from_millis(50), self.socket.next()).await.is_err()
@@ -287,10 +388,12 @@ pub(super) mod tests {
         }
     }
 
-    fn open_fixture(handle: WindowHandle<Workspace>, cx: &mut App) -> Entity<Workspace> {
+    fn open_fixture(handle: WindowHandle<Workspace>, peer: &Peer, cx: &mut App) -> Entity<Workspace> {
         assert_eq!(handle.is_active(cx), Some(true));
         let workspace = handle.entity(cx).unwrap();
         workspace.update(cx, |ws, _| {
+            peer.install(ws);
+            ws.server = format!("http://{}", peer.listener.local_addr().unwrap());
             ws.session_id = "shown".into();
             // Clipboard events use control; this fixture doesn't open terminal data streams.
             ws.view = json!({"active_window_id": "front", "windows": [
@@ -314,7 +417,14 @@ pub(super) mod tests {
 
     fn deliver_payload(handle: WindowHandle<Workspace>, session: &str, block: &str, payload: Value, cx: &mut App) {
         handle
-            .update(cx, |ws, window, cx| ws.on_server_event(1, &clipboard_event(session, block, payload), window, cx))
+            .update(cx, |ws, window, cx| {
+                ws.on_server_event(
+                    1,
+                    &clipboard_event(session, block, payload),
+                    (ws.control_connection, Instant::now(), window),
+                    cx,
+                );
+            })
             .unwrap();
     }
 
@@ -349,9 +459,9 @@ pub(super) mod tests {
                 let mut peer = Peer::new();
                 let (tx, rx) = mpsc::unbounded_channel();
                 let workspace = app.update(|cx| {
-                    let workspace = open_fixture(handle, cx);
+                    let workspace = open_fixture(handle, &peer, cx);
                     workspace.update(cx, |ws, cx| {
-                        peer.install(ws);
+                        ws.bind_clipboard("fixture", peer.ctl.connection(), cx);
                         ws.pump_events(rx, cx);
                     });
                     cx.write_to_clipboard(ClipboardItem::new_string("seed".into()));
@@ -395,7 +505,8 @@ pub(super) mod tests {
     #[::core::prelude::v1::test]
     fn only_the_front_tabs_focused_pane_copies() {
         with_test_workspace_using(module_path!(), "only_the_front_tabs_focused_pane_copies", true, |handle, cx| {
-            let workspace = open_fixture(handle, cx);
+            let peer = Peer::new();
+            let workspace = open_fixture(handle, &peer, cx);
             deliver(handle, "shown", "focused", "copied", cx);
             assert_eq!(clipboard(cx), "copied");
             assert_eq!(take_toast(&workspace, cx).as_deref(), Some("Copied from the terminal"));
@@ -425,7 +536,8 @@ pub(super) mod tests {
             "inactive_window_does_not_copy_or_start_a_cooldown",
             true,
             |handle, cx| {
-                let workspace = open_fixture(handle, cx);
+                let peer = Peer::new();
+                let workspace = open_fixture(handle, &peer, cx);
                 let other = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
                 other.update(cx, |_, window, _| window.activate_window()).unwrap();
                 assert_eq!(cx.active_window(), Some(other.into()));
@@ -443,7 +555,8 @@ pub(super) mod tests {
     #[::core::prelude::v1::test]
     fn palette_and_dialogs_block_the_focused_pane() {
         with_test_workspace_using(module_path!(), "palette_and_dialogs_block_the_focused_pane", true, |handle, cx| {
-            let workspace = open_fixture(handle, cx);
+            let peer = Peer::new();
+            let workspace = open_fixture(handle, &peer, cx);
             cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
             let assert_blocked = |cx: &mut App| {
                 deliver(handle, "shown", "focused", "not copied", cx);
@@ -463,11 +576,10 @@ pub(super) mod tests {
             assert_blocked(cx);
             handle.update(cx, |ws, window, cx| ws.finish_rename(false, window, cx)).unwrap();
 
-            let peer = Peer::new();
             handle
                 .update(cx, |ws, window, cx| {
-                    peer.install(ws);
                     ws.link = Link::Up;
+                    ws.local_server = ws.server.clone();
                     ws.note_pane_key();
                     ws.prompt_requested(
                         ws.control_connection,
@@ -505,11 +617,10 @@ pub(super) mod tests {
             "a_click_transfers_clipboard_focus_before_the_view_arrives",
             true,
             |handle, cx| {
-                let workspace = open_fixture(handle, cx);
                 let mut peer = Peer::new();
+                let workspace = open_fixture(handle, &peer, cx);
                 deliver(handle, "shown", "focused", "original copy", cx);
                 workspace.update(cx, |ws, cx| {
-                    peer.install(ws);
                     ws.focus_pane("unfocused", cx);
                     ws.on_view(ws.view.clone());
                 });
@@ -521,7 +632,7 @@ pub(super) mod tests {
                         ws.on_server_event(
                             1,
                             &session_event("shown", "session_view_changed", json!({"revision": 1})),
-                            window,
+                            (peer.ctl.connection(), Instant::now(), window),
                             cx,
                         );
                     })
@@ -571,12 +682,11 @@ pub(super) mod tests {
             "renaming_another_tab_does_not_wait_for_the_view_to_copy",
             true,
             |handle, cx| {
-                open_fixture(handle, cx);
                 let mut peer = Peer::new();
+                open_fixture(handle, &peer, cx);
                 deliver(handle, "shown", "focused", "original copy", cx);
                 handle
                     .update(cx, |ws, window, cx| {
-                        peer.install(ws);
                         ws.on_server_event(
                             1,
                             &session_event(
@@ -584,13 +694,13 @@ pub(super) mod tests {
                                 "window_label_changed",
                                 json!({"window_id": "other", "label": "Renamed"}),
                             ),
-                            window,
+                            (peer.ctl.connection(), Instant::now(), window),
                             cx,
                         );
                         ws.on_server_event(
                             2,
                             &session_event("shown", "session_view_changed", json!({"revision": 1})),
-                            window,
+                            (peer.ctl.connection(), Instant::now(), window),
                             cx,
                         );
                     })
@@ -611,14 +721,8 @@ pub(super) mod tests {
             module_path!(),
             "an_unanswered_insert_file_does_not_block_the_reactivated_window",
             |handle, app| {
-                let workspace = app.update(|cx| open_fixture(handle, cx));
                 let peer = Peer::new();
-                app.update(|cx| {
-                    workspace.update(cx, |ws, cx| {
-                        peer.install(ws);
-                        ws.insert_file(cx);
-                    })
-                });
+                app.update(|cx| open_fixture(handle, &peer, cx).update(cx, |ws, cx| ws.insert_file(cx)));
                 // The test platform leaves the chooser unanswered.
                 app.update(|cx| {
                     let chooser = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).unwrap();
@@ -660,9 +764,9 @@ pub(super) mod tests {
                 let mut peer = Peer::new();
                 let (tx, rx) = mpsc::unbounded_channel();
                 let workspace = app.update(|cx| {
-                    let workspace = open_fixture(handle, cx);
+                    let workspace = open_fixture(handle, &peer, cx);
                     workspace.update(cx, |ws, cx| {
-                        peer.install(ws);
+                        ws.bind_clipboard("fixture", peer.ctl.connection(), cx);
                         ws.pump_events(rx, cx);
                     });
                     cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
@@ -764,8 +868,8 @@ pub(super) mod tests {
             let mut peer = Peer::new();
             let (tx, rx) = mpsc::unbounded_channel();
             app.update(|cx| {
-                open_fixture(handle, cx).update(cx, |ws, cx| {
-                    peer.install(ws);
+                open_fixture(handle, &peer, cx).update(cx, |ws, cx| {
+                    ws.bind_clipboard("fixture", peer.ctl.connection(), cx);
                     ws.pump_events(rx, cx);
                 });
                 cx.write_to_clipboard(ClipboardItem::new_string("seed".into()));
@@ -849,9 +953,9 @@ pub(super) mod tests {
                 let mut peer = Peer::new();
                 let (tx, rx) = mpsc::unbounded_channel();
                 let workspace = app.update(|cx| {
-                    let workspace = open_fixture(handle, cx);
+                    let workspace = open_fixture(handle, &peer, cx);
                     workspace.update(cx, |ws, cx| {
-                        peer.install(ws);
+                        ws.bind_clipboard("fixture", peer.ctl.connection(), cx);
                         ws.pump_events(rx, cx);
                     });
                     cx.write_to_clipboard(ClipboardItem::new_string("seed".into()));
@@ -895,31 +999,298 @@ pub(super) mod tests {
         );
     }
 
+    fn clipboard_pump(ws: &Entity<Workspace>, instance: &str, cx: &mut App) -> mpsc::UnboundedSender<Event> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        ws.update(cx, |ws, cx| {
+            ws.attachments = Some(crate::attachments::Attachments::new(
+                ws.ctl.clone().unwrap(),
+                ws.control_connection,
+                "shown".into(),
+            ));
+            ws.control_client_since = ws.control_connection;
+            ws.bind_clipboard(instance, ws.control_connection, cx);
+            ws.pump_events(rx, cx);
+        });
+        tx
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_recovery_waits_for_proof_only_without_continuity() {
+        with_test_clipboard_workspace(
+            module_path!(),
+            "clipboard_recovery_waits_for_proof_only_without_continuity",
+            |handle, app| {
+                let mut peer = Peer::new();
+                let tx = app.update(|cx| clipboard_pump(&open_fixture(handle, &peer, cx), "A", cx));
+                let event = |id, text: &str| clipboard_event("shown", "focused", json!({"id":id,"text":text}));
+                let emit = |peer: &mut Peer, id: u64, text: &str| {
+                    tx.send(peer.send_event_at(id + 1, event(id, text))).unwrap()
+                };
+                for id in 1..=33 {
+                    let text = format!("A{id}");
+                    emit(&mut peer, id, &text);
+                    app.run_until_parked();
+                    assert_eq!(app.read(clipboard), text);
+                }
+                let stale_inline = peer.send_event(clipboard_event("shown", "focused", json!({"text":"stale inline"})));
+                let stale_read = peer.send_event(clipboard_event("shown", "focused", json!({"id":35,"bytes":8})));
+                let recover = |app: &mut TestApp, peer: &mut Peer, resumes: &[bool]| {
+                    for &resumed in resumes {
+                        for step in peer.reconnect(resumed) {
+                            tx.send(step).unwrap();
+                        }
+                    }
+                    app.run_until_parked();
+                    let mut subscribed = false;
+                    loop {
+                        let req = peer.next_request();
+                        match req["method"].as_str().unwrap() {
+                            "client.keymap" => break (req, subscribed),
+                            "session.attach_all" if resumes == [true] => subscribed = true,
+                            method => assert_eq!(method, "help.all"),
+                        }
+                    }
+                };
+                let subscription = |peer: &mut Peer| loop {
+                    let req = peer.next_request();
+                    if req["method"] == "session.attach_all" {
+                        break;
+                    }
+                    assert_eq!(req["method"], "help.all");
+                };
+                let (keymap, subscribed) = recover(app, &mut peer, &[true]);
+                if !subscribed {
+                    subscription(&mut peer); // A continuous resume doesn't wait for keymap.
+                }
+                tx.send(stale_inline).unwrap();
+                tx.send(stale_read).unwrap();
+                emit(&mut peer, 1, "A1");
+                app.run_until_parked();
+                peer.expect_no_subscription();
+                assert_eq!(app.read(clipboard), "A33");
+                emit(&mut peer, 34, "A34");
+                app.run_until_parked();
+                assert_eq!(app.read(clipboard), "A34");
+                peer.reply(&keymap, json!({"payload":{"config":{"instance_id":"A"}}}));
+                app.run_until_parked();
+
+                for (resumes, proof, new_run) in [
+                    (&[false, true][..], json!({"payload":{"config":{"instance_id":"A"}}}), false),
+                    (&[false][..], json!({"error":{"code":"method_not_found","message":"fixture"}}), false),
+                    (&[false][..], json!({"payload":{"config":{"instance_id":"  "}}}), false),
+                    (&[false][..], json!({"payload":{"config":{"instance_id":"B"}}}), true),
+                ] {
+                    let (keymap, _) = recover(app, &mut peer, resumes);
+                    // Drive the reader while proof is outstanding, but hold one event from the UI.
+                    let early = peer.send_event(event(35, "early"));
+                    emit(&mut peer, 36, "unproven");
+                    app.run_until_parked();
+                    app.update(|cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string("desktop".into()));
+                    });
+                    // The help read, unlike the subscription, is allowed to run ahead.
+                    peer.expect_no_subscription();
+                    peer.reply(&keymap, proof);
+                    app.run_until_parked();
+                    subscription(&mut peer);
+                    tx.send(early).unwrap();
+                    app.run_until_parked();
+                    assert_eq!(app.read(clipboard), "desktop");
+                    emit(&mut peer, 1, "A1"); // Same text and ID on a new process.
+                    app.run_until_parked();
+                    assert_eq!(app.read(clipboard), if new_run { "A1" } else { "desktop" });
+                    assert_eq!(app.read(|cx| cx.global::<ClipboardState>().last_written), 34 + u64::from(new_run));
+                }
+                for (id, text) in [(2, "B2"), (3, "B3")] {
+                    emit(&mut peer, id, text);
+                    app.run_until_parked();
+                    assert_eq!(app.read(clipboard), text);
+                }
+                assert_eq!(app.read(|cx| cx.global::<ClipboardState>().last_written), 37);
+            },
+        );
+    }
+
     #[::core::prelude::v1::test]
     fn a_late_duplicate_in_another_window_cannot_overwrite_a_newer_copy() {
         with_test_clipboard_workspace(
             module_path!(),
             "a_late_duplicate_in_another_window_cannot_overwrite_a_newer_copy",
             |handle, app| {
-                let event = json!({"id": 1, "text": "old copy"});
-                let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-                let other = app.update(|cx| {
-                    open_fixture(handle, cx);
-                    deliver_payload(handle, "shown", "focused", event.clone(), cx);
-                    assert_eq!(clipboard(cx), "old copy");
-                    open_test_workspace(rt.handle(), cx)
+                let event = clipboard_event("shown", "focused", json!({"id": 1, "text": "old copy"}));
+                let (mut a, mut b) = (Peer::new(), Peer::new());
+                assert_ne!(a.ctl.client_on_connection(1), b.ctl.client_on_connection(1));
+                let (other, first, tx_a) = app.update(|cx| {
+                    let first = open_fixture(handle, &a, cx);
+                    let tx = clipboard_pump(&first, "B", cx);
+                    (open_test_workspace(b.rt.handle(), cx), first, tx)
                 });
                 app.update(|cx| other.update(cx, |_, window, _| window.activate_window()).unwrap());
+                let (second, tx_b) = app.update(|cx| {
+                    let second = open_fixture(other, &b, cx);
+                    let tx = clipboard_pump(&second, "B", cx);
+                    (second, tx)
+                });
+                tx_a.send(a.send_event_at(12, event.clone())).unwrap(); // Inactive delivery does not claim.
+                tx_b.send(b.send_event_at(23, event.clone())).unwrap();
+                app.run_until_parked();
+                assert_eq!(app.read(clipboard), "old copy");
                 app.update(|cx| {
-                    let workspace = open_fixture(other, cx);
-                    workspace.update(cx, |ws, _| ws.server = "http://127.0.0.1:9000".into());
-                    deliver_payload(other, "shown", "focused", json!({"id": 2, "text": "newer copy"}), cx);
-                    assert_eq!(clipboard(cx), "newer copy");
+                    assert_eq!(take_toast(&first, cx), None);
+                    assert_eq!(take_toast(&second, cx).as_deref(), Some("Copied from the terminal"));
+                    cx.write_to_clipboard(ClipboardItem::new_string("newer copy".into()));
+                    handle.update(cx, |_, window, _| window.activate_window()).unwrap();
                 });
                 app.advance_clock(Duration::from_secs(61));
+                tx_a.send(a.send_event_at(34, event)).unwrap();
+                deliver_large(&mut a, &tx_a, app, 1, "focused");
+                a.expect_quiet();
+                assert_eq!(app.read(clipboard), "newer copy");
+                assert_eq!(app.update(|cx| take_toast(&first, cx)), None);
+                assert_eq!(app.read(|cx| cx.global::<ClipboardState>().last_written), 1);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_recovery_reply_order_preserves_latest_shortcuts_and_own_readiness() {
+        clipboard_recovery_reply_order(
+            stringify!(clipboard_recovery_reply_order_preserves_latest_shortcuts_and_own_readiness),
+            false,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_recovery_newer_reply_first_preserves_own_readiness() {
+        clipboard_recovery_reply_order(stringify!(clipboard_recovery_newer_reply_first_preserves_own_readiness), true);
+    }
+
+    fn clipboard_recovery_reply_order(name: &str, newer_first: bool) {
+        with_test_clipboard_workspace(module_path!(), name, |handle, app| {
+            let mut peer = Peer::new();
+            let (workspace, tx) = app.update(|cx| {
+                let workspace = open_fixture(handle, &peer, cx);
+                let tx = clipboard_pump(&workspace, "A", cx);
+                (workspace, tx)
+            });
+            let before = app.read(|cx| cx.global::<ClipboardState>().last_written);
+            let previous_hash = app.read(|cx| workspace.read(cx).server_keymap.as_ref().map(|m| m.hash.clone()));
+            for event in peer.reconnect(false) {
+                tx.send(event).unwrap();
+            }
+            app.run_until_parked();
+            let next_keymap = |peer: &mut Peer| loop {
+                let request = peer.next_request();
+                match request["method"].as_str().unwrap() {
+                    "client.keymap" => break request,
+                    method => assert_eq!(method, "help.all"),
+                }
+            };
+            let recovery = next_keymap(&mut peer);
+            app.update(|cx| workspace.update(cx, |ws, _| ws.fetch_keymap()));
+            app.run_until_parked();
+            let newer = next_keymap(&mut peer);
+            let newest = app.read(|cx| workspace.read(cx).keymap_request);
+            assert_ne!(recovery["id"], newer["id"]);
+            peer.expect_no_subscription();
+
+            let reply = |peer: &mut Peer, request: &Value, hash: &str| {
+                peer.reply(request, json!({"payload":{"config":{"instance_id":"B","hash":hash}}}));
+            };
+            if newer_first {
+                reply(&mut peer, &newer, "newer");
+                app.run_until_parked();
+                peer.expect_no_subscription();
+                app.read(|cx| {
+                    let ws = workspace.read(cx);
+                    assert_eq!(ws.server_keymap.as_ref().map(|m| m.hash.as_str()), Some("newer"));
+                    assert_eq!(ws.keymap_stamp, Some((ws.control_connection, newest)));
+                });
+            }
+
+            reply(&mut peer, &recovery, "recovery");
+            app.run_until_parked();
+            loop {
+                let request = peer.next_request();
+                match request["method"].as_str().unwrap() {
+                    "session.attach_all" => break,
+                    method => assert_eq!(method, "help.all"),
+                }
+            }
+            if !newer_first {
+                app.read(|cx| {
+                    let ws = workspace.read(cx);
+                    assert_eq!(ws.server_keymap.as_ref().map(|m| &m.hash), previous_hash.as_ref());
+                    assert_ne!(ws.keymap_stamp, Some((ws.control_connection, newest)));
+                });
+                reply(&mut peer, &newer, "newer");
+                app.run_until_parked();
+            }
+
+            peer.expect_no_subscription();
+            app.read(|cx| {
+                let ws = workspace.read(cx);
+                assert_eq!(ws.server_keymap.as_ref().map(|m| m.hash.as_str()), Some("newer"));
+                assert_eq!(ws.keymap_stamp, Some((ws.control_connection, newest)));
+                assert_eq!(ws.clipboard_binding.as_ref().map(|b| b.connection), Some(ws.control_connection));
+                assert_eq!(cx.global::<ClipboardState>().last_written, before);
+            });
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn clipboard_proof_cannot_cross_a_root_replacement() {
+        with_test_clipboard_workspace(
+            module_path!(),
+            "clipboard_proof_cannot_cross_a_root_replacement",
+            |handle, app| {
+                let (mut old_peer, new_peer) = (Peer::new(), Peer::new());
+                let (ready, mut proof) = tokio::sync::oneshot::channel();
+                let old = app.update(|cx| {
+                    let old = open_fixture(handle, &old_peer, cx);
+                    old.update(cx, |ws, _| ws.fetch_keymap_with_completion(Some(ready)));
+                    old
+                });
+                let keymap = old_peer.request("client.keymap");
+                let new = app.update(|cx| {
+                    handle
+                        .update(cx, |_, window, cx| {
+                            window.replace_root(cx, |window, cx| test_workspace_root(new_peer.rt.handle(), window, cx));
+                        })
+                        .unwrap();
+                    open_fixture(handle, &new_peer, cx)
+                });
+                assert_eq!(old_peer.ctl.connection(), new_peer.ctl.connection());
+                old_peer.reply(&keymap, json!({"payload":{"config":{"instance_id":"old"}}}));
+                app.run_until_parked();
+                assert!(matches!(proof.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+                app.read(|cx| {
+                    assert!(old.read(cx).clipboard_binding.is_none());
+                    assert!(new.read(cx).clipboard_binding.is_none());
+                });
+
+                let (ready, mut foreign_proof) = tokio::sync::oneshot::channel();
                 app.update(|cx| {
-                    deliver_payload(other, "shown", "focused", event, cx);
-                    assert_eq!(clipboard(cx), "newer copy");
+                    new.update(cx, |ws, _| {
+                        let client = format!("foreign-{}", ws.ctl.as_ref().unwrap().client_id);
+                        ws.msg_tx
+                            .send(crate::workspace::Msg::Keymap {
+                                client,
+                                incarnation: ws.control_incarnation,
+                                connection: ws.control_connection,
+                                request: ws.keymap_request,
+                                value: Some(json!({"config":{"instance_id":"foreign"}})),
+                                ready: Some(ready),
+                            })
+                            .unwrap();
+                    });
+                });
+                app.run_until_parked();
+                assert!(matches!(foreign_proof.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+                app.read(|cx| {
+                    let ws = new.read(cx);
+                    assert!(ws.clipboard_binding.is_none());
+                    assert!(ws.keymap_stamp.is_none());
                 });
             },
         );
@@ -928,14 +1299,22 @@ pub(super) mod tests {
     #[::core::prelude::v1::test]
     fn clipboard_history_is_bounded_per_session() {
         let mut state = ClipboardState::default();
-        let pane = |session: &str| ((Origin::Host("fixture".into()), session.into()), "pane".into());
-        assert!(state.begin_copy(pane("other"), Some(0)).is_some());
+        let a = state.history("A");
+        let b = state.history("B");
+        assert!(a.borrow_mut().claim("other", "pane", 0));
         for id in 0..=CLIPBOARD_HISTORY as u64 {
-            assert!(state.begin_copy(pane("shown"), Some(id)).is_some());
+            assert!(a.borrow_mut().claim("shown", "pane", id));
         }
-        assert!(state.begin_copy(pane("shown"), Some(1)).is_none());
-        assert!(state.begin_copy(pane("shown"), Some(0)).is_some());
-        assert!(state.begin_copy(pane("other"), Some(0)).is_none());
+        assert!(!a.borrow_mut().claim("shown", "pane", 1));
+        assert!(b.borrow_mut().claim("shown", "pane", 1));
+        assert!(a.borrow_mut().claim("shown", "pane", 0));
+        assert!(!a.borrow_mut().claim("other", "pane", 0));
+        let same = state.history("A");
+        drop(a);
+        assert!(!same.borrow_mut().claim("shown", "pane", 2));
+        drop(same);
+        assert!(state.history("A").borrow_mut().claim("shown", "pane", 2));
+        assert!(!b.borrow_mut().claim("shown", "pane", 1));
     }
 
     #[::core::prelude::v1::test]

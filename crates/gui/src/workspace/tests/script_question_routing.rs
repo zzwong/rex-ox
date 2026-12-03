@@ -175,6 +175,7 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
                             host_name: "Host B".into(),
                             attached: session::AttachedHost {
                                 server: b_addr.clone(),
+                                instance_id: None,
                                 connection: b_ctl.connection(),
                                 ctl: b_ctl.clone(),
                                 events: b_events,

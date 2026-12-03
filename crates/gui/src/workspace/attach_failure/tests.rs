@@ -1114,6 +1114,7 @@ fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
                     let seq = ws.switches.restore_fallback.as_ref().unwrap().seq;
                     let attached = session::AttachedHost {
                         server: ws.local_server.clone(),
+                        instance_id: None,
                         connection: ctl.connection(),
                         ctl,
                         events,

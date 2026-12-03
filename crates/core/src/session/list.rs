@@ -69,7 +69,24 @@ pub async fn bootstrap_on_connection(ctl: &Control, connection: u64) -> Result<(
     Ok((entries(&r["attach_all"]["sessions"]), seq))
 }
 
-pub(super) async fn bootstrap_reply(ctl: &Control, connection: u64) -> Result<(Value, u64)> {
+/// The inventory, watermark and process identity from the same pinned reply.
+pub async fn bootstrap_inventory(
+    ctl: &Control,
+    connection: u64,
+    strict: bool,
+) -> Result<(Vec<SessionEntry>, u64, Option<String>)> {
+    let (reply, seq) = bootstrap_reply(ctl, connection).await?;
+    let rows = &reply["attach_all"]["sessions"];
+    let sessions = if strict {
+        checked_entries(rows.as_array().context("missing launch target inventory")?)?
+    } else {
+        entries(rows)
+    };
+    let instance_id = reply["server_status"]["instance_id"].as_str().filter(|id| !id.trim().is_empty());
+    Ok((sessions, seq, instance_id.map(str::to_owned)))
+}
+
+async fn bootstrap_reply(ctl: &Control, connection: u64) -> Result<(Value, u64)> {
     let args = json!({"event_scope": "all", "attach_session_ids": []});
     ctl.call_seq_on_connection(connection, "session.bootstrap", args).await
 }
