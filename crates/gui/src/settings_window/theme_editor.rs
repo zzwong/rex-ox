@@ -861,20 +861,32 @@ impl SettingsWindow {
             let slot = || div().size(px(22.0)).flex_shrink_0();
             let reset = match set {
                 None => slot().into_any_element(),
-                Some(_) => slot()
-                    .id(("theme-editor-icon-reset", key as usize))
-                    .role(Role::Button)
-                    .aria_label(format!("{}: Use {}'s value", key.label(), style.label()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(kit::control_hover(theme)))
-                    .tooltip(kit::text_tooltip(format!("Use {}'s value", style.label()).into(), theme))
-                    .on_click(cx.listener(move |sw, _, _, cx| sw.set_theme_icon(key, None, cx)))
-                    .child(compact(IconName::RotateCcw))
-                    .into_any_element(),
+                Some(_) => {
+                    let id = ("theme-editor-icon-reset", key as usize);
+                    let focus = self.control_focus(id, cx);
+                    let ring = self.detail_focus(focus.clone()).keyboard_only();
+                    ring.track(
+                        slot()
+                            .id(id)
+                            .role(Role::Button)
+                            .aria_label(format!("{}: Use {}'s value", key.label(), style.label()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(kit::control_hover(theme)))
+                            .tooltip(kit::text_tooltip(format!("Use {}'s value", style.label()).into(), theme))
+                            .on_click(cx.listener(move |sw, _, window, cx| {
+                                if focus.is_focused(window) {
+                                    sw.focus_theme_editor_name(window, cx);
+                                }
+                                sw.set_theme_icon(key, None, cx);
+                            }))
+                            .child(compact(IconName::RotateCcw)),
+                    )
+                    .into_any_element()
+                }
             };
             div()
                 .flex()
@@ -990,6 +1002,113 @@ pub(super) fn error_text(err: &str, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{Draft, Swatch, TerminalColor, Theme, shuffled_name};
+
+    #[::core::prelude::v1::test]
+    fn theme_icon_reset_buttons_are_keyboard_reachable_and_return_focus() {
+        use super::{IconKey, Section};
+        use crate::{settings::Settings, settings_window::model::Page};
+        use gpui_kit::{AppContext, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+
+        crate::workspace::tests::with_test_clipboard_workspace(
+            module_path!(),
+            stringify!(theme_icon_reset_buttons_are_keyboard_reachable_and_return_focus),
+            |_, app| {
+                let settings = app.update(|cx| {
+                    let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
+                    let local = format!("unix://{}", socket.display());
+                    super::super::open_with(
+                        Page::Section(Section::Themes),
+                        false,
+                        Settings::default(),
+                        None,
+                        local.clone(),
+                        Default::default(),
+                        crate::diagnostics::local(&local, false, true),
+                        None,
+                        cx,
+                    )
+                    .unwrap()
+                });
+                let selected = [IconKey::Gradient, IconKey::Rim];
+                let reset_id = |key: IconKey| ("theme-editor-icon-reset", key as usize);
+                app.update(|cx| {
+                    settings
+                        .update(cx, |sw, window, cx| {
+                            window.activate_window();
+                            sw.open_new_theme(false, window, cx);
+                            sw.set_theme_icon(selected[0], Some(80), cx);
+                            sw.set_theme_icon(selected[1], Some(90), cx);
+                        })
+                        .unwrap();
+                });
+
+                for (position, key) in ["enter", "space"].into_iter().enumerate() {
+                    app.update(|cx| {
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                        })
+                        .unwrap();
+                        let (name, controls) = settings
+                            .update(cx, |sw, _, cx| {
+                                let name = sw.theme_editor.as_ref().unwrap().name.read(cx).focus_handle(cx);
+                                let controls = IconKey::ALL.map(|part| (part, sw.control_focus(reset_id(part), cx)));
+                                (name, controls)
+                            })
+                            .unwrap();
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            assert!(name.is_focused(window));
+                            let mut visited = Vec::new();
+                            let tab = Keystroke::parse("tab").unwrap();
+                            for _ in 0..16 {
+                                window.dispatch_keystroke(tab.clone(), cx);
+                                if name.is_focused(window) {
+                                    break;
+                                }
+                                for (part, handle) in &controls {
+                                    if handle.is_focused(window) {
+                                        visited.push(*part);
+                                    }
+                                }
+                            }
+                            assert!(name.is_focused(window), "dialog Tab cycle wraps to its name");
+                            assert_eq!(visited, selected[position..]);
+                            let (_, target) = controls.iter().find(|(part, _)| *part == selected[position]).unwrap();
+                            for _ in 0..16 {
+                                window.dispatch_keystroke(tab.clone(), cx);
+                                if target.is_focused(window) {
+                                    return;
+                                }
+                            }
+                            panic!("enabled reset is not a Tab stop");
+                        })
+                        .unwrap();
+                        cx.update_window(settings.into(), |_, window, cx| {
+                            let _ = window.draw(cx);
+                            let keystroke = Keystroke::parse(key).unwrap();
+                            window.dispatch_event(
+                                PlatformInput::KeyDown(KeyDownEvent {
+                                    keystroke: keystroke.clone(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                }),
+                                cx,
+                            );
+                            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                        })
+                        .unwrap();
+                        settings
+                            .update(cx, |sw, window, cx| {
+                                let editor = sw.theme_editor.as_ref().unwrap();
+                                assert!(editor.name.read(cx).focus_handle(cx).is_focused(window));
+                                assert_eq!(editor.draft.edited.icons.get(selected[0]), None);
+                                assert_eq!(editor.draft.edited.icons.get(selected[1]), (position == 0).then_some(90));
+                            })
+                            .unwrap();
+                    });
+                }
+            },
+        );
+    }
 
     #[test]
     fn shuffle_skips_existing_names_and_the_name_already_in_the_field() {
