@@ -78,7 +78,7 @@ impl App {
             self.connection_changed();
             return None;
         };
-        if self.closing.pending || self.switches.in_flight {
+        if self.closing.pending || self.attach_attempts.switch_pending() {
             self.status = Some("Wait for the current close, undo or session switch.".into());
             return None;
         }
@@ -127,7 +127,7 @@ impl App {
                 connection,
                 close::UNDO_METHOD,
                 json!({}),
-                Action::Undo { navigation: self.switches.latest },
+                Action::Undo { navigation: self.attach_attempts.selection_serial() },
             );
         }
     }
@@ -166,7 +166,7 @@ impl App {
             Action::Undo { navigation } => match close::restored(reply) {
                 Ok(Some(close::Restored { session, window, block })) => {
                     self.status = Some("Reopened".into());
-                    if self.accepts(connection) && navigation == self.switches.latest {
+                    if self.accepts(connection) && navigation == self.attach_attempts.selection_serial() {
                         if session == self.attachment.session() && !self.attachment.is_closed() {
                             match (block, window) {
                                 (Some(block), _) => self.forget_pane(&block),
@@ -240,11 +240,7 @@ impl App {
         }
         let session = self.attachment.session();
         self.extra_attachments.remove(session);
-        for open in self.opening.values_mut() {
-            if open.session_id == session {
-                open.destroyed = true;
-            }
-        }
+        self.attach_attempts.close_shown(session);
         self.finish_script_question(Answer::Cancelled, Some("Session closed"));
         self.cancel_open_for_context_change();
         self.retire_active_forwards();

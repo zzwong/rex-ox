@@ -552,7 +552,7 @@ impl App {
             self.connection_changed();
             return;
         };
-        if self.switches.in_flight {
+        if self.attach_attempts.switch_pending() {
             self.status = Some("Wait for the session switch before starting a transfer.".into());
             return;
         }
@@ -578,7 +578,7 @@ impl App {
     fn binding_current(&self, binding: &Binding) -> bool {
         self.accepts(binding.connection)
             && self.attachment.session() == binding.session
-            && !self.switches.in_flight
+            && !self.attach_attempts.switch_pending()
             && binding.pane.as_ref().is_none_or(|pane| self.is_terminal(pane))
     }
 

@@ -85,7 +85,7 @@ fn target_gone(error: &anyhow::Error) -> bool {
 impl App {
     pub(super) fn reset_navigation(&mut self) {
         if let Some(pending) = self.navigation.active.take() {
-            self.switches.finish(pending.seq);
+            self.attach_attempts.finish_selection(pending.seq);
             self.refresh_deferred_navigation_view(self.attachment.generation());
         }
         self.navigation.walk = FocusWalk::default();
@@ -98,7 +98,7 @@ impl App {
             self.connection_changed();
             return;
         };
-        if self.switches.in_flight || self.closing.pending || self.navigation.awaiting_paint {
+        if self.attach_attempts.switch_pending() || self.closing.pending || self.navigation.awaiting_paint {
             return;
         }
         if self.transfer.running() {
@@ -128,7 +128,7 @@ impl App {
                 continue;
             }
             self.supersede_pointer_focus();
-            let seq = self.switches.begin(None);
+            let seq = self.attach_attempts.begin(None);
             self.navigation.painted_target.get_or_insert_with(|| origin.clone());
             self.navigation.active = Some(Pending { seq, direction, origin, skips, waiting_for_detach: None });
             match step {
@@ -162,7 +162,7 @@ impl App {
             return;
         }
 
-        self.switches.set_target(seq, session_id);
+        self.attach_attempts.resolve_target(seq, session_id);
         if self.opening_session(session_id) {
             self.stop_navigation(connection, seq, Some(target), "Still attaching to the destination. Try again.");
             return;
@@ -179,7 +179,7 @@ impl App {
             _ => {}
         }
         self.extra_attachments.remove(session_id);
-        self.opening.insert(seq, Opening { connection, session_id: session_id.clone(), destroyed: false });
+        self.attach_attempts.register_open(seq, connection, session_id);
         let response = self.attachment.control().request_on_connection(
             connection,
             "session.attach",
@@ -262,12 +262,12 @@ impl App {
     }
 
     fn on_navigation_view(&mut self, connection: u64, seq: u64, target: Target, phase: Phase, result: Result<Value>) {
-        if self.opening.get(&seq).is_some_and(|open| open.destroyed) {
+        if self.attach_attempts.opening_destroyed(seq) {
             self.skip_navigation(connection, seq, target);
             return;
         }
         if matches!(phase, Phase::Attached) && result.as_ref().is_err_and(|error| !control::is_outcome_unknown(error)) {
-            self.opening.remove(&seq);
+            self.attach_attempts.settle_navigation_open(seq);
         }
         let view = match result {
             Ok(view) => session::unwrap_view(view),
@@ -359,7 +359,7 @@ impl App {
         if target.location.session == self.attachment.session() {
             self.on_view(connection, view);
         } else {
-            self.opening.remove(&seq);
+            self.attach_attempts.settle_navigation_open(seq);
             self.show_session(connection, seq, target.location.session, view);
         }
     }
@@ -406,13 +406,13 @@ impl App {
     }
 
     fn finish_navigation(&mut self, seq: u64) -> Pending {
-        self.switches.finish(seq);
+        self.attach_attempts.finish_selection(seq);
         self.navigation.active.take().unwrap()
     }
 
     fn release_navigation_attachment(&mut self, connection: u64, seq: u64, uncertain: bool) {
-        if let Some(open) = self.opening.remove(&seq).filter(|open| !open.destroyed) {
-            self.track_unopened_session(connection, seq, open.session_id, uncertain);
+        if let Some(session_id) = self.attach_attempts.release_navigation_open(seq) {
+            self.track_unopened_session(connection, seq, session_id, uncertain);
         }
     }
 }

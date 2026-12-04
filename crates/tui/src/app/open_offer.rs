@@ -320,7 +320,7 @@ impl App {
         self.accepts(connection)
             && self.displayed_connection == Some(connection)
             && self.attachment.session() == session
-            && !self.switches.in_flight
+            && !self.attach_attempts.switch_pending()
             && self.host_picker.is_none()
             && block.is_none_or(|block| self.is_terminal(block))
     }

@@ -54,6 +54,7 @@ use crate::{
     ui,
 };
 
+mod attach_attempts;
 mod attachment;
 mod clipboard;
 mod closing;
@@ -68,6 +69,7 @@ mod script_questions;
 mod session_picker;
 mod transfer;
 
+use attach_attempts::AttachAttempts;
 use attachment::{AcceptedAttachment, Recovery};
 use open_offer::Offer;
 use script_questions::ScriptQuestions;
@@ -192,12 +194,6 @@ struct AttachmentCleanup {
     detach: DetachState,
 }
 
-struct Opening {
-    connection: u64,
-    session_id: String,
-    destroyed: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetachState {
     Idle,
@@ -319,10 +315,9 @@ struct App {
     rearrangement_serial: u64,
     rearrangement: Option<(u64, tokio::task::AbortHandle)>,
     painted_input: PaintedConnection,
-    switches: Switches,
+    attach_attempts: AttachAttempts,
     closing: closing::Closing,
     navigation: navigation::Navigation,
-    opening: HashMap<u64, Opening>,
     extra_attachments: HashMap<String, AttachmentCleanup>,
     panes: HashMap<String, Pane>,
     /// One per block being followed; dropping the sender ends its stream.
@@ -798,10 +793,9 @@ impl App {
             rearrangement_serial: 0,
             rearrangement: None,
             painted_input: PaintedConnection::default(),
-            switches: Switches::default(),
+            attach_attempts: AttachAttempts::default(),
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
-            opening: HashMap::new(),
             extra_attachments: HashMap::new(),
             panes: HashMap::new(),
             streams: HashMap::new(),
@@ -1384,7 +1378,7 @@ impl App {
                 let create = action.with(CreateSession::shell(label, None));
                 self.reset_navigation();
                 // A new session has no ID to head for until it exists.
-                let seq = self.switches.begin(None);
+                let seq = self.attach_attempts.begin(None);
                 self.tasks.spawn(async move {
                     let mut reconcile = false;
                     let msg = match create.session_id().await {
@@ -1975,7 +1969,7 @@ impl App {
 
     fn switch_from_target(&mut self, id: String, choice: Option<OpenTarget>, connection: u64, received: Option<u64>) {
         if !self.painted_picker(connection, received)
-            || (!self.navigation.pending() && self.switches.target() == Some(id.as_str()))
+            || (!self.navigation.pending() && self.attach_attempts.target() == Some(id.as_str()))
         {
             return;
         }
@@ -1993,7 +1987,7 @@ impl App {
             && self.attachment.accepted_on(connection)
             && !self.attachment.is_closed()
         {
-            self.switches.cancel();
+            self.attach_attempts.cancel_selection();
             return;
         }
         let detach = self.extra_attachments.get(&id).map(|cleanup| cleanup.detach);
@@ -2001,7 +1995,7 @@ impl App {
             self.status = Some("Still closing the previous attachment. Try again in a moment.".into());
             return;
         }
-        let seq = self.switches.begin(Some(&id));
+        let seq = self.attach_attempts.begin(Some(&id));
         if let Some(choice) = &choice {
             let kind = match choice {
                 OpenTarget::Activity(_) => OpeningKind::Activity,
@@ -2034,7 +2028,7 @@ impl App {
         created: bool,
         choice: Option<OpenTarget>,
     ) {
-        self.opening.insert(seq, Opening { connection, session_id: id.clone(), destroyed: false });
+        self.attach_attempts.register_open(seq, connection, &id);
         let attach = id != self.attachment.session() || !self.attachment.accepted_on(connection);
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
@@ -2060,10 +2054,7 @@ impl App {
     }
 
     fn opening_session(&self, id: &str) -> bool {
-        self.opening.values().any(|open| {
-            open.session_id == id
-                && self.attachment.control().same_client_on_connection(open.connection, self.attachment.generation())
-        })
+        self.attach_attempts.opening_for(id, self.attachment.control(), self.attachment.generation())
     }
 
     fn detach_extra_session(&mut self, connection: u64, seq: u64, session_id: String) {
@@ -2095,8 +2086,9 @@ impl App {
         {
             return;
         }
-        let in_use =
-            id == self.attachment.session() || self.switches.target() == Some(id.as_str()) || self.opening_session(&id);
+        let in_use = id == self.attachment.session()
+            || self.attach_attempts.target() == Some(id.as_str())
+            || self.opening_session(&id);
         if in_use && !uncertain {
             return;
         }
@@ -2154,7 +2146,7 @@ impl App {
             return;
         };
         cleanup.checking_on = None;
-        if opening || session_id == self.attachment.session() || self.switches.target() == Some(&session_id) {
+        if opening || session_id == self.attachment.session() || self.attach_attempts.target() == Some(&session_id) {
             return;
         }
         if cleanup.check_started_on != Some(connection) {
@@ -2285,12 +2277,12 @@ impl App {
             AppMsg::OpenAccepted { id, accepted } => self.finish_open(id, accepted),
             AppMsg::Status(s) => self.status = Some(s),
             AppMsg::SwitchFailed { seq, status, report_if_stale } => {
-                if self.switches.finish(seq) || self.switches.finish_interrupted(seq) || report_if_stale {
+                if self.attach_attempts.finish_failed_selection(seq) || report_if_stale {
                     self.status = Some(status);
                 }
             }
             AppMsg::SessionCreated { connection, seq, session_id } => {
-                if self.accepts(connection) && self.switches.set_target(seq, &session_id) {
+                if self.accepts(connection) && self.attach_attempts.resolve_target(seq, &session_id) {
                     self.open_session(connection, seq, session_id, true);
                 } else {
                     self.status = Some(SESSION_CREATED_NOT_OPENED.into());
@@ -2298,17 +2290,15 @@ impl App {
             }
             AppMsg::SessionOpened { connection, seq, session_id, created, view } => {
                 let target = self.finish_target_open(seq);
-                let destroyed = self.opening.remove(&seq).is_some_and(|open| open.destroyed);
+                // The reply may reach the UI before Lost. End this switch
+                // either way so its own target cannot suppress reconciliation.
+                let open = self.attach_attempts.complete_open(seq);
                 let uncertain = view.as_ref().is_err_and(control::is_outcome_unknown);
                 let view = view.ok().filter(Value::is_object).filter(|view| {
                     !matches!(target, Some(OpeningKind::Search(_)))
                         || !self.attachment.newer_announced(&session_id, SessionView::of(view).revision())
                 });
                 let current = self.accepts(connection);
-                // The reply may reach the UI before Lost. End this switch
-                // either way so its own target cannot suppress reconciliation.
-                let wanted = self.switches.finish(seq);
-                let interrupted = self.switches.finish_interrupted(seq);
                 if session_id == self.attachment.session() && !created && !self.attachment.is_closed() {
                     if uncertain {
                         self.track_unopened_session(connection, seq, session_id, true);
@@ -2317,13 +2307,13 @@ impl App {
                         && (!current || view.is_none())
                     {
                         self.status = Some(target.failure().into());
-                    } else if current && (wanted || view.is_some()) {
+                    } else if current && (open.wanted() || view.is_some()) {
                         self.on_view_reply(connection, view);
                     }
                     return;
                 }
-                let Some(view) = view.filter(|_| current && !destroyed) else {
-                    if created || wanted || interrupted {
+                let Some(view) = view.filter(|_| current && !open.destroyed()) else {
+                    if created || open.wanted() || open.interrupted() {
                         self.status = Some(
                             if created {
                                 SESSION_CREATED_NOT_OPENED
@@ -2333,13 +2323,13 @@ impl App {
                             .into(),
                         );
                     }
-                    if !destroyed {
+                    if !open.destroyed() {
                         self.track_unopened_session(connection, seq, session_id, uncertain);
                     }
                     self.dirty = true;
                     return;
                 };
-                if !wanted {
+                if !open.wanted() {
                     self.track_unopened_session(connection, seq, session_id, false);
                     return;
                 }
@@ -2348,12 +2338,12 @@ impl App {
             AppMsg::SwitchAfterDetachCheck { connection, seq, session_id, attached, choice } => {
                 if !self.accepts(connection) {
                     self.finish_target_open(seq);
-                    if self.switches.finish(seq) || self.switches.finish_interrupted(seq) {
+                    if self.attach_attempts.finish_failed_selection(seq) {
                         self.connection_changed();
                     }
                     return;
                 }
-                if !self.switches.set_target(seq, &session_id) {
+                if !self.attach_attempts.resolve_target(seq, &session_id) {
                     return;
                 }
                 if attached == Some(false) {
@@ -2361,7 +2351,7 @@ impl App {
                     self.open_session_target(connection, seq, session_id, false, choice);
                 } else {
                     self.finish_target_open(seq);
-                    self.switches.finish(seq);
+                    self.attach_attempts.finish_selection(seq);
                     self.status = Some(DETACH_UNRESOLVED.into());
                 }
             }
@@ -2503,7 +2493,12 @@ impl App {
                     } else {
                         // Another open can join even after a later visit to this
                         // session finished and its detach was acknowledged.
-                        self.track_unopened_session(connection, self.switches.latest, id.to_owned(), false);
+                        self.track_unopened_session(
+                            connection,
+                            self.attach_attempts.selection_serial(),
+                            id.to_owned(),
+                            false,
+                        );
                     }
                 }
             }
@@ -2514,11 +2509,7 @@ impl App {
                         self.dirty |= picker.remove_session(id);
                     }
                     self.extra_attachments.remove(id);
-                    for open in self.opening.values_mut() {
-                        if open.connection == connection && open.session_id == id {
-                            open.destroyed = true;
-                        }
-                    }
+                    self.attach_attempts.note_destroyed(connection, id);
                 }
             }
             // Changes to a session being switched to arrive before its view.
@@ -2606,7 +2597,7 @@ impl App {
         self.painted_input.clear();
         self.check_float();
         self.reset_navigation();
-        self.switches.interrupt();
+        self.attach_attempts.interrupt_selection();
         self.dirty = true;
     }
 
@@ -2650,7 +2641,7 @@ impl App {
         self.pane_sizing.new_attachment();
         self.requested_size.clear();
         self.themed.clear();
-        let seq = self.switches.start(Some(self.attachment.session()));
+        let seq = self.attach_attempts.start_recovery(self.attachment.session());
         self.open_session(connection, seq, self.attachment.session().to_owned(), false);
     }
 
@@ -3502,81 +3493,6 @@ pub async fn list(server: &str) -> Result<()> {
     Ok(())
 }
 
-/// The session switches this client has asked for. An attach isn't one of
-/// the methods the server runs in order, so two switches made close together
-/// can be answered in either order; only the latest one's reply is shown,
-/// as the user asked for it last.
-#[derive(Debug, Default)]
-struct Switches {
-    latest: u64,
-    /// Where the latest switch in flight is going, when it knows.
-    target: Option<String>,
-    in_flight: bool,
-    // Only the switch that was still wanted at disconnect may report failure.
-    interrupted: Option<u64>,
-}
-
-impl Switches {
-    fn begin(&mut self, target: Option<&str>) -> u64 {
-        self.interrupted = None;
-        self.start(target)
-    }
-
-    // Reopening the displayed session on Back does not supersede the user's
-    // last switch notice. Only a new user selection does that.
-    fn start(&mut self, target: Option<&str>) -> u64 {
-        self.latest += 1;
-        self.target = target.map(str::to_owned);
-        self.in_flight = true;
-        self.latest
-    }
-
-    fn set_target(&mut self, seq: u64, target: &str) -> bool {
-        if seq != self.latest || !self.in_flight {
-            return false;
-        }
-        self.target = Some(target.to_owned());
-        true
-    }
-
-    /// Drops the switch in flight, so its reply won't be shown.
-    fn cancel(&mut self) {
-        self.target = None;
-        self.in_flight = false;
-        self.interrupted = None;
-    }
-
-    fn interrupt(&mut self) {
-        if self.in_flight {
-            self.interrupted.get_or_insert(self.latest);
-            self.in_flight = false;
-            self.target = None;
-        }
-    }
-
-    fn finish_interrupted(&mut self, seq: u64) -> bool {
-        if self.interrupted != Some(seq) {
-            return false;
-        }
-        self.interrupted = None;
-        true
-    }
-
-    /// Whether `seq`'s reply is the one to show; it ends the switch if so.
-    fn finish(&mut self, seq: u64) -> bool {
-        if seq != self.latest || !self.in_flight {
-            return false;
-        }
-        self.target = None;
-        self.in_flight = false;
-        true
-    }
-
-    fn target(&self) -> Option<&str> {
-        self.target.as_deref().filter(|_| self.in_flight)
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod test_peer;
 
@@ -3828,36 +3744,6 @@ mod tests {
         ctl.close();
     }
 
-    #[test]
-    fn only_the_latest_switch_is_shown_whatever_order_replies_come_in() {
-        let mut s = Switches::default();
-        let to_a = s.begin(Some("A"));
-        let to_b = s.begin(Some("B"));
-        assert_eq!(s.target(), Some("B"));
-        assert!(s.finish(to_b));
-        assert!(!s.finish(to_a), "A's reply, landing after B's, is stale");
-        assert_eq!(s.target(), None);
-    }
-
-    #[test]
-    fn an_older_reply_landing_first_is_dropped_and_the_latest_still_shown() {
-        let mut s = Switches::default();
-        let to_a = s.begin(Some("A"));
-        let to_b = s.begin(Some("B"));
-        assert!(!s.finish(to_a));
-        assert_eq!(s.target(), Some("B"), "B is still on its way");
-        assert!(s.finish(to_b));
-    }
-
-    #[test]
-    fn switching_back_cancels_the_switch_in_flight() {
-        let mut s = Switches::default();
-        let to_a = s.begin(Some("A"));
-        s.cancel();
-        assert_eq!(s.target(), None);
-        assert!(!s.finish(to_a));
-    }
-
     pub(super) fn received_key(painted: &PaintedConnection, code: KeyCode, mods: KeyModifiers) -> Received {
         Received {
             input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
@@ -4034,7 +3920,7 @@ mod tests {
             let old_prompt = app.overlay.take();
             prefix(&mut app);
             let old_prefix = app.prefix.take();
-            let old_switch = app.switches.begin(Some("old"));
+            let old_switch = app.attach_attempts.begin(Some("old"));
             let mut parser = input::Parser::default();
             let mut buffered = Vec::new();
             // Alt+] can look like the start of an OSC reply until a pause.
@@ -4403,7 +4289,7 @@ mod tests {
             assert_eq!(app.attachment.session(), "s");
             assert_eq!(app.attachment.revision(), 4);
             no_request(&mut peer).await;
-            let seq = app.switches.begin(Some("other"));
+            let seq = app.attach_attempts.begin(Some("other"));
             app.on_msg(AppMsg::SessionOpened {
                 connection: 1,
                 seq,
@@ -4798,7 +4684,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(4), async {
             for delivered_first in [false, true] {
                 let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
-                let seq = app.switches.begin(Some("late"));
+                let seq = app.attach_attempts.begin(Some("late"));
                 app.on_msg(AppMsg::SessionOpened {
                     seq,
                     connection: 1,
@@ -4837,6 +4723,241 @@ mod tests {
                 no_request(&mut peer).await;
                 app.attachment.control().close();
             }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn expect_session_request(peer: &mut Peer, method: &str, id: &str) -> Value {
+        let request = peer.next().await;
+        assert_eq!(request["method"], method);
+        assert_eq!(request["payload"], json!({"session_id": id}));
+        request
+    }
+
+    async fn answer_open(peer: &mut Peer, request: &Value, id: &str, revision: u64) {
+        peer.answer(request, json!({"view":{"session_id":id, "revision":revision, "windows":[]}})).await;
+    }
+
+    #[tokio::test]
+    async fn superseded_switch_cleans_up_quietly_in_both_reply_orders() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for newest_first in [false, true] {
+                let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+                app.switch_from_picker("older".into(), 1, Some(1));
+                let older = expect_session_request(&mut peer, "session.attach", "older").await;
+                app.switch_from_picker("newest".into(), 1, Some(1));
+                let newest = expect_session_request(&mut peer, "session.attach", "newest").await;
+                assert!(app.opening_session("older"));
+                assert!(app.opening_session("newest"));
+                let replies = [("older", older), ("newest", newest)];
+                let mut shown = "s";
+                for (id, request) in if newest_first { [1, 0] } else { [0, 1] }.map(|i| &replies[i]) {
+                    answer_open(&mut peer, request, id, 5).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                    assert!(!app.opening_session(id));
+                    let detach = if *id == "newest" {
+                        shown = "newest";
+                        "s"
+                    } else {
+                        attachment_inventory(&mut peer, &[shown, "older"]).await;
+                        app.on_msg(msgs.recv().await.unwrap());
+                        "older"
+                    };
+                    assert_eq!(app.attachment.session(), shown);
+                    let request = expect_session_request(&mut peer, "session.detach", detach).await;
+                    peer.answer(&request, json!({})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                    assert!(app.status.is_none());
+                    no_request(&mut peer).await;
+                }
+                assert_eq!(app.attachment.session(), "newest");
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn selecting_the_shown_session_cancels_the_switch_but_cleans_up_the_late_open() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "other").await;
+            app.switch_from_picker("s".into(), 1, Some(1));
+            assert!(app.opening_session("other"));
+            no_request(&mut peer).await;
+            answer_open(&mut peer, &attach, "other", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            attachment_inventory(&mut peer, &["s", "other"]).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = expect_session_request(&mut peer, "session.detach", "other").await;
+            peer.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "s");
+            assert!(app.status.is_none());
+            no_request(&mut peer).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_superseded_create_reports_created_but_not_opened_without_attaching_it() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.submit_prompt(PromptKind::NewSession(1), "not shown".into(), Some(1));
+            let create = peer.next().await;
+            assert_eq!(create["method"], "session.create");
+            assert_eq!(create["payload"]["label"], "not shown");
+            assert_eq!(app.attach_attempts.target(), None);
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "other").await;
+            peer.answer(&create, json!({"session_id":"made"})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.status.as_deref(), Some(SESSION_CREATED_NOT_OPENED));
+            assert_eq!(app.attach_attempts.target(), Some("other"));
+            assert!(!app.opening_session("made"));
+            no_request(&mut peer).await;
+            answer_open(&mut peer, &attach, "other", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "other");
+            expect_session_request(&mut peer, "session.detach", "s").await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_superseded_reopen_of_the_shown_session_can_refresh_it_before_the_switch() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            let workspace = app.workspace;
+            let reopen = app.attach_attempts.start_recovery("s");
+            app.open_session(1, reopen, "s".into(), false);
+            let refresh = expect_session_request(&mut peer, "session.attach", "s").await;
+            app.switch_from_picker("other".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "other").await;
+            answer_open(&mut peer, &refresh, "s", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "s");
+            assert_eq!(app.attachment.revision(), 5);
+            assert_eq!(app.workspace, workspace);
+            assert_eq!(app.attach_attempts.target(), Some("other"));
+            no_request(&mut peer).await;
+            answer_open(&mut peer, &attach, "other", 2).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "other");
+            assert_eq!(app.attachment.revision(), 2);
+            assert_eq!(app.workspace, workspace + 1);
+            expect_session_request(&mut peer, "session.detach", "s").await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn destruction_of_an_unshown_target_marks_only_its_socket_and_local_close_marks_all() {
+        let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+        for (seq, connection, id) in [(1, 1, "other"), (2, 2, "other"), (3, 1, "s"), (4, 2, "s")] {
+            app.attach_attempts.register_open(seq, connection, id);
+        }
+        let destroyed = json!({"type":"session_destroyed", "payload":{"session_id":"other"}});
+        assert!(app.on_server_event(1, 1, &destroyed).is_none());
+        assert!(app.attach_attempts.opening_destroyed(1));
+        assert!(!app.attach_attempts.opening_destroyed(2));
+        assert!(!app.attach_attempts.opening_destroyed(3));
+        app.show_closed_session();
+        assert!(app.attach_attempts.opening_destroyed(1));
+        assert!(!app.attach_attempts.opening_destroyed(2));
+        assert!(app.attach_attempts.opening_destroyed(3));
+        assert!(app.attach_attempts.opening_destroyed(4));
+        app.on_msg(AppMsg::SessionOpened {
+            connection: 1,
+            seq: 3,
+            session_id: "s".into(),
+            created: false,
+            view: Ok(json!({"session_id":"s", "revision":7})),
+        });
+        assert!(app.attachment.is_closed());
+        assert!(!app.opening_session("s"));
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_delayed_reverse_landing_releases_its_attach_after_a_newer_switch() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            fn focused(id: &str) -> Value {
+                json!({"session_id":id, "revision":5, "active_window_id":"tab", "windows":[{
+                    "window_id":"tab", "focused_block_id":"pane", "layers":[{
+                        "kind":"tiled", "layout":{"block_id":"pane"},
+                        "blocks":[{"block_id":"pane", "flavor":"org.example.fixture"}]
+                    }]
+                }]})
+            }
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_with_view(focused("s")).await;
+            prefix(&mut app);
+            key(&mut app, KeyCode::Char('<'), KeyModifiers::SHIFT);
+            let reverse = peer.next().await;
+            assert_eq!(reverse["method"], "focus_history.reverse");
+            peer.answer(
+                &reverse,
+                json!({"reversed":true,"cursor":7,"session_id":"history",
+                                        "window_id":"tab","block_id":"pane"}),
+            )
+            .await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let attach = expect_session_request(&mut peer, "session.attach", "history").await;
+            peer.answer(&attach, json!({"view":focused("history")})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let landing = expect_session_request(&mut peer, "session.view", "history").await;
+            assert!(app.opening_session("history"));
+
+            app.switch_from_picker("chosen".into(), 1, Some(1));
+            let chosen = expect_session_request(&mut peer, "session.attach", "chosen").await;
+            answer_open(&mut peer, &chosen, "chosen", 1).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = expect_session_request(&mut peer, "session.detach", "s").await;
+            peer.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert!(!app.navigation.pending());
+            assert!(app.opening_session("history"));
+
+            peer.answer(&landing, focused("history")).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            attachment_inventory(&mut peer, &["chosen", "history"]).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            let detach = expect_session_request(&mut peer, "session.detach", "history").await;
+            peer.answer(&detach, json!({})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "chosen");
+            assert!(!app.opening_session("history"));
+            assert!(app.status.is_none());
+            no_request(&mut peer).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn undo_from_an_old_selection_cannot_open_its_restored_session() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.undo_close(CommandContext { connection: Some(1), layout_epoch: None });
+            let undo = peer.next().await;
+            assert_eq!(undo["method"], "client.undo_close");
+            assert_eq!(undo["payload"], json!({}));
+            app.switch_from_picker("chosen".into(), 1, Some(1));
+            let attach = expect_session_request(&mut peer, "session.attach", "chosen").await;
+            peer.answer(&undo, json!({"session_id":"restored"})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.status.as_deref(), Some("Reopened"));
+            assert_eq!(app.attachment.session(), "s");
+            no_request(&mut peer).await;
+            answer_open(&mut peer, &attach, "chosen", 5).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.session(), "chosen");
+            expect_session_request(&mut peer, "session.detach", "s").await;
         })
         .await
         .unwrap();
@@ -5160,7 +5281,7 @@ mod tests {
     async fn a_successful_switch_reconciles_the_previous_session_after_a_lost_detach() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
-            let seq = app.switches.begin(Some("other"));
+            let seq = app.attach_attempts.begin(Some("other"));
             app.on_msg(AppMsg::SessionOpened {
                 connection: 1,
                 seq,
@@ -5456,15 +5577,5 @@ mod tests {
     async fn unconfirmed_new_window_names_the_window_and_where_to_check() {
         let row = create_timeout_row(Some('c'), "session.new_window").await;
         assert!(row.ends_with(" Window not confirmed. Check the window list. "), "{row:?}");
-    }
-
-    #[test]
-    fn a_new_session_has_no_target_until_it_exists() {
-        let mut s = Switches::default();
-        let made = s.begin(None);
-        assert_eq!(s.target(), None);
-        assert!(s.set_target(made, "created"));
-        assert_eq!(s.target(), Some("created"));
-        assert!(s.finish(made));
     }
 }

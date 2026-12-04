@@ -398,7 +398,7 @@ async fn switching_sessions_cancels_the_question_before_detaching() {
         request(&mut app, &mut peer, &mut events, "switch", json!({"kind": INPUT})).await;
         open(&mut app);
 
-        let seq = app.switches.begin(Some("other"));
+        let seq = app.attach_attempts.begin(Some("other"));
         app.on_msg(AppMsg::SessionOpened {
             connection: 1,
             seq,
