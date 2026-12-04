@@ -21,9 +21,9 @@ fn exit_during_drag(name: &str, change: HostChange) {
         let (_tx, progress) = watch::channel(copying);
         handle
             .update(cx, |ws, _, _| {
-                let ctl = Arc::new(ws.ctl.clone().unwrap());
-                let connection = ws.control_connection;
-                let session = ws.session_id.clone();
+                let ctl = Arc::new(ws.installed_control().unwrap().clone());
+                let connection = ws.accepted_epoch();
+                let session = ws.shown_id().to_owned();
                 let task = rt.spawn({
                     let (ctl, commit, session) = (ctl.clone(), commit.clone(), session.clone());
                     async move {
@@ -156,10 +156,10 @@ fn exit_while_creating(name: &str, change: HostChange, release: bool) {
             .update(cx, |ws, _, cx| {
                 let (rt, peer) = install_test_terminal_peer(ws);
                 let binding = Binding {
-                    connection: ws.control_connection,
-                    client: ws.ctl.as_ref().unwrap().client_id.clone(),
-                    server: ws.server.clone(),
-                    session: ws.session_id.clone(),
+                    connection: ws.accepted_epoch(),
+                    client: ws.installed_control().unwrap().client_id.clone(),
+                    server: ws.endpoint().to_owned(),
+                    session: ws.shown_id().to_owned(),
                     block: ws.focused_block().unwrap(),
                     host: "Fixture".into(),
                     home: String::new(),

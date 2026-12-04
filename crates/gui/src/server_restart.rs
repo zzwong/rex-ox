@@ -66,7 +66,8 @@ pub(crate) fn is_window_root(window: &Window, cx: &Context<Workspace>) -> bool {
 
 impl Workspace {
     pub(crate) fn probe_server_restart(&mut self, cx: &mut Context<Self>) {
-        let Ok((ctl, peer)) = local_peer(&self.server, self.ctl.as_ref()) else { return };
+        let Ok((ctl, peer)) = local_peer(self.endpoint(), self.installed_control()) else { return };
+        let ctl = ctl.clone();
         if self
             .restart_probe
             .0
@@ -76,12 +77,11 @@ impl Workspace {
             return;
         }
         self.restart_probe = Probe(Some((peer, Err(Unavailable::Checking))));
-        let ctl = ctl.clone();
         let task = self.rt.spawn(async move { resolve(&ctl, peer).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.ok().flatten().ok_or(Unavailable::NotService);
             let _ = this.update(cx, |ws, cx| {
-                if local_peer(&ws.server, ws.ctl.as_ref()).is_ok_and(|(_, current)| current == peer) {
+                if local_peer(ws.endpoint(), ws.installed_control()).is_ok_and(|(_, current)| current == peer) {
                     ws.restart_probe = Probe(Some((peer, result)));
                     cx.notify();
                 }
@@ -91,7 +91,7 @@ impl Workspace {
     }
 
     pub(crate) fn server_restart_target(&self) -> Result<&Target, Unavailable> {
-        let (_, peer) = local_peer(&self.server, self.ctl.as_ref())?;
+        let (_, peer) = local_peer(self.endpoint(), self.installed_control())?;
         self.restart_probe
             .0
             .as_ref()
@@ -100,7 +100,7 @@ impl Workspace {
     }
 
     pub(crate) fn ask_server_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (ctl, peer) = match local_peer(&self.server, self.ctl.as_ref()) {
+        let (ctl, peer) = match local_peer(self.endpoint(), self.installed_control()) {
             Ok(pair) => pair,
             Err(why) => {
                 self.toast(why.message(), false);
@@ -117,7 +117,7 @@ impl Workspace {
                 if !is_window_root(window, cx) {
                     return;
                 }
-                let result = match local_peer(&ws.server, ws.ctl.as_ref()) {
+                let result = match local_peer(ws.endpoint(), ws.installed_control()) {
                     Ok((_, current)) if current == peer => result.ok_or(Unavailable::NotService),
                     _ => Err(Unavailable::Disconnected),
                 };
@@ -128,7 +128,7 @@ impl Workspace {
     }
 
     pub(crate) fn restart_server(&mut self, confirmed: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok((ctl, peer)) = local_peer(&self.server, self.ctl.as_ref()) else {
+        let Ok((ctl, peer)) = local_peer(self.endpoint(), self.installed_control()) else {
             self.toast("The server connection changed. Open Restart Server again.", true);
             cx.notify();
             return;
@@ -144,7 +144,8 @@ impl Workspace {
                 }
                 // Never substitute a new target for the one the user confirmed.
                 if !confirmed.confirmed_by(checked.as_ref())
-                    || !local_peer(&ws.server, ws.ctl.as_ref()).is_ok_and(|(_, current)| current == confirmed.peer)
+                    || !local_peer(ws.endpoint(), ws.installed_control())
+                        .is_ok_and(|(_, current)| current == confirmed.peer)
                     || !confirmed.still_current()
                 {
                     ws.toast("The server or its service changed. Open Restart Server again.", true);

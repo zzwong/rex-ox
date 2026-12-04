@@ -180,9 +180,9 @@ impl Workspace {
     pub fn open_forward_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_palette(Mode::Forward, window, cx);
         let target = self.target_block().and_then(|block| {
-            let session = self.session_id.clone();
+            let session = self.shown_id().to_owned();
             let connection = self.path_browser_connection(&session, &block)?;
-            Some(Target { server: self.server.clone(), connection, session, block })
+            Some(Target { server: self.endpoint().to_owned(), connection, session, block })
         });
         let running = self.running_forwards();
         let Some(p) = self.palette.as_mut() else { return };
@@ -201,7 +201,7 @@ impl Workspace {
     }
 
     fn forward_target_current(&self, target: &Target) -> bool {
-        self.server == target.server
+        self.endpoint() == target.server
             && self.path_browser_connection(&target.session, &target.block) == Some(target.connection)
     }
 
@@ -219,7 +219,7 @@ impl Workspace {
         if !self.forward_target_current(target) {
             return;
         }
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let Some((request, target)) = self.forward_picker_mut().and_then(Picker::begin) else { return };
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
@@ -274,16 +274,19 @@ impl Workspace {
     }
 
     pub fn start_forward(&mut self, host: String, port: u16, cx: &mut Context<Self>) {
-        let (Some(ctl), Some(connection)) = (self.ctl.clone(), self.forward_connection()) else { return };
+        let (Some(ctl), Some(connection)) = (self.installed_control().cloned(), self.forward_connection()) else {
+            return;
+        };
         let (rt, gate) = (self.rt.clone(), self.forward_gate.clone());
-        let (server, session, control_id) = (self.server.clone(), self.session_id.clone(), self.control_incarnation);
+        let (server, session, control_id) =
+            (self.endpoint().to_owned(), self.shown_id().to_owned(), self.incarnation());
         cx.spawn(async move |this, cx| {
             let _start = gate.lock().await;
             let current = |ws: &Workspace| {
                 ws.current_control(connection)
-                    && ws.session_id == session
-                    && ws.server == server
-                    && ws.ctl.as_ref().is_some_and(|c| c.client_id == ctl.client_id)
+                    && ws.shown_id() == session
+                    && ws.endpoint() == server
+                    && ws.installed_control().is_some_and(|c| c.client_id == ctl.client_id)
             };
             if !this
                 .update(cx, |ws, cx| {
@@ -353,7 +356,7 @@ impl Workspace {
         let Some(i) = self.forwards.iter().position(|f| f.tunnel.block == block) else { return };
         let f = self.forwards.remove(i).tunnel;
         self.toast(format!("Stopped forwarding localhost:{}", f.local.port()), false);
-        if let Some(ctl) = self.ctl.clone() {
+        if let Some(ctl) = self.installed_control().cloned() {
             self.rt.spawn(async move { f.stop(&ctl).await });
         }
         cx.notify();
@@ -380,7 +383,7 @@ impl Workspace {
         connection: u64,
         forward: &mut Option<tunnel::Forward>,
     ) {
-        if self.current_control(connection) || self.ctl.as_ref().is_none_or(|c| c.client_id != ctl.client_id) {
+        if self.current_control(connection) || self.installed_control().is_none_or(|c| c.client_id != ctl.client_id) {
             return;
         }
         if let Some(forward) = forward.take() {
@@ -393,7 +396,7 @@ impl Workspace {
     }
 
     pub(super) fn close_retired_open_forwards(&mut self, connection: u64) {
-        let Some(ctl) = self.ctl.clone().filter(|_| self.current_control(connection)) else { return };
+        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
         self.forward_cleanup_connection = Some(connection);
         let mut replies = Vec::new();
         // Queue now, not when a worker is scheduled. Leave entries that we
@@ -413,7 +416,7 @@ impl Workspace {
     pub fn stop_all_forwards(&mut self) {
         let forwards = std::mem::take(&mut self.forwards);
         let retired = std::mem::take(&mut self.retired_open_forwards);
-        if let Some(ctl) = self.ctl.clone() {
+        if let Some(ctl) = self.installed_control().cloned() {
             self.rt.spawn(async move {
                 for f in forwards.into_iter().map(|f| f.tunnel).chain(retired) {
                     f.stop(&ctl).await;

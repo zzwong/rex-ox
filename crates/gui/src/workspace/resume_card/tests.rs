@@ -284,9 +284,9 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
                     let mut reached = false;
                     let mut retired = false;
                     for &block in focus_changes {
-                        let mut view = ws.view.clone();
+                        let mut view = ws.snapshot().raw().clone();
                         view["session_id"] = json!("fixture");
-                        view["revision"] = json!(ws.revision + 1);
+                        view["revision"] = json!(ws.view_floor() + 1);
                         view["windows"][0]["focused_block_id"] = json!(block);
                         ws.on_view(view);
                         assert_eq!(ws.focused_block().as_deref(), Some(block));
@@ -366,9 +366,9 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
             });
             workspace
                 .update(cx, |ws, window, cx| {
-                    let mut view = ws.view.clone();
+                    let mut view = ws.snapshot().raw().clone();
                     view["session_id"] = json!("fixture");
-                    view["revision"] = json!(ws.revision + 1);
+                    view["revision"] = json!(ws.view_floor() + 1);
                     view["windows"][0]["focused_block_id"] = json!("b2");
                     let tab = view["windows"][0]["window_id"].as_str().unwrap().to_owned();
                     ws.on_view(view);

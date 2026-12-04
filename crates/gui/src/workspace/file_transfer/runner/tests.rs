@@ -12,12 +12,12 @@ fn download_sends_literal_patterns_for_all_selected_names() {
         workspace
             .update(app, |ws, _, cx| {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
-                let ctl = ws.ctl.as_ref().unwrap();
+                let ctl = ws.installed_control().unwrap();
                 let binding = Binding {
                     connection: ctl.connection(),
                     client: ctl.client_id.clone(),
-                    server: ws.server.clone(),
-                    session: ws.session_id.clone(),
+                    server: ws.endpoint().to_owned(),
+                    session: ws.shown_id().to_owned(),
                     block: ws.focused_block().unwrap(),
                     host: "Fixture".into(),
                     home: String::new(),
@@ -65,6 +65,32 @@ fn download_sends_literal_patterns_for_all_selected_names() {
     });
 }
 
+/// A root on the fixture's endpoint, as a host switch builds one, with the template's This Computer.
+fn transfer_root(
+    app: &mut gpui_kit::TestApp,
+    template: &WindowHandle<Workspace>,
+    endpoint: &str,
+) -> WindowHandle<Workspace> {
+    use crate::workspace::tests::test_workspace_root_at;
+
+    let (rt, local) = app.update(|cx| {
+        let ws = template.read(cx).unwrap();
+        (ws.rt.clone(), ws.local_server.clone())
+    });
+    let root = app.update(|cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            cx.new(|cx| {
+                let mut ws = test_workspace_root_at(&rt, endpoint, window, cx);
+                ws.local_server = local;
+                ws
+            })
+        })
+        .unwrap()
+    });
+    app.update(|cx| root.update(cx, |_, window, _| window.activate_window()).unwrap());
+    root
+}
+
 #[::core::prelude::v1::test]
 fn queued_upload_cancel_preserves_the_receipt_result() {
     use crate::workspace::{
@@ -82,7 +108,7 @@ fn queued_upload_cancel_preserves_the_receipt_result() {
     with_test_clipboard_workspace(
         module_path!(),
         "queued_upload_cancel_preserves_the_receipt_result",
-        |workspace, app| {
+        |template, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let dir = tempfile::tempdir().unwrap();
             let notes = dir.path().join("notes.txt");
@@ -91,16 +117,16 @@ fn queued_upload_cancel_preserves_the_receipt_result() {
             for acknowledged in [true, false] {
                 let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
                 let (ctl, _events, mut peer) = rt.block_on(connect_test_peer(&listener));
+                let workspace = transfer_root(app, &template, &format!("http://{}", listener.local_addr().unwrap()));
                 let page = app.update(|app| {
                     workspace
                         .update(app, |ws, window, cx| {
-                            ws.server = format!("http://{}", listener.local_addr().unwrap());
                             install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
                             let binding = Binding {
                                 connection: ctl.connection(),
                                 client: ctl.client_id.clone(),
-                                server: ws.server.clone(),
-                                session: ws.session_id.clone(),
+                                server: ws.endpoint().to_owned(),
+                                session: ws.shown_id().to_owned(),
                                 block: ws.focused_block().unwrap(),
                                 host: "Fixture".into(),
                                 home: String::new(),
@@ -207,7 +233,7 @@ fn transfer_disconnect_keeps_the_unconfirmed_block_result() {
     with_test_clipboard_workspace(
         module_path!(),
         "transfer_disconnect_keeps_the_unconfirmed_block_result",
-        |workspace, app| {
+        |template, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let dir = tempfile::tempdir().unwrap();
             let notes = dir.path().join("notes.txt");
@@ -219,16 +245,16 @@ fn transfer_disconnect_keeps_the_unconfirmed_block_result() {
             ] {
                 let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
                 let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+                let workspace = transfer_root(app, &template, &format!("http://{}", listener.local_addr().unwrap()));
                 app.update(|app| {
                     workspace
                         .update(app, |ws, _, cx| {
-                            ws.server = format!("http://{}", listener.local_addr().unwrap());
                             install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
                             let binding = Binding {
                                 connection: ctl.connection(),
                                 client: ctl.client_id.clone(),
-                                server: ws.server.clone(),
-                                session: ws.session_id.clone(),
+                                server: ws.endpoint().to_owned(),
+                                session: ws.shown_id().to_owned(),
                                 block: ws.focused_block().unwrap(),
                                 host: "Fixture".into(),
                                 home: String::new(),
@@ -308,7 +334,7 @@ fn finishing_upload_waits_for_its_data_result_after_control_is_lost() {
     with_test_clipboard_workspace(
         module_path!(),
         "finishing_upload_waits_for_its_data_result_after_control_is_lost",
-        |workspace, app| {
+        |template, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("sample.txt");
@@ -321,16 +347,16 @@ fn finishing_upload_waits_for_its_data_result_after_control_is_lost() {
             ] {
                 let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
                 let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+                let workspace = transfer_root(app, &template, &format!("http://{}", listener.local_addr().unwrap()));
                 app.update(|app| {
                     workspace
                         .update(app, |ws, _, cx| {
-                            ws.server = format!("http://{}", listener.local_addr().unwrap());
                             install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
                             let binding = Binding {
                                 connection: ctl.connection(),
                                 client: ctl.client_id.clone(),
-                                server: ws.server.clone(),
-                                session: ws.session_id.clone(),
+                                server: ws.endpoint().to_owned(),
+                                session: ws.shown_id().to_owned(),
                                 block: ws.focused_block().unwrap(),
                                 host: "Fixture".into(),
                                 home: String::new(),
@@ -417,9 +443,9 @@ fn transfer_failure_card_shows_the_server_creation_refusal() {
         workspace
             .update(app, |ws, _, _| {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
-                let ctl = ws.ctl.as_ref().unwrap();
+                let ctl = ws.installed_control().unwrap();
                 let create = ctl.prepare_creation(ctl.connection()).unwrap().with(NewBlock {
-                    session_id: ws.session_id.clone(),
+                    session_id: ws.shown_id().to_owned(),
                     flavor: "fixture".into(),
                     options: None,
                     label: None,
@@ -461,4 +487,172 @@ fn transfer_failure_card_shows_the_server_creation_refusal() {
             })
             .unwrap();
     });
+}
+
+/// A binding for the shown session's first pane, as a chooser makes one.
+fn shown_binding(ws: &Workspace) -> Binding {
+    Binding {
+        connection: ws.accepted_epoch(),
+        client: ws.installed_control().unwrap().client_id.clone(),
+        server: ws.endpoint().to_owned(),
+        session: ws.shown_id().to_owned(),
+        block: "b1".into(),
+        host: "Fixture".into(),
+        home: String::new(),
+    }
+}
+
+fn terminal_view() -> serde_json::Value {
+    let mut view = crate::workspace::tests::focused_pane_view("com.superlogical.terminal.shell");
+    view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.terminal");
+    view
+}
+
+#[::core::prelude::v1::test]
+fn transfer_availability_reads_the_shown_connection_session_and_pane() {
+    use crate::{
+        attachments::Attachments,
+        workspace::tests::{
+            connect_test_peer, install_test_terminal_control, install_test_terminal_peer, test_workspace_root,
+            with_test_workspace,
+        },
+    };
+
+    with_test_workspace(
+        module_path!(),
+        "transfer_availability_reads_the_shown_connection_session_and_pane",
+        |template, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let (ctl, _events, _peer) = rt.block_on(connect_test_peer(&listener));
+            template
+                .update(app, |ws, _, _| {
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::Disconnected));
+                    // The fixture root's endpoint is also This Computer's.
+                    install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |e| panic!("{e}"));
+                    let facts = ws.transfer_facts(true);
+                    assert!(facts.revision.is_some_and(|r| r >= fs_transfer::MIN_REVISION), "{facts:?}");
+                    assert_eq!(
+                        (facts.creator, facts.attached, facts.terminal, facts.remote),
+                        (None, true, true, false)
+                    );
+                    // A pane counts as a terminal by its creator, not its flavor.
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoPane));
+                    ws.on_view(terminal_view());
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), None);
+                    assert_eq!(ws.transfer_unavailable(Some("b2")), Some(Unavailable::NoPane));
+                    assert_eq!(ws.transfer_unavailable(None), Some(Unavailable::NoPane));
+                    assert_eq!(drop_availability(ws.transfer_facts(true)), Err(Unavailable::LocalPane));
+
+                    // Only an answer on the accepted connection says whether the fs block exists.
+                    let epoch = ws.accepted_epoch();
+                    ws.file_transfer.creator = Some((epoch + 1, false));
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), None);
+                    ws.file_transfer.creator = Some((epoch, false));
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoCreator));
+
+                    ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
+                    ws.switch_to("destination".into());
+                    assert!(ws.is_switching());
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoCreator));
+                    ws.file_transfer.creator = Some((epoch, true));
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), Some(Unavailable::NoSession));
+                    assert_eq!(ws.transfer_unavailable(Some("b2")), Some(Unavailable::NoSession));
+                })
+                .unwrap();
+
+            let handle = template.read(app).unwrap().rt.clone();
+            let remote = app
+                .open_window(Default::default(), |window, cx| cx.new(|cx| test_workspace_root(&handle, window, cx)))
+                .unwrap();
+            remote
+                .update(app, |ws, _, _| {
+                    let (_rt, _peer) = install_test_terminal_peer(ws);
+                    ws.on_view(terminal_view());
+                    let facts = ws.transfer_facts(true);
+                    assert_eq!((facts.attached, facts.terminal, facts.remote), (true, true, true));
+                    assert_eq!(ws.transfer_unavailable(Some("b1")), None);
+                    assert_eq!(drop_availability(ws.transfer_facts(true)), Ok(()));
+                    assert_eq!(drop_availability(ws.transfer_facts(false)), Err(Unavailable::NoPane));
+                })
+                .unwrap();
+            ctl.close();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_transfer_binding_refuses_another_host_connection_session_or_pane() {
+    use crate::workspace::tests::{
+        accept_test_peer, focused_pane_view, install_test_switch, install_test_terminal_peer,
+        install_test_terminal_peer_with_report, test_workspace_root, with_test_workspace,
+    };
+    use tokio::time::timeout;
+
+    with_test_workspace(
+        module_path!(),
+        "a_transfer_binding_refuses_another_host_connection_session_or_pane",
+        |template, app| {
+            let handle = template.read(app).unwrap().rt.clone();
+            let (rt, listener, peer, binding) = template
+                .update(app, |ws, _, _| {
+                    let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |e| panic!("{e}"));
+                    let binding = shown_binding(ws);
+                    assert!(ws.transfer_control(&binding).is_ok());
+                    (rt, listener, peer, binding)
+                })
+                .unwrap();
+
+            // A root for another host can repeat the connection number, client ID, session and pane.
+            let other = app
+                .open_window(Default::default(), |window, cx| cx.new(|cx| test_workspace_root(&handle, window, cx)))
+                .unwrap();
+            other
+                .update(app, |ws, _, cx| {
+                    let (_rt, _peer) = install_test_terminal_peer(ws);
+                    let own = shown_binding(ws);
+                    assert_eq!(
+                        (own.connection, own.client.as_str(), own.session.as_str()),
+                        (binding.connection, binding.client.as_str(), binding.session.as_str())
+                    );
+                    assert_ne!(own.server, binding.server);
+                    assert!(ws.transfer_control(&own).is_ok());
+                    assert_eq!(ws.transfer_control(&binding).err(), Some(Stale::Connection));
+                    assert!(ws.current_transfer_control(&binding, cx).is_none());
+                    assert_eq!(
+                        ws.toast.as_ref().unwrap().text.as_ref(),
+                        "The connection to Fixture changed. Nothing was sent."
+                    );
+                })
+                .unwrap();
+
+            template
+                .update(app, |ws, _, cx| {
+                    ws.on_view(
+                        json!({"active_window_id":"w1", "windows":[{"window_id":"w1", "layers":[{"blocks":[]}]}]}),
+                    );
+                    assert_eq!(ws.transfer_control(&binding).err(), Some(Stale::Pane));
+                    assert!(install_test_switch(ws, "other", focused_pane_view("com.superlogical.terminal.shell"), cx));
+                    assert_eq!(ws.transfer_control(&binding).err(), Some(Stale::Session));
+                })
+                .unwrap();
+
+            // A live socket the window hasn't accepted is not the binding's connection.
+            let ctl = template.read(app).unwrap().installed_control().unwrap().clone();
+            drop(peer);
+            let _peer = rt.block_on(async {
+                let peer = accept_test_peer(&listener, true).await;
+                timeout(Duration::from_secs(5), ctl.wait_up()).await.unwrap();
+                peer
+            });
+            template
+                .update(app, |ws, _, _| {
+                    assert_ne!(ws.installed_control().unwrap().connection(), binding.connection);
+                    assert_eq!(ws.accepted_epoch(), binding.connection);
+                    assert_eq!(ws.transfer_control(&binding).err(), Some(Stale::Connection));
+                })
+                .unwrap();
+            ctl.close();
+        },
+    );
 }

@@ -15,7 +15,7 @@ pub struct Stamp {
 
 impl Stamp {
     fn current(self, ws: &Workspace) -> bool {
-        self.incarnation == ws.control_incarnation && ws.current_control(self.connection)
+        self.incarnation == ws.incarnation() && ws.current_control(self.connection)
     }
 }
 
@@ -120,17 +120,17 @@ impl Workspace {
     pub(crate) fn tab_transfer_scope(&self) -> Option<Scope> {
         if self.is_switching()
             || self.switches.host.is_some()
-            || self.shown_destroyed
-            || self.session_id.is_empty()
-            || !self.current_control(self.control_connection)
+            || self.was_destroyed()
+            || self.shown_id().is_empty()
+            || !self.current_control(self.accepted_epoch())
         {
             return None;
         }
         Some(Scope {
-            host: rex_core::server::canonical_address(&self.server),
-            connection: self.control_connection,
-            session: self.session_id.clone(),
-            incarnation: self.control_incarnation,
+            host: rex_core::server::canonical_address(self.endpoint()),
+            connection: self.accepted_epoch(),
+            session: self.shown_id().to_owned(),
+            incarnation: self.incarnation(),
             navigation: self.navigation,
         })
     }
@@ -152,7 +152,7 @@ impl Workspace {
     pub(crate) fn can_transfer_tab(&self, scope: &Scope, tab: &str) -> bool {
         self.current_tab_scope(scope)
             && !self.tab_move_pending()
-            && !self.older_than_tab_transfer(&self.session_id, &self.view)
+            && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
             && self.tab_for_transfer(Some(tab)).is_ok()
     }
 
@@ -190,7 +190,7 @@ impl Workspace {
     }
 
     pub(super) fn tab_transferred(&mut self, stamp: Stamp, outcome: Outcome, cx: &mut Context<Self>) {
-        if stamp.incarnation != self.control_incarnation
+        if stamp.incarnation != self.incarnation()
             || !matches!(self.tab_transfers.pending, Some(Pending::ToSession { stamp: pending, .. }) if pending == stamp)
         {
             return;
@@ -203,14 +203,14 @@ impl Workspace {
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
                 let origin = self.window_handle;
-                let server = self.server.clone();
+                let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
                 // another view event just because the local flag record changed.
                 cx.defer(move |cx| {
                     for handle in workspace_windows(cx).into_iter().filter(|w| w.window_id() != origin.window_id()) {
                         let _ = handle.update(cx, |ws, _, cx| {
-                            if ws.current_control(ws.control_connection)
-                                && rex_core::server::same_server(&server, &ws.server)
+                            if ws.current_control(ws.accepted_epoch())
+                                && rex_core::server::same_server(&server, ws.endpoint())
                             {
                                 ws.apply_tab_transfer(&attention, &revisions);
                                 cx.notify();
@@ -239,7 +239,7 @@ impl Workspace {
         for (session, revision) in revisions {
             self.view_revisions.note(session, *revision);
             self.sidebar_state.note_tab_transfer(session, *revision);
-            if session != &self.session_id || self.revision < *revision {
+            if session != self.shown_id() || self.view_floor() < *revision {
                 self.refresh_tab_session(session, *revision);
             }
         }
@@ -419,7 +419,7 @@ mod tests {
                         ws.on_msg(result, cx);
                         assert_eq!(ws.toast.as_ref().map(|t| t.text.as_ref()), Some(NOT_CONFIRMED));
                         assert!(!ws.tab_transfer_pending());
-                        assert!(SessionView::of(&ws.view).window("w").is_some());
+                        assert!(ws.snapshot().window("w").is_some());
                     })
                     .unwrap();
                 });
@@ -458,7 +458,7 @@ mod tests {
                 source
                     .update(cx, |ws, _, cx| {
                         setup_source(ws, &ctl, rt.handle(), queue);
-                        ws.attention = crate::attention::Store::at(Some(path.clone()), &ws.server);
+                        ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                         ws.attention.set_tab("s", "w", flags);
                         ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
                     })
@@ -469,7 +469,7 @@ mod tests {
                     ws.control_connection = other_ctl.connection();
                     ws.control_incarnation = 1;
                     ws.session_id = "d".into();
-                    ws.attention = crate::attention::Store::at(Some(path.clone()), &ws.server);
+                    ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.sessions.load(
                         vec![SessionEntry { id: "s".into(), label: "Source".into() }],
                         0,
@@ -573,7 +573,7 @@ mod tests {
                             0,
                             ws.sessions.epoch(),
                         );
-                        ws.attention = crate::attention::Store::at(None, &ws.server);
+                        ws.attention = crate::attention::Store::at(None, ws.endpoint());
                         let flags = TabFlags { muted: true, unread: true };
                         ws.attention.set_tab("s", "w", flags);
                         let stamp = Stamp { incarnation: 27, connection };
@@ -601,10 +601,10 @@ mod tests {
                         ws.tab_transferred(stamp, ack(), cx);
                         assert_eq!(ws.attention.tab("d", "w"), flags);
                         assert!(!ws.tab_transfer_pending());
-                        assert_eq!(ws.session_id, "s");
+                        assert_eq!(ws.shown_id(), "s");
 
                         ws.on_view(view("s", 4, &["w", "other"]));
-                        assert!(SessionView::of(&ws.view).window("w").is_none());
+                        assert!(ws.snapshot().window("w").is_none());
                         let epoch = ws.sidebar_state.epoch();
                         ws.on_msg(
                             Msg::SessionView {
@@ -627,7 +627,7 @@ mod tests {
 
                         ws.switches.attempt = Some(1);
                         ws.switches.navigation = ws.navigation;
-                        let control_id = ws.control_incarnation;
+                        let control_id = ws.incarnation();
                         let switched = |revision, shown| Msg::Switched {
                             control_id,
                             attach_outcome: None,
@@ -641,11 +641,11 @@ mod tests {
                         let (shown, mut handed_off) = oneshot::channel();
                         ws.on_msg(switched(10, shown), cx);
                         assert!(matches!(handed_off.try_recv(), Ok(SwitchHandoff::ReadAgain)));
-                        assert_eq!(ws.session_id, "s");
+                        assert_eq!(ws.shown_id(), "s");
                         let (shown, mut handed_off) = oneshot::channel();
                         ws.on_msg(switched(11, shown), cx);
                         assert!(matches!(handed_off.try_recv(), Ok(SwitchHandoff::Shown(_))));
-                        assert_eq!((&*ws.session_id, ws.revision), ("d", 11));
+                        assert_eq!((ws.shown_id(), ws.view_floor()), ("d", 11));
                         assert!(
                             ws.sidebar_state
                                 .tabs_of("s")

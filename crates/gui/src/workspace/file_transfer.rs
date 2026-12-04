@@ -22,7 +22,6 @@ use rex_core::{
     control::Control,
     fs_transfer::{self, BlockCleanup, LIMITS, Phase, Progress, TransferCommit, Unsupported, UploadPlan},
     server, session,
-    view::SessionView,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -554,21 +553,21 @@ impl Transfers {
 impl Workspace {
     fn transfer_host(&self) -> String {
         let fallback =
-            if server::same_server(&self.server, &self.local_server) { "This Computer" } else { "Current Server" };
-        self.settings.host_name(&self.server).unwrap_or_else(|| fallback.to_owned())
+            if server::same_server(self.endpoint(), &self.local_server) { "This Computer" } else { "Current Server" };
+        self.settings.host_name(self.endpoint()).unwrap_or_else(|| fallback.to_owned())
     }
 
     /// The control connection a binding's job runs on, while the window
     /// still shows what the binding was made for.
     fn transfer_control(&self, binding: &Binding) -> Result<Control, Stale> {
-        let ctl = self.ctl.as_ref();
+        let ctl = self.installed_control();
         let stale = binding.stale(Shown {
-            connection: Some(self.control_connection).filter(|c| self.current_control(*c)),
+            connection: Some(self.accepted_epoch()).filter(|c| self.current_control(*c)),
             client: ctl.map_or("", |c| c.client_id.as_str()),
-            server: &self.server,
-            session: &self.session_id,
+            server: self.endpoint(),
+            session: self.shown_id(),
             switching: self.is_switching() || self.switches.host.is_some(),
-            pane: self.terminal_presence(&self.session_id, &binding.block) == Some(true),
+            pane: self.terminal_presence(self.shown_id(), &binding.block) == Some(true),
         });
         match (stale, ctl) {
             (None, Some(ctl)) => Ok(ctl.clone()),
@@ -606,7 +605,7 @@ impl Workspace {
         if paths.is_empty() {
             return;
         }
-        let terminal = block.as_deref().is_some_and(|b| self.terminal_presence(&self.session_id, b) == Some(true));
+        let terminal = block.as_deref().is_some_and(|b| self.terminal_presence(self.shown_id(), b) == Some(true));
         if let Err(why) = drop_availability(self.transfer_facts(terminal)) {
             self.toast(why.message(), false);
             cx.notify();
@@ -644,13 +643,13 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let (Some(block), Some(ctl)) = (block, self.ctl.clone()) else { return };
+        let (Some(block), Some(ctl)) = (block, self.installed_control().cloned()) else { return };
         let terminal = self.activity.terminals.get(&block);
         let binding = Binding {
-            connection: self.control_connection,
+            connection: self.accepted_epoch(),
             client: ctl.client_id.clone(),
-            server: self.server.clone(),
-            session: self.session_id.clone(),
+            server: self.endpoint().to_owned(),
+            session: self.shown_id().to_owned(),
             block: block.clone(),
             host: self.transfer_host(),
             home: terminal.and_then(|t| t.home.clone()).unwrap_or_default(),

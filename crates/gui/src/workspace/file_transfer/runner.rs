@@ -214,6 +214,7 @@ impl Workspace {
     }
 
     fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        let live = self.installed_control().filter(|ctl| ctl.is_up()).map(|ctl| ctl.connection());
         let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
         if matches!(outcome, Outcome::Downloaded { .. })
             && let State::Running { commit, .. } = &job.state
@@ -230,8 +231,7 @@ impl Workspace {
             }
             State::Running { stopping, settling, .. } if matches!(outcome, Outcome::Cancelled | Outcome::Failed(_)) => {
                 // A stream that went away with control is different from a file error.
-                let gone = !*settling
-                    && !self.ctl.as_ref().is_some_and(|ctl| ctl.is_up() && ctl.connection() == job.connection);
+                let gone = !*settling && live != Some(job.connection);
                 stopping.take().unwrap_or(if gone { Outcome::Disconnected } else { outcome })
             }
             State::Running { .. } => outcome,

@@ -1,10 +1,7 @@
 use std::{future::pending, pin::pin, time::Duration};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{
-    program_resume::{Arguments, CommandKind, Details, Inspection, Record, Refusal, Source, State},
-    view::SessionView,
-};
+use rex_core::program_resume::{Arguments, CommandKind, Details, Inspection, Record, Refusal, Source, State};
 use tokio::sync::watch;
 
 use crate::{
@@ -294,25 +291,25 @@ impl Workspace {
     }
 
     fn resume_target_for(&self, block: &str) -> Option<Target> {
-        let generation = self.control_connection;
+        let generation = self.accepted_epoch();
         if !self.window_active
             || !self.current_control(generation)
             || self.is_switching()
             || self.switches.host.is_some()
-            || self.shown_destroyed
+            || self.was_destroyed()
         {
             return None;
         }
-        let tab = SessionView::of(&self.view).active_window()?;
+        let tab = self.snapshot().active_window()?;
         if self.closed.contains(block)
             || !tab.blocks().any(|b| b.id() == Some(block) && rex_core::session::is_terminal(b.raw()))
         {
             return None;
         }
         Some(Target {
-            host: self.server.clone(),
+            host: self.endpoint().to_owned(),
             generation,
-            session: self.session_id.clone(),
+            session: self.shown_id().to_owned(),
             tab: tab.id()?.to_owned(),
             block: block.to_owned(),
         })
@@ -332,8 +329,8 @@ impl Workspace {
         let pending_target = target.clone();
         self.focus_pane(block, cx);
         let Some(focus) = self.pending_pane_focus().filter(|f| f.block.as_deref() == Some(block)) else { return };
-        let (focus, view) = (focus.revision.clone(), self.paste_view.subscribe());
-        let (navigation, incarnation) = (self.navigation, self.control_incarnation);
+        let (focus, view) = (focus.revision.clone(), self.view_progress());
+        let (navigation, incarnation) = (self.navigation, self.incarnation());
         // Don't request records until both the focus reply and the shown view agree.
         let task = cx.spawn_in(window, async move |this, cx| {
             let deadline = cx.background_executor().timer(Duration::from_secs(20));
@@ -345,10 +342,10 @@ impl Workspace {
                 ws.cancel_resume_focus();
                 if confirmed
                     && ws.current_navigation(navigation, target.generation)
-                    && ws.control_incarnation == incarnation
+                    && ws.incarnation() == incarnation
                     && ws.focus.is_focused(window)
                     && ws.resume_target().as_ref() == Some(&target)
-                    && !ws.view_revisions.newer_than(&target.session, ws.revision)
+                    && !ws.announced_after(&target.session, ws.view_floor())
                 {
                     ws.open_resume_card(window, cx);
                 }
@@ -392,7 +389,7 @@ impl Workspace {
         if self.find.is_some() {
             self.close_find(window, cx);
         }
-        let ctl = self.ctl.as_ref().unwrap();
+        let ctl = self.installed_control().unwrap();
         let model = ctl.program_resume();
         let mut updates = model.updates();
         let inspection = model.inspect(&target.session, &target.block);
@@ -450,11 +447,10 @@ impl Workspace {
 
     fn finish_resume_lookup(&mut self, ticket: &Ticket, result: Option<Details>, cx: &mut Context<Self>) {
         let target = self.resume_target();
-        let Some(card) = self.resume_card.as_mut() else { return };
         let update = self
-            .ctl
-            .as_ref()
+            .installed_control()
             .and_then(|ctl| ctl.program_resume().observation(&ticket.target.session, &ticket.target.block).1);
+        let Some(card) = self.resume_card.as_mut() else { return };
         let current = card.inspection.is_current();
         if card.claim.accepts(ticket, target.as_ref(), update, current) {
             card.reply = None;
@@ -491,9 +487,12 @@ impl Workspace {
 
     fn refresh_resume_details(&mut self) {
         self.retire_resume_if_moved();
-        if let (Some(card), Some(ctl)) = (&mut self.resume_card, &self.ctl) {
+        let observed = self.resume_card.as_ref().zip(self.installed_control()).map(|(card, ctl)| {
             let target = &card.claim.ticket.target;
-            card.observe(ctl.program_resume().observation(&target.session, &target.block).1);
+            ctl.program_resume().observation(&target.session, &target.block).1
+        });
+        if let (Some(card), Some(update)) = (&mut self.resume_card, observed) {
+            card.observe(update);
         }
     }
 
@@ -567,7 +566,7 @@ impl Workspace {
             |f| crate::stage::float_drawn_bounds(f, &self.painted, Point::default()),
         );
         pane.origin -= frame_origin;
-        let (state, update) = self.ctl.as_ref()?.program_resume().observation(&self.session_id, block);
+        let (state, update) = self.installed_control()?.program_resume().observation(self.shown_id(), block);
         let card = self.resume_card.as_mut()?;
         card.observe(update);
         if card.reveal_focus.is_focused(window) && !card.can_reveal() {

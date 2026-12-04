@@ -17,7 +17,6 @@ use rex_core::{
     control::Control,
     open_request::{self, Deadline},
     server, tunnel,
-    view::SessionView,
 };
 use serde_json::Value;
 use url::{Host, Url};
@@ -288,9 +287,9 @@ impl Open {
     fn current(&self, ws: &Workspace) -> bool {
         ws.current_control(self.epoch)
             && !ws.is_switching()
-            && ws.session_id == self.session
-            && ws.server == self.server
-            && ws.ctl.as_ref().is_some_and(|c| c.client_id == self.ctl.client_id)
+            && ws.shown_id() == self.session
+            && ws.endpoint() == self.server
+            && ws.installed_control().is_some_and(|c| c.client_id == self.ctl.client_id)
     }
 
     fn grant_current(&self, grant: &HostIdentity) -> bool {
@@ -386,7 +385,7 @@ impl Workspace {
     pub(super) fn open_requested(&mut self, epoch: u64, payload: &Value, cx: &mut Context<Self>) {
         let deadline = Deadline::from_payload(payload, Instant::now());
         let (Some(ctl), Some(attachments), Some(call_id)) =
-            (self.ctl.clone(), self.attachments.clone(), payload["call_id"].as_str())
+            (self.installed_control().cloned(), self.attachments.clone(), payload["call_id"].as_str())
         else {
             return;
         };
@@ -397,8 +396,8 @@ impl Workspace {
             ctl,
             attachments,
             epoch,
-            session: self.session_id.clone(),
-            server: self.server.clone(),
+            session: self.shown_id().to_owned(),
+            server: self.endpoint().to_owned(),
             local_server: self.local_server.clone(),
             call_id: call_id.to_owned(),
             deadline,
@@ -407,7 +406,7 @@ impl Workspace {
             self.rt.spawn(open.cancel());
             return;
         }
-        let local = server::is_local(&self.server) && server::same_server(&self.server, &self.local_server);
+        let local = server::is_local(self.endpoint()) && server::same_server(self.endpoint(), &self.local_server);
         let (job, approval) = match self.plan_open(payload, local) {
             Ok(plan) => plan,
             Err(e) => {
@@ -418,7 +417,7 @@ impl Workspace {
             }
         };
         let download = matches!(&job, Job::Download { .. });
-        let control_id = self.control_incarnation;
+        let control_id = self.incarnation();
         let rt = self.rt.clone();
         let gate = self.forward_gate.clone();
         let handle = self.window_handle.downcast::<Workspace>();
@@ -622,18 +621,18 @@ impl Workspace {
             .ok_or_else(|| Refusal::new(Code::Refused, "Run rex open on the server's machine."))?;
         // `/proc/self` belongs to root when this process is not dumpable, so
         // ask the kernel for this user directly.
-        if server::is_local(&self.server) && u64::from(rustix::process::getuid().as_raw()) != request.peer_uid {
+        if server::is_local(self.endpoint()) && u64::from(rustix::process::getuid().as_raw()) != request.peer_uid {
             return Err(Refusal::new(Code::Refused, "Run rex open as the user who owns this window."));
         }
         let target = Target::parse(request.url).map_err(|e| Refusal::new(Code::Refused, e.to_string()))?;
-        let in_session = request.session.is_none_or(|session| session == self.session_id);
-        let host = || self.settings.host_name(&self.server).unwrap_or_else(|| "Remote host".into());
+        let in_session = request.session.is_none_or(|session| session == self.shown_id());
+        let host = || self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote host".into());
         match target {
             Target::Url(url) => {
                 let approval = if local {
                     Approval::Local
                 } else if let Some(host) = self.remote_control.host().filter(|host| {
-                    remote_control::fresh_permissions(Some(host), &self.local_server, &self.server).is_ok()
+                    remote_control::fresh_permissions(Some(host), &self.local_server, self.endpoint()).is_ok()
                 }) {
                     Approval::Grant(host.clone())
                 } else {
@@ -667,7 +666,7 @@ impl Workspace {
                     .or_else(|| self.focused_block())
                     .filter(|b| {
                         in_session
-                            && SessionView::of(&self.view).block(b).and_then(|block| block.creator())
+                            && self.snapshot().block(b).and_then(|block| block.creator())
                                 == Some("com.superlogical.terminal")
                     })
                     .ok_or_else(|| {

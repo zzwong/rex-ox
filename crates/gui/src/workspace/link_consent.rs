@@ -191,11 +191,13 @@ impl Workspace {
 
     fn link_source(&self, block: &str, cell: (u16, u16), projection: Option<Projection>) -> Option<Source> {
         let shown = self.painted.iter().any(|(b, _)| b == block) && self.terms.contains_key(block);
-        (shown && self.current_control(self.control_connection) && !self.is_switching()).then(|| Source {
-            epoch: self.control_connection,
-            server: self.server.clone(),
-            session: self.session_id.clone(),
-            tab: rex_core::session::active_window(&self.view).and_then(|w| w["window_id"].as_str()).map(str::to_owned),
+        (shown && self.current_control(self.accepted_epoch()) && !self.is_switching()).then(|| Source {
+            epoch: self.accepted_epoch(),
+            server: self.endpoint().to_owned(),
+            session: self.shown_id().to_owned(),
+            tab: rex_core::session::active_window(self.snapshot().raw())
+                .and_then(|w| w["window_id"].as_str())
+                .map(str::to_owned),
             block: block.to_owned(),
             cell,
             projection,

@@ -14,13 +14,13 @@ pub(crate) struct PathBrowserConnection {
 impl Workspace {
     pub(crate) fn path_browser_connection(&self, session: &str, block: &str) -> Option<PathBrowserConnection> {
         // Back can make the new socket current before the shown session is reattached.
-        let generation = self.attachment_connection;
+        let generation = self.last_direct_epoch();
         (self.current_control(generation)
             && !self.is_switching()
             && self.switches.host.is_none()
-            && session == self.session_id
+            && session == self.shown_id()
             && self.has_terminal(session, block))
-        .then_some(PathBrowserConnection { generation, incarnation: self.control_incarnation })
+        .then_some(PathBrowserConnection { generation, incarnation: self.incarnation() })
     }
 
     pub(crate) fn write_path_text(
@@ -55,7 +55,7 @@ impl Workspace {
         if !self.terms.contains_key(&block) {
             return;
         }
-        let (Some(ctl), Some(input)) = (self.ctl.clone(), self.input.as_ref()) else { return };
+        let (Some(ctl), Some(input)) = (self.installed_control().cloned(), self.input.as_ref()) else { return };
         // Later keys must wait for the check. Ctrl-U and Enter must reach the shell as keys, not bracketed text.
         let Some(reservation) = input.reserve_paste(&session, &block, false) else { return };
         // The supervisor could have replaced the socket while we reserved the slot.

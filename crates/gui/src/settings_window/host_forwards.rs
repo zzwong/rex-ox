@@ -11,7 +11,7 @@ impl SettingsWindow {
         let mut rows = Vec::new();
         for window in crate::workspace::workspace_windows(cx) {
             if let Ok(ws) = window.read(cx)
-                && rex_core::server::same_server(&ws.server, address)
+                && rex_core::server::same_server(ws.endpoint(), address)
             {
                 rows.extend(ws.running_forwards().into_iter().map(|forward| (window, forward)));
             }
@@ -25,7 +25,7 @@ impl SettingsWindow {
         }
         crate::workspace::workspace_windows(cx).into_iter().find(|w| {
             w.read(cx)
-                .is_ok_and(|ws| rex_core::server::same_server(&ws.server, address) && ws.forward_connection_ready())
+                .is_ok_and(|ws| rex_core::server::same_server(ws.endpoint(), address) && ws.forward_connection_ready())
         })
     }
 
@@ -62,7 +62,8 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         let _ = owner.update(cx, |ws, _, cx| {
-            if rex_core::server::same_server(&ws.server, address) && ws.forwards.iter().any(|f| f.tunnel.block == block)
+            if rex_core::server::same_server(ws.endpoint(), address)
+                && ws.forwards.iter().any(|f| f.tunnel.block == block)
             {
                 ws.stop_forward(block, cx);
             }

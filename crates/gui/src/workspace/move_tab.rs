@@ -93,16 +93,18 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if super::SessionView::of(&self.view).active_window_id() == Some(&tab) {
+        if self.snapshot().active_window_id() == Some(&tab) {
             self.selecting_focus();
         }
         let (done, receipt) = oneshot::channel();
         let muted = self.tab_flags(&tab).muted;
-        let create =
-            self.ctl.as_ref().context("not connected").and_then(|ctl| ctl.prepare_creation(self.control_connection));
+        let create = self
+            .installed_control()
+            .context("not connected")
+            .and_then(|ctl| ctl.prepare_creation(self.accepted_epoch()));
         let job = MoveTab {
-            connection: self.control_connection,
-            session: self.session_id.clone(),
+            connection: self.accepted_epoch(),
+            session: self.shown_id().to_owned(),
             title: self.tab_title_by_id(&tab),
             tab,
             create,
@@ -113,20 +115,20 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let stamp = transfer_tab::Stamp { incarnation: self.control_incarnation, connection: self.control_connection };
+        let stamp = transfer_tab::Stamp { incarnation: self.incarnation(), connection: self.accepted_epoch() };
         self.tab_transfers.start_new_window(stamp);
         cx.notify();
         // The server and the request belong to the originating workspace, even if the user
         // switches hosts or closes that window while the transfer is in flight.
         let (rt, home, server, cli) =
-            (self.rt.clone(), self.local_server.clone(), self.server.clone(), self.started_via_cli_server);
+            (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
         let pending = PendingWindow::on(&server);
         cx.spawn(async move |source, cx| {
             let result = receipt.await.context("Lost the move result").and_then(|result| result);
             cx.update(|cx| {
                 let _ = source.update(cx, |ws, cx| {
                     ws.tab_transfers.finish_new_window(stamp);
-                    if ws.control_incarnation == stamp.incarnation
+                    if ws.incarnation() == stamp.incarnation
                         && ws.current_control(stamp.connection)
                         && result.as_ref().is_err_and(|error| unconfirmed_create_method(error).is_some())
                     {

@@ -80,27 +80,27 @@ pub(super) fn drop_availability(f: Facts) -> Result<(), Unavailable> {
 impl Workspace {
     /// Why the palette and pane menu cannot offer a transfer from `block`.
     pub(crate) fn transfer_unavailable(&self, block: Option<&str>) -> Option<Unavailable> {
-        let terminal = block.and_then(|b| SessionView::of(&self.view).block(b)).and_then(|b| b.creator())
-            == Some("com.superlogical.terminal");
+        let terminal =
+            block.and_then(|b| self.snapshot().block(b)).and_then(|b| b.creator()) == Some("com.superlogical.terminal");
         availability(self.transfer_facts(terminal)).err()
     }
 
     pub(super) fn transfer_facts(&self, terminal: bool) -> Facts {
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         Facts {
             revision: self.current_control_revision(),
             creator: self.file_transfer.creator.filter(|(asked, _)| *asked == connection).map(|(_, offered)| offered),
-            attached: !self.session_id.is_empty() && !self.is_switching() && self.switches.host.is_none(),
+            attached: !self.shown_id().is_empty() && !self.is_switching() && self.switches.host.is_none(),
             terminal,
-            remote: !server::same_server(&self.server, &self.local_server),
+            remote: !server::same_server(self.endpoint(), &self.local_server),
         }
     }
 
     /// Asks the server whether it offers the fs block, once per connection,
     /// so the palette's rows and the pane's menu can say when it doesn't.
     pub(crate) fn probe_transfer_support(&mut self, cx: &mut Context<Self>) {
-        let connection = self.control_connection;
-        let Some(ctl) = self.ctl.clone().filter(|_| self.current_control(connection)) else { return };
+        let connection = self.accepted_epoch();
+        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
         if self.current_control_revision().is_none_or(|r| r < MIN_REVISION)
             || self.file_transfer.creator.is_some_and(|(asked, _)| asked == connection)
             || self.file_transfer.probing == Some(connection)

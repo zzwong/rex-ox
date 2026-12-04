@@ -9,7 +9,7 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::workspace::{
     Command,
-    tests::{TestPeer, connect_test_peer, install_test_terminal_control, with_test_workspace},
+    tests::{TestPeer, connect_test_peer, install_test_terminal_control, test_workspace_root_at, with_test_workspace},
 };
 
 const PORTS: &str = "com.superlogical.terminal.ports";
@@ -24,18 +24,38 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(ws: &mut Workspace) -> Self {
+    /// Opens a root on the peer's endpoint, keeping the template's This Computer.
+    fn open(template: &gpui_kit::WindowHandle<Workspace>, app: &mut App) -> (gpui_kit::WindowHandle<Workspace>, Self) {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
-        install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |e| panic!("{e}"));
-        ws.server = format!("http://{}", listener.local_addr().unwrap());
-        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
-            "block_id":"b2", "flavor":"com.superlogical.terminal.shell"
-        }));
-        let (tx, messages) = mpsc::unbounded_channel();
-        ws.msg_tx = tx;
-        Self { rt, ctl, peer, events, messages }
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (handle, local) = {
+            let ws = template.read(app).unwrap();
+            (ws.rt.clone(), ws.local_server.clone())
+        };
+        let workspace = app
+            .open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = test_workspace_root_at(&handle, &endpoint, window, cx);
+                    ws.local_server = local;
+                    ws
+                })
+            })
+            .unwrap();
+        let messages = workspace
+            .update(app, |ws, _, _| {
+                install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |e| panic!("{e}"));
+                // Adopting this view would start terminal streams, whose data.connect calls the peer doesn't expect.
+                ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                    "block_id":"b2", "flavor":"com.superlogical.terminal.shell"
+                }));
+                let (tx, messages) = mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                messages
+            })
+            .unwrap();
+        (workspace, Self { rt, ctl, peer, events, messages })
     }
 
     fn send(&mut self, wire: Value) {
@@ -122,10 +142,10 @@ fn destination(ws: &Workspace, action: &Action) -> Option<(String, u16)> {
 
 #[::core::prelude::v1::test]
 fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
-    with_test_workspace(module_path!(), "ports_reply_and_rows_belong_to_one_picker_and_listener", |workspace, app| {
+    with_test_workspace(module_path!(), "ports_reply_and_rows_belong_to_one_picker_and_listener", |template, app| {
+        let (workspace, mut peer) = Fixture::open(&template, app);
         workspace
             .update(app, |ws, window, cx| {
-                let mut peer = Fixture::new(ws);
                 open(ws, "b1", window, cx);
                 let a = peer.request();
                 assert_eq!(a["payload"], json!({"session_id":"fixture", "block_id":"b1", "args":{}}));
@@ -174,10 +194,10 @@ fn refresh_coalesces_events_and_reports_incomplete_and_failed_reads() {
     with_test_workspace(
         module_path!(),
         "refresh_coalesces_events_and_reports_incomplete_and_failed_reads",
-        |workspace, app| {
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
             workspace
                 .update(app, |ws, window, cx| {
-                    let mut peer = Fixture::new(ws);
                     open(ws, "b1", window, cx);
                     let first = peer.request();
                     let mut reply = snapshot(&[("0.0.0.0", 5173), ("0.0.0.0", 5173), ("fe80::1%2", 5173)]);

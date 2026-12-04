@@ -9,12 +9,12 @@ impl Workspace {
     /// about this window: its own build, the server's, and the desktop.
     pub(super) fn report(&self, window: &Window) -> crate::diagnostics::Report {
         let mut r = crate::diagnostics::local(
-            &self.server,
-            self.ctl.is_some(),
+            self.endpoint(),
+            self.installed_control().is_some(),
             matches!(window.window_decorations(), Decorations::Client { .. }),
         );
         r.server = self.server_version.clone();
-        r.connection = self.ctl.as_ref().and_then(Control::connection_info);
+        r.connection = self.installed_control().and_then(Control::connection_info);
         r.gpu = window.gpu_specs().map(|specs| crate::diagnostics::Gpu {
             device: specs.device_name,
             driver: specs.driver_name,
@@ -148,7 +148,7 @@ impl Workspace {
     }
 
     pub(super) fn reload_config(&self) {
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
             let msg = match ctl.call("server.config_reload", json!({})).await {
@@ -225,7 +225,7 @@ impl Workspace {
             initial,
             refresh_remote_hosts,
             self.settings.clone(),
-            Some(self.server.clone()),
+            Some(self.endpoint().to_owned()),
             self.local_server.clone(),
             self.home_sync.clone(),
             self.report(window),
@@ -266,13 +266,10 @@ impl Workspace {
 
     pub(crate) fn diagnostics_target(&self, window: WindowId, entity: EntityId) -> crate::diagnostics_window::Target {
         use crate::diagnostics_window::{ConnectionId, Link as DiagnosticLink, Target};
-        let link = if self.current_control(self.control_connection) {
-            DiagnosticLink::Connected(ConnectionId {
-                control: self.control_incarnation,
-                epoch: self.control_connection,
-            })
+        let link = if self.current_control(self.accepted_epoch()) {
+            DiagnosticLink::Connected(ConnectionId { control: self.incarnation(), epoch: self.accepted_epoch() })
         } else {
-            match &self.link {
+            match self.status() {
                 Link::Connecting => DiagnosticLink::Connecting,
                 Link::Up | Link::Lost(_) | Link::Restored(_) => DiagnosticLink::Reconnecting,
                 Link::Failed(_) | Link::StartupFailed(_) | Link::Paused { .. } | Link::Disconnected { .. } => {
@@ -285,7 +282,7 @@ impl Workspace {
             id: destination.workspace,
             destination_epoch: destination.epoch,
             label: format!("{} on {}", self.session_label(), self.current_host_name()),
-            endpoint: self.server.clone(),
+            endpoint: self.endpoint().to_owned(),
             link,
         }
     }
@@ -302,7 +299,7 @@ impl Workspace {
 
     pub(super) fn publish_server_version(&mut self, v: session::ServerVersion, cx: &mut Context<Self>) {
         self.server_version = Some(v.clone());
-        let endpoint = self.server.clone();
+        let endpoint = self.endpoint().to_owned();
         cx.defer(move |cx| {
             let settings =
                 cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>());
@@ -314,7 +311,7 @@ impl Workspace {
 
     pub(super) fn on_tailscale_status(&mut self, ev: &Value, cx: &mut Context<Self>) {
         let ts = session::TailscaleStatus::parse(&ev["payload"]);
-        let endpoint = self.server.clone();
+        let endpoint = self.endpoint().to_owned();
         cx.defer(move |cx| {
             let settings =
                 cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>());

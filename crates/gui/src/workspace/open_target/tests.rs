@@ -4,7 +4,10 @@ use crate::{
     workspace::{
         creation_tests::drive_until,
         remote_control::State,
-        tests::{TestPeer, focused_pane_view, test_control_peer, with_test_clipboard_workspace_configured},
+        tests::{
+            TestPeer, focused_pane_view, test_control_peer, test_workspace_root_at,
+            with_test_clipboard_workspace_configured,
+        },
     },
 };
 use futures::{SinkExt, StreamExt};
@@ -47,12 +50,11 @@ fn profile(path: &Path) -> Settings {
 
 fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) {
     ws.local_server = LOCAL.into();
-    ws.server = address.into();
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
     ws.control_connection = ctl.connection();
     ws.session_id = "fixture".into();
-    ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
+    ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
     ws.ctl = Some(ctl);
     ws.link = super::super::Link::Up;
     ws.view = focused_pane_view("com.superlogical.terminal.shell");
@@ -61,7 +63,7 @@ fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) 
 
 fn request(ws: &mut Workspace, cx: &mut Context<Workspace>, url: &str, timeout_ms: u64) {
     let principal = json!({"kind": "peer", "transport": "unix", "uid": 1001});
-    ws.perform_requested(ws.control_connection, &open_payload(url, timeout_ms, principal), cx);
+    ws.perform_requested(ws.accepted_epoch(), &open_payload(url, timeout_ms, principal), cx);
 }
 
 fn open_payload(url: &str, timeout_ms: u64, principal: Value) -> Value {
@@ -89,11 +91,19 @@ fn fixture(name: &str, address: &str, run: impl FnOnce(&mut Fixture<'_>)) {
         |child, home| {
             child.env(links::OPEN_LOG_ENV, home.join("open.log"));
         },
-        |window, app| {
+        |template, app| {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             let path = Settings::settings_path().unwrap();
             let settings = profile(&path);
             let (ctl, events, peer) = rt.block_on(test_control_peer());
+            let window = app.update(|cx| {
+                let handle = template.read(cx).unwrap().rt.clone();
+                cx.open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| test_workspace_root_at(&handle, address, window, cx))
+                })
+                .unwrap()
+            });
+            app.update(|cx| window.update(cx, |_, window, _| window.activate_window()).unwrap());
             app.update(|cx| {
                 window
                     .update(cx, |ws, _, _| {
@@ -243,7 +253,7 @@ fn a_paired_device_is_refused_even_with_a_remote_control_grant() {
     fixture("a_paired_device_is_refused_even_with_a_remote_control_grant", GRANTED, |f| {
         let principal = json!({"kind": "paired_device", "transport": "pairing", "uid": 1001});
         f.update(|ws, _, cx| {
-            ws.perform_requested(ws.control_connection, &open_payload(LOOPBACK, 10_000, principal), cx);
+            ws.perform_requested(ws.accepted_epoch(), &open_payload(LOOPBACK, 10_000, principal), cx);
         });
         assert!(!f.prompted());
         let reply = f.reply(false);
