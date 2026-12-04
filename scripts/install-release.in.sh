@@ -25,6 +25,7 @@ exit 0
 # REX_OX_INSTALL_CODE
 from contextlib import contextmanager
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -48,27 +49,44 @@ import release_payload as payload
 import release_verify as verify
 
 
-REPO = "github.com/zzwong/rex-ox"
+RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
+LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
 
 
-def download(tag, name, limit, description):
+def fetch(url, name, limit, description, failure):
     path = scratch / name
-    command = ["gh", "release", "download", tag, "--repo", REPO, "--pattern", name, "--output", "-"]
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as gh:
+    command = ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+               "--proto", "=https", "--proto-redir", "=https", "--", url]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as curl:
         try:
             remaining = limit
             with path.open("xb") as output:
-                while chunk := gh.stdout.read(min(payload.CHUNK_BYTES, remaining + 1)):
+                while chunk := curl.stdout.read(min(payload.CHUNK_BYTES, remaining + 1)):
                     remaining -= len(chunk)
                     if remaining < 0:
                         raise ValueError(f"The release {description} exceeds its size limit.")
                     output.write(chunk)
-            if gh.wait():
-                raise ValueError(f"Could not download {name} from {tag}. A signed Linux release for this architecture is required.")
+            if curl.wait():
+                raise ValueError(failure)
         finally:
-            if gh.poll() is None:
-                gh.kill()
+            if curl.poll() is None:
+                curl.kill()
     return path
+
+
+def download(tag, name, limit, description):
+    return fetch(f"{RELEASES}/{tag}/{name}", name, limit, description,
+                 f"Could not download {name} from {tag}. A signed Linux release for this architecture is required.")
+
+
+def latest_tag():
+    path = fetch(LATEST, "latest.json", 1024 * 1024, "release listing",
+                 "Could not find a public release. Check your connection or choose an exact release tag.")
+    try:
+        result = json.loads(path.read_bytes())
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+    return result.get("tag_name") if isinstance(result, dict) else None
 
 
 def check_glibc(required):
@@ -108,13 +126,10 @@ def host_arch():
 
 
 def signed_release(args, arch):
-    if not shutil.which("gh"):
-        raise ValueError("Release downloads need the gh CLI.")
-    tag = args[0] if args else subprocess.check_output(
-        ["gh", "release", "view", "--repo", REPO, "--json", "tagName", "--jq", ".tagName"],
-        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
-    ).removesuffix("\n")
-    if not re.fullmatch(rf"v{manifest.VERSION}", tag):
+    if not shutil.which("curl"):
+        raise ValueError("Release downloads need curl.")
+    tag = args[0] if args else latest_tag()
+    if not isinstance(tag, str) or not re.fullmatch(rf"v{manifest.VERSION}", tag):
         raise ValueError("Choose an exact numeric release tag (vX.Y.Z).")
 
     version = tag[1:]
@@ -246,7 +261,7 @@ except OSError as error:
         sys.exit("install-release: The disk is full. Free some space and run --recover, or run --rollback.")
     sys.exit("install-release: An install file could not be read or saved. Check the install paths and run --status.")
 except subprocess.CalledProcessError:
-    sys.exit("install-release: A required command failed. Check gh access or choose an exact release tag.")
+    sys.exit("install-release: A required command failed. Check your connection or choose an exact release tag.")
 except (ValueError, TypeError, RecursionError) as error:
     sys.exit(f"install-release: {error}")
 REX_OX_INSTALL_PYTHON

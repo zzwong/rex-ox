@@ -17,8 +17,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from core import LAVAPIPE, Lab
+from core import Lab
 from gnome import Gnome
+from lab import lab_vulkan_driver
 from terminal_bench import (HERE, BenchError, Events, Usage, amdgpu_clients, bootstrap_gpu_environment,
                             guard_socket_paths, gui_environment, hardware_proof, idle_process_stats, launch_gui,
                             layout, main, parse_args, private_lab, run)
@@ -34,6 +35,12 @@ class ScratchTest(unittest.TestCase):
 
 
 class DriverTests(ScratchTest):
+    def setUp(self):
+        super().setUp()
+        self.manifest = self.root / "lvp_icd.json"
+        self.manifest.touch()
+        self.enterContext(patch("lab.lab_vulkan_driver", side_effect=lambda: lab_vulkan_driver(self.root)))
+
     def test_partial_events_duplicate_markers_and_frame_boundaries(self):
         path = self.root / "events"
         path.write_bytes(b"100 frame\n200 frame 0 1250000 500000\n200 marker RXBENCH0000")
@@ -120,7 +127,7 @@ class DriverTests(ScratchTest):
             job = lab.dir / "b1"
             sw = gui_environment(lab, job, False, "idle")
             hw = gui_environment(lab, job, True, "idle")
-            self.assertEqual(sw.pop("VK_ICD_FILENAMES"), LAVAPIPE)
+            self.assertEqual(sw.pop("VK_ICD_FILENAMES"), str(self.manifest))
             self.assertEqual(hw, sw)
             self.assertNotIn("VK_DRIVER_FILES", hw)
             self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", hw)
@@ -148,7 +155,7 @@ class DriverTests(ScratchTest):
         calls.attach_mock(lab.reap, "reap")
         calls.attach_mock(lab.stop, "stop")
         calls.attach_mock(lab.rex, "rex")
-        environ = (f"VK_ICD_FILENAMES={LAVAPIPE}\0WAYLAND_DISPLAY=rexlab\0"
+        environ = (f"VK_ICD_FILENAMES={self.manifest}\0WAYLAND_DISPLAY=rexlab\0"
                    "DBUS_SESSION_BUS_ADDRESS=unix:path=/lab/bus\0XDG_CONFIG_HOME=/bootstrap/config\0").encode()
         with (patch("terminal_bench.session", return_value=("123", ["456"])),
               patch("terminal_bench.gui_start") as launch,
@@ -157,6 +164,7 @@ class DriverTests(ScratchTest):
             calls.attach_mock(read_proc, "read_proc")
             base = bootstrap_gpu_environment(lab, HERE / "rex-gui")
         self.assertEqual([c[0] for c in calls.mock_calls], ["launch", "read_proc", "reap", "rex"])
+        self.assertEqual(launch.call_args.kwargs["vulkan_driver"], self.manifest)
         read_proc.assert_called_once_with(Path("/proc/123/environ"))
         lab.reap.assert_called_once_with("gui")
         job = self.root / "b1"
@@ -168,8 +176,21 @@ class DriverTests(ScratchTest):
         self.assertEqual(env["XDG_STATE_HOME"], str(job / "state"))
         self.assertEqual(env["REX_TERM_BENCH_LOG"], str(self.root / "logs/b1.events"))
         self.assertEqual(base["XDG_CONFIG_HOME"], "/bootstrap/config")
-        self.assertEqual(base["VK_ICD_FILENAMES"], LAVAPIPE)
+        self.assertEqual(base["VK_ICD_FILENAMES"], str(self.manifest))
         lab.env.assert_not_called()
+
+    def test_software_trials_and_gpu_bootstrap_require_lavapipe(self):
+        self.manifest.unlink()
+        lab = Mock(dir=self.root)
+        lab.env.return_value = {}
+        with patch("terminal_bench.display_env", return_value={}):
+            with self.assertRaisesRegex(BenchError, "lavapipe.*not found"):
+                gui_environment(lab, self.root / "trial", False, "idle")
+            self.assertNotIn("VK_ICD_FILENAMES", gui_environment(lab, self.root / "trial", True, "idle"))
+        with patch("terminal_bench.session") as session:
+            with self.assertRaisesRegex(BenchError, "lavapipe.*not found"):
+                bootstrap_gpu_environment(lab, HERE / "rex-gui")
+        session.assert_not_called()
 
     def test_hardware_proof_requires_both_amd_vulkan_and_render_engine_work(self):
         proc = self.root

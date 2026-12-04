@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
-from core import LAVAPIPE, Lab, group_running, prepare_private_directory  # noqa: E402
+import lab as kit  # noqa: E402
+from core import Lab, group_running, prepare_private_directory  # noqa: E402
 from fonts import warn_default  # noqa: E402
 from gnome import WAYLAND_DISPLAY, Gnome  # noqa: E402
 from lab import ROLES_IN_STOP_ORDER, api_revision, check, display_env, endpoint, gui_start, server_start  # noqa: E402
@@ -424,18 +425,27 @@ def process_environment(pid):
     return dict(os.fsdecode(entry).split("=", 1) for entry in raw.split(b"\0") if entry)
 
 
+def require_lavapipe():
+    manifest = kit.lab_vulkan_driver()
+    if manifest is None:
+        raise BenchError("lavapipe manifest not found in /usr/share/vulkan/icd.d; install Mesa's Vulkan software driver")
+    return manifest
+
+
 def bootstrap_gpu_environment(lab, binary):
+    manifest = require_lavapipe()
     sid, _ = session(lab, "bench-bootstrap", 1)
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            gui_start(lab, str(binary), sid, False, '{"reopen_last_session": false}', False, motion="off")
+            gui_start(lab, str(binary), sid, False, '{"reopen_last_session": false}', False, motion="off",
+                      vulkan_driver=manifest)
         pid = lab.load()["procs"]["gui"]["pid"]
         child = lab.children["gui"]
         if child.pid != pid:
             raise BenchError("lab recorded the wrong PID for the software GUI")
         lab.check_process(child, "software GUI environment")
         env = process_environment(pid)
-        if env.get("VK_ICD_FILENAMES") != LAVAPIPE:
+        if env.get("VK_ICD_FILENAMES") != str(manifest):
             raise BenchError("the kit's software GUI did not start with the lavapipe ICD")
     finally:
         lab.reap("gui")
@@ -455,10 +465,7 @@ def gui_environment(lab, job, gpu, case, gui_base=None):
                REX_GUI_MOTION="natural" if case in ("idle", "key-idle", "scroll-held") else "off",
                GSETTINGS_BACKEND="memory",
                REX_GUI_OPEN_LOG=str(job / "open.log"), REX_TERM_BENCH_LOG=str(lab.dir / "logs" / f"{job.name}.events"))
-    if gpu:
-        env.pop("VK_ICD_FILENAMES", None)
-    else:
-        env["VK_ICD_FILENAMES"] = LAVAPIPE
+    kit.configure_vulkan_driver(env, None if gpu else require_lavapipe())
     return env
 
 

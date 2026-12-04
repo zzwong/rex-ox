@@ -239,7 +239,7 @@ def gui_prompt(lab, log, args, binary):
             Gnome(lab, eval_timeout=TOOL_TIMEOUT).start("1400x900", setup_timeout=TOOL_TIMEOUT)
         lab.interrupt.check()
         gui_start(lab, str(binary), SESSION, False, None, False, "off", api_revision=args.api_revision,
-                  gnome_timeout=TOOL_TIMEOUT, font_timeout=TOOL_TIMEOUT)
+                  gnome_timeout=TOOL_TIMEOUT, font_timeout=TOOL_TIMEOUT, vulkan_driver=args.vulkan_driver)
     with step(log, "The desktop client did not show the shell. See the lab screenshot and log."):
         before = frame(lab, "gui-before", Screen.terminal_origin)
 
@@ -320,8 +320,6 @@ def run(lab, args, gui, tui, fixture):
         os.environ.clear()
         os.environ.update(PATH=path, LANG="C.UTF-8", TMPDIR=str(tmp), HOME=str(lab.home),
                           FLATPAK_USER_DIR=str(lab.dir / "data" / "flatpak"))
-        if args.vulkan_driver:
-            os.environ["VK_DRIVER_FILES"] = str(args.vulkan_driver)
         lab.make()
         with (lab.dir / "logs" / "installed-prompts.log").open("w", buffering=1) as log:
             with step(log, "Cannot run the PATH guards. Use an executable scratch directory."):

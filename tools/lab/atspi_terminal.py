@@ -231,8 +231,8 @@ class Qualification(Smoke):
         self.samples.touch(mode=0o600, exist_ok=False)
         self.offset = 0
         env = self.lab.env(**self.env, REX_GUI_MOTION="off", REX_TERMINAL_A11Y_LAB=1,
-                           VK_ICD_FILENAMES=kit.LAVAPIPE, PATH=tailscale_fixture(self.lab.dir),
-                           **kit.api_revision_env(self.api_revision))
+                           PATH=tailscale_fixture(self.lab.dir), **kit.api_revision_env(self.api_revision))
+        kit.configure_vulkan_driver(env, kit.lab_vulkan_driver())
         child = self.lab.spawn("gui", [self.binary, "-S", kit.endpoint(self.lab, True), self.SESSION], env)
         self.pid = child.pid
         self.tree.pid = child.pid

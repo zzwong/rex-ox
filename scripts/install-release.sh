@@ -1,20 +1,22 @@
 #!/bin/sh
-# Installs rex-gui and rex-tui for this user from a GitHub release, with no
-# build: the binaries to ~/.local/bin, and the desktop entry and icon under
-# ~/.local/share. Needs the gh CLI signed in to an account that can read the
-# repository and flock from util-linux.
+# Installs both clients from an explicitly named public binary release.
+# Needs curl and flock (util-linux). No GitHub account is needed.
 #
-#   install-release.sh [vX.Y.Z]     default: the latest release
+#   install-release.sh vX.Y.Z
 #
 # REX_OX_BIN names another directory for the binaries.
 set -eu
-repo=zzwong/rex-ox
+releases=https://github.com/zzwong/rex-ox/releases/download
 bin=${REX_OX_BIN:-$HOME/.local/bin}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 arch=$(uname -m)
 
 fail() { echo "install-release: $*" >&2; exit 1; }
-[ $# -le 1 ] || fail 'usage: install-release.sh [vX.Y.Z]'
+[ "$#" -eq 1 ] || fail 'usage: install-release.sh vX.Y.Z'
+tag=$1
+bad_tag() { fail 'Choose an exact release tag (vX.Y.Z) that has Linux binaries.'; }
+case $tag in *[!v0-9.]*) bad_tag ;; esac
+printf '%s\n' "$tag" | LC_ALL=C grep -Exq 'v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}' || bad_tag
 # Take the same lock as the receipt-aware installers before checking for receipts.
 command -v flock >/dev/null || fail 'needs flock (util-linux)'
 exec 9< "$HOME"
@@ -52,15 +54,17 @@ case $arch in
     aarch64) manifest=SHA256SUMS-aarch64 ;;
     *) fail "unsupported architecture: $arch" ;;
 esac
-command -v gh >/dev/null || fail 'needs the gh CLI (https://cli.github.com)'
+command -v curl >/dev/null || fail 'needs curl'
 
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-release.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-gh release download ${1:+"$1"} --repo "$repo" --dir "$tmp" \
-    --pattern "rex-ox-*-linux-$arch.tar.gz" --pattern "$manifest"
-set -- "$tmp"/rex-ox-*-linux-"$arch".tar.gz
-[ "$#" -eq 1 ] && [ -f "$1" ] || fail "expected one Linux $arch archive in the release"
-asset=${1##*/}
+asset=rex-ox-${tag#v}-linux-$arch.tar.gz
+for name in "$manifest" "$asset"; do
+    # Ignore curl's config file: this installer only reads public assets.
+    curl --disable --fail --silent --show-error --location --proto =https --proto-redir =https \
+        --output "$tmp/$name" -- "$releases/$tag/$name" 2>/dev/null ||
+        fail "Could not download $name for $tag. Check your connection or choose a public release with Linux binaries for $arch."
+done
 (cd "$tmp" && sha256sum -- "$asset" | cmp -s "$manifest" -) ||
     fail "$manifest does not match $asset"
 tar -C "$tmp" --no-same-owner -xzf "$tmp/$asset"

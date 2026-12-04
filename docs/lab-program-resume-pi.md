@@ -49,8 +49,8 @@ active tools. The card showed **pi · Chosen · Trusted** both times with
 arguments hidden. The relay saw 17 GUI requests during restart and zero
 launch, input, or resume-lookup requests.
 
-The [upstream implementation report][pi-flags] observed overwritten
-arguments with its Node build. The flags-table result here applies to the
+The upstream implementation report observed overwritten arguments with its
+Node build. The flags-table result here applies to the
 packaged Linux x64 binary with snapshot.2683. The primary restricted case
 used a literal rule that names the exact permitted tool selection.
 
@@ -114,4 +114,3 @@ used a literal rule that names the exact permitted tool selection.
 [release]: https://github.com/earendil-works/pi/releases/tag/v1.7.0
 [checksums]: https://github.com/earendil-works/pi/releases/download/v1.7.0/SHA256SUMS
 [format]: https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/session-format.md
-[pi-flags]: https://github.com/earendil-works/pi/pull/12602

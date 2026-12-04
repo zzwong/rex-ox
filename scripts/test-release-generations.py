@@ -133,12 +133,10 @@ class GenerationTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
         self.f = self.fixture
-        gh = self.f.tools / "gh"
-        gh.write_text(gh.read_text().replace("'v1.2.3 --repo", '"$REX_TEST_TAG --repo').replace("--output -' ]", '--output -" ]'))
         self.injected = self.f.root / "injected.sh"
         script = self.f.installer.read_text()
         # The fallback keeps the first regression test runnable against draft 5.
-        self.injected.write_text(script.replace("\n\nREPO = ", "\n" + HOOKS + "\n\nREPO = ")
+        self.injected.write_text(script.replace("\n\nRELEASES = ", "\n" + HOOKS + "\n\nRELEASES = ")
                                  if "import release_generations" in script else script)
         self.events = self.f.root / "events"
         self.env = self.f.env
@@ -299,7 +297,7 @@ class GenerationTests(unittest.TestCase):
         self.update(B)
         for name in ("rex-gui", "rex-tui"):
             self.assertEqual(subprocess.run([self.f.bin / name], env=self.env).returncode, 19)
-        (self.f.tools / "gh").unlink()
+        (self.f.tools / "curl").unlink()
         self.run_cmd("--rollback")
         self.assert_clients(A)
         self.assertEqual(self.floor()["version"], B)
@@ -378,16 +376,18 @@ class GenerationTests(unittest.TestCase):
         home = Path(tempfile.mkdtemp(prefix="checksum home ", dir=self.f.root))
         tools = home / "tools"
         tools.mkdir()
-        gh = tools / "gh"
+        curl = tools / "curl"
         barrier = '''touch "$HOME/downloading"
 while [ ! -e "$HOME/resume" ]; do sleep .02; done
 ''' if pause == "download" else ""
-        gh.write_text(f'''#!/bin/sh
+        curl.write_text(f'''#!/bin/sh
 set -eu
-[ "$6" = --dir ]
-{barrier}cp -- "$REX_TEST_RELEASE/{archive.name}" "$REX_TEST_RELEASE/SHA256SUMS" "$7/"
+shift 9
+[ "$1" = --output ] && [ "$3" = -- ]
+case ${{4##*/}} in SHA256SUMS|{archive.name}) ;; *) exit 2 ;; esac
+{barrier}cp -- "$REX_TEST_RELEASE/${{4##*/}}" "$2"
 ''')
-        gh.chmod(0o700)
+        curl.chmod(0o700)
         if pause == "write":
             install = tools / "install"
             install.write_text(f'''#!/bin/sh

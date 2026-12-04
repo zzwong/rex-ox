@@ -6,12 +6,13 @@ import signal
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import Lab, reap_owned_group
-from installed_prompts import Interrupt, PromptLab, gui_challenge, main
+from installed_prompts import Failed, Interrupt, PromptLab, gui_challenge, gui_prompt, main
 from prompt_pixels import READY, Screen
 
 
@@ -67,6 +68,24 @@ class PromptChildren(unittest.TestCase):
         self.lab = PromptLab("owned", self.interrupt)
         self.lab.make()
         self.addCleanup(self.lab.cleanup)
+
+    def test_gui_prompt_passes_the_requested_manifest_to_the_child(self):
+        explicit = self.lab.dir / "custom.json"
+        explicit.touch()
+        args = SimpleNamespace(backend="x11", api_revision=24, vulkan_driver=explicit)
+        self.lab.sock.touch()
+        with (patch.dict(os.environ, VK_DRIVER_FILES="/caller/icd", VK_ADD_DRIVER_FILES="/extra/icd"),
+              patch("lab.lab_vulkan_driver", return_value=self.lab.dir / "system.json"),
+              patch("installed_prompts.x11_start"), patch("lab.backend"), patch("lab.display_env", return_value={}),
+              patch("lab.warn_default"), patch("lab.time.sleep"), patch.object(self.lab, "spawn") as spawn,
+              patch("installed_prompts.frame", side_effect=Failed("stop after launch")),
+              self.assertRaisesRegex(Failed, "did not show the shell")):
+            gui_prompt(self.lab, io.StringIO(), args, Path(sys.executable))
+        role, _, env = spawn.call_args.args
+        self.assertEqual(role, "gui")
+        self.assertEqual(env["VK_ICD_FILENAMES"], str(explicit))
+        self.assertNotIn("VK_DRIVER_FILES", env)
+        self.assertNotIn("VK_ADD_DRIVER_FILES", env)
 
     def test_interrupts_during_spawn_and_stop_do_not_lose_the_child(self):
         lab, interrupt = self.lab, self.interrupt

@@ -23,7 +23,8 @@ NAMESPACE = "rex-ox-release-v1"
 SIGNER = "rex-ox-release"
 ARCH = "x86_64"
 APP = "io.github.zzwong.RexOx"
-REPO = "github.com/zzwong/rex-ox"
+RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
+LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
 PAYLOAD_FIXTURE = runpy.run_path(str(SCRIPTS / "test-release-payload.py"))["ReleasePayloadTests"].fixture
 EXECUTION_SENTINEL = b'#!/bin/sh\nprintf "executed\\n" > "$REX_TEST_EXECUTED"\n'
 
@@ -49,7 +50,7 @@ class SignedInstallTests(unittest.TestCase):
                     "REX_TEST_ARCH": ARCH, "REX_TEST_RELEASE": str(self.release), "REX_TEST_TAG": TAG,
                     "REX_TEST_REQUESTS": str(self.downloads), "REX_TEST_STAGED": str(self.staged),
                     "REX_TEST_EXECUTED": str(self.executed)}
-        for name in ("dirname", "install", "mktemp", "ssh-keygen"):
+        for name in ("dirname", "grep", "install", "mktemp", "ssh-keygen"):
             (self.tools / name).symlink_to(shutil.which(name))
         (self.tools / "python3").symlink_to(sys.executable)
         self.stub("uname", '[ "$*" = -m ]\nprintf \'%s\\n\' "$REX_TEST_ARCH"\n')
@@ -59,20 +60,19 @@ for path in "$3/staging/"*; do
 done
 exec {shutil.which("rm")} "$@"
 ''')
-        self.stub("gh", f'''[ "$1" = release ]
+        self.stub("curl", f'''[ "$1 $2 $3 $4 $5 $6 $7 $8 $9" = '--disable --fail --silent --show-error --location --proto =https --proto-redir =https' ]
+shift 9
+[ "$#" -eq 2 ] && [ "$1" = -- ]
 case $2 in
-    view)
-        [ "$*" = 'release view --repo {REPO} --json tagName --jq .tagName' ]
+    {LATEST})
         printf 'latest\\n' >> "$REX_TEST_REQUESTS"
-        printf '%s\\n' "$REX_TEST_TAG"
+        exec python3 -c 'import json, sys; print(json.dumps({{"tag_name": sys.argv[1]}}))' "$REX_TEST_TAG"
         ;;
-    download)
-        [ "$#" -eq 9 ] && [ "$3 $4 $5 $6 $8 $9" = '{TAG} --repo {REPO} --pattern --output -' ]
-        case $7 in
-            *[!a-zA-Z0-9_.-]*) exit 2 ;;
-        esac
-        printf '%s %s\\n' "$3" "$7" >> "$REX_TEST_REQUESTS"
-        exec {shutil.which("cat")} -- "$REX_TEST_RELEASE/$7"
+    {RELEASES}/"$REX_TEST_TAG"/*)
+        name=${{2##*/}}
+        case $name in *[!a-zA-Z0-9_.-]*) exit 2 ;; esac
+        printf '%s %s\\n' "$REX_TEST_TAG" "$name" >> "$REX_TEST_REQUESTS"
+        exec {shutil.which("cat")} -- "$REX_TEST_RELEASE/$name"
         ;;
     *) exit 2 ;;
 esac
@@ -378,7 +378,7 @@ exec {shutil.which("install")} "$@"
         allowed = self.signers("offline", self.old)
         command = [sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", VERSION, ARCH, "rpm",
                    metadata, signature, rpm, "--allowed-signers", allowed]
-        (self.tools / "gh").unlink()
+        (self.tools / "curl").unlink()
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Verified {rpm.name}", result.stdout)

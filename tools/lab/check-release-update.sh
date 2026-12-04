@@ -3,16 +3,16 @@
 set -euo pipefail
 umask 077
 if (( $# < 8 || $# > 9 )); then
-    echo 'Usage: check-release-update.sh REX INSTALLER FIXTURE_GH A B BAD EVIDENCE x11|wayland [API_REVISION]' >&2
+    echo 'Usage: check-release-update.sh REX INSTALLER FIXTURE_CURL A B BAD EVIDENCE x11|wayland [API_REVISION]' >&2
     exit 2
 fi
-rex=$1 installer=$2 fake_gh=$3 old=$4 new=$5 bad=$6 evidence=$7 display=$8
+rex=$1 installer=$2 fake_curl=$3 old=$4 new=$5 bad=$6 evidence=$7 display=$8
 revision=()
 if [[ -n ${9:-} ]]; then
     revision=(--api-revision "$9")
     printf 'Requested client API revision: %s\n' "$9"
 fi
-[[ $rex = /* && $installer = /* && $fake_gh = /* && $evidence = /* && -f $installer && -x $fake_gh ]]
+[[ $rex = /* && $installer = /* && $fake_curl = /* && $evidence = /* && -f $installer && -x $fake_curl ]]
 [[ $display = x11 || $display = wayland ]]
 export TMPDIR=${TMPDIR:?Set TMPDIR to a private directory outside /tmp.}
 kit=$(realpath "$(dirname "$0")")
@@ -71,7 +71,7 @@ fi
 install_home="$root/install-home"
 bin="$install_home/client bin"
 mkdir -p "$install_home" "$root/fixture-tools" "$install_home/runtime"
-ln -s "$fake_gh" "$root/fixture-tools/gh"
+ln -s "$fake_curl" "$root/fixture-tools/curl"
 install_cli() {
     env -i PATH="$root/fixture-tools:/usr/bin:/bin" HOME="$install_home" TMPDIR="$TMPDIR" \
         XDG_CONFIG_HOME="$install_home/config" XDG_CACHE_HOME="$install_home/cache" \
@@ -163,11 +163,11 @@ for client in rex-gui rex-tui; do
     [[ $status = 19 ]]
     printf 'The new %s did not open (fixture exit %s).\n' "$client" "$status"
 done
-rm -- "$root/fixture-tools/gh"
-printf '#!/bin/sh\n: > "%s"\nexit 99\n' "$root/rollback-used-gh" > "$root/fixture-tools/gh"
-chmod 700 "$root/fixture-tools/gh"
+rm -- "$root/fixture-tools/curl"
+printf '#!/bin/sh\n: > "%s"\nexit 99\n' "$root/rollback-used-curl" > "$root/fixture-tools/curl"
+chmod 700 "$root/fixture-tools/curl"
 install_cli --rollback
-[[ ! -e $root/rollback-used-gh ]]
+[[ ! -e $root/rollback-used-curl ]]
 versions "$new"
 launch_gui
 mark_input rollback

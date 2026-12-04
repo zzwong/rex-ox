@@ -84,8 +84,8 @@ class ViewportProbe(Smoke):
         (self.lab.run / "terminal-a11y-viewport.block").write_text(self.block + "\n")
         gui_env = self.lab.env(**env, REX_GUI_MOTION="off",
                                REX_TERMINAL_A11Y_VIEWPORT_LAB=int(not self.args.no_opt_in),
-                               VK_ICD_FILENAMES=kit.LAVAPIPE, PATH=tailscale_fixture(self.lab.dir),
-                               **kit.api_revision_env(self.api_revision))
+                               PATH=tailscale_fixture(self.lab.dir), **kit.api_revision_env(self.api_revision))
+        kit.configure_vulkan_driver(gui_env, kit.lab_vulkan_driver())
         child = self.lab.spawn("gui", [self.binary, "-S", kit.endpoint(self.lab, True), self.SESSION], gui_env)
         self.pid = child.pid
         window = self.display.wait_for_window("Rex", self.pid)

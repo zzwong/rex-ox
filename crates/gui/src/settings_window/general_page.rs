@@ -18,10 +18,10 @@ impl SettingsWindow {
         let mut col = div().flex().flex_col();
 
         self.search_summary("Version", &format!("rex-gui {}", self.report.version_only()));
-        let whats_new = div()
-            .id("general-whats-new")
+        let changelog = div()
+            .id("general-changelog")
             .role(Role::Link)
-            .aria_label("What's new")
+            .aria_label(about::CHANGELOG_LABEL)
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -30,25 +30,25 @@ impl SettingsWindow {
             .cursor_pointer()
             .hover(|d| d.text_color(color(theme.text)))
             .on_click(cx.listener(|sw, _, _, cx| {
-                if !links::open(about::WHATS_NEW, cx) {
-                    sw.toast("Couldn't open the release notes.", cx);
+                if !links::open(about::CHANGELOG_URL, cx) {
+                    sw.toast("Couldn't open the project changelog.", cx);
                 }
             }))
-            .child("What's new")
+            .child(about::CHANGELOG_LABEL)
             .child(sized(IconName::ArrowUpRight, 12.0).text_color(color(theme.accent)));
         let version_control = div()
             .flex()
             .items_center()
             .gap(px(12.0))
             .child(div().text_color(color(theme.muted)).child(format!("rex-gui {}", self.report.version_only())))
-            .child(self.secondary_element(whats_new, cx));
+            .child(self.secondary_element(changelog, cx));
         col = col.child(kit::section_heading("App Version", false, theme)).child(kit::card(
             theme,
             vec![
                 self.row("Version", None, version_control, theme).into_any_element(),
                 self.row(
                     "Updates",
-                    Some("rex-gui doesn't update itself. Install a newer release the way you installed this one: run scripts/install-release.sh again, or install the newer RPM with dnf."),
+                    Some("rex-gui doesn't update itself. If you installed from source, run scripts/install-local.sh from a newer checkout. If you run the build directly, rebuild from the newer checkout and open the new binary. If you installed a package, update it the same way you installed it."),
                     div(),
                     theme,
                 ).into_any_element(),

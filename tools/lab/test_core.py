@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from core import Lab, stop_helper_group
 from gnome import Gnome
-from lab import display_env, down, free_display, main, x11_start
+from lab import display_env, down, free_display, lab_vulkan_driver, main, x11_start
 
 
 class LabTests(unittest.TestCase):
@@ -81,6 +81,33 @@ class LabTests(unittest.TestCase):
                     self.assertEqual(env["REX_OX_API_REVISION"], "20")
                 else:
                     self.assertNotIn("REX_OX_API_REVISION", env)
+
+    def test_vulkan_manifest_selection_uses_the_installed_host_driver(self):
+        drivers = self.lab.dir / "drivers"
+        drivers.mkdir()
+        (drivers / "lvp_icd.unrelated.json").touch()
+        self.assertIsNone(lab_vulkan_driver(drivers))
+        generic = drivers / "lvp_icd.json"
+        generic.touch()
+        self.assertEqual(lab_vulkan_driver(drivers), generic)
+        native = drivers / f"lvp_icd.{os.uname().machine}.json"
+        native.touch()
+        self.assertEqual(lab_vulkan_driver(drivers), native)
+
+    def test_gui_ignores_caller_vulkan_overrides(self):
+        self.lab.sock.touch()
+        env = dict.fromkeys(("VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES"), "caller.json")
+        for driver in (None, self.lab.dir / "lvp_icd.json"):
+            with (self.subTest(driver=driver), patch.dict(os.environ, env),
+                  patch.object(sys, "argv", ["lab.py", self.lab.name, "gui", "start", "--bin", sys.executable]),
+                  patch("lab.lab_vulkan_driver", return_value=driver), patch("lab.backend"),
+                  patch("lab.display_env", return_value={}), patch("lab.warn_default"), patch("lab.time.sleep"),
+                  patch.object(Lab, "spawn") as spawn, patch("builtins.print")):
+                main()
+            actual = spawn.call_args.args[2]
+            self.assertNotIn("VK_DRIVER_FILES", actual)
+            self.assertNotIn("VK_ADD_DRIVER_FILES", actual)
+            self.assertEqual(actual.get("VK_ICD_FILENAMES"), str(driver) if driver else None)
 
     def test_api_revision_below_the_floor_is_refused(self):
         with (patch.object(sys, "argv", ["lab.py", self.lab.name, "gui", "start", "--bin", sys.executable,

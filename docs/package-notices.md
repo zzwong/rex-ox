@@ -16,7 +16,7 @@ redistribution clearance. No assets were removed or replaced.
 
 | Package input | Licence and binary obligation | v0.1.11 disposition |
 | --- | --- | --- |
-| 8 launcher PNG sizes; the 256 px image is also embedded | One robot dinosaur illustration, introduced in #652. No source or explicit grant was found in the change. The repo's MIT licence is not proof the art can be sublicensed. | No artwork credit or licence. Blocker. |
+| 8 launcher PNG sizes; the 256 px image is also embedded | One robot dinosaur illustration. No source or explicit grant was found in the introducing change. The repo's MIT licence is not proof the art can be sublicensed. | No artwork credit or licence. Blocker. |
 | GPUI Kit app chrome: 149 unique SVGs | 137 match Lucide 1.43.0 byte for byte, 6 retained variants come from Lucide. Keep Lucide's ISC and Feather's MIT notices as applicable. The other 6 are noted below. | No notice for Lucide or Feather. |
 | 11 embedded program marks | Copilot/Primer Octicons and Lobe Icons' Amp, Antigravity and Codex: MIT copyright and permission notice. Claude Code, Cursor Agent, Gemini CLI, OpenCode, Pi and Qwen Code: Simple Icons declares CC0 for its collection but records no licence for the drawings. The Aider placeholder is repository art (MIT). | No Octicons/Lobe notices. Six drawings lack a grant. Trademark clearance is separate from copyright. |
 | 22 embedded Settings glyphs and 2 masks | 14 Fluent UI System Icons and 2 command glyphs redrawn after Fluent: Microsoft's MIT notice. Six glyphs drawn from scratch and both masks are repository art (MIT). | No Fluent notice; repo licence present. |
@@ -45,13 +45,13 @@ its Corresponding Source.
 | --- | --- |
 | Program marks from `crates/gui/assets/marks/` | The MIT terms and attributions for `copilot.svg` (Primer Octicons) and `amp.svg`, `antigravity.svg`, and `codex.svg` (LobeHub) ship with their sources. The Aider placeholder is covered by the app's `LICENSE`. Retained by project decision: Simple Icons' CC0-1.0 collection terms do not establish a grant for `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg`, or `qwen-code.svg`. |
 | Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
-| `packaging/linux/icons/hicolor/` | Retained by project decision: a grant for the launcher illustration was not recorded in #652. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
+| `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
 | Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. For `MIT OR Apache-2.0`, the package uses the standard Apache-2.0 text and preserves source attributions; the published crate does not include a root licence file. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
 
-Current packages omit the KDE Blur fallback and its generated bindings
-(#1265). The normal Linux release graphs no longer include
+Current packages omit the KDE Blur fallback and its generated bindings.
+The normal Linux release graphs no longer include
 `wayland-protocols-plasma`. This does not change the terms for older binaries
 that contain the bindings.
 
@@ -118,7 +118,7 @@ Primer Octicons and Lobe Icons.
 
 | Retained artwork | Evidence and distribution |
 | --- | --- |
-| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. #652 identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes of the same illustration. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. |
+| Launcher illustration, eight PNGs under `packaging/linux/icons/hicolor/` | Retained by project decision. The introducing change identifies the illustration and sizes. The change record has no recorded creator, source or grant, and the PNGs contain only image and palette data. Both tarballs and the RPM include all eight sizes of the same illustration. The README displays the 256 px image and the GUI embeds it for About and the launcher badge. |
 | Eleven program marks under `crates/gui/assets/marks/` | Retained by project decision. [Program mark sources](../crates/gui/assets/marks/SOURCES.md) record each source, conversion to a monochrome mask and tinting. Simple Icons' collection disclaimer leaves the terms of six drawings open: `claude-code.svg`, `cursor-agent.svg`, `gemini-cli.svg`, `opencode.svg`, `pi.svg` and `qwen-code.svg`. The MIT notices for `copilot.svg`, `amp.svg`, `antigravity.svg` and `codex.svg` record their artwork terms. `aider.svg` is an original placeholder covered by the app's `LICENSE`. `marks.rs` embeds all eleven. |
 | `github.svg` from GPUI Kit | Retained by project decision. The pinned crate lists it in `default-icons.txt`. Its `README.md` describes Apache-2.0 for code and `LICENSE-LUCIDE` records ISC and Feather MIT for Lucide artwork. The GitHub drawing has no asset-specific grant in those records. |
 | `resize-corner.svg`, `window-close.svg`, `window-maximize.svg`, `window-minimize.svg`, `window-restore.svg` from GPUI Kit | Retained by project decision. All five appear in the same default list. The crate distinguishes retained artwork from Lucide and supplies no per-drawing provenance for these files. GPUI Component's title bar requests the four window-control paths. |
@@ -143,8 +143,8 @@ into candidate copies under the [release checklist](releasing.md#candidate-priva
 
 ## Other blockers and follow-ups
 
-- The separate anonymous build, history/privacy, and public repository review
-  in #743 are outside this package audit.
+- Anonymous builds, history and privacy review, and public repository setup
+  are outside this package audit.
 
 ## Refreshing the packaging inputs
 

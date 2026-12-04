@@ -1,0 +1,149 @@
+# Terminal rendering: redraw and bulk output
+
+Redrawing a grid exercises GPUI's glyph paint path. Streaming output that
+scrolls off the grid also exercises libghostty-vt's scrollback storage.
+Measure the two workloads separately: redraw timing does not tell you how
+quickly bulk output reaches the terminal.
+
+## Glyph tile reuse
+
+During a terminal stage paint, the renderer can reuse a tile it has already
+resolved against the persistent atlas. The glyph ID and subpixel variant
+select a slot, but a hit requires equality of the **full** `RenderGlyphParams`.
+Keys that collide in a slot use an overflow map with the same equality rule.
+Only the tile is reused: GPUI still resolves raster bounds, positions and
+clips each glyph, applies its color and opacity, and inserts sprites in draw
+order.
+
+A unique epoch identifies both the atlas and the lifetime of its tiles.
+Removing a glyph or resetting the atlas (including device recovery) advances
+the epoch under the atlas lock before invalidating any tiles. A lookup that
+sees a different epoch discards the paint-local entries and resolves against
+the current atlas. Dropping the outermost paint guard clears the paint-local
+entries, not tiles in the persistent atlas.
+
+## Reproducing the comparison
+
+Build the baseline and candidate in release mode with `--features terminal-bench`
+and keep the binaries at separate paths. Choose a known baseline with the
+same benchmark instrumentation. Follow the
+[lab benchmark setup](lab.md#terminal-benchmark) and run:
+
+```sh
+tools/lab/terminal_bench.py --rex /path/to/lab/rex --bin /path/to/baseline \
+    --compare /path/to/candidate --backend gnome --gpu --only redraw,seq --repeat 6
+```
+
+Run at the default 1400×900 and again with `--size large` (2560×1440).
+Compare builds in the same session of the benchmark driver: it alternates
+order between pairs and keeps the server and display fixed, with a fresh
+Rex session per trial. Record `uptime` with each trial and repeat under
+comparable load. Compare CPU-side `paint_term` time summed across panes
+per stage paint. `fps` counts stage paints, not GPU presentations. Compare
+`seq` separately by time to the completion paint.
+
+For [atlas diagnostics](lab.md#atlas-diagnostics), rebuild both clients with
+`--features terminal-bench-atlas` and run `--only redraw` with `--out` set to
+a new results directory. Compare persistent terminal glyph hits and misses
+with actual queue uploads during the workload, excluding startup. These
+counters do not include hits in the paint-local cache. Time in an
+atlas lookup alone does not tell you whether a tile was already resident.
+Keep counters and profilers out of the timing runs.
+
+## Live output and the Rex record scanner
+
+Once the terminal snapshot is restored, `Pane::feed` can pass a nonempty
+chunk directly to libghostty-vt if it contains no ESC byte (`0x1b`) and the
+scanner holds no partial Rex record. That avoids a copy through the scanner,
+not terminal parsing. Chunks that can start or complete a record still go
+through the scanner. Snapshot accumulation is unchanged.
+
+On preview.25 with three panes at 1200×780 and 198.3 MB of output per
+eight-second trial, the shortcut cuts median feed time by about 21% on
+Xvfb and 17% on GNOME with a Radeon GPU (four alternating release-build
+pairs per backend), with the same paint rate. That three-pane workload is
+not in the checked-in driver.
+
+## Terminal text and accessibility
+
+Screen readers can use pane headers, but Rex does not publish terminal
+rows, selection or text-change events. The [private lab probe](lab.md#terminal-privacy-qualification)
+checks the terminal mirror against a child that can read back its own PTY
+flags. This qualifies a privacy signal, not a new Rex API revision.
+
+| Rex server | Negotiated API | X11 | Wayland |
+| --- | --- | --- | --- |
+| preview.25 | r24 | Unsupported | Unsupported |
+| snapshot.2683 | r20 | Unsupported | Unsupported |
+| snapshot.2683 | r25 | Unsupported | Unsupported |
+| snapshot.2742 | r27 | Unsupported | Unsupported |
+
+On both displays the PTY turned off echo in canonical mode without
+writing output, and the render snapshot did not report password input.
+The bit also stayed clear after synthetic hidden input, after another
+output update, and on reconnect and fresh attach while echo remained off.
+The observer reads the cursor state even when no cursor is drawn. Raw
+mode and entering and leaving the alternate screen did not provide a
+positive privacy signal either.
+
+A local Ghostty PTY can detect canonical mode with echo off, and
+libghostty-vt can render and serialize that state. The Rex mirror doesn't
+own the PTY. `Pane::feed_live` passes VT output to Ghostty; `apply_rex`
+handles resize, exit and theme, not live termios. A restored snapshot is
+not a guarantee about what happens after restoration. A clear password
+bit, a prompt mark, matching prompt text, masked glyphs, cursor shape or
+silence cannot authorize a read. Programs can draw secrets with echo on.
+
+### Eligibility policy
+
+Make one decision per current pane and viewport before reading any rows:
+allow only with an active assistive-technology client, a visible active
+workspace window, terminal keyboard focus, a server-confirmed active
+session, tab and focused terminal block with no pending local switch,
+a ready current stream, a visible unoccluded grid, no competing input
+owner (including a modal, SSH prompt, palette, popover or Find), **and**
+positive proof of a non-sensitive source and viewport. Missing, erroneous
+or stale state denies the read. No tested server provides that proof, so
+there is no grant, opt-in or cached accessibility text for remote panes.
+
+When a qualified source exists, invalidate the decision before text
+updates are coalesced. Drop pending work, text runs and selection, and
+remove the old node on the next tree update. Fence work by workspace,
+stream and viewport generation so a late event can't republish a switched
+or closed pane. Renew access only to an independently proved clean or
+replaced viewport. Echo returning, clearing the display and scrolling
+back aren't provenance; a sensitive row must not become readable on
+revisit. Never stash suppressed text, read the clipboard for this,
+or include terminal content in diagnostics. Removing a node cannot erase
+anything a previously authorized client already received. Until a producer
+and stream contract can prove provenance, any text prototype belongs only
+on explicitly controlled non-secret lab fixtures.
+
+The `terminal-a11y-viewport-lab` feature exercises the AT-SPI Text
+interface on one settled tiled pane. The lab identifies the pane at
+launch. The feature compares the painted viewport with a small set of
+compiled-in screens and builds text runs from those constant strings.
+Ghostty's cell boundaries supply geometry for wide characters and
+combining marks. A mismatch withdraws the node, as do focus loss,
+competing controls, a clipped or unsettled grid, and a switch away from
+the fixture pane. The prototype omits trailing blank rows, scrollback,
+caret and selection. Released builds do not include it. See
+[Synthetic terminal viewport](lab.md#synthetic-terminal-viewport).
+
+## Diagnosing scrollback page clears
+
+To trace bulk output, retain symbols in the release GUI and run the benchmark
+in a private X11 lab with `--only seq --perf --out /path/to/new-results`.
+For call stacks, add `--call-graph dwarf,8192 --user-callchains` to the
+`perf record` invocation in `tools/lab/terminal_profile.py`. Look for
+`Terminal.linefeed` and `PageList.grow` in the callers of `fastMemset`:
+clearing a recycled backing page is distinct from clearing a newly visible row.
+
+Stack samples identify callers, not bytes. In a separate diagnostic run,
+count the length of zero fills at the linked memset entry, grouped by return
+address from workload release to completion paint. Match the recycle call
+site against the linked library so unrelated clears are excluded. Compare a
+full `seq 1 2000000` run with a short `--quick` control at each geometry.
+This counts bytes passed to the routine, not inline stores or memory-bus
+traffic. The recycled pages belong to libghostty-vt; their initialization
+rules cannot be changed in the terminal mirror.

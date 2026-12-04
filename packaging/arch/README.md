@@ -6,23 +6,21 @@ eight hicolor icons, docs and licences (including any notices shipped in
 the archive) as the tested release tarball. It does not build from source,
 install a server, or set up an update repository.
 
-The recipe is pinned to v0.1.11 and its `license` field records only the app's
-MIT licence. Review the effective terms for the next tarball and the
-[open redistribution blockers](../../docs/package-notices.md) before updating
-that field or redistributing an Arch package.
+This is a local packaging recipe, not a public binary package. The public
+launch is source only. The v0.1.11 pins record the packaging fixture and do
+not identify public downloads. Before using this recipe for a future public
+binary release, repin and qualify it as described below. Review the
+[package notices](../../docs/package-notices.md) and update the licence
+field for that payload before redistribution.
 
-## Download and build
+## Build with local inputs
 
-From the checkout root, copy the recipe to a writable build directory. Sign
-in to `gh` with access to the private repository. Download both files next
-to the PKGBUILD; `makepkg` uses local files, not GitHub credentials.
-
-```sh
-build_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-arch.XXXXXXXX")
-cp packaging/arch/PKGBUILD "$build_dir/"
-gh release download v0.1.11 --repo zzwong/rex-ox --dir "$build_dir" \
-    --pattern rex-ox-0.1.11-linux-x86_64.tar.gz --pattern SHA256SUMS
-```
+Copy the recipe to a writable directory. Put the exact qualified x86-64
+tarball and its matching `SHA256SUMS` next to the PKGBUILD. For a future
+public binary release, get both files from that release page; `makepkg`
+uses only your local copies and needs no GitHub credentials. If you don't
+have both inputs, [build the clients from source](../../docs/building.md#building)
+instead.
 
 On an up-to-date x86-64 Arch system with `base-devel`, run these commands as
 a regular user. Both the tarball and the manifest must match the recipe's
@@ -30,7 +28,6 @@ pinned `sha256sums`, and the manifest must describe the tarball exactly.
 They are checksums, not release signatures.
 
 ```sh
-cd "$build_dir"
 makepkg --verifysource
 makepkg --syncdeps
 ```
