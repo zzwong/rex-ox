@@ -62,7 +62,8 @@ hold_seen = 0
 drop_reply_armed = False
 opened = 0
 GATE_TIMEOUT = 12
-GATE_SELECTORS = frozenset(("session.attach", "session.view", "session.resize_pane", "block.method/write")) | CLOSE_SELECTORS
+GATE_SELECTORS = frozenset(("session.attach", "session.view", "session.resize_pane", "block.method/write",
+                            "session.move_block", "session.float_block")) | CLOSE_SELECTORS
 
 
 @dataclass

@@ -19,6 +19,7 @@ NAME picks a lab, and several can run side by side.
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
+| `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
@@ -776,6 +777,85 @@ and omit request IDs, reconnect tokens and clipboard contents.
 Use a separate copy of the marker-enabled binary if running a normal Cargo
 build or workspace tests concurrently. Cargo can replace `target/debug/rex-gui`
 with a binary built without the paint markers.
+
+## Check a tab's panes moving into a float
+
+Rex has no single call that turns a tab into a floating pane in another tab.
+The float probe records what an independent client sees during the sequence
+of calls that does it. It needs no display and does not launch rex-gui.
+
+```sh
+tools/lab/float_tab_probe.py float-r24 --rex "$REX_FIXTURES/0.1.0-preview.25/rex" \
+    --revision 24 --source split3
+tools/lab/float_tab_probe.py float-r24-hold --rex "$REX_FIXTURES/0.1.0-preview.25/rex" \
+    --revision 24 --source split3 --fault hold --step 3
+```
+
+Use a fresh lab name for each run. Run stable 1.0.1 at `--revision 30`, and
+snapshot.2683 at `--revision 20` for the floor. Both clients must select the
+exact revision. A stable CLI connection that selects r31 is not r30 evidence.
+
+The writer connects through a recording relay. The reader connects directly
+and attaches on its own. The session has three tabs: a shown destination D
+with two tiled panes and an older floating pane, a background source tab T,
+and a third tab U. `--source` sets T's layout: `single`, `split2` (two panes
+one above the other) or `split3` (two side-by-side panes above a third).
+
+The writer moves T's first pane beside a destination pane with
+`session.move_block`, floats it with `session.float_block`, then moves each
+remaining pane beside a pane already in the float. Each of those moves uses
+the original split's direction and before-ratio, so the float rebuilds T's
+split with the same running panes. That is one request per pane plus the
+float. After each reply, the probe waits for the reader's own view event and
+checks the reader's view against the documented result of that one step.
+The view covers tab order, active tab, layers, bounds, split trees and the
+destination's focus. Every running pane must be placed exactly once. Each
+source pane's PTY paints a new numbered marker, and the reader must find it
+in that pane's screen at every checkpoint.
+
+`--fault` applies to the write named by `--step`:
+
+- `refuse` sends an invalid version of that write: a move anchored on its own
+  pane, or float bounds outside the tab. Rex must reply `bad_request`, and
+  the writer's and reader's views must be unchanged at the same revision.
+- `hold` lets Rex apply the write, then the relay holds its reply past the
+  writer's deadline. The reader must see the change. The probe then releases
+  the reply and checks that it reports success at the revision the reader saw.
+- `cut` lets Rex apply the write, then the relay closes the writer's
+  connection instead of delivering the reply. The reader must see the change.
+
+After any fault the writer sends no further placement or close; it only reads
+the view. The probe checks the relay's record of every writer connection:
+exactly the planned moves and floats up to the faulted step, no repeat, no
+`session.new_window` or `session.set_layer_state`, and no
+`session.close_window`, `session.close_layer`, `session.close`,
+`session.destroy` or `block.close`. The relay doesn't record other layout
+requests, such as `session.swap_blocks`, so this check doesn't cover them. The
+run passes only if the lab tears down with nothing left running.
+
+On r20, r24 and r30, each source and fault produced the same layouts:
+
+- The first move tiles the pane to the right of the anchor in D. The pane
+  had focus in its tab, so it takes focus in D. A one-pane source tab
+  closes. Another client sees this tiled split until the float arrives.
+- The float restores D's original tiled split and puts the pane in a new
+  floating layer in front of the older one. Focus stays on the pane.
+- With a split source, the reader sees the split divided between the float
+  and the shrinking source tab after each step. The source tab closes with
+  its last pane. The finished float matches the source's directions, ratios
+  and pane order. It is a new layer in D, not the source tab. Focus ends on
+  the last pane moved that had focus in the source tab, not on the source
+  tab's originally focused pane. Rex doesn't document which pane gets focus
+  in a tab whose focused pane leaves. The lab servers chose the first pane of
+  the remaining sibling, and the probe accepts any pane there.
+- A refusal at any step leaves every earlier step in place: a tile in D after
+  a refused float, or a partial float beside a smaller source tab after a
+  refused move.
+- After a held reply or a cut, the reader sees the applied step. After a cut,
+  its view is one revision newer than the step, with the same layout.
+
+The probe has one writer and does not test a peer that changes the layout
+between the calls. The reader is a wire client, not rex-gui.
 
 ## Fonts
 

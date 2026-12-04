@@ -67,10 +67,16 @@ class OwnershipAudit:
                 self.undo_id = message.get("id") if isinstance(message.get("id"), str) else None
             if method in ("session.attach", "session.detach", "session.own_block", "session.disown_block",
                           "session.view", "session.list_blocks", "session.new_window", "session.destroy",
-                          "session.close_window", "block.close"):
+                          "session.close_window", "session.close_layer", "session.close",
+                          "session.set_layer_state", "block.close"):
                 line = f"request {method} session={identity_tag(payload.get('session_id'))}"
                 if method in ("session.own_block", "session.disown_block"):
                     line += " blocks=" + block_list(payload.get("block_ids"))
+                return line
+            if method in ("session.move_block", "session.float_block"):
+                line = f"request {method} block={block_tag(payload.get('block_id'))}"
+                if method == "session.move_block":
+                    line += " anchor=" + block_tag(payload.get("anchor_block_id"))
                 return line
             if method == "session.resize_pane":
                 before = block_tag(payload.get("before_block_id"))
