@@ -31,7 +31,10 @@ use self::{
     model::{Outcome, Page, Selection, ServerFacts, TargetChange, Ticket},
 };
 use crate::{
-    chrome::{client_frame_insets, frame_corner_radii, window_controls, window_frame},
+    chrome::{
+        ButtonGroup, client_frame_insets, frame_corner_radii, watch_window_buttons, window_buttons, window_frame,
+        window_menu,
+    },
     icons::{IconName, compact},
     popover,
     settings_window::kit::{self, ButtonStyle, TileSize},
@@ -458,7 +461,13 @@ impl DiagnosticsWindow {
         .detach();
     }
 
-    fn render_sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        theme: &Theme,
+        buttons: ButtonGroup,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let style = cx.try_global::<kit::IconStyleNow>().copied().unwrap_or_default().0;
         let icons = kit::IconFinish::new(style, theme);
         let hover_bg = kit::control_bg(theme);
@@ -516,6 +525,8 @@ impl DiagnosticsWindow {
                         }
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|diag, _, _, _| diag.title_press = false))
+                    .on_mouse_down(MouseButton::Right, |ev, window, _| window_menu(window, ev))
+                    .children(buttons.render(theme, window))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -527,7 +538,13 @@ impl DiagnosticsWindow {
             .child(div().px(px(8.0)).pt(px(2.0)).pb(px(12.0)).child(col))
     }
 
-    fn render_header(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(
+        &self,
+        theme: &Theme,
+        buttons: ButtonGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("diagnostics-header")
             .h(px(HEADER_H))
@@ -546,6 +563,7 @@ impl DiagnosticsWindow {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|diag, _, _, _| diag.title_press = false))
+            .on_mouse_down(MouseButton::Right, |ev, window, _| window_menu(window, ev))
             .child(
                 div()
                     .flex_1()
@@ -556,7 +574,7 @@ impl DiagnosticsWindow {
                     .text_color(color(theme.text))
                     .child(self.page.label()),
             )
-            .child(window_controls(theme, window))
+            .children(buttons.render(theme, window))
     }
 
     fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1132,6 +1150,7 @@ impl Render for DiagnosticsWindow {
             self.toast = None;
         }
         let decorations = window.window_decorations();
+        let [left_buttons, right_buttons] = window_buttons(window, cx, false);
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
         let body = self.render_page(&theme, cx);
@@ -1164,7 +1183,7 @@ impl Render for DiagnosticsWindow {
             .text_color(color(theme.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
-            .child(self.render_sidebar(&theme, cx))
+            .child(self.render_sidebar(&theme, left_buttons, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1173,7 +1192,7 @@ impl Render for DiagnosticsWindow {
                     .flex()
                     .flex_col()
                     .relative()
-                    .child(self.render_header(&theme, window, cx))
+                    .child(self.render_header(&theme, right_buttons, window, cx))
                     .child(
                         div()
                             .id("diagnostics-scroll")
@@ -1233,6 +1252,7 @@ fn open_or_raise(target: Option<Target>, page: Option<Page>, theme: Theme, cx: &
         ..gpui_kit::component::TitleBar::window_options()
     };
     let handle = cx.open_window(options, |window, cx| {
+        watch_window_buttons(window);
         window.set_window_title("Rex Diagnostics");
         cx.new(|cx| DiagnosticsWindow::new(target, page.unwrap_or(Page::Server), theme, window, cx))
     })?;

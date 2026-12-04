@@ -482,12 +482,11 @@ fn a_question_during_a_tiled_drag_waits_through_the_swap_until_the_chip_is_click
             assert!(!ws.read(cx).unwrap().tiled_pointer_captured());
             assert_question_waiting(ws, cx);
 
+            let right = ws.read(cx).unwrap().toolbar.window_buttons[1].width();
             let chip = cx
                 .update_window(ws.into(), |_, w, _| {
-                    let decorations = w.window_decorations();
-                    let frame = crate::chrome::client_frame_insets(decorations);
-                    let client_side = matches!(decorations, gpui_kit::Decorations::Client { .. });
-                    let eye = crate::toolbar::eye_right_inset(client_side, ToolbarLayout::Above);
+                    let frame = crate::chrome::client_frame_insets(w.window_decorations());
+                    let eye = crate::toolbar::eye_right_inset(right, ToolbarLayout::Above);
                     // With no link indicator, this is inside the chip immediately left of Activity.
                     point(
                         w.viewport_size().width - frame.right - px(eye + 80.),

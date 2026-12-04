@@ -3438,6 +3438,11 @@ impl Window {
         self.platform_window.window_controls()
     }
 
+    /// Whether the window manager allows a client-drawn Close button.
+    pub fn supports_close_button(&self) -> bool {
+        self.platform_window.supports_close_button()
+    }
+
     /// Updates the window's title at the platform level.
     pub fn set_window_title(&mut self, title: &str) {
         self.platform_window.set_title(title);

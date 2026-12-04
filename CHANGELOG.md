@@ -124,6 +124,7 @@ launch is source only; older entries describe development before that launch.
 - Open Onboarding Session shows the walkthrough again after finishing with the migration agent's pane open, adding it back as a tab beside the agent, and finds it in a renamed session (#1249).
 - rex-gui no longer shows a second desktop alert when the desktop is slow to confirm the first one (#1218).
 - rex-gui no longer repeats a desktop alert when the desktop is slow to confirm it. Earlier alerts still open their panes (#1218).
+- Window buttons in the workspace, Settings, and Diagnostics follow your desktop’s title-bar layout, without restarting rex-gui (#1223).
 - Keep the selected sidebar tab in view when a host above it finishes loading its tabs for the first time (#1209).
 - Tab and session menus keep their keys when the shown session closes, and local Compose started in a menu does not carry into the pane after dismissal (#1198).
 - Tab and session menus keep their keys when the shown session closes, and local Compose started in a menu does not carry into the pane after dismissal, even if you hold the Compose key (#1198).

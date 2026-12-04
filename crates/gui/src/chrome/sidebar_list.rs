@@ -162,14 +162,15 @@ impl Workspace {
         let content_width = px(self.sidebar_content_width(viewport));
         // The row holds the window's controls at the sidebar's outer edge and
         // the actions at its inner one, mirrored in the Right layout.
-        let client_side = matches!(window.window_decorations(), Decorations::Client { .. });
+        let layout = self.settings.toolbar_layout;
+        let buttons = self.toolbar.window_buttons[usize::from(layout.is_right())].width();
         let top = crate::toolbar::sidebar_top_row(
-            self.settings.toolbar_layout,
+            layout,
             true,
-            client_side,
+            width > 1.0 && buttons > 0.0,
             self.settings.show_back_forward_buttons,
         );
-        let top = crate::toolbar::fit_sidebar_top_row(top, content_width.as_f32());
+        let top = crate::toolbar::fit_sidebar_top_row(top, content_width.as_f32(), buttons);
         let leading = self.sidebar_row_group(&top.leading, true, theme, window, cx);
         let trailing = self.sidebar_row_group(&top.trailing, true, theme, window, cx);
         let top_row = (reveal > 0.001).then(|| {

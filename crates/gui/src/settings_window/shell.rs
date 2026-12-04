@@ -144,6 +144,7 @@ impl SettingsWindow {
         }
         let interface = self.interface_theme();
         let decorations = window.window_decorations();
+        let [left_buttons, right_buttons] = crate::chrome::window_buttons(window, cx, false);
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
 
@@ -213,7 +214,7 @@ impl SettingsWindow {
             .text_color(color(interface.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
-            .child(self.render_sidebar(&interface, window, cx))
+            .child(self.render_sidebar(&interface, left_buttons, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -222,7 +223,7 @@ impl SettingsWindow {
                     .flex()
                     .flex_col()
                     .relative()
-                    .child(render_header(self, heading, &interface, decorations, header_action, window, cx))
+                    .child(render_header(self, heading, &interface, right_buttons, header_action, window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -311,7 +312,13 @@ impl SettingsWindow {
         }
     }
 
-    fn render_sidebar(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        theme: &Theme,
+        buttons: crate::chrome::ButtonGroup,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let icons = self.icons(theme);
         let searching = self.searching();
         let counts = searching.then(|| search::page_counts(&self.search_query, &self.data.shortcuts));
@@ -535,6 +542,8 @@ impl SettingsWindow {
                         }
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(|sw, _, _, _| sw.title_press = false))
+                    .on_mouse_down(MouseButton::Right, |ev, window, _| crate::chrome::window_menu(window, ev))
+                    .children(buttons.render(theme, window))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -774,12 +783,11 @@ fn render_header(
     settings: &SettingsWindow,
     heading: Stateful<Div>,
     theme: &Theme,
-    decorations: Decorations,
+    buttons: crate::chrome::ButtonGroup,
     action: Option<AnyElement>,
     window: &mut Window,
     cx: &mut Context<SettingsWindow>,
 ) -> impl IntoElement {
-    let client_side = matches!(decorations, Decorations::Client { .. });
     let hover = kit::control_hover(theme);
     let can_back = settings.nav.can_back();
     let can_fwd = settings.nav.can_forward();
@@ -823,6 +831,7 @@ fn render_header(
             }
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(|sw, _, _, _| sw.title_press = false))
+        .on_mouse_down(MouseButton::Right, |ev, window, _| crate::chrome::window_menu(window, ev))
         .child(
             div()
                 .rounded_full()
@@ -883,7 +892,7 @@ fn render_header(
                 .text_color(color(theme.text)),
         )
         .children(action)
-        .when(client_side, |d| d.child(crate::chrome::window_controls(theme, window)))
+        .children(buttons.render(theme, window))
 }
 
 fn settings_window_frame(

@@ -967,6 +967,34 @@ headless GNOME lab at a time and only while the inotify count is under 80.
 Use `--launch settings` to check a standalone Settings launch or
 `--launch bare` to check the no-argument command used by the desktop launcher.
 
+## Check title-bar button preferences
+
+Run the focused check with the system Python and PyGObject, a dedicated Rex
+fixture, and a fresh lab name. For example, on Xvfb:
+
+```sh
+/usr/bin/python3 -I -B tools/lab/titlebar_buttons.py buttons-r27 \
+    --backend x11 --revision 27 --gui target/debug/rex-gui \
+    --rex ~/.local/share/rex-ox/servers/0.1.0-snapshot.2742/rex
+```
+
+Use `--backend gnome` for headless Wayland or `--backend ssd` for the bare
+Xvfb control without client decorations. The check owns a settings portal on
+its private session bus and does not change the desktop's preferences. It
+checks which buttons appear on each side with the sidebar open and collapsed,
+and that a folded toolbar leaves no button hit targets. On X11 it changes
+the window's allowed actions and clicks the
+question chip and Close separately. Pass `--shots DIR` (requires Pillow) to
+check that a populated first terminal line stays below the buttons with
+hidden or hover-only pane headers, and save the screenshots.
+
+Use `tools/lab/titlebar_geometry.py` with the same binaries and revision, a
+fresh lab name, and `--display :N` for the Xvfb geometry checks. It requires
+Pillow. It checks the PTY rows with and without buttons over the stage, clicks
+Close Pane and Close Window separately, checks Split Right beside Toggle
+Sidebar, and follows the selected tab as the buttons change width. Pass
+`--shots DIR` to keep the screenshots.
+
 ## Accessibility tree
 
 GPUI exports an AT-SPI node only for an element with a role, so a control

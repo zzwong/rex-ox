@@ -566,15 +566,22 @@ def app_steps(smoke: Smoke) -> list:
     # The sidebar, whose controls the sidebar layouts put in its top row.
 
     def sidebar_toggle():
+        def aligned_buttons():
+            rows = smoke.bounds.read()
+            toggle = rows["toggle-sidebar"]
+            buttons = {button for button in ("min", "max", "close") if button in rows}
+            for button in buttons:
+                if abs(rows[button].center[1] - toggle.center[1]) > 1:
+                    raise Failed(f"{button} centre y={rows[button].center[1]}, Toggle Sidebar centre y={toggle.center[1]}")
+            return buttons
+
+        buttons = aligned_buttons()
         smoke.click("toggle-sidebar")
         smoke.bounds.wait_gone("sidebar-new-session")
         smoke.bounds.wait_gone("show-tab-filter")
-        toggle = smoke.bounds.wait_for("toggle-sidebar")
-        if smoke.backend == "gnome":  # Bare Xvfb has no client-side window controls.
-            for button in ("min", "max", "close"):
-                rect = smoke.bounds.wait_for(button)
-                if abs(rect.center[1] - toggle.center[1]) > 1:
-                    raise Failed(f"{button} centre y={rect.center[1]}, Toggle Sidebar centre y={toggle.center[1]}")
+        smoke.bounds.wait_for("toggle-sidebar")
+        if aligned_buttons() != buttons:
+            raise Failed("window button membership changed when the sidebar collapsed")
         smoke.click("toggle-sidebar")
         smoke.bounds.wait_for("sidebar-new-session")
         smoke.bounds.wait_for("show-tab-filter")

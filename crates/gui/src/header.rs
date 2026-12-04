@@ -135,7 +135,7 @@ fn sliding_bar(r: Bounds<Pixels>, shown: f32) -> Option<Bounds<Pixels>> {
 
 /// Where each of `btns` sits in `bar`, packed against its right end.
 fn button_rects(bar: Bounds<Pixels>, btns: &[HeaderBtn]) -> Vec<(HeaderBtn, Bounds<Pixels>)> {
-    if btns.is_empty() {
+    if btns.is_empty() || bar.size.width <= px(0.0) {
         return Vec::new();
     }
     let y = bar.origin.y + px((HEADER - BTN) / 2.0);
@@ -577,11 +577,11 @@ impl Workspace {
         if !hb.contains(&p) {
             return None;
         }
-        let hit = |hb, buttons| button_rects(hb, buttons).into_iter().find(|(_, r)| r.contains(&p));
+        let hit = |layout: HeaderLayout| layout.buttons.into_iter().find(|(_, r)| r.contains(&p));
         let key = surface.key();
         match surface {
             Surface::Floating(f) => {
-                let (btn, bounds) = hit(hb, FLOATING)?;
+                let (btn, bounds) = hit(self.float_header_layout(hb, true))?;
                 let block = self.float_target(f);
                 Some(BtnHit {
                     key: key.to_owned(),
@@ -595,7 +595,7 @@ impl Workspace {
             Surface::Tiled(block) if self.header_live(block) => {
                 let hb = self.painted_tiled_bar(block, r)?;
                 let allow = self.header_allow(block);
-                let (btn, bounds) = hit(hb, allow.tiled_buttons())?;
+                let (btn, bounds) = hit(self.tiled_header_layout(block, hb, Some(allow)))?;
                 Some(BtnHit {
                     key: key.to_owned(),
                     block: block.to_owned(),
@@ -613,7 +613,7 @@ impl Workspace {
         &self,
         frame: Bounds<Pixels>,
     ) -> impl Iterator<Item = (Bounds<Pixels>, CursorStyle)> {
-        button_rects(bar(frame), FLOATING).into_iter().map(move |(btn, bounds)| {
+        self.float_header_layout(bar(frame), true).buttons.into_iter().map(move |(btn, bounds)| {
             let cursor = if self.float_button_enabled(btn) { CursorStyle::PointingHand } else { CursorStyle::Arrow };
             (bounds.intersect(&frame), cursor)
         })
@@ -768,34 +768,17 @@ impl Workspace {
         best
     }
 
-    /// The tiled pane at the window's leading edge.
-    fn leftmost_tiled_pane(&self) -> Option<String> {
-        self.painted
-            .iter()
-            .filter(|(block, _)| self.placement.float_of(block).is_none())
-            .min_by(|(_, a), (_, b)| {
-                a.origin
-                    .x
-                    .as_f32()
-                    .total_cmp(&b.origin.x.as_f32())
-                    .then_with(|| a.origin.y.as_f32().total_cmp(&b.origin.y.as_f32()))
-            })
-            .map(|(block, _)| block.clone())
+    fn header_action_band(&self, hb: Bounds<Pixels>) -> Bounds<Pixels> {
+        let [left, right] = self.toolbar.header_buttons.map(|band| band.filter(|b| hb.intersects(b)));
+        let start = left.map_or(hb.origin.x, |b| b.right().min(hb.right()));
+        let end = right.map_or(hb.right(), |b| b.origin.x);
+        Bounds { origin: point(start, hb.origin.y), size: size((end - start).max(px(0.0)), hb.size.height) }
     }
 
-    /// Space the pane header leaves for the window controls drawn over it
-    /// when the sidebar is away.
-    fn window_controls_inset(&self, block: &str, window: &Window) -> f32 {
-        let hidden = self.settings.toolbar_layout.has_sidebar() && self.sidebar.value() <= 1.0;
-        let client = matches!(window.window_decorations(), Decorations::Client { .. });
-        if hidden && client && self.leftmost_tiled_pane().as_deref() == Some(block) {
-            crate::toolbar::CONTROLS_W
-        } else {
-            0.0
+    fn sidebar_toggle_rect(&self, block: &str, band: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        if self.toolbar.chrome_title_strip {
+            return None;
         }
-    }
-
-    fn sidebar_toggle_rect(&self, block: &str, hb: Bounds<Pixels>, lead: f32) -> Option<Bounds<Pixels>> {
         let controls =
             crate::toolbar::header_sidebar_controls(self.settings.toolbar_layout, self.sidebar.value() > 1.0);
         if !controls.contains(&crate::toolbar::SidebarControl::Toggle) {
@@ -805,33 +788,22 @@ impl Workspace {
         if leading != block {
             return None;
         }
-        Some(Bounds {
-            origin: point(hb.origin.x + px(lead + 4.0), hb.origin.y + px((HEADER - 24.0) / 2.0)),
-            size: size(px(24.0), px(24.0)),
+        let width = px(24.0).min(band.size.width - px(4.0));
+        (width > px(0.0)).then(|| Bounds {
+            origin: point(band.left() + px(4.0), band.top() + px((HEADER - 24.0) / 2.0)),
+            size: size(width, px(24.0)),
         })
     }
 
     /// The block whose header holds the sidebar toggle under `p`.
-    pub fn sidebar_toggle_at(&self, p: Point<Pixels>, window: &Window) -> Option<String> {
+    pub fn sidebar_toggle_at(&self, p: Point<Pixels>, _window: &Window) -> Option<String> {
         let (Surface::Tiled(block), r) = self.header_surface_at(p)? else { return None };
         if !self.header_live(block) {
             return None;
         }
         let hb = self.painted_tiled_bar(block, r)?;
-        let lead = self.window_controls_inset(block, window);
-        let toggle = self.sidebar_toggle_rect(block, hb, lead)?;
+        let toggle = self.sidebar_toggle_rect(block, self.header_action_band(hb))?;
         toggle.contains(&p).then(|| block.to_owned())
-    }
-
-    fn tiled_title_bar(
-        &self,
-        block: &str,
-        hb: Bounds<Pixels>,
-        window: &Window,
-    ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
-        let lead = self.window_controls_inset(block, window);
-        let toggle = self.sidebar_toggle_rect(block, hb, lead);
-        (title_bar(hb, lead, toggle), toggle)
     }
 
     pub(crate) fn over_tiled_drag_header(&self, p: Point<Pixels>) -> bool {
@@ -862,9 +834,8 @@ impl Workspace {
         if !hb.contains(&p) || !can_drag_tiled(block) {
             return None;
         }
-        let (title, _) = self.tiled_title_bar(block, hb, window);
-        let buttons = button_rects(hb, self.header_allow(block).tiled_buttons());
-        let handle = drag_handle_rect(title, title_max(title, &buttons))?;
+        let layout = self.tiled_header_layout(block, hb, Some(self.header_allow(block)));
+        let handle = drag_handle_rect(layout.title, layout.title_max())?;
         let viewport = Bounds { origin: Point::default(), size: window.viewport_size() };
         handle.intersect(&pane).intersect(&viewport).contains(&p).then(|| block.to_owned())
     }
@@ -882,19 +853,20 @@ impl Workspace {
         !s.settled()
     }
 
-    fn tiled_header_layout(
-        &self,
-        block: &str,
-        hb: Bounds<Pixels>,
-        allow: Option<Allow>,
-        window: &Window,
-    ) -> HeaderLayout {
-        let (title, toggle) = self.tiled_title_bar(block, hb, window);
-        HeaderLayout { title, toggle, buttons: button_rects(hb, allow.map_or(&[], Allow::tiled_buttons)) }
+    fn tiled_header_layout(&self, block: &str, hb: Bounds<Pixels>, allow: Option<Allow>) -> HeaderLayout {
+        let band = self.header_action_band(hb);
+        let toggle = self.sidebar_toggle_rect(block, band);
+        let title = title_bar(band, 0.0, toggle);
+        HeaderLayout { title, toggle, buttons: button_rects(title, allow.map_or(&[], Allow::tiled_buttons)) }
     }
 
-    fn float_header_layout(hb: Bounds<Pixels>, show_buttons: bool) -> HeaderLayout {
-        HeaderLayout { title: hb, toggle: None, buttons: button_rects(hb, if show_buttons { FLOATING } else { &[] }) }
+    fn float_header_layout(&self, hb: Bounds<Pixels>, show_buttons: bool) -> HeaderLayout {
+        let band = self.header_action_band(hb);
+        HeaderLayout {
+            title: band,
+            toggle: None,
+            buttons: button_rects(band, if show_buttons { FLOATING } else { &[] }),
+        }
     }
 
     /// Draws a tiled pane's bar at the top of `r`, which reserves room for
@@ -932,7 +904,7 @@ impl Workspace {
             });
         }
         let allow = (is_focus || hovered).then(|| self.header_allow(block));
-        let layout = self.tiled_header_layout(block, hb, allow, window);
+        let layout = self.tiled_header_layout(block, hb, allow);
         let title_max = layout.title_max();
         let HeaderLayout { title, toggle, buttons } = layout;
         let presentation = self.block_presentation(block);
@@ -1039,7 +1011,7 @@ impl Workspace {
         window.paint_quad(fill(hb, color(surface)).corner_radii(top_only));
         let hairline = Bounds { origin: point(hb.origin.x, hb.bottom() - px(1.0)), size: size(hb.size.width, px(1.0)) };
         window.paint_quad(fill(hairline, alpha(theme.faint, 0.25)));
-        let layout = Self::float_header_layout(hb, focused || hovered);
+        let layout = self.float_header_layout(hb, focused || hovered);
         let title_max = layout.title_max();
         let contrast_bg = tint.map(|_| {
             let mut backdrop = HeaderBackdrop::solid(surface);
@@ -1053,8 +1025,15 @@ impl Workspace {
         window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             paint_title(layout.title, &presentation.title, icon, ink, title_max, window, cx);
             for (btn, b) in layout.buttons {
-                if crate::bounds::enabled() && btn == HeaderBtn::Minimize && !self.float_shelf.animating(&f.layer) {
-                    crate::bounds::painted(format!("pane-minimize:{block}"), b, window);
+                if crate::bounds::enabled() && !self.float_shelf.animating(&f.layer) {
+                    let name = match btn {
+                        HeaderBtn::Minimize => Some("pane-minimize"),
+                        HeaderBtn::Close => Some("pane-close"),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        crate::bounds::painted(format!("{name}:{block}"), b, window);
+                    }
                 }
                 let enabled = self.float_button_enabled(btn);
                 let hover = self.btn_hover(&f.layer, btn, enabled, now, moving);
@@ -1282,9 +1261,10 @@ mod tests {
                         ws.painted.push(("a".into(), float));
                         assert_eq!(hit(ws, 77.0, 55.0), None);
 
-                        // Only the upper header in a stack needs room for window controls.
-                        ws.painted.push(("lower".into(), b(60.0, 162.0, 400.0, 100.0)));
-                        assert_eq!(ws.leftmost_tiled_pane().as_deref(), Some("tile"));
+                        ws.toolbar.header_buttons = [Some(b(60.0, 54.0, 32.0, 28.0)), Some(b(396.0, 54.0, 64.0, 28.0))];
+                        assert_eq!(ws.header_action_band(bar(pane)), b(92.0, 54.0, 304.0, 28.0));
+                        let lower = b(60.0, 162.0, 400.0, 28.0);
+                        assert_eq!(ws.header_action_band(lower), lower);
                     })
                     .unwrap();
             },

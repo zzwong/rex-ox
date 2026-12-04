@@ -109,7 +109,7 @@ use gpui::{
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
+    ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowKind,
     WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
@@ -1221,13 +1221,10 @@ impl WaylandConnection {
                             }
                         }
                     }
-                    XDPEvent::ButtonLayout(layout_str) => {
+                    XDPEvent::ButtonLayout(layout) => {
                         if let Some(client) = client.0.upgrade() {
-                            let layout = WindowButtonLayout::parse(&layout_str)
-                                .log_err()
-                                .unwrap_or_else(WindowButtonLayout::linux_default);
                             let mut client = client.borrow_mut();
-                            client.common.borrow_mut().button_layout = layout;
+                            client.common.borrow_mut().button_layout = Some(layout);
 
                             for window in client.windows.values_mut() {
                                 window.set_button_layout();

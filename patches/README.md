@@ -50,6 +50,11 @@ runs real GPUI listeners, including nested dispatch and deferred redispatch.
 Remove the core patch and path override when the locked GPUI delivers equivalent
 provenance without leaking it into either case.
 
+`gpui-pre-0.3.14-window-close-capability.patch` adds an optional platform
+capability for a client-drawn Close button without changing `WindowControls`
+or the application's close action. Remove it with the corresponding Linux
+patch when the locked GPUI reports that capability.
+
 ## Linux platform
 
 Cargo builds the tracked `vendor/gpui-pre-linux` sources through
@@ -94,6 +99,9 @@ standalone `Cargo.lock`. The patch series is:
 28. `gpui-pre-linux-0.3.14-remove-kde-blur.patch` (#1265): remove the legacy KDE Blur fallback so the release does not link bindings generated from the LGPL protocol XML. Keep Wayland's `ext-background-effect` support and leave opacity unchanged. Check both Linux release dependency graphs with `python3 -I -B scripts/test-linux-notices.py` and check the release GUI ELFs for `org_kde_kwin_blur` with `strings`. Apply after Linux entries 1–27. Drop when the locked GPUI no longer binds KDE Blur.
 29. `gpui-pre-linux-0.3.14-focused-compose.patch`: let local XKB Compose affect input only when the current focus accepts text, on X11 and Wayland. On X11, a rejected press's repeats stay out of Compose until release. The server's keymap snapshot on focus return retains held keys and forgets releases outside the window. Apply after Linux entries 1–28. Run `cargo test --locked -p gpui-pre-linux --lib` for the native Compose tests. This does not change XIM or Wayland text-input protocol handling.
 30. `gpui-pre-linux-0.3.14-open-uri-result.patch`: let callers receive the desktop URI handoff result on X11 and Wayland without changing the GPUI trait. Portal cancellation does not report failure. Apply after Linux entries 1–29. Remove when GPUI exposes an equivalent result and preserves Wayland activation.
+31. `gpui-pre-linux-0.3.14-button-layout.patch` (#1223): report `None` when the desktop portal supplies no valid layout, so the app can keep its own fallback. Keep explicit empty and right-hand layouts distinct. Apply after Linux entries 1–30. Verify startup and live updates with a private settings portal on Wayland and X11. Remove this patch when the locked GPUI preserves the same distinction.
+32. `gpui-pre-linux-0.3.14-live-window-buttons.patch` (#1223): subscribe before reading the portal layout so a change during startup is not lost. A supplied layout with only unsupported names remains empty. On X11, track minimize, maximize and fullscreen in the window manager's allowed-actions property, including updates and removal. Apply after Linux entries 1–31. The private `tools/lab/titlebar_buttons.py` check covers these paths. Remove this patch when the locked GPUI passes the same checks.
+33. `gpui-pre-linux-0.3.14-window-button-restrictions.patch` (#1223): honor the X11 allowed-actions hint for Close, without intercepting a window-manager close request. Interpret a single-field GNOME layout as leading and keep listening after malformed portal updates. Apply after Linux entries 1–32 and the core Close capability patch. `tools/lab/titlebar_buttons.py` covers each case. Remove these changes when the locked GPUI passes those checks.
 
 ## Renderer
 

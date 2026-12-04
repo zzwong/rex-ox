@@ -240,7 +240,8 @@ impl Workspace {
         let scroll_y = s.scroll_y;
         let card_w = (viewport.width.as_f32() - 2.0 * PAD_X).clamp(MIN_WIDTH, WIDTH);
         let layout = self.settings.toolbar_layout;
-        let left_anchor = crate::toolbar::chip_left(layout, self.settings.show_back_forward_buttons);
+        let left_anchor = crate::toolbar::chip_left(layout, self.settings.show_back_forward_buttons)
+            + if layout.has_sidebar() { 0.0 } else { self.toolbar.window_buttons[0].width() };
         let card_left = left_anchor.min((viewport.width.as_f32() - card_w - PAD_X).max(PAD_X));
         // The toolbar's chip is taller than the title row's, so the card
         // tucks further under it.
@@ -273,7 +274,7 @@ impl Workspace {
             hang.inset(overlap)
                 .place(div().absolute().left(px(card_left)), open)
                 .child(
-                    popover::card(theme, open)
+                    crate::bounds::watching(popover::card(theme, open), "switcher")
                         .id("switcher")
                         .occlude()
                         .w(px(w))

@@ -8,7 +8,7 @@ use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
 use futures::future::BoxFuture;
 use smol::stream::StreamExt;
 
-use gpui::{BackgroundExecutor, Task, WindowAppearance};
+use gpui::{BackgroundExecutor, MAX_BUTTONS_PER_SIDE, Task, WindowAppearance, WindowButtonLayout};
 
 pub enum Event {
     WindowAppearance(WindowAppearance),
@@ -16,7 +16,7 @@ pub enum Event {
     CursorTheme(String),
     #[cfg_attr(feature = "x11", allow(dead_code))]
     CursorSize(u32),
-    ButtonLayout(String),
+    ButtonLayout(WindowButtonLayout),
 }
 
 /// Forwards desktop settings from the portal to the event loop.
@@ -66,11 +66,12 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
         sender.send(Event::CursorSize(initial_size as u32))?;
     }
 
-    if let Ok(initial_layout) = settings
-        .read::<String>("org.gnome.desktop.wm.preferences", "button-layout")
-        .await
-    {
-        sender.send(Event::ButtonLayout(initial_layout))?;
+    const NS: &str = "org.gnome.desktop.wm.preferences";
+    const KEY: &str = "button-layout";
+    // Queue changes during the read, then deliver them after the snapshot.
+    let layout_changed = settings.receive_setting_changed_with_args::<String>(NS, KEY).await;
+    if let Ok(initial_layout) = settings.read::<String>(NS, KEY).await {
+        sender.send(button_layout(&initial_layout))?;
     }
 
     // Each listener runs until its stream or the channel closes. They're joined rather than
@@ -103,14 +104,13 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
         }));
     }
 
-    if let Ok(mut button_layout_changed) = settings
-        .receive_setting_changed_with_args("org.gnome.desktop.wm.preferences", "button-layout")
-        .await
-    {
+    if let Ok(mut button_layout_changed) = layout_changed {
         let sender = sender.clone();
         listeners.push(Box::pin(async move {
             while let Some(layout) = button_layout_changed.next().await {
-                sender.send(Event::ButtonLayout(layout?))?;
+                if let Ok(layout) = layout {
+                    sender.send(button_layout(&layout))?;
+                }
             }
             anyhow::Ok(())
         }));
@@ -181,6 +181,17 @@ impl EventSource for XDPEventSource {
 
         Ok(())
     }
+}
+
+fn button_layout(raw: &str) -> Event {
+    // A supplied layout can contain only unsupported buttons, such as menu or spacer.
+    let empty = [None; MAX_BUTTONS_PER_SIDE];
+    let mut layout = WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty });
+    // GNOME interprets a single field as the leading group, unlike GPUI's shorthand.
+    if !raw.contains(':') {
+        std::mem::swap(&mut layout.left, &mut layout.right);
+    }
+    Event::ButtonLayout(layout)
 }
 
 fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {

@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui_kit::{prelude::*, *};
 use rex_core::session;
 
-use super::{client_frame_insets, command_tip, frame::window_drag, frame_viewport, icon_button, window_controls};
+use super::{client_frame_insets, command_tip, frame::window_drag, frame_viewport, icon_button};
 use crate::{
     icons::{IconName, compact, icon},
     settings::ToolbarBehavior,
@@ -73,14 +73,13 @@ impl Workspace {
         theme: &Theme,
         now: Instant,
         animating: &mut bool,
-        decorations: Decorations,
         layout_t: f32,
         bar_h: f32,
         viewport: Size<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let client_side = matches!(decorations, Decorations::Client { .. });
+        let [left, right] = self.toolbar.window_buttons;
         let bar = div().id("titlebar").h(px(bar_h)).flex_shrink_0();
         let bar = if self.tiled_pointer_captured() { bar } else { window_drag(bar, cx) };
         // Folded away, the row is only the strip that drags the window; the
@@ -92,7 +91,7 @@ impl Workspace {
         if layout_t >= 0.5 {
             let fade = ((layout_t - 0.5) * 2.0).clamp(0.0, 1.0);
             let width = viewport.width.as_f32();
-            return bar.child(self.above_bar(theme, now, animating, fade, width, client_side, window, cx));
+            return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
         }
         let tab = session::active_window(&self.view)
             .map(|w| {
@@ -192,6 +191,7 @@ impl Workspace {
                 .items_center()
                 .px(px(crate::toolbar::PAD_X))
                 .opacity(((0.5 - layout_t) * 2.0).clamp(0.0, 1.0))
+                .children(left.render(theme, window))
                 .children(lead)
                 .child(chip)
                 .children(remote_tab)
@@ -199,7 +199,7 @@ impl Workspace {
                 .children(link.map(|l| div().min_w_0().max_w(px(link_max)).mr(px(6.0)).child(l)))
                 .child(self.toolbar_actions(theme, true, false, cx))
                 .children(trail)
-                .when(client_side, |d| d.child(window_controls(theme, window))),
+                .children(right.render(theme, window)),
         )
     }
 
@@ -214,7 +214,6 @@ impl Workspace {
         animating: &mut bool,
         reveal: f32,
         viewport: Size<Pixels>,
-        client_side: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -223,7 +222,7 @@ impl Workspace {
             return None;
         }
         let width = viewport.width.as_f32();
-        let bar = self.above_bar(theme, now, animating, 1.0, width, client_side, window, cx);
+        let bar = self.above_bar(theme, now, animating, 1.0, width, window, cx);
         let at = px(crate::toolbar::TOOLBAR_STRIP - TOOLBAR_H * (1.0 - reveal));
         let below = layout.is_below();
         Some(

@@ -9,7 +9,7 @@ use gpui::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
+    WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
     px,
 };
 use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
@@ -68,6 +68,12 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         _NET_WM_ICON,
         _NET_WM_STATE,
+        _NET_WM_ALLOWED_ACTIONS,
+        _NET_WM_ACTION_CLOSE,
+        _NET_WM_ACTION_MINIMIZE,
+        _NET_WM_ACTION_MAXIMIZE_HORZ,
+        _NET_WM_ACTION_MAXIMIZE_VERT,
+        _NET_WM_ACTION_FULLSCREEN,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
@@ -296,6 +302,8 @@ pub struct X11WindowState {
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
     edge_constraints: Option<EdgeConstraints>,
+    window_controls: WindowControls,
+    supports_close_button: bool,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
@@ -888,6 +896,8 @@ impl X11WindowState {
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
                 edge_constraints: None,
+                window_controls: WindowControls::default(),
+                supports_close_button: true,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
@@ -1156,6 +1166,33 @@ impl X11WindowStatePtr {
             }
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
+        } else if event.atom == state.atoms._NET_WM_ALLOWED_ACTIONS {
+            drop(state);
+            self.update_allowed_actions()?;
+        }
+        Ok(())
+    }
+
+    fn update_allowed_actions(&self) -> anyhow::Result<()> {
+        let mut state = self.state.borrow_mut();
+        let atoms = &state.atoms;
+        let reply = self.xcb.get_property(false, self.x_window, atoms._NET_WM_ALLOWED_ACTIONS,
+            xproto::AtomEnum::ATOM, 0, u32::MAX)?.reply()?;
+        let mut controls = WindowControls::default();
+        let mut close = true;
+        if let Some(values) = reply.value32().filter(|_| reply.type_ == u32::from(xproto::AtomEnum::ATOM)) {
+            let allowed: FxHashSet<_> = values.collect();
+            controls.minimize = allowed.contains(&atoms._NET_WM_ACTION_MINIMIZE);
+            controls.maximize = allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_HORZ)
+                && allowed.contains(&atoms._NET_WM_ACTION_MAXIMIZE_VERT);
+            controls.fullscreen = allowed.contains(&atoms._NET_WM_ACTION_FULLSCREEN);
+            close = allowed.contains(&atoms._NET_WM_ACTION_CLOSE);
+        }
+        let changed = std::mem::replace(&mut state.window_controls, controls) != controls;
+        let close_changed = std::mem::replace(&mut state.supports_close_button, close) != close;
+        drop(state);
+        if changed || close_changed {
+            self.set_button_layout();
         }
         Ok(())
     }
@@ -1540,6 +1577,14 @@ fn wake_frame_source(client: &X11ClientStatePtr, executor: &ForegroundExecutor, 
 }
 
 impl PlatformWindow for X11Window {
+    fn window_controls(&self) -> WindowControls {
+        self.0.state.borrow().window_controls
+    }
+
+    fn supports_close_button(&self) -> bool {
+        self.0.state.borrow().supports_close_button
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.state.borrow().bounds
     }

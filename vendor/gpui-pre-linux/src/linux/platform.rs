@@ -93,7 +93,7 @@ pub(crate) struct LinuxCommon {
     pub(crate) text_system: Arc<dyn PlatformTextSystem>,
     pub(crate) appearance: WindowAppearance,
     pub(crate) auto_hide_scrollbars: bool,
-    pub(crate) button_layout: WindowButtonLayout,
+    pub(crate) button_layout: Option<WindowButtonLayout>,
     pub(crate) callbacks: PlatformHandlers,
     pub(crate) signal: LoopSignal,
     pub(crate) menus: Vec<OwnedMenu>,
@@ -143,7 +143,7 @@ impl LinuxCommon {
             text_system,
             appearance: WindowAppearance::Light,
             auto_hide_scrollbars: false,
-            button_layout: WindowButtonLayout::linux_default(),
+            button_layout: None,
             callbacks,
             signal,
             menus: Vec::new(),
@@ -1171,7 +1171,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn button_layout(&self) -> Option<WindowButtonLayout> {
-        Some(self.with_common(|common| common.button_layout))
+        self.with_common(|common| common.button_layout)
     }
 
     fn register_url_scheme(&self, _: &str) -> Task<anyhow::Result<()>> {

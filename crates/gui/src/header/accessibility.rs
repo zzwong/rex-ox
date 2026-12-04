@@ -140,7 +140,7 @@ impl Workspace {
             {
                 let allow =
                     (focused.as_deref() == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
-                let layout = self.tiled_header_layout(block, hb, allow, window);
+                let layout = self.tiled_header_layout(block, hb, allow);
                 append(Surface::Tiled(block), block, *r, layout, window);
             }
         }
@@ -154,7 +154,7 @@ impl Workspace {
                 Surface::Floating(f),
                 &self.float_target(f),
                 r,
-                Self::float_header_layout(bar(r), show_buttons),
+                self.float_header_layout(bar(r), show_buttons),
                 window,
             );
         }

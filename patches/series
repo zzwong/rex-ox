@@ -30,6 +30,10 @@ gpui-pre-linux-0.3.14-x11-primary-text.patch
 gpui-pre-linux-0.3.14-remove-kde-blur.patch
 gpui-pre-linux-0.3.14-focused-compose.patch
 gpui-pre-linux-0.3.14-open-uri-result.patch
+gpui-pre-linux-0.3.14-button-layout.patch
+gpui-pre-linux-0.3.14-live-window-buttons.patch
+gpui-pre-0.3.14-window-close-capability.patch
+gpui-pre-linux-0.3.14-window-button-restrictions.patch
 
 gpui-pre-wgpu-0.3.14-atlas-stats.patch
 gpui-pre-wgpu-0.3.14-glyph-paint-cache.patch

@@ -41,8 +41,59 @@ pub(super) fn window_drag(bar: Stateful<Div>, cx: &mut Context<Workspace>) -> St
         )
 }
 
-pub fn window_controls(theme: &Theme, window: &Window) -> impl IntoElement + use<> {
-    let maximized = window.is_maximized();
+pub(crate) fn watch_window_buttons(window: &Window) {
+    window.observe_button_layout_changed(|window, _| window.refresh()).detach();
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ButtonGroup([Option<WindowButton>; MAX_BUTTONS_PER_SIDE]);
+
+impl ButtonGroup {
+    pub const FALLBACK: Self =
+        Self([Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)]);
+
+    pub fn width(self) -> f32 {
+        self.0.iter().flatten().count() as f32 * 32.0
+    }
+
+    pub fn render(self, theme: &Theme, window: &Window) -> Option<Div> {
+        (self.width() > 0.0).then(|| {
+            div().flex().flex_shrink_0().gap(px(6.0)).ml(px(6.0)).children(
+                self.0.into_iter().flatten().map(|button| window_button(button, theme, window.is_maximized())),
+            )
+        })
+    }
+}
+
+pub(crate) fn window_buttons(window: &Window, cx: &App, fallback_left: bool) -> [ButtonGroup; 2] {
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return Default::default();
+    }
+    let mut groups = [ButtonGroup::default(); 2];
+    groups[usize::from(!fallback_left)] = ButtonGroup::FALLBACK;
+    if let Some(layout) = cx.button_layout() {
+        groups = [ButtonGroup(layout.left), ButtonGroup(layout.right)];
+    }
+    let controls = window.window_controls();
+    let close = window.supports_close_button();
+    groups.map(|group| {
+        ButtonGroup(group.0.map(|button| {
+            button.filter(|button| match button {
+                WindowButton::Minimize => controls.minimize,
+                WindowButton::Maximize => controls.maximize,
+                WindowButton::Close => close,
+            })
+        }))
+    })
+}
+
+pub(crate) fn window_menu(window: &Window, ev: &MouseDownEvent) {
+    if matches!(window.window_decorations(), Decorations::Client { .. }) && window.window_controls().window_menu {
+        window.show_window_menu(ev.position);
+    }
+}
+
+fn window_button(which: WindowButton, theme: &Theme, maximized: bool) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
         let hover = if danger { theme.danger } else { theme.raised };
         let text = theme.text;
@@ -62,32 +113,33 @@ pub fn window_controls(theme: &Theme, window: &Window) -> impl IntoElement + use
             .justify_center()
             .rounded_full()
             .text_color(color(theme.muted))
+            .occlude()
             .window_control_area(area)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(move |s| s.bg(color(hover)).text_color(color(if danger { 0xffffff } else { text })))
             .child(compact(glyph))
             .map(|d| crate::bounds::watching(d, id))
     };
-    div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .gap(px(6.0))
-        .ml(px(6.0))
-        .child(button("min", WindowControlArea::Min, IconName::Minus, false).on_click(|_, w, _| w.minimize_window()))
-        .child(
+    match which {
+        WindowButton::Minimize => {
+            button("min", WindowControlArea::Min, IconName::Minus, false).on_click(|_, w, _| w.minimize_window())
+        }
+        WindowButton::Maximize => {
             button("max", WindowControlArea::Max, if maximized { IconName::Copy } else { IconName::Square }, false)
-                .on_click(|_, w, _| w.zoom_window()),
-        )
-        .child(button("close", WindowControlArea::Close, IconName::X, true).on_click(|_, window, cx| {
-            let deferred = window
-                .root::<Workspace>()
-                .flatten()
-                .is_some_and(|root| root.update(cx, |ws, cx| ws.defer_transfer_close(window, cx)));
-            if !deferred {
-                window.remove_window();
-            }
-        }))
+                .on_click(|_, w, _| w.zoom_window())
+        }
+        WindowButton::Close => {
+            button("close", WindowControlArea::Close, IconName::X, true).on_click(|_, window, cx| {
+                let deferred = window
+                    .root::<Workspace>()
+                    .flatten()
+                    .is_some_and(|root| root.update(cx, |ws, cx| ws.defer_transfer_close(window, cx)));
+                if !deferred {
+                    window.remove_window();
+                }
+            })
+        }
+    }
 }
 
 /// Corner radius of the outer window when the client draws its own frame.

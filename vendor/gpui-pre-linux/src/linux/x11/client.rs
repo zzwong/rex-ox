@@ -66,7 +66,7 @@ use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, TouchPhase, WindowButtonLayout, WindowParams,
+    RequestFrameOptions, ScrollDelta, TouchPhase, WindowParams,
     WindowVisibility, point, px,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
@@ -684,11 +684,8 @@ impl X11Client {
                                 window.window.set_appearance(appearance);
                             }
                         }
-                        XDPEvent::ButtonLayout(layout_str) => {
-                            let layout = WindowButtonLayout::parse(&layout_str)
-                                .log_err()
-                                .unwrap_or_else(WindowButtonLayout::linux_default);
-                            client.with_common(|common| common.button_layout = layout);
+                        XDPEvent::ButtonLayout(layout) => {
+                            client.with_common(|common| common.button_layout = Some(layout));
                             for window in client.0.borrow_mut().windows.values_mut() {
                                 window.window.set_button_layout();
                             }

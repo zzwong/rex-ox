@@ -17,8 +17,8 @@ pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
 pub use find_bar::{FIND_BAR_H, FIND_INSET};
-pub(crate) use frame::WINDOW_SHADOW;
-pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_controls, window_frame};
+pub(crate) use frame::{ButtonGroup, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
+pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub use hover::hover_tracker;
 #[cfg(test)]
 pub(crate) use hover::tip_text;
@@ -175,18 +175,59 @@ impl Render for Workspace {
         let below = layout.is_below();
         let hang = if below { Hang::Up(bar_h) } else { Hang::Down(bar_h) };
         let (top_bar, bottom_bar) = if below { (0.0, bar_h) } else { (bar_h, 0.0) };
-        let client_side = matches!(decorations, Decorations::Client { .. });
+        let sidebar_shown = layout.has_sidebar() && sidebar_w > 1.0;
+        self.toolbar.window_buttons =
+            window_buttons(window, cx, layout.has_sidebar() && (!sidebar_shown || !layout.is_right()));
+        let [left, right] = self.toolbar.window_buttons;
         let bar = if layout.has_sidebar() {
             div().into_any_element()
         } else {
-            self.titlebar(&interface, now, &mut animating, decorations, layout_t, bar_slot, viewport, window, cx)
-                .into_any_element()
+            self.titlebar(&interface, now, &mut animating, layout_t, bar_slot, viewport, window, cx).into_any_element()
         };
         let sidebar = if sidebar_w > 0.0 && window.is_visible() {
             self.sidebar(&interface, sidebar_w, now, &mut animating, reveal, window, cx).into_any_element()
         } else {
             div().into_any_element()
         };
+        let mut overlay_groups = if layout.has_sidebar() { [left, right] } else { Default::default() };
+        if sidebar_shown {
+            overlay_groups[usize::from(layout.is_right())] = ButtonGroup::default();
+        }
+        // Reserve a strip only for groups over the stage. Reveal stays an overlay
+        // so a pointer move does not resize the terminal.
+        let title_strip = self.settings.pane_headers != crate::settings::HeaderMode::Always
+            && overlay_groups.iter().any(|group| group.width() > 0.0);
+        self.toolbar.chrome_title_strip = title_strip;
+        let (top, height, shown) = if sidebar_shown {
+            (0.0, TITLE_H, reveal)
+        } else if title_strip {
+            (0.0, TITLE_H, 1.0)
+        } else {
+            (stage::pane_area_insets(layout, self.settings.pane_style).top, crate::header::HEADER, 1.0)
+        };
+        self.toolbar.header_buttons = [None; 2];
+        let mut overlays = Vec::new();
+        for (side, group) in overlay_groups.into_iter().enumerate().filter(|_| shown > 0.001) {
+            let toggle = (title_strip && !sidebar_shown && side == usize::from(layout.is_right()))
+                .then(|| self.sidebar_control(crate::toolbar::SidebarControl::Toggle, false, &interface, window, cx));
+            let buttons = group.render(&interface, window);
+            if buttons.is_none() && toggle.is_none() {
+                continue;
+            }
+            let (pad, width) = (px(crate::toolbar::PAD_X), px(group.width()));
+            let x = if side == 0 { pad } else { viewport.width - pad - width };
+            if !title_strip && buttons.is_some() {
+                self.toolbar.header_buttons[side] = Some(Bounds {
+                    origin: frame_origin + point(x - px(1.0), px(top)),
+                    size: size(width + px(2.0), px(height * shown) + px(1.0)),
+                });
+            }
+            let clip = div().absolute().top(px(top)).h(px(height * shown)).overflow_hidden();
+            let row = div().h(px(height)).mt(px(-height * (1.0 - shown))).flex().items_center();
+            let row =
+                if side == 0 { row.children(buttons).children(toggle) } else { row.children(toggle).children(buttons) };
+            overlays.push(if side == 0 { clip.left(pad) } else { clip.right(pad) }.child(row));
+        }
         let stage = match &self.link {
             Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, &interface, cx),
             Link::Disconnected { host_name, .. } => {
@@ -196,7 +237,9 @@ impl Render for Workspace {
             _ if self.shows_empty_session() => self.empty_stage(&interface, cx),
             _ => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
         };
-        let pane_strip = layout.has_sidebar().then(|| stage::pane_area_insets(layout, self.settings.pane_style).top);
+        let title_inset = if title_strip { TITLE_H } else { 0.0 };
+        let pane_strip =
+            layout.has_sidebar().then(|| title_inset + stage::pane_area_insets(layout, self.settings.pane_style).top);
         let top_resize = frame::top_resize_inner(pane_strip);
         let strip_start = if insets.top > px(0.0) { top_resize - frame::WINDOW_BORDER } else { 0.0 };
         let stage = div()
@@ -204,6 +247,7 @@ impl Render for Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
+            .pt(px(title_inset))
             .child(stage)
             .children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
             .on_drop(cx.listener(Self::drop_on_stage))
@@ -300,34 +344,8 @@ impl Render for Workspace {
             .child(self.pane_drop_geometry_start())
             .map(|d| if below { d.child(body).child(bar) } else { d.child(bar).child(body) });
 
-        let root = root.children(self.folding_toolbar(
-            &interface,
-            now,
-            &mut animating,
-            reveal,
-            viewport,
-            client_side,
-            window,
-            cx,
-        ));
-        // With the sidebar away, the window buttons stay over the first
-        // pane's header as the Mac app's traffic lights do.
-        let window_buttons = (layout.has_sidebar() && sidebar_w <= 1.0 && client_side).then(|| {
-            let insets = stage::pane_area_insets(layout, self.settings.pane_style);
-            div()
-                .absolute()
-                .top(px(insets.top))
-                .left_0()
-                .h(px(crate::header::HEADER))
-                .occlude()
-                .pl(px(crate::toolbar::PAD_X))
-                .flex()
-                .items_center()
-                .child(window_controls(&interface, window))
-                .into_any_element()
-        });
-        let root = root.children(window_buttons);
-        let root = root.children(self.onboarding_overlay(&interface, frame_origin, cx));
+        let root = root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx));
+        let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
         let root = root.children(self.chip_overlay(&interface, frame_origin, now, &mut animating));
         let root = root.children(self.switcher_overlay(&interface, now, &mut animating, hang, viewport, cx));
         self.sync_switcher_shortcuts(window, cx);
@@ -337,7 +355,7 @@ impl Render for Workspace {
                 crate::toolbar::sidebar_eye_left(layout, sidebar_w),
             )
         } else {
-            (crate::toolbar::eye_right_inset(client_side, layout), None)
+            (crate::toolbar::eye_right_inset(right.width(), layout), None)
         };
         let root = root.children(self.activity_overlay(
             &interface,
@@ -356,9 +374,21 @@ impl Render for Workspace {
         let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
         let floating_question =
             self.palette.is_some() || self.popover_has_keys() || (layout.has_sidebar() && !self.sidebar_open);
-        let question = floating_question.then(|| self.question_chip(&interface, 250.0, cx)).flatten().map(|chip| {
-            div().absolute().right(px(12.0)).map(|d| if below { d.bottom(px(5.0)) } else { d.top(px(5.0)) }).child(chip)
-        });
+        let mut occupied = self.toolbar.window_buttons.map(ButtonGroup::width);
+        if title_strip && !sidebar_shown {
+            occupied[usize::from(layout.is_right())] += crate::toolbar::TOGGLE_W;
+        }
+        let [leading, trailing] = occupied;
+        let question_right = 12.0 + trailing;
+        let question_width = (viewport.width.as_f32() - question_right - 12.0 - leading).clamp(0.0, 250.0);
+        let question =
+            floating_question.then(|| self.question_chip(&interface, question_width, cx)).flatten().map(|chip| {
+                div()
+                    .absolute()
+                    .right(px(question_right))
+                    .map(|d| if below { d.bottom(px(5.0)) } else { d.top(px(5.0)) })
+                    .child(chip)
+            });
         let root = root.children(question);
         let resume_card = self.resume_card_overlay(&interface, frame_origin, viewport, window, cx);
         let resume_open = resume_card.is_some();

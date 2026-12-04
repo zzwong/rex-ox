@@ -499,6 +499,7 @@ impl SettingsWindow {
         let search_results_anchor = ScrollAnchor::for_handle(detail_scrolls[1].1.clone());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        crate::chrome::watch_window_buttons(window);
         cx.observe_window_appearance(window, |sw, window, cx| {
             let system_dark = is_dark(window.appearance());
             if sw.system_dark != system_dark {
