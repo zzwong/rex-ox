@@ -231,13 +231,28 @@ impl Selection {
         let at = SystemTime::now();
         let elapsed = started.elapsed();
         match result {
-            Ok(reply) => self.log.reply(&method, at, elapsed, &reply),
+            Ok(mut reply) => {
+                omit_pairing_status(&method, &mut reply);
+                self.log.reply(&method, at, elapsed, &reply);
+            }
             Err(err) if control::is_unanswered(&err) => self.log.unanswered(&method, at, elapsed, NoReply::Deadline),
             Err(err) if control::is_outcome_unknown(&err) => {
                 self.log.unanswered(&method, at, elapsed, NoReply::Dropped)
             }
             Err(err) => self.log.error(&method, at, elapsed, format!("{err:#}")),
         }
+    }
+}
+
+// The history is also the source for the selectable reply text.
+fn omit_pairing_status(method: &str, reply: &mut Value) {
+    let status = match method {
+        "server.status" => reply.as_object_mut(),
+        "session.bootstrap" => reply.get_mut("server_status").and_then(Value::as_object_mut),
+        _ => None,
+    };
+    if let Some(status) = status {
+        status.remove("pairing");
     }
 }
 
@@ -393,9 +408,12 @@ impl CallLog {
     }
 }
 
-/// The methods `help.all` documents, from its top-level list and from the
-/// methods each block creator provides. Sorted and free of duplicates, so
-/// the completion list reads in a stable order.
+pub(super) fn manages_device_pairing(method: &str) -> bool {
+    method.starts_with("server.pairing.")
+}
+
+/// The console's methods from `help.all`, sorted and free of duplicates.
+/// The catalog can include pairing methods even on an older negotiated revision.
 pub fn method_names(help: &Value) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for method in help["methods"].as_array().into_iter().flatten() {
@@ -411,6 +429,7 @@ pub fn method_names(help: &Value) -> Vec<String> {
             }
         }
     }
+    names.retain(|name| !manages_device_pairing(name));
     names.sort();
     names.dedup();
     names
@@ -632,6 +651,40 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn console_history_omits_pairing_but_keeps_other_reply_fields() {
+        use serde_json::json;
+
+        let pairing = json!({
+            "state": "on",
+            "link": "synthetic-link",
+            "request": {"code": "987654", "name": "Synthetic Device", "device_id": "synthetic-device"},
+            "devices": [{"id": "synthetic-device", "name": "Synthetic Device"}]
+        });
+        let mut selection = Selection::default();
+        selection.select(Some(target(1, 11, 1, 1)));
+        let ticket = selection.ticket().unwrap();
+        for (method, public, private) in [
+            ("server.status", json!({"session_count": 1}), json!({"session_count": 1, "pairing": pairing})),
+            (
+                "session.bootstrap",
+                json!({"sessions": [], "server_status": {"session_count": 1}}),
+                json!({"sessions": [], "server_status": {"session_count": 1, "pairing": pairing}}),
+            ),
+            ("server.status", json!({"session_count": 0}), json!({"session_count": 0})),
+            ("session.bootstrap", json!({"sessions": []}), json!({"sessions": []})),
+            ("session.bootstrap", json!({"server_status": null}), json!({"server_status": null})),
+            ("server.status", json!(null), json!(null)),
+            ("fixture.other", json!({"pairing": "unrelated"}), json!({"pairing": "unrelated"})),
+        ] {
+            let call = selection.start_call(ticket, method, Instant::now()).unwrap();
+            selection.finish_call(call, Ok(private));
+            let entry = &selection.log.calls[0];
+            assert_eq!(entry.outcome, Outcome::Reply);
+            assert_eq!(serde_json::from_str::<Value>(&entry.text).unwrap(), public, "{method}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn an_error_and_an_unanswered_call_read_apart() {
         let mut selection = Selection::default();
         selection.select(Some(target(1, 11, 1, 1)));
@@ -672,6 +725,23 @@ mod tests {
         });
         assert_eq!(method_names(&help), ["com.superlogical.terminal.write", "server.version", "session.list"]);
         assert!(method_names(&serde_json::json!({})).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_catalog_cannot_offer_device_pairing() {
+        let help = serde_json::json!({"methods": [
+            {"name": "server.pairing.open"},
+            {"name": "server.pairing.confirm"},
+            {"name": "server.pairing.reject"},
+            {"name": "server.pairing.close"},
+            {"name": "server.pairing.remove"},
+            {"name": "server.status"},
+            {"name": "session.bootstrap"}
+        ]});
+        let methods = method_names(&help);
+        assert!(completions("pairing", &methods, 8).is_empty());
+        assert_eq!(completions("server.", &methods, 8), ["server.status"]);
+        assert_eq!(completions("session.", &methods, 8), ["session.bootstrap"]);
     }
 
     #[::core::prelude::v1::test]

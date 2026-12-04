@@ -420,6 +420,16 @@ impl DiagnosticsWindow {
         }
         let started = Instant::now();
         let at = SystemTime::now();
+        if model::manages_device_pairing(&method) {
+            self.selection.log.error(
+                &method,
+                at,
+                started.elapsed(),
+                "Device pairing isn't available here. Use the Rex command line on the server to manage devices.",
+            );
+            cx.notify();
+            return;
+        }
         let payload = match model::parse_payload(&self.api.payload_input.read(cx).value()) {
             Ok(payload) => payload,
             Err(message) => {
@@ -1369,6 +1379,85 @@ mod tests {
                 .await;
             });
             control.close();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn server_page_reads_facts_without_retaining_pairing() {
+        let status = json!({"api_revision": 31, "started_at": "1970-01-01T00:00:00Z", "session_count": 2});
+        let version = json!({"rex_version": "fixture", "commit": "fixture-commit", "platform": "linux"});
+        let clients = json!({"clients": [{}, {}, {}]});
+        let facts = server_facts(None, Ok(status.clone()), Ok(version.clone()), Ok(clients.clone()));
+        let mut with_pairing = status;
+        with_pairing["pairing"] = json!({"state": "on", "request": {"code": "987654"}});
+        assert_eq!(server_facts(None, Ok(with_pairing), Ok(version), Ok(clients)), facts);
+        assert_eq!(facts.version_label(), "fixture");
+        assert_eq!(facts.offered(), "r0–r31");
+        assert_eq!(facts.sessions, Some(2));
+        assert_eq!(facts.clients, Some(3));
+    }
+
+    #[::core::prelude::v1::test]
+    fn api_send_never_dispatches_device_pairing() {
+        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+        use futures::StreamExt as _;
+
+        with_test_workspace(module_path!(), "api_send_never_dispatches_device_pairing", |ws, cx| {
+            let (rt, mut peer) = ws.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx)).unwrap();
+            let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+            let methods = [
+                "server.pairing.open",
+                "server.pairing.confirm",
+                "server.pairing.reject",
+                "server.pairing.close",
+                "server.pairing.remove",
+            ];
+            let local_errors = diag
+                .update(cx, |diag, window, cx| {
+                    let ticket = diag.selection.ticket().unwrap();
+                    for method in methods {
+                        let (typed, payload) = if method == "server.pairing.open" {
+                            ("  server.pairing.open  ", r#"{"name":"synthetic-payload"}"#)
+                        } else {
+                            (method, "synthetic-payload is not JSON")
+                        };
+                        diag.api.method_input.update(cx, |input, cx| input.set_value(typed, window, cx));
+                        diag.api.payload_input.update(cx, |input, cx| input.set_value(payload, window, cx));
+                        diag.send(ticket, window, cx);
+                    }
+                    // The peer must be connected and receiving a known request for zero to mean anything.
+                    diag.load_methods(cx);
+                    diag.selection.log.calls.clone()
+                })
+                .unwrap();
+            let requests = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut requests = Vec::new();
+                    while let Some(Ok(message)) = peer.next().await {
+                        if let Ok(text) = message.to_text()
+                            && let Ok(request) = serde_json::from_str::<Value>(text)
+                            && let Some(method) = request["method"].as_str()
+                        {
+                            requests.push(method.to_owned());
+                            if method == "help.all" {
+                                return requests;
+                            }
+                        }
+                    }
+                    panic!("fixture disconnected before the ordinary request");
+                })
+                .await
+                .expect("fixture did not receive the ordinary request")
+            });
+            assert_eq!(requests.iter().filter(|method| methods.contains(&method.as_str())).count(), 0, "{requests:?}");
+            assert_eq!(local_errors.len(), methods.len());
+            for (call, method) in local_errors.iter().rev().zip(methods) {
+                assert_eq!(call.method, method);
+                assert_eq!(call.outcome, Outcome::Error);
+                assert!(!call.text.contains("synthetic-payload"));
+                assert!(call.text.contains("Device pairing"));
+            }
         });
     }
 
