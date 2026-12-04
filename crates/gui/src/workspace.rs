@@ -53,6 +53,8 @@ use connection_receipt::{
     AttachmentPhase, AttemptKey, AttemptKind, Handshake, Transition as ReceiptTransition, WorkspaceReceipt,
 };
 pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
+mod control_state;
+use control_state::{Back, ControlState};
 mod copy_feedback;
 pub use copy_feedback::{Chip, Shine};
 mod copy_mode;
@@ -114,6 +116,7 @@ mod tab_attention;
 pub(crate) use tab_attention::{MarkToggle, mark_toggle};
 mod tab_reorder;
 mod tab_shortcut_hints;
+mod target_queries;
 mod terminal_keys;
 mod terminal_streams;
 pub(crate) mod tiled_drag;
@@ -416,8 +419,7 @@ pub struct Workspace {
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
     diagnostics_destination_epoch: u64,
     connection_receipt: WorkspaceReceipt,
-    /// The first socket of the current server-side client, even if it is gone.
-    control_client_since: u64,
+    control_state: ControlState,
     /// Keys, mouse reports and pastes for the terminals, in order.
     input: Option<TerminalInput>,
     _close_window_sub: Subscription,
@@ -1237,7 +1239,7 @@ impl Workspace {
             pane_drop_pending: Default::default(),
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
-            control_client_since: 0,
+            control_state: ControlState::default(),
             link: Link::Connecting,
             session_id: String::new(),
             view: Value::Null,
@@ -1550,7 +1552,7 @@ impl Workspace {
     fn pump_events(&self, mut events: mpsc::UnboundedReceiver<control::Event>, cx: &mut Context<Self>) {
         let window = self.window_handle;
         let origin = cx.entity_id();
-        let incarnation = self.control_incarnation;
+        let incarnation = self.incarnation();
         cx.spawn(async move |_, cx| {
             while let Some(ev) = events.recv().await {
                 let gone = matches!(ev, control::Event::Gone(_));
@@ -1562,7 +1564,7 @@ impl Workspace {
                             return false;
                         };
                         root.update(cx, |ws, cx| {
-                            if ws.ctl.is_none() || ws.control_incarnation != incarnation {
+                            if ws.installed_control().is_none() || ws.incarnation() != incarnation {
                                 return false;
                             }
                             let relevant = badge_sources::badge_event(&ev);
@@ -1590,7 +1592,7 @@ impl Workspace {
         self.control_connection = connection;
         self.sidebar_control_since = Some(Instant::now());
         self.attachment_connection = connection;
-        self.control_client_since = self.control_connection;
+        self.control_state.install_bootstrap(connection);
         let attachments = Attachments::new(ctl.clone(), self.control_connection, session_id.clone());
         self.attachments = Some(attachments.clone());
         let (tx, rx) = ordered_queue::channel();
@@ -2223,7 +2225,7 @@ impl Workspace {
     }
 
     fn on_event(&mut self, ev: control::Event, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.link, Link::Paused { .. }) {
+        if matches!(self.status(), Link::Paused { .. }) {
             return;
         }
         if matches!(ev, control::Event::Lost(_) | control::Event::Gone(_)) {
@@ -2367,7 +2369,7 @@ impl Workspace {
             }
             _ => {}
         }
-        if sessions_changed || self.shown_destroyed {
+        if sessions_changed || self.was_destroyed() {
             self.check_shown();
         }
     }
@@ -2541,22 +2543,25 @@ impl Workspace {
     /// Event numbers start over on a new connection, and the sessions and
     /// what their programs are doing are read again too.
     fn on_back(&mut self, connection: u64, resumed: bool, cx: &mut Context<Self>) {
-        let (Some(ctl), Some(attachments)) = (self.ctl.clone(), self.attachments.clone()) else { return };
-        if !resumed {
-            self.control_client_since = connection;
-        }
-        if !ctl.is_up() || ctl.connection() != connection || self.control_connection == connection {
-            if self.control_connection != connection {
-                self.connection_receipt.observe(ReceiptTransition::SkippedBack, cx);
-            }
+        let (Some(ctl), Some(attachments)) = (self.installed_control().cloned(), self.attachments.clone()) else {
             return;
-        }
+        };
+        let accepted = self.accepted_epoch();
+        let (client_since, continuous) = match self
+            .control_state
+            .observe_back(connection, resumed, accepted, || ctl.is_up().then(|| ctl.connection()))
+        {
+            Back::Accepted { client_since, continuous } => (client_since, continuous),
+            Back::Skipped => {
+                self.connection_receipt.observe(ReceiptTransition::SkippedBack, cx);
+                return;
+            }
+            Back::Duplicate => return,
+        };
         let handshake = if resumed { Handshake::Resumed } else { Handshake::Fresh };
         self.connection_receipt.supersede(AttemptKind::Session);
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.connection_receipt.observe_back(connection, handshake, cx);
-        let client_since = self.control_client_since;
-        let resumed = (client_since..connection).contains(&self.control_connection);
         self.retain_key_releases(Some(connection));
         self.clear_geometry_drags();
         self.reset_navigation();
@@ -2564,7 +2569,7 @@ impl Workspace {
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
         self.local_pane_focus = None;
-        self.paste_view = watch::Sender::new(if resumed { self.revision } else { 0 });
+        self.paste_view = watch::Sender::new(if continuous { self.view_floor() } else { 0 });
         self.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.queue_open_forward_cleanup();
@@ -2572,7 +2577,7 @@ impl Workspace {
         self.tab_transfers.connection_lost();
         self.link = Link::Restored(Instant::now());
         self.remote_control.await_view();
-        let endpoint = self.server.clone();
+        let endpoint = self.endpoint().to_owned();
         cx.defer(move |cx| {
             if let Some(handle) =
                 cx.windows().into_iter().find_map(|w| w.downcast::<crate::settings_window::SettingsWindow>())
@@ -2594,7 +2599,7 @@ impl Workspace {
         self.show_pending_create_notices();
         self.ending.clear();
         self.ends = Default::default();
-        if !resumed {
+        if !continuous {
             self.retire_pane_gestures(|_| true);
             self.revision = 0;
             self.view_revisions = Default::default();
@@ -2620,7 +2625,7 @@ impl Workspace {
         self.badge_views.clear();
         self.activity.stale();
         self.activity.clear_titles();
-        let attached = resumed.then(|| self.session_id.clone());
+        let attached = continuous.then(|| self.shown_id().to_owned());
         let sidebar_epoch = self.sidebar_state.on_reconnect();
         let (tx, epoch) = (self.msg_tx.clone(), self.sessions.epoch());
         self.rt.spawn(async move {
@@ -2673,40 +2678,16 @@ impl Workspace {
         });
     }
 
-    pub fn is_connected(&self) -> bool {
-        self.ctl.as_ref().is_some_and(Control::is_up)
-    }
-
-    /// The supervisor can reconnect before the workspace has processed Back.
-    pub(crate) fn forward_connection_ready(&self) -> bool {
-        self.forward_connection().is_some()
-    }
-
-    pub(crate) fn forward_connection(&self) -> Option<u64> {
-        self.current_control(self.control_connection).then_some(self.control_connection)
-    }
-
-    pub(crate) fn current_control(&self, connection: u64) -> bool {
-        self.control_connection == connection
-            && self.ctl.as_ref().is_some_and(|ctl| ctl.is_up() && ctl.connection() == connection)
-    }
-
-    pub(crate) fn current_control_revision(&self) -> Option<u64> {
-        let info = self.ctl.as_ref()?.connection_info()?;
-        // The supervisor can publish a new welcome before the GUI sees Back.
-        self.current_control(self.control_connection).then_some(info.revision)
-    }
-
     #[cfg(feature = "terminal-a11y-viewport-lab")]
     pub(crate) fn fixture_pane_confirmed(&self, block: &str) -> bool {
-        self.current_control(self.attachment_connection)
+        self.current_control(self.last_direct_epoch())
             && !self.is_switching()
             && !self.has_chosen_host_switch()
-            && !self.shown_destroyed
-            && !self.view_revisions.newer_than(&self.session_id, self.revision)
+            && !self.was_destroyed()
+            && !self.announced_after(self.shown_id(), self.view_floor())
             && self.local_pane_focus.as_ref().is_none_or(|focus| !focus.unanswered())
             && self.pending_pane_focus().is_none()
-            && SessionView::of(&self.view).active_window().and_then(|tab| tab.focused_block_id()) == Some(block)
+            && self.snapshot().active_window().and_then(|tab| tab.focused_block_id()) == Some(block)
             && self.is_terminal_block(block)
             && self.streams.contains_key(block)
             && !self.closed.contains(block)
@@ -2740,7 +2721,8 @@ impl Workspace {
     fn apply_view(&mut self, v: Value) -> bool {
         let v = session::unwrap_view(v);
         let arriving = SessionView::of(&v);
-        if !arriving.supersedes(&self.session_id, self.revision) || self.older_than_tab_transfer(&self.session_id, &v) {
+        if !arriving.supersedes(self.shown_id(), self.view_floor()) || self.older_than_tab_transfer(self.shown_id(), &v)
+        {
             return false;
         }
         if matches!(v.get("windows"), Some(Value::Array(_) | Value::Null)) {
@@ -2765,7 +2747,7 @@ impl Workspace {
             self.typed_by = None;
             self.empty_preedit = EmptyPreedit::Idle;
         }
-        if arriving.active_window_id() != SessionView::of(&self.view).active_window_id() {
+        if arriving.active_window_id() != self.snapshot().active_window_id() {
             self.sidebar_swipe.reset();
         }
         self.view = v;
@@ -2794,7 +2776,7 @@ impl Workspace {
         self.note_recent_view();
         // Changes announced while switching here, before this view was
         // shown, came in as another session's events.
-        if self.view_revisions.newer_than(&self.session_id, rev) {
+        if self.announced_after(self.shown_id(), rev) {
             self.refresh_view();
         }
         // Every pane's output is followed from the start, so switching to a

@@ -565,7 +565,7 @@ fn restored_link_does_not_authorize_against_the_old_view() {
             window
                 .update(cx, |ws, _, cx| {
                     ws.control_connection = original;
-                    ws.control_client_since = original;
+                    ws.control_state.install_bootstrap(original);
                     ws.attachments = Some(Attachments::new(ctl.clone(), original, ws.session_id.clone()));
                     ws.ctl = Some(ctl);
                     ws.on_back(connection, true, cx);

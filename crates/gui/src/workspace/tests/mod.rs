@@ -292,6 +292,7 @@ pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<con
 
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
+/// Install a terminal peer without the attachment gate needed to process Back.
 pub(crate) fn install_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, TestPeer) {
     let (rt, _, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
     (rt, peer)
@@ -309,6 +310,7 @@ pub(crate) fn install_test_terminal_peer_with_report(
     (rt, listener, peer)
 }
 
+/// Seed a control and shown view for terminal tests that don't need an attachment lease.
 pub(crate) fn install_test_terminal_control(
     ws: &mut Workspace,
     ctl: Control,
@@ -321,16 +323,146 @@ pub(crate) fn install_test_terminal_control(
     ws.control_incarnation += 1;
     ws.control_connection = ctl.connection();
     ws.attachment_connection = ws.control_connection;
+    ws.control_state.install_bootstrap(ws.accepted_epoch());
     ws.rt = rt;
     ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), report));
     ws.ctl = Some(ctl);
 }
 
+/// Seed a completed bootstrap so the workspace can process Back without running bootstrap RPCs.
+fn bootstrap_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
+    let peer = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
+    let ctl = ws.installed_control().unwrap().clone();
+    ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), ws.shown_id().to_owned()));
+    peer
+}
+
+/// Sample either an observed Back alone or Back followed by direct recovery.
+/// Fixtures testing Back effects deliver the real event instead.
 pub(crate) fn accept_test_terminal_generation(ws: &mut Workspace, attached: bool) {
-    ws.control_connection = ws.ctl.as_ref().unwrap().connection();
+    let connection = ws.installed_control().unwrap().connection();
+    ws.control_connection = connection;
     if attached {
-        ws.attachment_connection = ws.control_connection;
+        ws.attachment_connection = connection;
     }
+}
+
+/// Land a test switch (or a same-ID restore) without running a switch RPC transaction.
+pub(crate) fn install_test_switch(ws: &mut Workspace, id: &str, snapshot: Value, cx: &mut Context<Workspace>) -> bool {
+    ws.install_switched_view(id.into(), snapshot, cx).1
+}
+
+/// Deliver destruction without replacing the last shown snapshot.
+pub(crate) fn destroy_test_shown(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    ws.on_event(
+        control::Event::Server {
+            connection: ws.accepted_epoch(),
+            seq: 1,
+            event: json!({"type":"session_destroyed", "payload":{"session_id":ws.shown_id()}}),
+            received_at: Instant::now(),
+        },
+        window,
+        cx,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_live_socket_is_neither_an_observed_back_nor_direct_attachment() {
+    with_test_workspace(
+        module_path!(),
+        "a_live_socket_is_neither_an_observed_back_nor_direct_attachment",
+        |ws, app| {
+            let (rt, listener, peer, ctl, shown) = ws
+                .update(app, |ws, _, _| {
+                    assert_eq!(ws.endpoint(), "activity-test");
+                    assert!(ws.installed_control().is_none() && !ws.is_connected());
+                    assert!(ws.shown_id().is_empty() && ws.snapshot().raw().is_null());
+                    let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
+                    assert_eq!(ws.shown_id(), "fixture");
+                    assert!(ws.snapshot().session_id().is_none(), "fixture snapshot omits session_id");
+                    assert_eq!(ws.path_browser_connection("fixture", "b1").unwrap().generation, 1);
+                    (rt, listener, peer, ws.installed_control().unwrap().clone(), ws.snapshot().raw().clone())
+                })
+                .unwrap();
+            drop(peer);
+            let _replacement = rt.block_on(reconnect_test_peer(&listener, &ctl, false));
+            ws.update(app, |ws, window, cx| {
+                assert!(ws.is_connected());
+                assert_eq!(ctl.connection(), 2);
+                assert_eq!(ws.accepted_epoch(), 1);
+                assert_eq!(ws.last_direct_epoch(), 1);
+                assert_eq!(ws.snapshot().raw(), &shown);
+                assert_eq!(ws.forward_connection(), None);
+                assert_eq!(ws.current_control_revision(), None);
+                assert_eq!(ws.path_browser_connection("fixture", "b1"), None);
+
+                accept_test_terminal_generation(ws, false);
+                assert_eq!(ws.forward_connection(), Some(2));
+                assert_eq!(ws.last_direct_epoch(), 1);
+                assert_eq!(ws.snapshot().raw(), &shown);
+                assert_eq!(ws.path_browser_connection("fixture", "b1"), None);
+
+                accept_test_terminal_generation(ws, true);
+                assert_eq!(ws.path_browser_connection("fixture", "b1").unwrap().generation, 2);
+                assert_eq!(ws.snapshot().raw(), &shown, "direct evidence does not replace the painted snapshot");
+
+                let switched = json!({"revision":9, "windows":[]});
+                assert!(install_test_switch(ws, "other-fixture", switched.clone(), cx));
+                assert_eq!(ws.shown_id(), "other-fixture");
+                assert_eq!(ws.snapshot().raw(), &switched);
+                destroy_test_shown(ws, window, cx);
+                assert!(ws.was_destroyed());
+                assert_eq!(ws.shown_id(), "other-fixture");
+                assert_eq!(ws.snapshot().raw(), &switched, "destroy does not erase the painted snapshot");
+                assert!(install_test_switch(ws, "other-fixture", switched, cx));
+                assert!(!ws.was_destroyed(), "a same-ID restore clears destruction");
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn skipped_back_preserves_continuity_only_for_a_resumed_client() {
+    with_test_workspace(module_path!(), "skipped_back_preserves_continuity_only_for_a_resumed_client", |ws, app| {
+        for middle_resumed in [false, true] {
+            let (rt, listener, peer, ctl) = ws
+                .update(app, |ws, _, _| {
+                    let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                    (rt, listener, peer, ws.installed_control().unwrap().clone())
+                })
+                .unwrap();
+            drop(peer);
+            let middle = rt.block_on(reconnect_test_peer(&listener, &ctl, middle_resumed));
+            assert_eq!(ctl.connection(), 2);
+            drop(middle);
+            let _live = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
+            assert_eq!(ctl.connection(), 3);
+
+            ws.update(app, |ws, window, cx| {
+                let view = json!({"session_id":"fixture", "revision":7, "windows":[]});
+                assert!(ws.apply_view(view.clone()));
+                let before = ws.stream_gen;
+                for (connection, resumed, accepted) in [(2, middle_resumed, false), (3, true, true), (3, true, false)] {
+                    let progress = ws.view_progress();
+                    ws.on_event(control::Event::Back { connection, resumed }, window, cx);
+                    let skipped = connection == 2;
+                    assert_eq!(ws.accepted_epoch(), if skipped { 1 } else { 3 });
+                    assert_eq!(ws.last_direct_epoch(), 1);
+                    assert_eq!(ws.shown_id(), "fixture");
+                    assert_eq!(ws.snapshot().raw(), &view);
+                    let expected_revision = if skipped || middle_resumed { 7 } else { 0 };
+                    assert_eq!(ws.view_floor(), expected_revision);
+                    assert_eq!(ws.stream_gen, before + u64::from(!skipped && !middle_resumed));
+                    let current_progress = ws.view_progress();
+                    assert_eq!(progress.same_channel(&current_progress), !accepted);
+                    assert_eq!(*current_progress.borrow(), expected_revision);
+                }
+            })
+            .unwrap();
+            ctl.close();
+        }
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -347,6 +479,12 @@ fn socket_loss_dismisses_a_loading_path_browser() {
             })
             .unwrap();
     });
+}
+
+async fn reconnect_test_peer(listener: &tokio::net::TcpListener, ctl: &Control, resumed: bool) -> TestPeer {
+    let peer = accept_test_peer(listener, resumed).await;
+    tokio::time::timeout(Duration::from_secs(5), ctl.wait_up()).await.unwrap();
+    peer
 }
 
 pub(crate) async fn connect_test_peer(
@@ -984,10 +1122,26 @@ pub(crate) fn open_test_workspace(rt: &Handle, cx: &mut App) -> WindowHandle<Wor
 }
 
 pub(crate) fn test_workspace_root(rt: &Handle, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {
-    let server = "activity-test".to_owned();
-    // Build the workspace without the server attachment started by Workspace::new.
-    let mut ws =
-        Workspace::build_base(rt.clone(), server.clone(), server, Default::default(), false, false, window, cx);
+    test_workspace_root_at(rt, "activity-test", window, cx)
+}
+
+/// Build an empty root at a fixture endpoint without starting a network attachment.
+pub(crate) fn test_workspace_root_at(
+    rt: &Handle,
+    endpoint: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Workspace {
+    let mut ws = Workspace::build_base(
+        rt.clone(),
+        endpoint.into(),
+        endpoint.into(),
+        Default::default(),
+        false,
+        false,
+        window,
+        cx,
+    );
     ws.motion = Style::Off;
     ws
 }

@@ -6,15 +6,16 @@ use tokio_tungstenite::tungstenite::Message;
 fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control, rt: &Handle) {
     workspace
         .update(cx, |ws, window, cx| {
-            ws.view = focused_pane_view("com.superlogical.terminal.shell");
-            ws.view["windows"][0]["layers"][0]["blocks"] = json!([
+            let mut view = focused_pane_view("com.superlogical.terminal.shell");
+            view["windows"][0]["layers"][0]["blocks"] = json!([
                 {"block_id":"b1", "flavor":"com.superlogical.terminal.shell"},
                 {"block_id":"b2", "flavor":"com.superlogical.terminal.shell"},
             ]);
+            ws.view = view;
             ws.link = Link::Up;
             ws.control_connection = ctl.connection();
             ws.attachment_connection = ws.control_connection;
-            ws.control_client_since = ctl.connection();
+            ws.control_state.install_bootstrap(ws.accepted_epoch());
             ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
             ws.ctl = Some(ctl.clone());
             ws.input = Some(TerminalInput::new(ctl.clone(), rt.clone(), |_| {}));

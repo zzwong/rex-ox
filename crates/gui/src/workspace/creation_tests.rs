@@ -155,7 +155,6 @@ fn workspace_case(
                 install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
                 ws.server = format!("http://{}", listener.local_addr().unwrap());
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
-                ws.control_client_since = ctl.connection();
                 ws.bind_clipboard("fixture-run", ctl.connection(), cx);
                 let (tx, rx) = mpsc::unbounded_channel();
                 ws.msg_tx = tx;
@@ -739,7 +738,6 @@ fn forward_across_reconnect(name: &str, pending_create: bool, resumed: bool) {
                     install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
                     ws.server = format!("http://{}", listener.local_addr().unwrap());
                     ws.attachments = Some(Attachments::new(ctl.clone(), 1, ws.session_id.clone()));
-                    ws.control_client_since = 1;
                     ws.forward_gate.clone()
                 })
                 .unwrap()

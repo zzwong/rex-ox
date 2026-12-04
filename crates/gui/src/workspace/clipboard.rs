@@ -1090,7 +1090,7 @@ pub(super) mod tests {
                 ws.control_connection,
                 "shown".into(),
             ));
-            ws.control_client_since = ws.control_connection;
+            ws.control_state.install_bootstrap(ws.accepted_epoch());
             ws.bind_clipboard(instance, ws.control_connection, cx);
             ws.pump_events(rx, cx);
         });
