@@ -567,8 +567,7 @@ mod tests {
                 workspace
                     .update(cx, |ws, _, _| {
                         ws.link = Link::Up;
-                        ws.control_connection = ctl.connection();
-                        ws.ctl = Some(ctl.clone());
+                        crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                         ws.rt = rt.handle().clone();
                         let call =
                             Call { source: ws.question_source().unwrap(), id: "old-call".into(), deadline: None };
@@ -685,9 +684,8 @@ mod tests {
                             let attach =
                                 |ws: &mut Workspace, address: &std::path::Path, ctl: rex_core::control::Control| {
                                     ws.server = address.to_str().unwrap().to_owned();
-                                    ws.control_incarnation += 1;
-                                    ws.control_connection = ctl.connection();
-                                    ws.ctl = Some(ctl);
+                                    let connection = ctl.connection();
+                                    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
                                 };
                             let ask = |ws: &mut Workspace, id, window: &Window, cx: &mut Context<Workspace>| {
                                 let payload = json!({"call_id": id, "prompt": {"kind": "input", "title": "Fixture"}});

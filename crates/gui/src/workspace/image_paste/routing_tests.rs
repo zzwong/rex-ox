@@ -101,9 +101,8 @@ impl Peer {
             ]}],
         }]});
         ws.link = Link::Up;
-        ws.control_connection = self.ctl.connection();
+        crate::workspace::tests::bootstrap_test_control(ws, self.ctl.clone(), self.ctl.connection());
         ws.attachment_connection = ws.accepted_epoch();
-        ws.ctl = Some(self.ctl.clone());
         ws.input = Some(TerminalInput::new(self.ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));
     }
 
@@ -858,7 +857,7 @@ fn late_clipboard_results_are_dropped_after_pane_connection_or_owner_changes() {
                                 "pane" => {
                                     ws.closed.insert(A.into());
                                 }
-                                "connection" => ws.control_connection += 1,
+                                "connection" => crate::workspace::tests::accept_test_later_handshake(ws),
                                 "control" => reinstall_test_control_at_accepted_epoch(ws),
                                 _ => {}
                             }

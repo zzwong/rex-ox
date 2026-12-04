@@ -59,8 +59,7 @@ fn same_host_session_switch_keeps_the_shown_question_and_focus() {
                 .update(cx, |ws, _, cx| {
                     ws.rt = rt.handle().clone();
                     ws.link = Link::Up;
-                    ws.control_connection = ctl.connection();
-                    ws.ctl = Some(ctl.clone());
+                    crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                     ws.pump_events(events, cx);
                 })
                 .unwrap();
@@ -147,9 +146,7 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
                     ws.settings = Settings::load_from_path(&settings_path);
                     ws.rt = rt.handle().clone();
                     ws.link = Link::Up;
-                    ws.control_connection = a_ctl.connection();
-                    ws.control_incarnation = 1;
-                    ws.ctl = Some(a_ctl.clone());
+                    crate::workspace::tests::bootstrap_test_control(ws, a_ctl.clone(), a_ctl.connection());
                     ws.pump_events(a_events, cx);
 
                     rt.block_on(async {

@@ -211,7 +211,7 @@ fn image_trace(app: &mut TestApp, seed: u64, end: ImageEnd) {
                     ws.closed.insert(A.into());
                 }
                 ImageEnd::SessionChanged => ws.session_id = "fixture-other".into(),
-                ImageEnd::ConnectionChanged => ws.control_connection += 1,
+                ImageEnd::ConnectionChanged => crate::workspace::tests::accept_test_later_handshake(ws),
             })
             .unwrap()
     });

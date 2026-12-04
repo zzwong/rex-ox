@@ -230,7 +230,7 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
 
     fn install_peer_before_back(ws: &mut Workspace, ctl: &rex_core::control::Control, rt: &tokio::runtime::Runtime) {
         ws.rt = rt.handle().clone();
-        ws.ctl = Some(ctl.clone());
+        crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ws.accepted_epoch());
         ws.session_id = "s".into();
         ws.link = Link::Up;
         ws.view = json!({"session_id":"s", "active_window_id":"front", "windows":[

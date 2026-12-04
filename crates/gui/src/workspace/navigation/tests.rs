@@ -22,8 +22,7 @@ enum DirectAttachment {
 }
 
 fn install_navigation_peer(ws: &mut Workspace, ctl: &control::Control, snapshot: Value, direct: DirectAttachment) {
-    ws.ctl = Some(ctl.clone());
-    ws.control_connection = ctl.connection();
+    crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
     ws.attachment_connection = match direct {
         DirectAttachment::Confirmed => ctl.connection(),
         DirectAttachment::AwaitingRecovery => 0,

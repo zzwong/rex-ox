@@ -400,20 +400,15 @@ pub struct Workspace {
     pub rt: Handle,
     pub local_server: String,
     pub server: String,
-    pub ctl: Option<Control>,
     pub(crate) restart_probe: crate::server_restart::Probe,
     pub(crate) file_transfer: file_transfer::Transfers,
     image_paste: image_paste::UploadSlot,
     file_choice: Option<std::rc::Rc<insert_file::FileChoice>>,
     pub(crate) attachments: Option<Attachments>,
-    /// The socket whose state the UI has accepted.
-    control_connection: u64,
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
     /// The socket for which attachment setup or recovery has completed.
     attachment_connection: u64,
-    /// Distinguishes successive controls, whose handshake epochs start over.
-    pub(crate) control_incarnation: u64,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
@@ -1224,17 +1219,14 @@ impl Workspace {
             rt,
             local_server,
             server,
-            ctl: None,
             restart_probe: Default::default(),
             file_transfer: Default::default(),
             image_paste: Default::default(),
             file_choice: None,
             attachments: None,
-            control_connection: 0,
             clipboard_binding: None,
             sidebar_control_since: None,
             attachment_connection: 0,
-            control_incarnation: 0,
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
@@ -1591,21 +1583,19 @@ impl Workspace {
         self.clear_geometry_drags();
         self.pending_attach = None;
         let Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id } = att;
-        self.control_connection = connection;
+        let bootstrap = self.control_state.begin_bootstrap(connection);
         self.sidebar_control_since = Some(Instant::now());
         self.attachment_connection = connection;
         self.pane_sizing.new_attachment();
-        self.control_state.install_bootstrap(connection);
-        let attachments = Attachments::new(ctl.clone(), self.control_connection, session_id.clone());
+        let attachments = Attachments::new(ctl.clone(), connection, session_id.clone());
         self.attachments = Some(attachments.clone());
         let (tx, rx) = ordered_queue::channel();
-        self.control_incarnation += 1;
         self.switches.handover = None;
         self.shown_destroyed = false;
         self.switches.restore = RestoreAttach::Idle;
         self.pending_create_notices.clear();
         self.tab_transfers = Default::default();
-        self.rt.spawn(run_ordered(rx, ctl.clone(), attachments, self.msg_tx.clone(), self.control_incarnation));
+        self.rt.spawn(run_ordered(rx, ctl.clone(), attachments, self.msg_tx.clone(), bootstrap.incarnation()));
         self.ordered_tx = Some(tx);
         self.focus_order = FocusOrder::default();
         let dropped = self.msg_tx.clone();
@@ -1617,8 +1607,8 @@ impl Workspace {
             },
             self.connection_receipt.replace_input_observer(),
         ));
-        crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(self.control_connection));
-        self.ctl = Some(ctl);
+        crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(connection));
+        self.control_state.install(bootstrap, ctl);
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
         if self.palette.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Commands) {
@@ -1629,7 +1619,7 @@ impl Workspace {
         self.sync_home_hosts(true, cx);
         // The bootstrap call has gone out already, so this asks
         // nothing before it.
-        if let Some(ctl) = self.ctl.clone() {
+        if let Some(ctl) = self.installed_control().cloned() {
             let tx = self.msg_tx.clone();
             self.rt.spawn(async move {
                 if let Ok(v) = session::server_version(&ctl).await {
@@ -1659,11 +1649,11 @@ impl Workspace {
         self.set_sessions(sessions, seq, self.sessions.epoch(), list_at);
         self.badge_front_changed(cx);
         self.sidebar_state.mark_loading(&others);
-        if let Some(ctl) = self.ctl.clone() {
+        if let Some(ctl) = self.installed_control().cloned() {
             self.rt.spawn(read_activity(
                 ctl,
                 self.msg_tx.clone(),
-                self.control_connection,
+                self.accepted_epoch(),
                 others,
                 self.sidebar_state.epoch(),
                 None,
@@ -1708,10 +1698,7 @@ impl Workspace {
                 }
             }
             Msg::View { control_id, connection, session, view } => {
-                if control_id == self.control_incarnation
-                    && self.current_control(connection)
-                    && self.session_id == session
-                {
+                if control_id == self.incarnation() && self.current_control(connection) && self.session_id == session {
                     self.on_front_view(view, cx);
                 }
             }
@@ -1739,8 +1726,8 @@ impl Workspace {
             Msg::PaneDrop(update) => self.on_pane_drop_update(update),
             Msg::TiledHover(request, result) => self.on_tiled_hover(request, result),
             Msg::RecoveredView { control_id, connection, session, lease, restoring, view, attach_outcome } => {
-                let observed = control_id == self.control_incarnation
-                    && self.control_connection == connection
+                let observed = control_id == self.incarnation()
+                    && self.accepted_epoch() == connection
                     && self.session_id == session;
                 let key = AttemptKey::Recovery { connection, control_id };
                 let current = observed && self.current_control(connection);
@@ -1809,11 +1796,11 @@ impl Workspace {
             Msg::TabTransferred { stamp, outcome } => self.tab_transferred(stamp, outcome, cx),
             Msg::DirectTabReorderSettled => {}
             Msg::TabReordered { control_id, connection, session, token, result } => {
-                let live = control_id == self.control_incarnation && self.current_control(connection);
+                let live = control_id == self.incarnation() && self.current_control(connection);
                 self.finish_tab_reorder(live, session, token, result);
             }
             Msg::TabOrderView { control_id, connection, session, token, view } => {
-                let live = control_id == self.control_incarnation && self.current_control(connection);
+                let live = control_id == self.incarnation() && self.current_control(connection);
                 self.finish_tab_order_view(live, session, token, view);
             }
             Msg::Switched { control_id, connection, seq, session_id, view, exact, shown, attach_outcome } => {
@@ -1822,7 +1809,7 @@ impl Workspace {
                     seq,
                     // Sample liveness only for the current attempt; a superseded reply must not read the socket.
                     live: self.switches.attempt == Some(seq)
-                        && control_id == self.control_incarnation
+                        && control_id == self.incarnation()
                         && self.current_control(connection),
                     navigation: self.navigation,
                     session: &session_id,
@@ -1863,13 +1850,13 @@ impl Workspace {
                 self.finish_undo_close(navigation, outcome);
             }
             Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome } => {
-                let matching = control_id == self.control_incarnation && self.switches.attempt == Some(seq);
+                let matching = control_id == self.incarnation() && self.switches.attempt == Some(seq);
                 let live = matching && self.current_control(connection);
                 // The socket can close before the worker reports the missing reply.
                 let lost_reply = matching
                     && attach_outcome == Some(session::AttachOutcome::ConnectionLost)
-                    && self.control_connection == connection
-                    && self.ctl.as_ref().is_some_and(|ctl| ctl.connection() == connection);
+                    && self.accepted_epoch() == connection
+                    && self.installed_control().is_some_and(|ctl| ctl.connection() == connection);
                 if live || lost_reply {
                     let key = AttemptKey::Session { seq, control_id };
                     if self.switches.navigation == self.navigation || lost_reply {
@@ -1897,7 +1884,7 @@ impl Workspace {
                 }
             }
             Msg::NewTabIn { control_id, connection, navigation, session, result } => {
-                if self.control_incarnation != control_id {
+                if self.incarnation() != control_id {
                     return;
                 }
                 match result {
@@ -1928,7 +1915,9 @@ impl Workspace {
                 }
             }
             Msg::SessionActivity { client, connection, session, revision, terminals } => {
-                if !self.current_control(connection) || self.ctl.as_ref().is_none_or(|ctl| ctl.client_id != client) {
+                if !self.current_control(connection)
+                    || self.installed_control().is_none_or(|ctl| ctl.client_id != client)
+                {
                     return;
                 }
                 let current_revision = if session == self.session_id {
@@ -1952,9 +1941,9 @@ impl Workspace {
                 self.onboarding_steps.insert(block, step);
             }
             Msg::Keymap { client, incarnation, connection, request, value, ready } => {
-                if incarnation != self.control_incarnation
+                if incarnation != self.incarnation()
                     || !self.current_control(connection)
-                    || self.ctl.as_ref().is_none_or(|ctl| ctl.client_id != client)
+                    || self.installed_control().is_none_or(|ctl| ctl.client_id != client)
                 {
                     return;
                 }
@@ -1998,11 +1987,12 @@ impl Workspace {
                 self.apply_block_activity(session, block, sample);
             }
             Msg::TerminalSample(sample) => {
-                if let Some(ctl) = &self.ctl
-                    && self.current_control(self.control_connection)
+                let accepted = self.accepted_epoch();
+                if let Some(ctl) = self.control_state.installed()
+                    && self.current_control(accepted)
                     && self.has_terminal(&sample.session, &sample.block)
                 {
-                    sample.apply(&ctl.client_id, self.control_connection, &mut self.activity);
+                    sample.apply(&ctl.client_id, accepted, &mut self.activity);
                 }
             }
             Msg::SidebarHost(update) => {
@@ -2086,7 +2076,7 @@ impl Workspace {
                 // Forwards belong to the old host's session.
                 self.stop_all_forwards();
                 self.drop_script_questions();
-                if let Some(ctl) = &self.ctl {
+                if let Some(ctl) = self.installed_control() {
                     ctl.close();
                 }
                 let settings = self.settings_window.take();
@@ -2252,7 +2242,7 @@ impl Workspace {
                 self.reset_navigation();
                 self.drop_script_questions();
                 // The socket can already be back before the workspace drains this event.
-                let live = self.ctl.as_ref().filter(|ctl| ctl.is_up()).map(Control::connection);
+                let live = self.installed_control().filter(|ctl| ctl.is_up()).map(Control::connection);
                 self.retain_key_releases(live);
                 self.clear_geometry_drags();
                 self.float_shelf.accept_tab(None);
@@ -2431,7 +2421,7 @@ impl Workspace {
             if self.shown_destroyed && self.sessions.is_loaded() {
                 self.probing = None;
                 if matches!(self.switches.restore, RestoreAttach::Destroyed)
-                    || matches!(self.switches.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == self.control_connection)
+                    || matches!(self.switches.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == self.accepted_epoch())
                 {
                     return;
                 }
@@ -2459,8 +2449,8 @@ impl Workspace {
         {
             return;
         }
-        let Some(ctl) = self.ctl.clone() else { return };
-        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.control_connection);
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.accepted_epoch());
         self.probing = Some(session.clone());
         self.rt.spawn(async move {
             let r = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
@@ -2549,12 +2539,8 @@ impl Workspace {
         let (Some(ctl), Some(attachments)) = (self.installed_control().cloned(), self.attachments.clone()) else {
             return;
         };
-        let accepted = self.accepted_epoch();
-        let (client_since, continuous) = match self
-            .control_state
-            .observe_back(connection, resumed, accepted, || ctl.is_up().then(|| ctl.connection()))
-        {
-            Back::Accepted { client_since, continuous } => (client_since, continuous),
+        let (admitted, client_since, continuous) = match self.control_state.observe_back(connection, resumed) {
+            Back::Accepted { admitted, client_since, continuous } => (admitted, client_since, continuous),
             Back::Skipped => {
                 self.connection_receipt.observe(ReceiptTransition::SkippedBack, cx);
                 return;
@@ -2568,7 +2554,7 @@ impl Workspace {
         self.retain_key_releases(Some(connection));
         self.clear_geometry_drags();
         self.reset_navigation();
-        self.control_connection = connection;
+        self.control_state.accept_back(admitted);
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
         self.local_pane_focus = None;
@@ -2594,7 +2580,7 @@ impl Workspace {
         }
         crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(connection));
         let (restoring, restore_cancelled) = self.switches.reconnect(connection, self.shown_destroyed);
-        let control_id = self.control_incarnation;
+        let control_id = self.incarnation();
         if !restore_cancelled {
             self.connection_receipt.start_attempt(AttemptKey::Recovery { connection, control_id });
         }
@@ -2704,9 +2690,9 @@ impl Workspace {
     }
 
     fn read_shown_view(&self, drag: Option<DragUpdate>) {
-        let Some(ctl) = self.ctl.clone() else { return };
-        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.control_connection);
-        let control_id = self.control_incarnation;
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.accepted_epoch());
+        let control_id = self.incarnation();
         self.rt.spawn(async move {
             let result = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
             let msg = match (drag, result) {
@@ -2758,8 +2744,12 @@ impl Workspace {
         self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
         let tab = SessionView::of(&self.view).active_window().and_then(|window| {
-            let tab =
-                crate::float_shelf::Tab::new(self.control_connection, &self.server, &self.session_id, window.id()?);
+            let tab = crate::float_shelf::Tab::new(
+                self.control_state.accepted_epoch(),
+                &self.server,
+                &self.session_id,
+                window.id()?,
+            );
             self.float_shelf.note_focus(&tab, window.raw());
             Some(tab)
         });
@@ -2836,7 +2826,7 @@ impl Workspace {
         self.cancel_shelf_press();
         self.sidebar_control_since = None;
         self.clipboard_binding = None;
-        if let Some(ctl) = self.ctl.take() {
+        if let Some(ctl) = self.control_state.take_for_disconnect() {
             ctl.close();
         }
         self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
@@ -2967,7 +2957,7 @@ impl Workspace {
             self.request_session_view(&id, u64::MAX);
         }
         self.local_pane_focus = None;
-        self.attachment_connection = self.control_connection;
+        self.attachment_connection = self.accepted_epoch();
         self.held_terminal_keys.clear();
         self.mouse_reports.forget(|_| true);
         self.streams.clear();

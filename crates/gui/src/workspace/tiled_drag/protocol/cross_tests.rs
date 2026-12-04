@@ -117,18 +117,26 @@ async fn rejected(peer: &mut TestPeer, id: Value) {
     bounded(peer.send(Message::text(error.to_string()))).await.unwrap();
 }
 
-async fn submit(ctl: &Control, peer: &mut TestPeer, results: &mut mpsc::UnboundedReceiver<Msg>, raw: &Value) {
+async fn submit(
+    ctl: &Control,
+    peer: &mut TestPeer,
+    results: &mut mpsc::UnboundedReceiver<Msg>,
+    raw: &Value,
+    control_id: u64,
+) {
     read(peer, raw.clone()).await;
-    let (job, ready) = ready(results).await;
+    let (job, ready) = ready(results, control_id).await;
     let plan = CrossPlan::new(&job, SessionView::of(raw)).expect("valid cross-tab plan");
     assert!(ready.send(job.submit(ctl, Some(plan))).is_ok());
 }
 
-async fn outcome(results: &mut mpsc::UnboundedReceiver<Msg>) -> (Option<Value>, Option<String>) {
-    let Some(Msg::PaneDrop(Update::CrossFinished { control_id: ID, view, error, .. })) = bounded(results.recv()).await
+async fn outcome(results: &mut mpsc::UnboundedReceiver<Msg>, control_id: u64) -> (Option<Value>, Option<String>) {
+    let Some(Msg::PaneDrop(Update::CrossFinished { control_id: expected, view, error, .. })) =
+        bounded(results.recv()).await
     else {
         panic!("expected the cross-tab drop to finish");
     };
+    assert_eq!(expected, control_id);
     let view = match view {
         CrossView::Final(view) => Some(view),
         CrossView::Skipped => None,
@@ -148,7 +156,7 @@ fn holder_close() -> Value {
 #[tokio::test]
 async fn tab_and_tile_drops_use_the_right_split_and_keep_existing_focus() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     let cases = [
         ("tab", tab_route(), "horizontal", "after"),
         ("destination", tile_route(Zone::Left), "horizontal", "before"),
@@ -163,11 +171,11 @@ async fn tab_and_tile_drops_use_the_right_split_and_keep_existing_focus() {
     drop(tx);
     for (active, _, direction, side) in cases {
         let raw = split(active, false);
-        submit(&ctl, &mut peer, &mut results, &raw).await;
+        submit(&ctl, &mut peer, &mut results, &raw, ID).await;
         answered(&mut peer, MOVE, moved_to("anchor", direction, side), json!({})).await;
         let final_view = landed(raw, active, "destination", "anchor");
         read(&mut peer, final_view.clone()).await;
-        assert_eq!(outcome(&mut results).await, (Some(final_view), None));
+        assert_eq!(outcome(&mut results, ID).await, (Some(final_view), None));
     }
     finish(worker, ctl, peer, results).await;
 }
@@ -175,7 +183,7 @@ async fn tab_and_tile_drops_use_the_right_split_and_keep_existing_focus() {
 #[tokio::test]
 async fn wraps_the_root_and_creates_a_new_window_without_leaving_holders_or_repeating_focus() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     for route in [tab_route(), Route::NewTab] {
         tx.send(Ordered::PaneDrop(job(&ctl, "tab", route))).unwrap();
     }
@@ -183,7 +191,7 @@ async fn wraps_the_root_and_creates_a_new_window_without_leaving_holders_or_repe
     drop(tx);
     for new in [false, true] {
         let raw = split("tab", true);
-        submit(&ctl, &mut peer, &mut results, &raw).await;
+        submit(&ctl, &mut peer, &mut results, &raw, ID).await;
         if new {
             answered(
                 &mut peer,
@@ -219,7 +227,7 @@ async fn wraps_the_root_and_creates_a_new_window_without_leaving_holders_or_repe
             final_view["revision"] = json!(9);
         }
         read(&mut peer, final_view.clone()).await;
-        assert_eq!(outcome(&mut results).await, (Some(final_view), None));
+        assert_eq!(outcome(&mut results, ID).await, (Some(final_view), None));
     }
     answered(&mut peer, "session.list", json!({}), json!({})).await;
     finish(worker, ctl, peer, results).await;
@@ -228,7 +236,7 @@ async fn wraps_the_root_and_creates_a_new_window_without_leaving_holders_or_repe
 #[tokio::test]
 async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_alive() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     for _ in 0..2 {
         tx.send(Ordered::PaneDrop(job(&ctl, "tab", tab_route()))).unwrap();
     }
@@ -241,7 +249,7 @@ async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_aliv
         if !floating {
             raw["windows"][0]["layers"][1]["blocks"] = json!([]);
         }
-        submit(&ctl, &mut peer, &mut results, &raw).await;
+        submit(&ctl, &mut peer, &mut results, &raw, ID).await;
         answered(&mut peer, MOVE, moved_to("anchor", "horizontal", "after"), json!({})).await;
         let (active, focused) = if floating { ("destination", "source") } else { ("unrelated", "anchor") };
         let after_move = landed(raw, active, "destination", focused);
@@ -252,7 +260,7 @@ async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_aliv
         final_view["revision"] = json!(9);
         final_view["active_window_id"] = json!(if floating { "tab" } else { "destination" });
         read(&mut peer, final_view.clone()).await;
-        assert_eq!(outcome(&mut results).await, (Some(final_view), None));
+        assert_eq!(outcome(&mut results, ID).await, (Some(final_view), None));
     }
     finish(worker, ctl, peer, results).await;
 }
@@ -260,11 +268,11 @@ async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_aliv
 #[tokio::test]
 async fn a_lost_final_focus_read_does_not_report_a_failed_drop() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     tx.send(Ordered::PaneDrop(job(&ctl, "tab", tab_route()))).unwrap();
     drop(tx);
     let raw = split("tab", false);
-    submit(&ctl, &mut peer, &mut results, &raw).await;
+    submit(&ctl, &mut peer, &mut results, &raw, ID).await;
     answered(&mut peer, MOVE, moved_to("anchor", "horizontal", "after"), json!({})).await;
     read(&mut peer, landed(raw, "destination", "destination", "source")).await;
     answered(&mut peer, FOCUS, json!({"session_id": SESSION, "block_id": "target"}), json!({})).await;
@@ -279,7 +287,7 @@ async fn a_lost_final_focus_read_does_not_report_a_failed_drop() {
 #[tokio::test]
 async fn stale_or_mismatched_scope_never_authorizes_the_first_mutation() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     let raw = split("tab", false);
     let mut wrong_session = raw.clone();
     wrong_session["session_id"] = json!("other");
@@ -290,25 +298,25 @@ async fn stale_or_mismatched_scope_never_authorizes_the_first_mutation() {
     for stale in [wrong_session, moved_source, missing_destination, split("destination", false)] {
         tx.send(Ordered::PaneDrop(job(&ctl, "tab", tab_route()))).unwrap();
         read(&mut peer, stale).await;
-        assert_eq!(outcome(&mut results).await, (None, None));
+        assert_eq!(outcome(&mut results, ID).await, (None, None));
     }
     tx.send(Ordered::PaneDrop(job(&ctl, "tab", tab_route()))).unwrap();
     drop(tx);
     read(&mut peer, raw).await;
-    let (_, auth) = ready(&mut results).await;
+    let (_, auth) = ready(&mut results, ID).await;
     drop(auth);
-    assert_eq!(outcome(&mut results).await, (None, None));
+    assert_eq!(outcome(&mut results, ID).await, (None, None));
     finish(worker, ctl, peer, results).await;
 }
 
 #[tokio::test]
 async fn failed_creation_or_missing_holder_never_moves_or_closes_a_guessed_id() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     for returned in [None, Some(json!({"block_ids": []})), Some(json!({"block_ids": ["source"]}))] {
         tx.send(Ordered::PaneDrop(job(&ctl, "tab", Route::NewTab))).unwrap();
         let raw = split("tab", false);
-        submit(&ctl, &mut peer, &mut results, &raw).await;
+        submit(&ctl, &mut peer, &mut results, &raw, ID).await;
         let id = create_request(
             &mut peer,
             NEW_WINDOW,
@@ -322,7 +330,7 @@ async fn failed_creation_or_missing_holder_never_moves_or_closes_a_guessed_id() 
             rejected(&mut peer, id).await;
         }
         read(&mut peer, raw.clone()).await;
-        let (view, error) = outcome(&mut results).await;
+        let (view, error) = outcome(&mut results, ID).await;
         assert_eq!(view, Some(raw));
         if unconfirmed {
             assert!(error.is_none());
@@ -339,12 +347,12 @@ async fn failed_creation_or_missing_holder_never_moves_or_closes_a_guessed_id() 
 #[tokio::test]
 async fn an_unanswered_move_closes_only_the_holder_without_retrying_or_focusing() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-    let (tx, mut results, worker) = start(&ctl);
+    let (tx, mut results, worker) = start(&ctl, ID);
     tx.send(Ordered::PaneDrop(job(&ctl, "tab", Route::NewTab))).unwrap();
     tx.send(Ordered::Call("session.list".into(), json!({}))).unwrap();
     drop(tx);
     let raw = split("tab", false);
-    submit(&ctl, &mut peer, &mut results, &raw).await;
+    submit(&ctl, &mut peer, &mut results, &raw, ID).await;
     answered(
         &mut peer,
         NEW_WINDOW,
@@ -364,7 +372,7 @@ async fn an_unanswered_move_closes_only_the_holder_without_retrying_or_focusing(
     reply(&mut peer, late, json!({})).await;
     reply(&mut peer, close, json!({})).await;
     read(&mut peer, raw.clone()).await;
-    let (view, error) = outcome(&mut results).await;
+    let (view, error) = outcome(&mut results, ID).await;
     assert_eq!(view, Some(raw));
     assert!(error.unwrap().contains("wasn't confirmed and wasn't sent again"));
     answered(&mut peer, "session.list", json!({}), json!({})).await;
@@ -411,7 +419,8 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
         "balance_suppression_survives_a_failed_final_view_until_recovery",
         |ws, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            for recovers in [true, false] {
+            for (case, recovers) in [true, false].into_iter().enumerate() {
+                let control_id = ID + case as u64;
                 let (ctl, _events, mut peer) = rt.block_on(bounded(test_control_peer()));
                 let raw = owned(split("tab", false));
                 let (msgs, mut updates) = mpsc::unbounded_channel();
@@ -421,12 +430,10 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                     ws.update(cx, |ws, _, _| {
                         let connection = ctl.connection();
                         ws.rt = rt.handle().clone();
-                        ws.control_incarnation = ID;
-                        ws.control_connection = connection;
                         ws.attachment_connection = connection;
                         ws.session_id = SESSION.into();
                         ws.link = Link::Up;
-                        ws.ctl = Some(ctl.clone());
+                        crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                         ws.msg_tx = msgs;
                         ws.ordered_tx = Some(ordered_tx);
                         ws.settings.autobalance_splits = true;
@@ -434,7 +441,7 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                         ws.revision = 4;
                         ws.autobalance = Default::default();
                         ws.autobalance_view();
-                        let id = ws.pane_drop_pending.begin(ID, &drop_job);
+                        let id = ws.pane_drop_pending.begin(control_id, &drop_job);
                         drop_job.pending = Some(id);
                         ws.pane_drop_pending.authorize(id);
                     })
@@ -448,10 +455,10 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                     "before": {"block_id": "anchor"}, "after": {"block_id": "source"},
                 }});
                 let (results, worker, failed) = rt.block_on(async {
-                    let (tx, mut results, worker) = start(&ctl);
+                    let (tx, mut results, worker) = start(&ctl, control_id);
                     tx.send(Ordered::PaneDrop(drop_job)).unwrap();
                     drop(tx);
-                    submit(&ctl, &mut peer, &mut results, &raw).await;
+                    submit(&ctl, &mut peer, &mut results, &raw, control_id).await;
                     answered(&mut peer, MOVE, moved_to("anchor", "horizontal", "after"), json!({})).await;
                     if !recovers {
                         read(&mut peer, landed(raw.clone(), "destination", "destination", "source")).await;
@@ -547,12 +554,10 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                 ws.update(cx, |ws, _, _| {
                     let connection = ctl.connection();
                     ws.rt = rt.handle().clone();
-                    ws.control_incarnation = ID;
-                    ws.control_connection = connection;
                     ws.attachment_connection = connection;
                     ws.session_id = SESSION.into();
                     ws.link = Link::Up;
-                    ws.ctl = Some(ctl.clone());
+                    crate::workspace::tests::bootstrap_test_control_as(ws, ID, ctl.clone(), connection);
                     ws.view = owned(split("tab", false));
                     ws.revision = 4;
                     ws.pane_drop_methods = Some(MethodCache::test_methods(ID, connection));
@@ -627,7 +632,8 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     ws.on_view(owned(replaced));
                     assert!(!ws.new_tab_drop_pending());
                     assert!(!ws.is_pane_drop_holder_tab(ws.snapshot().window("new-tab").unwrap()));
-                    ws.control_incarnation += 1;
+                    let installed = ws.installed_control().unwrap().clone();
+                    crate::workspace::tests::bootstrap_test_control(ws, installed, ws.accepted_epoch());
                     ws.observe_pane_drop_view();
                     assert!(!ws.pane_drop_blocks_balance("tab"));
                     assert!(!ws.pane_drop_blocks_balance("new-tab"));

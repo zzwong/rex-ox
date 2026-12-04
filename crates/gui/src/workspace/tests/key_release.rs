@@ -13,11 +13,9 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
             ]);
             ws.view = view;
             ws.link = Link::Up;
-            ws.control_connection = ctl.connection();
+            crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
             ws.attachment_connection = ws.accepted_epoch();
-            ws.control_state.install_bootstrap(ws.accepted_epoch());
             ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
-            ws.ctl = Some(ctl.clone());
             ws.input = Some(TerminalInput::new(ctl.clone(), rt.clone(), |_| {}));
             for block in ["b1", "b2"] {
                 let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
@@ -348,7 +346,7 @@ fn a_replacement_connection_cannot_receive_keys_for_the_old_attachment() {
             });
             let (tx, mut reports) = mpsc::unbounded_channel();
             ws.update(cx, |ws, _, cx| {
-                ws.control_connection = ctl.connection();
+                crate::workspace::tests::accept_test_terminal_generation(ws, false);
                 ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), move |notice| {
                     let _ = tx.send(notice);
                 }));

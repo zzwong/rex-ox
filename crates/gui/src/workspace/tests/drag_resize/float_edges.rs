@@ -520,9 +520,9 @@ fn a_restoring_float_blocks_release_of_a_pressed_terminal_link() {
             let (ctl, _events, _peer) = rt.block_on(test_control_peer());
             workspace
                 .update(cx, |ws, _, _| {
-                    ws.control_connection = ctl.connection();
                     ws.attachment_connection = ctl.connection();
-                    ws.ctl = Some(ctl);
+                    let connection = ctl.connection();
+                    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
                     ws.rt = rt.handle().clone();
                     ws.session_id = SESSION.into();
                     set_floats(ws);

@@ -429,10 +429,8 @@ mod tests {
     }
 
     fn setup_source(ws: &mut Workspace, ctl: &Control, rt: &Handle, queue: OrderedTx) {
-        ws.ctl = Some(ctl.clone());
+        crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
         ws.rt = rt.clone();
-        ws.control_connection = ctl.connection();
-        ws.control_incarnation = 1;
         ws.ordered_tx = Some(queue);
         ws.session_id = "s".into();
         ws.on_view(view("s", 4, &["w", "other"]));
@@ -465,9 +463,7 @@ mod tests {
                     .unwrap();
                 let dest = open_test_workspace(rt.handle(), cx);
                 dest.update(cx, |ws, _, cx| {
-                    ws.ctl = Some(other_ctl.clone());
-                    ws.control_connection = other_ctl.connection();
-                    ws.control_incarnation = 1;
+                    crate::workspace::tests::bootstrap_test_control(ws, other_ctl.clone(), other_ctl.connection());
                     ws.session_id = "d".into();
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.sessions.load(
@@ -561,10 +557,8 @@ mod tests {
                     .update(cx, |ws, _, cx| {
                         let (tx, mut rx) = ordered_queue::channel();
                         let connection = ctl.connection();
-                        ws.ctl = Some(ctl.clone());
+                        crate::workspace::tests::bootstrap_test_control_as(ws, 27, ctl.clone(), connection);
                         ws.rt = rt.handle().clone();
-                        ws.control_connection = connection;
-                        ws.control_incarnation = 27;
                         ws.ordered_tx = Some(tx);
                         ws.session_id = "s".into();
                         ws.on_view(view("s", 3, &["w", "other"]));

@@ -72,8 +72,8 @@ fn attach(ws: &mut Workspace, rt: &Handle, ctl: Control, settings: &Settings, ad
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
     ws.rt = rt.clone();
-    ws.control_connection = ctl.connection();
-    ws.ctl = Some(ctl);
+    let connection = ctl.connection();
+    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
     ws.link = Link::Up;
     ws.session_id = "s1".into();
     ws.view = two_panes();
@@ -573,10 +573,8 @@ fn restored_link_does_not_authorize_against_the_old_view() {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, cx| {
-                    ws.control_connection = original;
-                    ws.control_state.install_bootstrap(original);
                     ws.attachments = Some(Attachments::new(ctl.clone(), original, ws.shown_id().to_owned()));
-                    ws.ctl = Some(ctl);
+                    crate::workspace::tests::bootstrap_test_control(ws, ctl, original);
                     ws.on_back(connection, true, cx);
                     assert!(matches!(ws.status(), Link::Restored(_)));
                     assert!(ws.current_control(connection));

@@ -232,8 +232,7 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
             .update(cx, |ws, _, cx| {
                 let (tx, mut rx) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
-                ws.ctl = Some(ctl);
-                ws.control_connection = connection;
+                crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
                 ws.session_id = "shown".into();
                 ws.settings.color_scheme = ColorScheme::Dark;
                 ws.view = json!({"session_id": "shown", "revision": ws.view_floor(), "windows":[{"layers":[{"blocks":[

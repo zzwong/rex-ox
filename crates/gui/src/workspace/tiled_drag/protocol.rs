@@ -613,11 +613,14 @@ mod tests {
         })
     }
 
-    pub(super) fn start(ctl: &Control) -> (ordered_queue::OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
+    pub(super) fn start(
+        ctl: &Control,
+        control_id: u64,
+    ) -> (ordered_queue::OrderedTx, mpsc::UnboundedReceiver<Msg>, JoinHandle<()>) {
         let attachments = Attachments::new(ctl.clone(), ctl.connection(), SESSION.into());
         let (tx, rx) = ordered_queue::channel();
         let (replies, results) = mpsc::unbounded_channel();
-        (tx, results, tokio::spawn(ordered_queue::run_ordered(rx, ctl.clone(), attachments, replies, ID)))
+        (tx, results, tokio::spawn(ordered_queue::run_ordered(rx, ctl.clone(), attachments, replies, control_id)))
     }
 
     pub(super) async fn read(peer: &mut TestPeer, view: Value) {
@@ -625,12 +628,16 @@ mod tests {
         reply(peer, id, view).await;
     }
 
-    pub(super) async fn ready(results: &mut mpsc::UnboundedReceiver<Msg>) -> (PaneDrop, oneshot::Sender<Submission>) {
-        let Some(Msg::PaneDrop(Update::Ready { control_id, job, preflight, ready })) = bounded(results.recv()).await
+    pub(super) async fn ready(
+        results: &mut mpsc::UnboundedReceiver<Msg>,
+        control_id: u64,
+    ) -> (PaneDrop, oneshot::Sender<Submission>) {
+        let Some(Msg::PaneDrop(Update::Ready { control_id: seen, job, preflight, ready })) =
+            bounded(results.recv()).await
         else {
             panic!("expected a drop authorization request");
         };
-        assert_eq!((control_id, SessionView::of(&preflight).revision()), (ID, 4));
+        assert_eq!((seen, SessionView::of(&preflight).revision()), (control_id, 4));
         (job, ready)
     }
 
@@ -658,7 +665,7 @@ mod tests {
     #[tokio::test]
     async fn all_five_drops_keep_their_order_and_send_exactly_one_mutation_each() {
         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-        let (tx, mut results, worker) = start(&ctl);
+        let (tx, mut results, worker) = start(&ctl, ID);
         let cases = [
             (Zone::Left, "horizontal", "before"),
             (Zone::Right, "horizontal", "after"),
@@ -672,7 +679,7 @@ mod tests {
         drop(tx);
         for (zone, direction, side) in cases {
             read(&mut peer, json!({"view": view()})).await;
-            let (job, ready) = ready(&mut results).await;
+            let (job, ready) = ready(&mut results, ID).await;
             assert!(ready.send(job.submit(&ctl, None)).is_ok());
             let id = if zone == Zone::Middle {
                 request(
@@ -705,13 +712,16 @@ mod tests {
             |ws, app| {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 // The announcement stays in the workspace, so exercise the epoch mismatch first.
-                for (still_tiled, announced, advance_direct_epoch) in
+                for (case, (still_tiled, announced, advance_direct_epoch)) in
                     [(true, false, false), (false, false, false), (true, false, true), (true, true, false)]
+                        .into_iter()
+                        .enumerate()
                 {
+                    let control_id = ID + case as u64;
                     let authorized = still_tiled && !announced && !advance_direct_epoch;
                     let (ctl, mut peer, mut results, worker) = rt.block_on(async {
                         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-                        let (tx, results, worker) = start(&ctl);
+                        let (tx, results, worker) = start(&ctl, control_id);
                         tx.send(Ordered::PaneDrop(drop_job(ctl.connection(), Zone::Middle))).unwrap();
                         drop(tx);
                         read(&mut peer, view()).await;
@@ -737,13 +747,11 @@ mod tests {
                         ws.update(cx, |ws, _, cx| {
                             let connection = ctl.connection();
                             ws.rt = rt.handle().clone();
-                            ws.control_connection = connection;
                             ws.attachment_connection = connection;
-                            ws.control_incarnation = ID;
                             ws.session_id = SESSION.into();
                             ws.link = Link::Up;
-                            ws.ctl = Some(ctl.clone());
-                            ws.pane_drop_methods = Some(MethodCache::test_methods(ID, connection));
+                            crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
+                            ws.pane_drop_methods = Some(MethodCache::test_methods(control_id, connection));
                             ws.revision = SessionView::of(&shown).revision();
                             ws.stage_window = Some("tab".into());
                             ws.view = shown;
@@ -784,7 +792,7 @@ mod tests {
     #[tokio::test]
     async fn stale_scope_and_missing_or_floating_panes_never_send_a_mutation() {
         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-        let (tx, mut results, worker) = start(&ctl);
+        let (tx, mut results, worker) = start(&ctl, ID);
         let generation = ctl.connection();
         tx.send(Ordered::PaneDrop(drop_job(generation - 1, Zone::Middle))).unwrap();
         let mut cases = vec![];
@@ -820,7 +828,7 @@ mod tests {
         read(&mut peer, view()).await;
         read(&mut peer, view()).await;
         // The shown session can change on the GUI while the read is in flight.
-        let (_, ready) = ready(&mut results).await;
+        let (_, ready) = ready(&mut results, ID).await;
         drop(ready);
         finish(worker, ctl, peer, results).await;
     }
@@ -829,13 +837,13 @@ mod tests {
     async fn refused_or_unanswered_drops_report_without_retry_or_blocking_the_queue() {
         for unanswered in [false, true] {
             let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-            let (tx, mut results, worker) = start(&ctl);
+            let (tx, mut results, worker) = start(&ctl, ID);
             let job = drop_job(ctl.connection(), Zone::Middle);
             tx.send(Ordered::PaneDrop(job)).unwrap();
             tx.send(Ordered::Call("session.list".into(), json!({}))).unwrap();
             drop(tx);
             read(&mut peer, view()).await;
-            let (job, ready) = ready(&mut results).await;
+            let (job, ready) = ready(&mut results, ID).await;
             assert!(ready.send(job.submit(&ctl, None)).is_ok());
             let id = request(
                 &mut peer,
@@ -873,7 +881,7 @@ mod tests {
     #[tokio::test]
     async fn failed_validation_reports_without_a_mutation() {
         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
-        let (tx, mut results, worker) = start(&ctl);
+        let (tx, mut results, worker) = start(&ctl, ID);
         tx.send(Ordered::PaneDrop(drop_job(ctl.connection(), Zone::Middle))).unwrap();
         drop(tx);
         let id = request(&mut peer, "session.view", json!({"session_id": SESSION})).await;

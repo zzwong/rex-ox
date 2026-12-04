@@ -335,13 +335,35 @@ pub(crate) fn reinstall_test_control_at_accepted_epoch(ws: &mut Workspace) {
 }
 
 fn install_test_control(ws: &mut Workspace, ctl: Control, rt: Handle, report: impl Fn(String) + Send + Sync + 'static) {
-    ws.control_incarnation += 1;
-    ws.control_connection = ctl.connection();
-    ws.attachment_connection = ws.control_connection;
-    ws.control_state.install_bootstrap(ws.accepted_epoch());
+    bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+    ws.attachment_connection = ws.accepted_epoch();
     ws.rt = rt;
-    ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), report));
-    ws.ctl = Some(ctl);
+    ws.input = Some(TerminalInput::new(ctl, ws.rt.clone(), report));
+}
+
+/// Install `ctl` as a new installation whose bootstrap accepted `connection`, without the
+/// bootstrap's requests, input, lease or view.
+pub(crate) fn bootstrap_test_control(ws: &mut Workspace, ctl: Control, connection: u64) {
+    let bootstrap = ws.control_state.begin_bootstrap(connection);
+    ws.control_state.install(bootstrap, ctl);
+}
+
+/// Like [`bootstrap_test_control`], as the `incarnation`th installation, for fixtures that pin
+/// control IDs. Installations only move forward, so a fixture that needs another installation
+/// passes the next number.
+pub(crate) fn bootstrap_test_control_as(ws: &mut Workspace, incarnation: u64, ctl: Control, connection: u64) {
+    assert!(ws.incarnation() < incarnation, "the installed control is already the {incarnation}th installation");
+    while ws.incarnation() + 1 < incarnation {
+        let _ = ws.control_state.begin_bootstrap(connection);
+    }
+    bootstrap_test_control(ws, ctl, connection);
+    assert_eq!(ws.incarnation(), incarnation);
+}
+
+/// Accept a resumed Back for the socket after the live one, which keeps answering. Work bound to
+/// the live socket then belongs to an earlier accepted epoch of the same installation.
+pub(crate) fn accept_test_later_handshake(ws: &mut Workspace) {
+    ws.control_state.accept_test_successor();
 }
 
 /// Seed a completed bootstrap so the workspace can process Back without running bootstrap RPCs.
@@ -356,7 +378,11 @@ fn bootstrap_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime,
 /// Fixtures testing Back effects deliver the real event instead.
 pub(crate) fn accept_test_terminal_generation(ws: &mut Workspace, attached: bool) {
     let connection = ws.installed_control().unwrap().connection();
-    ws.control_connection = connection;
+    match ws.control_state.observe_back(connection, true) {
+        Back::Accepted { admitted, .. } => ws.control_state.accept_back(admitted),
+        Back::Duplicate => {}
+        Back::Skipped => panic!("the installed socket must be live"),
+    }
     if attached {
         ws.attachment_connection = connection;
     }
@@ -492,6 +518,96 @@ fn skipped_back_preserves_continuity_only_for_a_resumed_client() {
                     assert_eq!(progress.same_channel(&current_progress), !accepted);
                     assert_eq!(*current_progress.borrow(), expected_revision);
                 }
+            })
+            .unwrap();
+            ctl.close();
+        }
+    });
+}
+
+/// Sockets to open (wire resumed), Backs to deliver, and the expected accepted epoch, whether
+/// the view floor survives, and whether the inbox rotates.
+type BackStep<'a> = (&'a [bool], &'a [(u64, bool)], u64, bool, bool);
+
+#[::core::prelude::v1::test]
+fn only_a_back_on_the_installed_socket_moves_the_accepted_epoch() {
+    with_test_workspace(module_path!(), "only_a_back_on_the_installed_socket_moves_the_accepted_epoch", |ws, app| {
+        for middle_resumed in [true, false] {
+            let (rt, listener, peer, ctl, incarnation) = ws
+                .update(app, |ws, _, _| {
+                    let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                    (rt, listener, peer, ws.installed_control().unwrap().clone(), ws.incarnation())
+                })
+                .unwrap();
+            let mut peer = Some(peer);
+            let mut revision = 6;
+            let mut generation = ws.update(app, |ws, _, _| ws.stream_gen).unwrap();
+            let steps: [BackStep<'_>; 5] = [
+                (&[true], &[(2, true)], 2, true, false),
+                (&[false], &[(3, false)], 3, false, true),
+                (&[middle_resumed, true], &[(4, middle_resumed)], 3, true, false),
+                (&[], &[(5, true)], 5, middle_resumed, !middle_resumed),
+                (&[], &[(5, true)], 5, true, false),
+            ];
+            for (step, (sockets, backs, accepted, keeps_floor, rotates)) in steps.into_iter().enumerate() {
+                for &resumed in sockets {
+                    drop(peer.take());
+                    peer = Some(rt.block_on(reconnect_test_peer(&listener, &ctl, resumed)));
+                }
+                ws.update(app, |ws, window, cx| {
+                    revision += 1;
+                    assert!(ws.apply_view(json!({"session_id":"fixture", "revision":revision, "windows":[]})));
+                    let live = ctl.connection();
+                    assert!(ws.is_connected(), "step {step}");
+                    if ws.accepted_epoch() != live {
+                        assert!(!ws.current_control(live) && !ws.current_control(ws.accepted_epoch()), "step {step}");
+                        assert_eq!(ws.current_control_revision(), None, "step {step}: an unaccepted socket");
+                        assert_eq!(ws.forward_connection(), None, "step {step}");
+                    }
+                    let (progress, before) = (ws.view_progress(), ws.accepted_epoch());
+                    for &(connection, resumed) in backs {
+                        ws.on_event(control::Event::Back { connection, resumed }, window, cx);
+                    }
+                    assert_eq!(ws.accepted_epoch(), accepted, "step {step}");
+                    assert_eq!(ws.incarnation(), incarnation, "step {step}: Back is not an installation");
+                    assert_eq!(ws.last_direct_epoch(), 1, "step {step}");
+                    assert_eq!(ws.view_floor(), if keeps_floor { revision } else { 0 }, "step {step}");
+                    assert_eq!(ws.stream_gen, generation + u64::from(rotates), "step {step}");
+                    generation = ws.stream_gen;
+                    assert_eq!(progress.same_channel(&ws.view_progress()), before == accepted, "step {step}");
+                    if ws.accepted_epoch() == live {
+                        let pinned = ctl.connection_info().map(|info| info.revision);
+                        assert!(pinned.is_some() && ws.current_control_revision() == pinned, "step {step}");
+                        assert_eq!(ws.forward_connection(), Some(live), "step {step}");
+                    }
+                })
+                .unwrap();
+            }
+            // A fresh Back seen while the socket is down is skipped but still ends continuity.
+            drop(peer.take());
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while ctl.is_up() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            ws.update(app, |ws, window, cx| {
+                assert!(!ws.is_connected());
+                revision += 1;
+                assert!(ws.apply_view(json!({"session_id":"fixture", "revision":revision, "windows":[]})));
+                ws.on_event(control::Event::Back { connection: 6, resumed: false }, window, cx);
+                assert_eq!((ws.accepted_epoch(), ws.view_floor()), (5, revision));
+            })
+            .unwrap();
+            let _live = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
+            assert_eq!(ctl.connection(), 6);
+            ws.update(app, |ws, window, cx| {
+                ws.on_event(control::Event::Back { connection: 6, resumed: true }, window, cx);
+                assert_eq!((ws.accepted_epoch(), ws.view_floor(), ws.incarnation()), (6, 0, incarnation));
+                assert_eq!(ws.stream_gen, generation + 1);
             })
             .unwrap();
             ctl.close();
@@ -636,9 +752,8 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
             .update(cx, |ws, window, cx| {
                 ws.view = focused_pane_view("com.superlogical.terminal.shell");
                 ws.link = Link::Up;
-                ws.control_connection = ctl.connection();
-                ws.attachment_connection = ws.control_connection;
-                ws.ctl = Some(ctl.clone());
+                bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+                ws.attachment_connection = ws.accepted_epoch();
                 let input = TerminalInput::new(ctl.clone(), rt.handle().clone(), move |err| {
                     let _ = report.send(err);
                 });
@@ -751,8 +866,8 @@ fn assert_copy_mode_input(
             .update(cx, |ws, window, cx| {
                 ws.session_id = "fixture".into();
                 payload["session_id"] = json!(ws.session_id);
-                ws.control_connection = ctl.connection();
-                ws.attachment_connection = ws.control_connection;
+                bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+                ws.attachment_connection = ws.accepted_epoch();
                 ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |err| panic!("{err}")));
                 enter_scrolled_copy_mode(ws, window, cx);
                 send(ws, window, cx);
@@ -1268,7 +1383,7 @@ fn session_step_lays_out_the_effective_new_session_hint() {
         workspace
             .update(cx, |ws, window, cx| {
                 ws.open_palette(crate::palette::Mode::Sessions, window, cx);
-                ws.ctl = Some(ctl.clone());
+                bootstrap_test_control(ws, ctl.clone(), ws.accepted_epoch());
             })
             .unwrap();
         let hint = |cx: &mut App| {
@@ -1313,9 +1428,8 @@ fn session_step_shortcut_activates_the_named_footer() {
                 ws.open_palette(crate::palette::Mode::Sessions, window, cx);
                 ws.palette.as_ref().unwrap().input.update(cx, |input, cx| input.set_value(label, window, cx));
                 ws.rt = rt.handle().clone();
-                ws.control_connection = ctl.connection();
-                ws.attachments = Some(Attachments::new(ctl.clone(), ws.control_connection, ws.session_id.clone()));
-                ws.ctl = Some(ctl.clone());
+                bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+                ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), ws.shown_id().to_owned()));
             })
             .unwrap();
         cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();

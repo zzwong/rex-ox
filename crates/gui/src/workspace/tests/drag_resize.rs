@@ -535,10 +535,8 @@ fn chrome_release_samples_the_endpoint_and_only_the_matching_revision_hands_back
                     ws.link = crate::workspace::Link::Up;
                     ws.rt = rt.handle().clone();
                     ws.msg_tx = read_tx;
-                    ws.ctl = Some(ctl.clone());
-                    ws.control_connection = connection;
+                    crate::workspace::tests::bootstrap_test_control_as(ws, CONTROL_ID, ctl.clone(), connection);
                     ws.attachment_connection = connection;
-                    ws.control_incarnation = CONTROL_ID;
                     ws.ordered_tx = Some(tx);
                     ws.session_id = SESSION.into();
                     ws.on_view(view(1, 0.5));
@@ -663,8 +661,7 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
             workspace
                 .update(cx, |ws, window, cx| {
                     ws.session_id = SESSION.into();
-                    ws.ctl = Some(ctl);
-                    ws.control_connection = generation;
+                    crate::workspace::tests::bootstrap_test_control(ws, ctl, generation);
                     ws.attachment_connection = generation;
                     ws.ordered_tx = Some(tx.clone());
                     ws.stage_area = Bounds { origin: point(px(0.), px(0.)), size: size(px(1000.), px(700.)) };
@@ -753,10 +750,9 @@ pub(in crate::workspace) fn with_divider_using(
                 ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                 ws.link = crate::workspace::Link::Up;
                 ws.rt = rt.handle().clone();
-                ws.control_connection = ctl.connection();
                 ws.attachment_connection = ctl.connection();
-                ws.control_incarnation = CONTROL_ID;
-                ws.ctl = Some(ctl);
+                let connection = ctl.connection();
+                crate::workspace::tests::bootstrap_test_control_as(ws, CONTROL_ID, ctl, connection);
                 ws.ordered_tx = Some(tx);
                 ws.session_id = SESSION.into();
                 ws.on_view(split_view(1, 0.5));

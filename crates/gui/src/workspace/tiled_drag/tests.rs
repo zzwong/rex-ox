@@ -131,11 +131,9 @@ fn with_drag_app(
                 ws.rt = rt.handle().clone();
                 ws.session_id = "s".into();
                 ws.link = Link::Up;
-                ws.control_connection = connection;
                 ws.attachment_connection = connection;
-                ws.control_incarnation = 12;
                 ws.pane_drop_methods = Some(protocol::MethodCache::test_methods(12, connection));
-                ws.ctl = Some(ctl);
+                crate::workspace::tests::bootstrap_test_control_as(ws, 12, ctl, connection);
                 ws.ordered_tx = Some(tx);
                 let blocks = blocks.unwrap_or_else(|| json!([{"block_id":"target"},{"block_id":"source"}]));
                 ws.on_view(json!({"session_id":"s", "revision":1, "active_window_id":"w", "windows":[{
@@ -1143,10 +1141,8 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
             let connection = ctl.connection();
             app.update(|cx| {
                 ws.update(cx, |ws, _, _| {
-                    ws.ctl = Some(ctl);
+                    crate::workspace::tests::bootstrap_test_control_as(ws, 3, ctl, connection);
                     ws.rt = rt.handle().clone();
-                    ws.control_incarnation = 3;
-                    ws.control_connection = connection;
                     ws.session_id = "s".into();
                     let failure = |control_id, connection, session: &str| protocol::Update::Failed {
                         control_id,

@@ -89,7 +89,7 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
         let (ctl, _, _peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, window, cx| {
-                let _rx = fixture(ws, &rt, &ctl, 0);
+                let _rx = fixture(ws, &rt, &ctl);
                 let pos = point(px(50.), px(55.));
                 ws.open_session_menu("source", pos, window, cx);
                 let open = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -193,14 +193,12 @@ fn assert_next_source_frame(
     }
 }
 
-fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control, incarnation: u64) -> mpsc::UnboundedReceiver<Msg> {
+fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control) -> mpsc::UnboundedReceiver<Msg> {
     ws.rt = rt.handle().clone();
     ws.link = Link::Up;
-    ws.control_incarnation = incarnation;
-    ws.control_connection = ctl.connection();
     ws.attachment_connection = ctl.connection();
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "source".into()));
-    ws.ctl = Some(ctl.clone());
+    crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
     ws.session_id = "source".into();
     ws.sessions.entries = ["source", "unanswered", "refused", "destination"]
         .map(|id| session::SessionEntry { id: id.into(), label: id.into() })
@@ -278,7 +276,7 @@ fn rejects_reply(name: &str, cancel: bool, exact: Option<ExactSwitch>) {
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, _, cx| {
-                let _rx = fixture(ws, &rt, &ctl, 0);
+                let _rx = fixture(ws, &rt, &ctl);
                 let before = source("left", 1);
                 ws.on_view(before.clone());
                 let progress = ws.view_progress();
@@ -333,7 +331,7 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
             let (old_tx, seq, old_control_id) = app.update(|cx| {
                 handle
                     .update(cx, |ws, _, cx| {
-                        let rx = fixture(ws, &rt, &a, 1);
+                        let rx = fixture(ws, &rt, &a);
                         Workspace::pump_msgs(handle.into(), rx, cx);
                         ws.on_view(source("left", 1));
                         ws.local_server = host.into();
@@ -416,7 +414,7 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
     with_test_workspace(module_path!(), "picker_switch_resets_tab_motion_only_after_attach", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
-        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl, 0)).unwrap();
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
         initial_source_frame(handle, app, Style::Natural);
 
         for (i, target) in ["unanswered", "refused", "destination"].into_iter().enumerate() {
@@ -488,7 +486,7 @@ fn history_switch_resets_in_flight_tab_motion() {
     with_test_workspace(module_path!(), "history_switch_resets_in_flight_tab_motion", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
-        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl, 0)).unwrap();
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
         initial_source_frame(handle, app, Style::Snappy);
         source_frame(handle, app, "right", 2);
         assert_transition(handle.read(app).unwrap(), "right", 1.0);

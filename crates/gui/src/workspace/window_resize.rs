@@ -140,7 +140,7 @@ mod tests {
         fn install(self, ws: &mut Workspace, ctl: &Control) {
             ws.session_id = "fixture".into();
             // Size claims are leased to the connection that attached the pane.
-            ws.control_connection = ctl.connection();
+            let bootstrap = ws.control_state.begin_bootstrap(ctl.connection());
             ws.attachment_connection = ctl.connection();
             let layout = match self {
                 Self::ConfirmedLayout(view) | Self::ShownLayout(view) => Some(view),
@@ -151,7 +151,7 @@ mod tests {
                 ws.link = Link::Up;
                 ws.on_view(view);
             }
-            ws.ctl = Some(ctl.clone());
+            ws.control_state.install(bootstrap, ctl.clone());
         }
     }
 

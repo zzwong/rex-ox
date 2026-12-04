@@ -79,13 +79,12 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
         let (error_tx, mut errors) = mpsc::unbounded_channel();
         let press = workspace
             .update(app, |ws, _, _| {
-                ws.ctl = Some(ctl.clone());
+                crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                 ws.rt = rt.handle().clone();
                 ws.msg_tx = tx;
                 ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), move |message| {
                     let _ = error_tx.send(message);
                 }));
-                ws.control_connection = ctl.connection();
                 ws.attachment_connection = ctl.connection();
                 ws.session_id = "s".into();
                 ws.view = focused_pane_view("com.superlogical.terminal.shell");
@@ -133,7 +132,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
         });
         workspace
             .update(app, |ws, _, cx| {
-                ws.control_connection = connection;
+                crate::workspace::tests::accept_test_terminal_generation(ws, false);
                 let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(1);
                 let replace_pane = |view: &mut Value| {
@@ -255,9 +254,8 @@ fn a_live_release_waiting_for_its_press_survives_a_mode_change() {
             let (ctl, _events, mut peer) = rt.block_on(connect_test_peer(&listener));
             workspace
                 .update(app, |ws, _, _| {
-                    ws.ctl = Some(ctl.clone());
+                    crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                     ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |_| {}));
-                    ws.control_connection = ctl.connection();
                     ws.attachment_connection = ctl.connection();
                     ws.session_id = "s".into();
                     let mut terminal = Terminal::new(Options::default()).unwrap();

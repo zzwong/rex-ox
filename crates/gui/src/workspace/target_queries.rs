@@ -13,7 +13,7 @@ impl Workspace {
 
     /// The installed handle, which may be down or on an unobserved socket.
     pub(crate) fn installed_control(&self) -> Option<&Control> {
-        self.ctl.as_ref()
+        self.control_state.installed()
     }
 
     pub fn is_connected(&self) -> bool {
@@ -26,12 +26,12 @@ impl Workspace {
 
     /// The last socket accepted by the UI, not necessarily the live socket.
     pub(crate) fn accepted_epoch(&self) -> u64 {
-        self.control_connection
+        self.control_state.accepted_epoch()
     }
 
     /// Identifies an installation within this root, not a reconnect or a root replacement.
     pub(crate) fn incarnation(&self) -> u64 {
-        self.control_incarnation
+        self.control_state.incarnation()
     }
 
     /// Last direct evidence, not a grant to send on the live socket.
@@ -49,14 +49,11 @@ impl Workspace {
     }
 
     pub(crate) fn current_control(&self, connection: u64) -> bool {
-        self.accepted_epoch() == connection
-            && self.installed_control().is_some_and(|ctl| ctl.is_up() && ctl.connection() == connection)
+        self.control_state.is_current(connection)
     }
 
     pub(crate) fn current_control_revision(&self) -> Option<u64> {
-        let info = self.installed_control()?.connection_info()?;
-        // The supervisor can publish a new welcome before the GUI sees Back.
-        self.current_control(self.accepted_epoch()).then_some(info.revision)
+        self.control_state.current_revision()
     }
 
     /// The shown identity can outlive its attachment and can differ from a queued selection.

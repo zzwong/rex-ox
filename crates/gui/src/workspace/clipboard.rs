@@ -328,9 +328,7 @@ pub(super) mod tests {
 
         fn install(&self, ws: &mut Workspace) {
             ws.rt = self.rt.handle().clone();
-            ws.control_incarnation = 1;
-            ws.control_connection = self.ctl.connection();
-            ws.ctl = Some(self.ctl.clone());
+            crate::workspace::tests::bootstrap_test_control(ws, self.ctl.clone(), self.ctl.connection());
         }
 
         fn request(&mut self, method: &str) -> Value {
@@ -766,7 +764,7 @@ pub(super) mod tests {
             "a_bytes_only_event_reads_all_chunks_before_copying",
             |handle, app| {
                 let mut peer = Peer::new();
-                let (tx, rx) = mpsc::unbounded_channel();
+                let (mut tx, rx) = mpsc::unbounded_channel();
                 let workspace = app.update(|cx| {
                     let workspace = open_fixture(handle, &peer, cx);
                     workspace.update(cx, |ws, cx| {
@@ -807,7 +805,9 @@ pub(super) mod tests {
                     app.update(|cx| match changed {
                         "session" => workspace.update(cx, |ws, _| ws.session_id = "not shown".into()),
                         "incarnation" => workspace.update(cx, |ws, _| reinstall_test_control_at_accepted_epoch(ws)),
-                        "connection" => workspace.update(cx, |ws, _| ws.control_connection += 1),
+                        "connection" => {
+                            workspace.update(cx, |ws, _| crate::workspace::tests::accept_test_later_handshake(ws))
+                        }
                         "newer copy" => {
                             deliver(handle, "shown", "focused", "newer copy", cx);
                             expected = "newer copy";
@@ -851,9 +851,13 @@ pub(super) mod tests {
                     }
                     assert_eq!(app.read(clipboard), expected, "{changed}");
                     app.update(|cx| {
-                        workspace.update(cx, |ws, _| {
+                        workspace.update(cx, |ws, cx| {
                             ws.session_id = "shown".into();
                             peer.install(ws);
+                            // Each installation has its own event pump.
+                            let (events, rx) = mpsc::unbounded_channel();
+                            ws.pump_events(rx, cx);
+                            tx = events;
                             ws.view["windows"][0]["focused_block_id"] = json!("focused");
                         })
                     });
@@ -1090,7 +1094,6 @@ pub(super) mod tests {
                 ws.accepted_epoch(),
                 "shown".into(),
             ));
-            ws.control_state.install_bootstrap(ws.accepted_epoch());
             ws.bind_clipboard(instance, ws.accepted_epoch(), cx);
             ws.pump_events(rx, cx);
         });

@@ -52,10 +52,10 @@ fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) 
     ws.local_server = LOCAL.into();
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
-    ws.control_connection = ctl.connection();
     ws.session_id = "fixture".into();
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
-    ws.ctl = Some(ctl);
+    let connection = ctl.connection();
+    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
     ws.link = super::super::Link::Up;
     ws.view = focused_pane_view("com.superlogical.terminal.shell");
     ws.view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.terminal");
