@@ -45,7 +45,8 @@ pub fn ordered_hosts(local: &str, current: &str, remotes: &[RemoteHost]) -> Vec<
             seen.insert(canonical.clone()).then_some((canonical, host))
         })
         .collect();
-    let active_remotes = distinct_remotes.iter().filter(|(_, host)| !host.paused);
+    let active_remotes =
+        distinct_remotes.iter().filter(|(_, host)| !host.paused && server::address_refusal(&host.address).is_none());
     let mut hosts = Vec::new();
     let mut add = |address: &str, remote: Option<&RemoteHost>, canonical: String| {
         let is_local = canonical == local_canonical;

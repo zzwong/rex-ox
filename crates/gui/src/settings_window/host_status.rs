@@ -60,6 +60,9 @@ impl SettingsWindow {
 
     fn live_host_status(host: &RemoteHost, cx: &App) -> Option<model::RemoteHostStatus> {
         use model::RemoteHostStatus;
+        if let Some(refusal) = rex_core::server::address_refusal(&host.address) {
+            return Some(RemoteHostStatus::InvalidAddress(refusal));
+        }
         if host.paused {
             return Some(RemoteHostStatus::Paused);
         }

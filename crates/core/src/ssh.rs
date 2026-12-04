@@ -24,6 +24,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::{io::AsyncReadExt, process::Command, sync::Mutex};
 
+use crate::server::{AddressRefusal, parse_port, refuse_query_or_fragment};
+
 /// How long ssh may take to log in and set up the forward.
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -42,6 +44,7 @@ pub struct SshTarget {
 impl SshTarget {
     /// Reads what follows `ssh://`.
     pub fn parse(rest: &str) -> Result<Self> {
+        refuse_query_or_fragment(rest)?;
         let (authority, socket) = match rest.find('/') {
             Some(at) => (&rest[..at], Some(&rest[at..]).filter(|p| *p != "/")),
             None => (rest, None),
@@ -51,9 +54,15 @@ impl SshTarget {
             None => (authority, None),
         };
         let expected = || anyhow!("the server address doesn't match ssh://[user@]host[:port][/socket]");
+        if user.is_some_and(|u| u.contains('%')) {
+            return Err(AddressRefusal::PercentEncoding.into());
+        }
         let bracketed = host_part.strip_prefix('[');
         let (host, port) = if let Some(bracketed) = bracketed {
             let (literal, suffix) = bracketed.split_once(']').ok_or_else(expected)?;
+            if suffix.contains('%') {
+                return Err(AddressRefusal::PercentEncoding.into());
+            }
             literal.parse::<Ipv6Addr>().map_err(|_| expected())?;
             let port = match suffix {
                 "" => None,
@@ -61,12 +70,15 @@ impl SshTarget {
             };
             (literal, port)
         } else {
+            if host_part.contains('%') {
+                return Err(AddressRefusal::PercentEncoding.into());
+            }
             match host_part.rsplit_once(':') {
                 Some((h, p)) if !h.contains(':') => (h, Some(p)),
                 _ => (host_part, None),
             }
         };
-        let port = port.map(crate::server::parse_port).transpose()?;
+        let port = port.map(parse_port).transpose()?;
         let bad = |c: char| c.is_whitespace() || c.is_control() || "'\"`$;&|<>\\".contains(c);
         if host.is_empty()
             || host.starts_with('-')
@@ -92,9 +104,8 @@ impl SshTarget {
         self.dest.rsplit('@').next().unwrap_or(&self.dest)
     }
 
-    /// The host as messages name it. A host that a name lookup could never
-    /// match, such as one carrying a query or fragment, is replaced because
-    /// the user's address text must not reach error output.
+    /// The host as messages name it. Unrecognized spellings are hidden so
+    /// the user's address text does not reach error output.
     pub fn name(&self) -> &str {
         if is_plain_host(self.host()) { self.host() } else { "the server" }
     }
@@ -152,7 +163,7 @@ impl SshTarget {
 }
 
 pub(crate) fn is_plain_host(host: &str) -> bool {
-    host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%".contains(c))
+    host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:".contains(c))
 }
 
 /// What went wrong reaching a host over SSH, worded for the user who has
@@ -908,9 +919,9 @@ mod tests {
 
     #[test]
     fn failure_messages_hide_hosts_a_lookup_could_not_match() {
-        let t = SshTarget::parse("SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY").unwrap();
+        let t = SshTarget::parse("SYNTHETIC_USER@fixture.invalid,SYNTHETIC_HOST").unwrap();
         assert_eq!(t.name(), "the server");
-        for problem in [SshProblem::Unresolved, SshProblem::Other("fixture.invalid?SYNTHETIC_QUERY: no".into())] {
+        for problem in [SshProblem::Unresolved, SshProblem::Other("fixture.invalid,SYNTHETIC_HOST: no".into())] {
             assert!(!t.error(problem).to_string().contains("SYNTHETIC"));
         }
         assert_eq!(SshTarget::parse("studio.lan").unwrap().name(), "studio.lan");

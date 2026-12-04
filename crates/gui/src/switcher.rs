@@ -228,6 +228,9 @@ impl Workspace {
             raw.push((local_canonical, self.local_server.clone(), local_name, IconName::Monitor, Listed::ThisComputer));
         }
         for h in &self.settings.remote_hosts {
+            if server::address_refusal(&h.address).is_some() {
+                continue;
+            }
             let canon = server::canonical_address(&h.address);
             if seen.insert(canon.clone()) {
                 raw.push((canon, h.address.clone(), h.name.clone(), h.icon.icon(), Listed::Remote));

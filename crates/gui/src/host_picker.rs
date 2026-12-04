@@ -126,6 +126,9 @@ fn switch_rows(hosts: &[ListedHost], tail: &dyn Fn(&ListedHost) -> Option<String
 }
 
 pub(crate) fn redacted_endpoint_label(address: &str) -> Option<String> {
+    if address.contains('%') && server::address_refusal(address) == Some(server::AddressRefusal::PercentEncoding) {
+        return Some("Invalid address".to_owned());
+    }
     (attach_failure::endpoint_without_query_or_fragment(address) != address)
         .then(|| endpoint_label(address).unwrap_or_else(|| "Current Server".to_owned()))
 }

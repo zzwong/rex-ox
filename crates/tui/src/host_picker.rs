@@ -102,6 +102,7 @@ enum Page {
     Sessions { list: Vec<SessionEntry>, selected: usize, candidate: Candidate },
     Opening,
     Recovery(String),
+    InvalidAddress(rex_core::server::AddressRefusal),
     InvalidConfig(String),
 }
 
@@ -242,8 +243,13 @@ impl HostPicker {
 
     fn load_sessions(&mut self) {
         self.painted = false;
+        let host = &self.hosts[self.selected];
+        if let Some(refusal) = host.address_refusal() {
+            self.page = Page::InvalidAddress(refusal);
+            return;
+        }
         self.page = Page::Loading;
-        self.work = Some(Box::pin(load_sessions(self.hosts[self.selected].address.clone(), self.retired.clone())));
+        self.work = Some(Box::pin(load_sessions(host.address.clone(), self.retired.clone())));
     }
 
     pub fn mark_painted(&mut self, visible: bool) {
@@ -267,7 +273,11 @@ impl HostPicker {
                 |i| {
                     let host = &self.hosts[i];
                     let attached = if saved_hosts::same_address(&host.address, current) { " (current)" } else { "" };
-                    format!("{}{attached}  {}", host.name, safe_text(&host.address))
+                    if host.address_refusal().is_some() {
+                        format!("{}  Invalid address", host.name)
+                    } else {
+                        format!("{}{attached}  {}", host.name, safe_text(&host.address))
+                    }
                 },
             ),
             Page::Sessions { list, selected, .. } if !list.is_empty() => draw_rows(
@@ -286,6 +296,13 @@ impl HostPicker {
             Page::Loading => draw_notice(frame, area, &host.name, "Loading sessions…", "esc cancel"),
             Page::Opening => draw_notice(frame, area, &host.name, "Opening selected session…", "esc cancel"),
             Page::Recovery(reason) => draw_notice(frame, area, &host.name, reason, "r retry list · esc hosts"),
+            Page::InvalidAddress(refusal) => draw_notice_lines(
+                frame,
+                area,
+                "Invalid address",
+                &[refusal.message(), "Edit this host in rex-tui/hosts.json."],
+                "esc hosts",
+            ),
             Page::InvalidConfig(_) => unreachable!(),
         }
     }
@@ -404,8 +421,20 @@ fn draw_rows(
 }
 
 fn draw_notice(frame: &mut Frame, area: Rect, title: &str, reason: &str, footer: &str) {
-    let Some(body) = panel(frame, area, title, footer, 1) else { return };
-    frame.put_clipped(body.x + 1, body.y, body.w - 2, reason, &Cell { fg: Color::White, bg: BG, ..Cell::default() });
+    draw_notice_lines(frame, area, title, &[reason], footer);
+}
+
+fn draw_notice_lines(frame: &mut Frame, area: Rect, title: &str, lines: &[&str], footer: &str) {
+    let Some(body) = panel(frame, area, title, footer, lines.len()) else { return };
+    for (row, line) in lines.iter().take(body.h.into()).enumerate() {
+        frame.put_clipped(
+            body.x + 1,
+            body.y + row as u16,
+            body.w - 2,
+            line,
+            &Cell { fg: Color::White, bg: BG, ..Cell::default() },
+        );
+    }
 }
 
 #[cfg(test)]

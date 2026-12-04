@@ -93,6 +93,12 @@ pub async fn run(args: &[String]) -> ExitCode {
         }
     };
     let endpoint = endpoint.map_or_else(server::default_server, str::to_owned);
+    if !matches!(command, Command::Help | Command::Version)
+        && let Some(refusal) = server::address_refusal(&endpoint)
+    {
+        eprintln!("Error: {refusal}");
+        return ExitCode::FAILURE;
+    }
     let json_output = matches!(command, Command::ListJson);
     let outcome = match command {
         Command::Launch(launch) => app::run(endpoint, launch).await.map_err(launch_error),

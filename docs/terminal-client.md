@@ -85,8 +85,10 @@ Add endpoints to `$XDG_CONFIG_HOME/rex-tui/hosts.json` (or
 ```
 
 Give each entry a unique ID and address. Saved Unix sockets need absolute paths.
-The TUI reads the file each time you open the host picker. Launch still uses
-`-S` and the usual environment and socket defaults.
+The TUI reads the file each time you open the host picker. A refused address
+shows **Invalid address**. Press Enter on that row to see what to fix in
+`hosts.json`. Launch still uses `-S` and the usual environment and socket
+defaults.
 
 Press `ctrl+]` then `g`, or `g` from the session list. Select a host and then
 an existing session using the arrow keys and Enter. If a host is unavailable

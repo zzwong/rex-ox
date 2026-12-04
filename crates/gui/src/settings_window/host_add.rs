@@ -46,13 +46,18 @@ impl Draft {
             return Err("Enter a name for this host.".to_owned());
         }
         let address = address.trim().to_owned();
-        if server::check_address(&address).is_err() {
-            return Err(INVALID_HOST_ADDRESS.to_owned());
+        if let Some(error) = host_address_error(&address) {
+            return Err(error.to_owned());
         }
         let derived = name.is_none();
         let name = name.map_or_else(|| auto_label(&address), str::to_owned);
         Ok(Self { name, address, icon, derived })
     }
+}
+
+pub(super) fn host_address_error(address: &str) -> Option<&'static str> {
+    let error = server::check_address(address).err()?;
+    Some(error.downcast_ref::<server::AddressRefusal>().map_or(INVALID_HOST_ADDRESS, |reason| reason.message()))
 }
 
 fn auto_label(address: &str) -> String {

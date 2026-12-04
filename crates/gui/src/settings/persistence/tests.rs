@@ -48,6 +48,66 @@ fn raw_settings(path: &Path) -> Value {
 }
 
 #[test]
+fn refused_saved_hosts_load_without_rewriting_the_profile() {
+    use rex_core::server::{AddressRefusal, address_refusal};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let contents = br#"{"remote_hosts":[
+        {"id":"credentials","name":"Build","address":"https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443"},
+        {"id":"query","name":"Lab","address":"https://fixture.invalid?token=SYNTHETIC_QUERY"}
+    ], "remote_control": true, "script_questions_version": 1, "remote_control_grants_version": 1}"#;
+    fs::write(&path, contents).unwrap();
+    Settings::migrate_script_questions(&path).unwrap();
+    assert!(!remote_control::migrate(&path, "/var/tmp/fixture.sock").unwrap());
+    let loaded = Settings::load_from_path(&path);
+    let refusals: Vec<_> = loaded.remote_hosts.iter().map(|row| address_refusal(&row.address)).collect();
+    assert_eq!(refusals, [Some(AddressRefusal::Credentials), Some(AddressRefusal::Query)]);
+    assert_eq!(fs::read(&path).unwrap(), contents);
+}
+
+#[test]
+fn refused_saved_hosts_do_not_block_legacy_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let local = "/var/tmp/fixture.sock";
+    let addresses = ["https://fixture.invalid:8443", "https://SYNTHETIC_USER@fixture.invalid"];
+    let contents = json!({"remote_control": true, "remote_hosts": [
+        {"id":"valid", "name":"Lab", "address": addresses[0]},
+        {"id":"refused", "name":"Build", "address": addresses[1], "allow_script_questions": true, "extra": 42}
+    ]});
+    fs::write(&path, contents.to_string()).unwrap();
+
+    Settings::migrate_script_questions(&path).unwrap();
+    let script_migrated = Settings::load_from_path(&path);
+    assert!(script_migrated.remote_hosts[0].allow_script_questions);
+    assert!(!script_migrated.remote_hosts[1].allow_script_questions);
+    assert!(remote_control::migrate(&path, local).unwrap());
+    let loaded = Settings::load_from_path(&path);
+    let local_grant = loaded.remote_control_host(local, None).unwrap();
+    assert!(loaded.remote_control_granted(&local_grant));
+    assert!(loaded.remote_control_host(local, Some(&loaded.remote_hosts[1])).is_none());
+    let raw = raw_settings(&path);
+    for (index, address) in addresses.into_iter().enumerate() {
+        assert_eq!(raw["remote_hosts"][index]["address"], address);
+        assert_eq!(loaded.remote_hosts[index].address, address);
+    }
+    assert_eq!(raw["remote_hosts"][1]["extra"], 42);
+
+    let migrated = fs::read(&path).unwrap();
+    Settings::migrate_script_questions(&path).unwrap();
+    assert!(!remote_control::migrate(&path, local).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), migrated);
+
+    let valid = &loaded.remote_hosts[0];
+    let edited = Settings::set_script_questions(&path, Some(valid), false).unwrap();
+    assert!(!edited.remote_hosts[0].allow_script_questions);
+    let remote_grant = edited.remote_control_host(local, Some(&edited.remote_hosts[0])).unwrap();
+    assert!(
+        Settings::set_remote_control_grant(&path, &remote_grant, true).unwrap().remote_control_granted(&remote_grant)
+    );
+}
+
+#[test]
 fn editing_a_shortcut_preserves_unknown_and_unreadable_values() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");

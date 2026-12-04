@@ -1773,6 +1773,10 @@ impl SettingsWindow {
     ) -> AnyElement {
         let is_paused = host.paused;
         let status = self.effective_host_status(host, cx);
+        let refusal = match status {
+            model::RemoteHostStatus::InvalidAddress(refusal) => Some(refusal),
+            _ => None,
+        };
         let (badge_label, badge_tone) = status.badge();
         let origin_badge = match self.host_origin(host) {
             model::HostOrigin::InitLua => Some("init.lua"),
@@ -1925,10 +1929,13 @@ impl SettingsWindow {
                             .text_size(px(12.0))
                             .text_color(color(theme.muted))
                             // A tooltip over an open menu would hide its rows.
-                            .when(self.host_menu.is_none(), |d| {
+                            .when(self.host_menu.is_none() && refusal.is_none(), |d| {
                                 d.tooltip(kit::text_tooltip(host.address.clone().into(), theme))
                             })
-                            .child(model::host_row_caption(&host.address)),
+                            .child(
+                                refusal
+                                    .map_or_else(|| model::host_row_caption(&host.address), |why| why.message().into()),
+                            ),
                     )
                     .child(
                         div()
@@ -1948,18 +1955,20 @@ impl SettingsWindow {
                             )
                             .children(inline),
                     )
-                    .child(div().mt(px(4.0)).child(self.render_script_questions_toggle(
-                        format!("rh-script-questions-{idx}").into(),
-                        Some(host),
-                        theme,
-                        cx,
-                    )))
-                    .child(div().mt(px(4.0)).child(self.render_remote_control_toggle(
-                        format!("rh-remote-control-{idx}").into(),
-                        Some(host),
-                        theme,
-                        cx,
-                    ))),
+                    .when(refusal.is_none(), |row| {
+                        row.child(div().mt(px(4.0)).child(self.render_script_questions_toggle(
+                            format!("rh-script-questions-{idx}").into(),
+                            Some(host),
+                            theme,
+                            cx,
+                        )))
+                        .child(div().mt(px(4.0)).child(self.render_remote_control_toggle(
+                            format!("rh-remote-control-{idx}").into(),
+                            Some(host),
+                            theme,
+                            cx,
+                        )))
+                    }),
             )
             .children(pointer_menu)
             .into_any_element()
@@ -2140,7 +2149,9 @@ impl SettingsWindow {
         let review = self.render_key_review(theme, cx);
         let addr_val = self.host_address_input.read(cx).value();
         let inline_hint = match rex_core::hosts::check_home_endpoint(addr_val.as_ref()) {
-            Err(rex_core::hosts::HomeEndpointIssue::SshUserInfo | rex_core::hosts::HomeEndpointIssue::UrlUserInfo) => {
+            Err(rex_core::hosts::HomeEndpointIssue::SshUserInfo | rex_core::hosts::HomeEndpointIssue::UrlUserInfo)
+                if rex_core::server::address_refusal(addr_val.as_ref()).is_none() =>
+            {
                 Some("The home host list can't store a user name; put it in ~/.ssh/config.")
             }
             Err(rex_core::hosts::HomeEndpointIssue::UnixSocket) if editing.is_none() => {

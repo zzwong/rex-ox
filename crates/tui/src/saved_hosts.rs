@@ -21,6 +21,12 @@ pub struct Host {
     pub address: String,
 }
 
+impl Host {
+    pub fn address_refusal(&self) -> Option<server::AddressRefusal> {
+        server::address_refusal(&self.address)
+    }
+}
+
 pub fn load(launch: &str) -> Result<Vec<Host>> {
     let path = config_path(env::var_os("XDG_CONFIG_HOME").map(PathBuf::from), env::var_os("HOME").map(PathBuf::from));
     let hosts = path.as_deref().map(read).transpose()?.unwrap_or_default();
@@ -66,7 +72,11 @@ fn parse(bytes: &[u8]) -> Result<Vec<Host>> {
                 let id = field("id")?;
                 let name = field("name")?;
                 let address = field("address")?;
-                let endpoint = identity(address).context("Invalid address")?;
+                // Keep refused rows visible so the user can repair hosts.json.
+                // Unlike an endpoint identity, the raw value matches only itself.
+                let endpoint = identity(address)
+                    .or_else(|| server::address_refusal(address).map(|_| address.to_owned()))
+                    .context("Invalid address")?;
                 ensure!(ids.insert(id), "Duplicate host ID");
                 ensure!(endpoints.insert(endpoint), "Duplicate host address");
                 Ok(Host { id: id.into(), name: name.into(), address: address.into() })
@@ -186,6 +196,17 @@ mod tests {
         let contents = r#"[{"id":"office","name":"Office","address":"ssh://alias"}]"#;
         std::fs::write(&file, contents).unwrap();
         assert_eq!(read(&file).unwrap()[0].id, "office");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
+        let contents = r#"[
+            {"id":"ok","name":"Office","address":"office.example.test"},
+            {"id":"password","name":"Build","address":"https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443"},
+            {"id":"query","name":"Lab","address":"https://fixture.invalid?token=SYNTHETIC_QUERY"}
+        ]"#;
+        std::fs::write(&file, contents).unwrap();
+        let hosts = read(&file).unwrap();
+        assert_eq!(hosts[0].address_refusal(), None);
+        assert_eq!(hosts[1].address_refusal(), Some(server::AddressRefusal::Credentials));
+        assert_eq!(hosts[2].address_refusal(), Some(server::AddressRefusal::Query));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
         std::fs::write(&file, "[]").unwrap();
         assert!(read(&file).unwrap().is_empty());

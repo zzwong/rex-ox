@@ -274,6 +274,7 @@ pub enum RemoteHostStatus {
         sessions: usize,
     },
     Offline(String),
+    InvalidAddress(rex_core::server::AddressRefusal),
 }
 
 impl RemoteHostStatus {
@@ -290,6 +291,7 @@ impl RemoteHostStatus {
             Self::Ready { sessions: 1 } => ("Ready · 1 session".to_owned(), RollupTone::Ok),
             Self::Ready { sessions } => (format!("Ready · {sessions} sessions"), RollupTone::Ok),
             Self::Offline(err) => (format!("Offline · {err}"), RollupTone::Error),
+            Self::InvalidAddress(_) => ("Invalid address".to_owned(), RollupTone::Error),
         }
     }
 }
@@ -341,6 +343,9 @@ pub fn host_menu(
     disconnected: bool,
     status: &RemoteHostStatus,
 ) -> Vec<Option<(HostAction, bool)>> {
+    if matches!(status, RemoteHostStatus::InvalidAddress(_)) {
+        return vec![Some((HostAction::Edit, true)), None, Some((HostAction::Remove, true))];
+    }
     let mut rows =
         vec![Some((HostAction::Edit, true)), Some((if paused { HostAction::Resume } else { HostAction::Pause }, true))];
     if can_retry(paused, status) {
@@ -402,7 +407,9 @@ pub const fn remove_host_detail(origin: HostOrigin) -> &'static str {
 /// The one action a row shows outside its menu: only for a host that needs
 /// attention, and only the action that gives it.
 pub fn host_inline_action(paused: bool, status: &RemoteHostStatus) -> Option<HostAction> {
-    if paused {
+    if matches!(status, RemoteHostStatus::InvalidAddress(_)) {
+        Some(HostAction::Edit)
+    } else if paused {
         Some(HostAction::Resume)
     } else if can_retry(paused, status) {
         Some(HostAction::Retry)

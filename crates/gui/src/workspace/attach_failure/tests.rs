@@ -19,6 +19,28 @@ fn original() -> RetryTarget {
     RetryTarget::Original(Opening::Pick(None))
 }
 
+#[::core::prelude::v1::test]
+fn refused_addresses_offer_repair_without_echoing_the_address() {
+    use rex_core::server::{AddressRefusal, check_address};
+    for (address, reason) in [
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", AddressRefusal::Credentials),
+        ("https://fixture.invalid?token=SYNTHETIC_QUERY", AddressRefusal::Query),
+        ("https://fixture.invalid#redirect=fixture@SYNTHETIC_FRAG", AddressRefusal::Fragment),
+        ("https://fixture.invalid%3Ftoken%3DSYNTHETIC_QUERY", AddressRefusal::PercentEncoding),
+        ("ssh://operator@fixture.invalid?token=SYNTHETIC_QUERY", AddressRefusal::Query),
+        ("ssh://fixture.invalid#token=SYNTHETIC_FRAG", AddressRefusal::Fragment),
+    ] {
+        let failure = StartupFailure::classify(&check_address(address).unwrap_err(), Phase::BadAddress, original());
+        let ui = failure.presentation("SYNTHETIC_HOST", address, false);
+        assert_eq!(ui.title, "Invalid server address.");
+        assert!(ui.detail.starts_with(reason.message()));
+        assert!(!ui.tooltip().contains("SYNTHETIC"));
+        assert_eq!(ui.actions, [Action::EditHost, Action::ChangeHost]);
+        let name = crate::settings::Settings::default().host_name(address).unwrap();
+        assert!(!name.to_ascii_lowercase().contains("synthetic"), "window title would echo the address: {name}");
+    }
+}
+
 fn startup_fixture_at(cx: &mut App, rt: &tokio::runtime::Handle, endpoint: &str) -> WindowHandle<Workspace> {
     cx.open_window(WindowOptions::default(), |window, cx| {
         cx.new(|cx| {
@@ -148,7 +170,6 @@ fn only_startup_failure_shows_the_panel_and_retry_is_claimed_once() {
                     "lab.invalid:8443",
                 ),
                 ("lab.invalid?redirect=https://private-query-value", "lab.invalid"),
-                ("lab.invalid#redirect=https://private-fragment-value", "lab.invalid"),
                 ("lab.invalid:bad?redirect=https://private-query-value", "Current Server"),
                 ("https://[::1]private", "Current Server"),
                 ("unknown://private-host", "Current Server"),
@@ -200,16 +221,14 @@ fn only_startup_failure_shows_the_panel_and_retry_is_claimed_once() {
 }
 
 #[::core::prelude::v1::test]
-fn blank_add_host_name_cannot_leak_into_startup_recovery() {
+fn blank_add_host_name_does_not_save_a_refused_address() {
     use crate::{
         home_sync::{HomeSyncState, HomeSyncStatus},
-        host_picker::{self, HostVerb},
-        palette::Mode,
         settings_window::{self, Section, model::Page},
         tailnet::{TEST_LIST, TailnetList, TailnetUnavailable},
     };
 
-    with_test_clipboard_workspace(module_path!(), "blank_add_host_name_cannot_leak_into_startup_recovery", |w, app| {
+    with_test_clipboard_workspace(module_path!(), "blank_add_host_name_does_not_save_a_refused_address", |w, app| {
         TEST_LIST.set(Some(TailnetList::Unavailable(TailnetUnavailable::NoPeers)));
         let local = format!("{}/missing.sock", std::env::var("HOME").unwrap());
         let settings = app.update(|cx| {
@@ -226,86 +245,39 @@ fn blank_add_host_name_cannot_leak_into_startup_recovery() {
             )
             .unwrap()
         });
-        for (endpoint, host, old_name) in [
-            ("https://lab.invalid?redirect=fixture@private-query-value", "lab.invalid", "private-query-value"),
-            (
-                "https://other.invalid#redirect=fixture@private-fragment-value",
-                "other.invalid",
-                "private-fragment-value",
-            ),
-        ] {
-            app.update(|cx| {
-                settings
-                    .update(cx, |sw, window, cx| {
-                        sw.open_startup_host(None, endpoint, false, window, cx).unwrap();
-                        sw.save_host(None, window, cx);
-                    })
-                    .unwrap();
-            });
-            app.run_until_parked();
-            app.update(|cx| {
-                let rt = w.read(cx).unwrap().rt.clone();
-                startup_fixture_at(cx, &rt, endpoint)
-                    .update(cx, |ws, window, cx| {
-                        let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
-                        ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
-                        let index = ws.settings.remote_hosts.iter().position(|row| row.address == endpoint).unwrap();
-                        let title = format!("Could not connect to {host}.");
-                        let display = format!("https://{host}");
-                        let check = |ws: &Workspace| {
-                            let ui = ws.startup_failure().unwrap();
-                            assert_eq!(ui.title, title);
-                            assert!(ui.tooltip().starts_with(&format!("{title}\n")));
-                            assert!(!ui.tooltip().contains(old_name));
-                            assert_eq!(ws.settings.host_name(endpoint).as_deref(), Some(display.as_str()));
-                            let sidebar = crate::sidebar_hosts::ordered_hosts(
-                                &ws.local_server,
-                                ws.endpoint(),
-                                &ws.settings.remote_hosts,
-                            );
-                            assert_eq!(sidebar.iter().find(|host| host.is_current).unwrap().name, display);
-                            let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
-                            let row = rows.iter().find(|row| row.current).unwrap();
-                            assert_eq!(row.title, display);
-                            assert_eq!(row.sub.as_deref(), Some(display.as_str()));
-                        };
-                        ws.startup_failure_action(Action::ChangeHost, window, cx);
-                        assert!(matches!(ws.palette.as_ref().unwrap().mode, Mode::Hosts(HostVerb::Switch)));
-                        check(ws);
-                        assert_eq!(ws.settings.remote_hosts[index].name, host);
-                        // Names cached by an older version must be safe without a rewrite.
-                        ws.settings.remote_hosts[index].name = old_name.into();
-                        check(ws);
-                        ws.close_palette(window, cx);
-                    })
-                    .unwrap();
-            });
-        }
+        let endpoint = "https://fixture.invalid#redirect=fixture@SYNTHETIC_FRAG";
+        app.update(|cx| {
+            settings
+                .update(cx, |sw, window, cx| {
+                    sw.open_startup_host(None, endpoint, false, window, cx).unwrap();
+                    sw.save_host(None, window, cx);
+                    assert_eq!(sw.host_error.as_deref(), Some(rex_core::server::AddressRefusal::Fragment.message()));
+                })
+                .unwrap();
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            assert!(w.read(cx).unwrap().settings.remote_hosts.iter().all(|row| row.address != endpoint));
+        });
     });
 }
 
 #[::core::prelude::v1::test]
-fn change_host_uses_a_safe_label_in_the_switch_toasts() {
+fn change_host_does_not_offer_a_refused_address() {
     use crate::{
         host_picker::{self, HostVerb},
-        palette,
         settings::RemoteHost,
     };
+    use rex_core::server::check_address;
 
-    with_test_workspace(module_path!(), "change_host_uses_a_safe_label_in_the_switch_toasts", |workspace, cx| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        // The raw port is invalid, so preflight will fail without a network connection.
-        let endpoint = "https://lab.invalid:8443?redirect=fixture@private-query-value";
-        let label = "https://lab.invalid:8443";
-        let switch_seq = workspace
+    with_test_workspace(module_path!(), "change_host_does_not_offer_a_refused_address", |workspace, cx| {
+        let endpoint = "https://fixture.invalid:8443#SYNTHETIC_FRAG";
+        let label = "https://fixture.invalid:8443";
+        workspace
             .update(cx, |ws, window, cx| {
-                ws.rt = rt.handle().clone();
-                ws.local_server = format!("{}/missing.sock", std::env::var("HOME").unwrap());
-                ws.msg_tx = tx;
                 ws.settings.remote_hosts.push(RemoteHost {
                     id: "legacy".into(),
-                    name: "private-query-value".into(),
+                    name: "SYNTHETIC_FRAG".into(),
                     address: endpoint.into(),
                     icon: Default::default(),
                     paused: false,
@@ -313,39 +285,13 @@ fn change_host_uses_a_safe_label_in_the_switch_toasts() {
                     allow_script_questions: false,
                     script_questions_identity: None,
                 });
-                let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
-                ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
+                let error = check_address(endpoint).unwrap_err();
+                ws.on_initial_failure(StartupFailure::classify(&error, Phase::BadAddress, original()));
                 ws.startup_failure_action(Action::ChangeHost, window, cx);
                 let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
-                let row = rows.into_iter().find(|row| row.title == label).unwrap();
-                let palette::Action::Run(command) = row.action else { panic!("not a host command") };
-                ws.command_in(command, window, cx);
-                let switch = ws.switches.host.as_ref().unwrap();
-                assert_eq!(switch.address, endpoint);
-                assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), format!("Connecting to {label}…"));
-                switch.seq
-            })
-            .unwrap();
-        let message = rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    let message = rx.recv().await.unwrap();
-                    if matches!(message, Msg::HostSwitchFailed { seq, .. } if seq == switch_seq) {
-                        break message;
-                    }
-                }
-            })
-            .await
-            .unwrap()
-        });
-        workspace
-            .update(cx, |ws, window, cx| {
-                ws.on_msg(message, cx);
-                let text = ws.toast.as_ref().unwrap().text.as_ref();
-                assert!(text.starts_with(&format!("Could not connect to {label}:")), "{text}");
-                assert!(!text.contains("private-query-value"));
-                ws.settings.remote_hosts.clear();
+                assert!(!rows.iter().any(|row| row.title == label || row.title.contains("SYNTHETIC")));
                 ws.command_in(Command::Host(HostVerb::Switch, Some(endpoint.into())), window, cx);
+                assert!(ws.switches.host.is_none());
                 assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), format!("No host named “{label}”"));
             })
             .unwrap();

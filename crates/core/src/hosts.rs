@@ -215,6 +215,8 @@ pub fn parse_hosts_changed(ev: &Value) -> Option<String> {
     (ev["type"].as_str() == Some("hosts_changed")).then(|| ev["payload"]["hash"].as_str().map(str::to_owned)).flatten()
 }
 
+/// Prefer a usable endpoint, but keep a refused address visible for repair
+/// when the host has no usable alternatives.
 pub fn pick_primary_endpoint(endpoints: &[String]) -> Option<String> {
     let valid: Vec<String> = endpoints
         .iter()
@@ -229,7 +231,9 @@ pub fn pick_primary_endpoint(endpoints: &[String]) -> Option<String> {
     }) {
         return Some(found.clone());
     }
-    valid.into_iter().next()
+    valid.into_iter().next().or_else(|| {
+        endpoints.iter().map(|s| s.trim()).find(|s| server::address_refusal(s).is_some()).map(str::to_owned)
+    })
 }
 
 fn non_empty_str(v: &Value, key: &str) -> Option<String> {
@@ -891,6 +895,18 @@ mod tests {
             check_home_endpoint("https://fixture-pilot@studio.example.test"),
             Err(HomeEndpointIssue::UrlUserInfo)
         );
+    }
+
+    #[test]
+    fn keeps_a_shared_host_with_only_refused_endpoints_visible_for_repair() {
+        let refused = "https://fixture.invalid?token=SYNTHETIC_QUERY";
+        let valid = "https://studio.example.test";
+        let home = "https://home.example.test";
+        let mut host = parse_server_host(&json!({"id":"lab", "label":"Lab", "endpoints":[refused]})).unwrap();
+        let visible = |host| merge_server_host_lists(home, home, &[host], None);
+        assert_eq!(visible(host.clone())[0].primary_endpoint, refused);
+        host.endpoints.push(valid.into());
+        assert_eq!(visible(host)[0].primary_endpoint, valid);
     }
 
     #[test]

@@ -560,8 +560,8 @@ impl SettingsWindow {
             .any(|(i, h)| i != editing_idx && rex_core::server::same_server(&h.address, &address));
         // The address is checked first, so a bad one is reported as such even
         // when the name is empty as well.
-        let error = if rex_core::server::check_address(&address).is_err() {
-            Some(host_add::INVALID_HOST_ADDRESS)
+        let error = if let Some(error) = host_add::host_address_error(&address) {
+            Some(error)
         } else if rex_core::server::same_server(&self.local_server, &address) {
             Some("That address is already listed as This Computer.")
         } else if name.is_empty() {
@@ -771,8 +771,8 @@ impl SettingsWindow {
         self.clear_host_test();
         let operation = self.host_discovery.operation;
         let address = self.host_address_input.read(cx).value().trim().to_owned();
-        if rex_core::server::check_address(&address).is_err() {
-            self.host_test = HostTest::Failed(host_add::INVALID_HOST_ADDRESS.to_owned());
+        if let Some(error) = host_add::host_address_error(&address) {
+            self.host_test = HostTest::Failed(error.to_owned());
             cx.notify();
             return;
         }

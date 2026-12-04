@@ -11,6 +11,7 @@ pub struct Report {
     pub connection: Option<rex_core::control::ConnectionInfo>,
     pub server: Option<rex_core::session::ServerVersion>,
     transport: Option<Transport>,
+    address_refused: bool,
     pub connected: bool,
     pub os: String,
     pub kernel: String,
@@ -50,6 +51,7 @@ pub fn from_parts(
         connection: None,
         server: None,
         transport: server::transport(endpoint),
+        address_refused: server::address_refusal(endpoint).is_some(),
         connected,
         os: pretty_name(os_release),
         kernel: kernel.map(str::trim).filter(|k| !k.is_empty()).unwrap_or("unknown").to_owned(),
@@ -148,6 +150,7 @@ impl Report {
             Some(Transport::Https) => "Remote host (HTTPS)",
             Some(Transport::Http) => "Remote host (HTTP)",
             Some(Transport::Ssh) => "Remote host (SSH)",
+            None if self.address_refused => "Invalid address",
             None => "unknown",
         };
         let lines = [
@@ -320,7 +323,8 @@ mod tests {
     fn debug_info_shows_only_the_transport_for_each_address_form() {
         for (address, label) in [
             ("./fixture/private/rex.sock", "This Computer (Unix socket)"),
-            ("https://fixture-user:fixture-token@private.example.invalid:8443/", "Remote host (HTTPS)"),
+            ("https://fixture-user:fixture-token@private.example.invalid:8443/", "Invalid address"),
+            ("https://private.example.invalid?token=fixture-token", "Invalid address"),
             ("wss://private.example.invalid", "Remote host (HTTPS)"),
             ("private.example.invalid", "Remote host (HTTPS)"),
             ("http://192.0.2.77:8080", "Remote host (HTTP)"),

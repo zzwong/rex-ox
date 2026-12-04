@@ -253,45 +253,124 @@ async fn explicit_and_environment_endpoints_keep_their_launch_precedence() {
     }
 }
 
+struct NetworkCalls(std::path::PathBuf);
+
+impl NetworkCalls {
+    fn new() -> Self {
+        let root = std::env::var_os("TMPDIR").filter(|p| !p.is_empty()).unwrap_or_else(|| "/var/tmp".into());
+        let dir = std::path::PathBuf::from(root).join(format!("rex-network-calls-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let fixture = Self(dir);
+        // A regression must not read the account's SSH config or start OpenSSH.
+        let ssh = fixture.0.join("ssh");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&ssh, "#!/bin/sh\nprintf S >> \"$REX_TEST_NETWORK_CALLS\"\nexit 255\n").unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(fixture.0.join("count.so"))
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/count_network.c"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        fixture
+    }
+
+    async fn run(&self, command: &mut Command) -> (Output, (usize, usize)) {
+        let log = self.0.join("calls");
+        std::fs::write(&log, []).unwrap();
+        command
+            .env("LD_PRELOAD", self.0.join("count.so"))
+            .env("REX_TEST_NETWORK_CALLS", &log)
+            .env("REX_SSH_COMMAND", self.0.join("ssh"));
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.unwrap().unwrap();
+        let calls = std::fs::read(log).unwrap();
+        assert!(!calls.contains(&b'S'), "a refused address reached the SSH launcher: {command:?}");
+        let counts = (calls.iter().filter(|&&b| b == b'C').count(), calls.iter().filter(|&&b| b == b'R').count());
+        (output, counts)
+    }
+}
+
+impl Drop for NetworkCalls {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[tokio::test]
-async fn invalid_endpoints_explain_the_format_without_repeating_the_address() {
+async fn invalid_endpoints_explain_the_format_without_repeating_the_address_or_dialing() {
+    let network = NetworkCalls::new();
+    // Positive controls show that both hooks spy on the executable under test.
+    for (endpoint, label, calls) in [
+        ("https://127.0.0.1:8443", "https://127.0.0.1:8443", (1, 0)),
+        ("https://fixture.invalid:8443", "https://fixture.invalid:8443", (0, 1)),
+        ("https://[fe80::1%25iface]:8443", "the server", (0, 1)),
+    ] {
+        let (output, actual) = network.run(cli(endpoint).arg("ls")).await;
+        assert_failure(&output, 1, &format!("connect {label}"));
+        assert_eq!(actual, calls);
+    }
     for (endpoint, message) in [
-        ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "can't have a path or query"),
-        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH", "can't have a path or query"),
-        ("wss://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "bad port"),
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "Remove the user name or password"),
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid", "Remove the user name or password"),
+        ("https://fixture.invalid?token=SYNTHETIC_QUERY", "Remove the query string"),
+        ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "Remove the query string"),
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH", "Remove the user name or password"),
+        ("wss://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "Remove the user name or password"),
+        ("fixture.invalid:8443?token=SYNTHETIC_QUERY", "Remove the query string"),
+        ("https://[::1]?token=SYNTHETIC_QUERY", "Remove the query string"),
+        ("https://fixture.invalid#token=SYNTHETIC_FRAG", "Remove the fragment"),
+        ("https://fixture.invalid#@SYNTHETIC_FRAG", "Remove the fragment"),
+        ("fixture.invalid:8443#SYNTHETIC_FRAG", "Remove the fragment"),
+        ("ws://fixture.invalid/#next=https://SYNTHETIC_FRAG", "Remove the fragment"),
+        ("fixture.invalid#next=https://SYNTHETIC_FRAG", "Remove the fragment"),
+        ("https%3A%2F%2FSYNTHETIC_USER%3ASYNTHETIC_PASS%40fixture.invalid", "Remove percent encoding"),
+        ("fixture.invalid%3Ftoken%3DSYNTHETIC_QUERY", "Remove percent encoding"),
+        ("https://SYNTHETIC_USER%3ASYNTHETIC_PASS%40fixture.invalid", "Remove percent encoding"),
+        ("https://[SYNTHETIC_USER%40fixture.invalid]:8443", "Remove percent encoding"),
+        ("https://[::1]%23SYNTHETIC_FRAG", "Remove percent encoding"),
+        ("ssh://fixture.invalid%3FSYNTHETIC_QUERY", "Remove percent encoding"),
+        ("ssh://fixture.invalid?token=SYNTHETIC_QUERY", "Remove the query string"),
+        ("ssh://fixture.invalid?token=SYNTHETIC_QUERY@fixture.invalid", "Remove the query string"),
+        ("ssh://fixture.invalid#SYNTHETIC_FRAG/run/rex.sock", "Remove the fragment"),
+        ("ssh://operator@fixture.invalid:2222/run/rex.sock#SYNTHETIC_FRAG", "Remove the fragment"),
+        ("ssh://operator@fixture.invalid/run/rex.sock?SYNTHETIC_QUERY", "Remove the query string"),
         ("fixture.invalid:SYNTHETIC_PORT", "bad port"),
         ("ftp://SYNTHETIC_USER@fixture.invalid/?q=SYNTHETIC_QUERY", "unsupported scheme"),
         ("SYNTHETIC_SCHEME://fixture.invalid", "unsupported scheme"),
         ("https://[SYNTHETIC_HOST", "unclosed ["),
         ("https://:SYNTHETIC_PORT", "no host"),
-        ("ssh://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT/SYNTHETIC_PATH?SYNTHETIC_QUERY", "bad port"),
+        ("ssh://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT/SYNTHETIC_PATH", "bad port"),
         ("ssh://SYNTHETIC_USER@-fixture.invalid/SYNTHETIC_PATH", "ssh://[user@]host[:port][/socket]"),
         ("ssh://SYNTHETIC_USER@fixture.invalid/SYNTHETIC_PATH'SYNTHETIC_QUERY", "characters ssh can't forward"),
     ] {
-        for from_environment in [false, true] {
+        for source in ["-S", "REX_SERVER", "REX_SOCKET"] {
             for backtrace in ["0", "1"] {
                 for args in [["ls"].as_slice(), &["ls", "--json"]] {
                     let mut command = Command::new(env!("CARGO_BIN_EXE_rex-tui"));
-                    command.kill_on_drop(true).env_remove("REX_OX_API_REVISION").env("RUST_LIB_BACKTRACE", backtrace);
-                    if from_environment {
-                        command.env("REX_SERVER", endpoint).env_remove("REX_SOCKET");
+                    command
+                        .kill_on_drop(true)
+                        .env_remove("REX_OX_API_REVISION")
+                        .env_remove("REX_SERVER")
+                        .env_remove("REX_SOCKET")
+                        .env("RUST_LIB_BACKTRACE", backtrace);
+                    if source == "-S" {
+                        command.args([source, endpoint]);
                     } else {
-                        command.env_remove("REX_SERVER").env_remove("REX_SOCKET").args(["-S", endpoint]);
+                        command.env(source, endpoint);
                     }
-                    let output = tokio::time::timeout(Duration::from_secs(5), command.args(args).output())
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    let case = format!("{endpoint} {args:?} environment={from_environment} backtrace={backtrace}");
+                    let (output, calls) = network.run(command.args(args)).await;
+                    let case = format!("{endpoint} {args:?} source={source} backtrace={backtrace}");
+                    assert_eq!(calls, (0, 0), "connect and resolver calls: {case}");
                     assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
                     assert!(output.stdout.is_empty(), "{case}: {output:?}");
                     let stderr = String::from_utf8_lossy(&output.stderr);
-                    if args.len() == 2 {
+                    if args.len() == 2 && !message.starts_with("Remove ") {
                         assert_eq!(stderr, "Error: Could not connect to Rex\n", "{case}");
                     } else {
                         assert!(stderr.contains(message), "{case}: {stderr}");
                     }
-                    assert!(!stderr.contains("SYNTHETIC"), "{case}: {stderr}");
+                    assert!(!stderr.to_ascii_lowercase().contains("synthetic"), "{case}: {stderr}");
                 }
             }
         }
@@ -315,37 +394,18 @@ async fn connection_failures_name_the_server_by_its_label() {
     std::fs::create_dir_all(&detail).unwrap();
     let stub = failing_ssh(
         &resolve,
-        "ssh: Could not resolve hostname fixture.invalid?SYNTHETIC_QUERY: Name or service not known",
+        "ssh: Could not resolve hostname fixture.invalid,SYNTHETIC_HOST: Name or service not known",
     );
-    let other = failing_ssh(&detail, "ssh: fixture.invalid#SYNTHETIC_FRAG: Permission denied");
+    let other = failing_ssh(&detail, "ssh: fixture.invalid+SYNTHETIC_HOST: Permission denied");
     for (endpoint, ssh, expected) in [
-        ("ssh://SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY", &stub, "ssh couldn't find the host the server."),
-        ("ssh://fixture.invalid#SYNTHETIC_FRAG/run/x.sock", &other, "ssh couldn't log in to the server."),
+        ("ssh://SYNTHETIC_USER@fixture.invalid,SYNTHETIC_HOST", &stub, "ssh couldn't find the host the server."),
+        ("ssh://fixture.invalid+SYNTHETIC_HOST/run/x.sock", &other, "ssh couldn't log in to the server."),
         ("ssh://SYNTHETIC_USER@fixture.invalid", &stub, "ssh couldn't find the host fixture.invalid."),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rex-tui"))
             .args(["-S", endpoint, "ls"])
             .env_remove("REX_OX_API_REVISION")
             .env("REX_SSH_COMMAND", ssh)
-            .kill_on_drop(true)
-            .output()
-            .await
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(expected), "{endpoint}: {stderr}");
-        assert!(!stderr.contains("SYNTHETIC"), "{endpoint}: {stderr}");
-    }
-}
-
-#[tokio::test]
-async fn net_connection_failures_name_the_server_by_its_label() {
-    for (endpoint, expected) in [
-        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "connect the server"),
-        ("https://fixture.invalid:8443", "connect https://fixture.invalid:8443"),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rex-tui"))
-            .args(["-S", endpoint, "ls"])
-            .env_remove("REX_OX_API_REVISION")
             .kill_on_drop(true)
             .output()
             .await

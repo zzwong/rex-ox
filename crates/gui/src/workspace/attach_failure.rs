@@ -144,6 +144,7 @@ enum Kind {
     UnknownHostKey,
     Certificate,
     NamedSession,
+    InvalidAddress,
     Other,
 }
 
@@ -256,7 +257,9 @@ impl StartupFailure {
             return Self { kind: Kind::NamedSession, detail, retry };
         }
         let probe = control::classify_probe_error(e);
-        let (kind, mut detail) = if let Some((lo, hi)) = control::unqualified_server_range(e) {
+        let (kind, mut detail) = if let Some(reason) = e.downcast_ref::<rex_core::server::AddressRefusal>() {
+            (Kind::InvalidAddress, reason.message().to_owned())
+        } else if let Some((lo, hi)) = control::unqualified_server_range(e) {
             (Kind::TooOld(lo, hi), String::new())
         } else if let ProbeError::InvalidCertificate(cert) = probe {
             (Kind::Certificate, cert.detail().to_owned())
@@ -368,6 +371,9 @@ impl StartupFailure {
                 "Session not opened",
                 vec![Retry, ChangeHost],
             ),
+            Kind::InvalidAddress => {
+                ("Invalid server address.".to_owned(), String::new(), "Invalid address", vec![EditHost, ChangeHost])
+            }
             Kind::Other => (
                 format!("Could not connect to {host}."),
                 String::new(),

@@ -804,13 +804,16 @@ listeners and bound addresses. A wildcard bind is not an invitation address.
 These are read-only and are not used to connect or pair devices.
 
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
-or `ssh://[user@]host[:port][/socket]`. For addresses with a query or
-fragment, the recovery panel and host picker show an endpoint label without
-that part instead of the saved name. An `ssh://` host needs no network
-listener for Rex: the system `ssh` forwards a private local socket to the
-server's socket on the host, which is the default socket of the user ssh
-logs in as unless the address names one. `~/.ssh/config`, known hosts and
-the agent apply as they do in a terminal.
+or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a
+user name or password, and web and SSH addresses with a query, a fragment,
+or a percent-encoded host. Refused saved hosts show **Invalid address** in
+**Settings > Remote Hosts**, where you can edit or remove them. Loading a
+refused host does not change its saved address.
+
+An `ssh://` host needs no network listener for Rex: the system `ssh`
+forwards a private local socket to the server's socket on the host. It uses
+the default socket of the user ssh logs in as unless the address names one.
+`~/.ssh/config`, known hosts and the agent apply as they do in a terminal.
 
 ssh connects only to a host whose key it already knows. For an unknown key,
 **Review Host Key** in the host sheet or startup recovery panel shows the

@@ -125,6 +125,8 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- rex-gui and rex-tui refuse web addresses with a user name or password, and web or SSH addresses with a query, fragment or percent-encoded host, before any lookup. Refused saved hosts stay visible so you can fix them.
+- rex-gui and rex-tui refuse web server addresses that contain a user name, password or query string before any lookup. Saved hosts with these addresses stay visible so you can fix them (#1358).
 - When you use Undo Close in a shared tab, the reopened terminal fits your window instead of the other window (#1365).
 - Rex sends a desktop alert to the replacement notification service if the previous one disappears during delivery. You can still click Focus on alerts the previous service already displayed (#1194).
 - On X11, closing a tab menu with a key still held no longer adds an accent to the next letter you type in the terminal (#1281).

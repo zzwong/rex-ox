@@ -4,7 +4,7 @@
 //! HTTPS, such as the address built-in Tailscale gives it,
 //! `https://rex.example.test`, or over SSH (see [`crate::ssh`]).
 
-use std::{os::fd::AsRawFd, path::PathBuf, time::Duration};
+use std::{net::Ipv6Addr, os::fd::AsRawFd, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::{
@@ -83,14 +83,57 @@ pub(crate) enum Target {
 // carry a user name, password or token, and these errors reach stderr and logs.
 const UNSUPPORTED_SCHEME: &str =
     "the server address has an unsupported scheme; use https://, http://, ssh:// or unix://";
-const PATH_OR_QUERY: &str =
-    "the server address can't have a path or query; use a host and optional port, such as rex.your-tailnet.ts.net:8443";
+const PATH: &str =
+    "the server address can't have a path; use a host and optional port, such as rex.your-tailnet.ts.net:8443";
 const NO_HOST: &str = "the server address has no host; use a host, such as rex.your-tailnet.ts.net, or a socket path";
 const UNCLOSED_BRACKET: &str = "the server address has an unclosed [; write an IPv6 address as [fd7a::1]:8443";
 
 /// The port in an address, with an error that names only the problem.
 pub(crate) fn parse_port(port: &str) -> Result<u16> {
     port.parse().map_err(|_| anyhow!("the server address has a bad port; use a number up to 65535, such as 8443"))
+}
+
+/// A server address that may contain a secret. The error never stores the address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressRefusal {
+    Credentials,
+    Query,
+    Fragment,
+    PercentEncoding,
+}
+
+impl AddressRefusal {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Credentials => "Remove the user name or password from the server address.",
+            Self::Query => "Remove the query string (the ? and what follows).",
+            Self::Fragment => "Remove the fragment (the # and what follows).",
+            Self::PercentEncoding => {
+                "Remove percent encoding from the server address. Enter the host name or IP address directly."
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for AddressRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for AddressRefusal {}
+
+/// Why a server address was refused, even if the rest of the address is malformed.
+pub fn address_refusal(address: &str) -> Option<AddressRefusal> {
+    check_address(address).err()?.downcast_ref::<AddressRefusal>().copied()
+}
+
+pub(crate) fn refuse_query_or_fragment(address: &str) -> Result<()> {
+    if let Some(pos) = address.find(['?', '#']) {
+        let reason = if address.as_bytes()[pos] == b'?' { AddressRefusal::Query } else { AddressRefusal::Fragment };
+        return Err(reason.into());
+    }
+    Ok(())
 }
 
 impl Target {
@@ -106,20 +149,32 @@ impl Target {
         if let Some(rest) = s.strip_prefix("ssh://") {
             return Ok(Self::Ssh(crate::ssh::SshTarget::parse(rest)?));
         }
-        let (tls, rest) = match s.split_once("://") {
+        let scheme = s.split_once("://").filter(|(prefix, _)| !prefix.contains(['?', '#', '@']));
+        let (tls, rest) = match scheme {
             Some(("https" | "wss", rest)) => (true, rest),
             Some(("http" | "ws", rest)) => (false, rest),
             Some(_) => bail!(UNSUPPORTED_SCHEME),
             None => (true, s),
         };
+        refuse_query_or_fragment(rest)?;
         let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.split('/').next().is_some_and(|host| host.contains('@')) {
+            return Err(AddressRefusal::Credentials.into());
+        }
         if authority.contains('/') {
-            bail!(PATH_OR_QUERY);
+            bail!(PATH);
         }
         let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
             let (host, after) = v6.split_once(']').ok_or_else(|| anyhow!(UNCLOSED_BRACKET))?;
+            // A percent sign can introduce a zone only inside an IPv6 literal.
+            if after.contains('%') || host.split_once('%').is_some_and(|(ip, _)| ip.parse::<Ipv6Addr>().is_err()) {
+                return Err(AddressRefusal::PercentEncoding.into());
+            }
             (host, after.strip_prefix(':'))
         } else {
+            if authority.contains('%') {
+                return Err(AddressRefusal::PercentEncoding.into());
+            }
             match authority.rsplit_once(':') {
                 Some((host, port)) => (host, Some(port)),
                 None => (authority, None),
@@ -136,8 +191,7 @@ impl Target {
         Ok(Self::Net { tls, host: host.to_owned(), port })
     }
 
-    /// The server for connection errors. A host that a name lookup could
-    /// never match, such as one carrying a user name or a query, isn't shown.
+    /// The server for connection errors. Unrecognized host spellings aren't shown.
     fn label(&self) -> String {
         let plain = crate::ssh::is_plain_host;
         match self {
@@ -336,32 +390,30 @@ async fn open_ws_configured(
     config: Option<WebSocketConfig>,
     terminal_read_ahead: bool,
 ) -> Result<(Ws, WsPeer)> {
+    let server = server.trim();
+    let target = Target::parse(server)?;
     // Logging in over SSH and setting up its forward come first.
-    let target = Target::parse(server.trim());
-    let limit = match target {
-        Ok(Target::Ssh(_)) => CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT,
-        _ => CONNECT_TIMEOUT,
-    };
-    tokio::time::timeout(limit, connect(server, path, subprotocol, config, terminal_read_ahead)).await.map_err(
-        |_| {
-            let label = target.map_or_else(|_| "the server".to_owned(), |target| target.label());
-            anyhow!(ConnectTimeout { message: format!("{label}: no answer within {}s", limit.as_secs()) })
-        },
-    )?
+    let limit =
+        if matches!(target, Target::Ssh(_)) { CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT } else { CONNECT_TIMEOUT };
+    tokio::time::timeout(limit, connect(&target, server, path, subprotocol, config, terminal_read_ahead))
+        .await
+        .map_err(|_| {
+            anyhow!(ConnectTimeout { message: format!("{}: no answer within {}s", target.label(), limit.as_secs()) })
+        })?
 }
 
 async fn connect(
+    target: &Target,
     server: &str,
     path: &str,
     subprotocol: &str,
     config: Option<WebSocketConfig>,
     terminal_read_ahead: bool,
 ) -> Result<(Ws, WsPeer)> {
-    let target = Target::parse(server.trim())?;
     let mut peer = WsPeer::default();
-    let (io, url): (Box<dyn Io>, String) = match &target {
+    let (io, url): (Box<dyn Io>, String) = match target {
         Target::Ssh(t) => {
-            let local = crate::ssh::local_socket(server.trim(), t).await?;
+            let local = crate::ssh::local_socket(server, t).await?;
             let s = UnixStream::connect(&local).await.with_context(|| format!("connect {}", local.display()))?;
             // Peer credentials on this stream identify the forwarder, not Rex.
             peer.ssh_forward = Some(local);
@@ -404,7 +456,7 @@ async fn connect(
                 message: format!("{} refused the connection ({}): {reason}", target.label(), resp.status()),
             }))
         }
-        Err(e) if let Target::Ssh(t) = &target => Err(crate::ssh::no_server(t, anyhow!(e))),
+        Err(e) if let Target::Ssh(t) = target => Err(crate::ssh::no_server(t, anyhow!(e))),
         Err(e) => Err(anyhow!(e).context(format!("connect {}", target.label()))),
     }
 }
@@ -426,17 +478,87 @@ mod tests {
         assert_eq!(Target::parse("https://rex.tail1234.ts.net/").unwrap(), net(true, "rex.tail1234.ts.net", 443));
         assert_eq!(Target::parse("http://studio:8080").unwrap(), net(false, "studio", 8080));
         assert_eq!(Target::parse("[fd7a::1]:9000").unwrap(), net(true, "fd7a::1", 9000));
+        assert_eq!(Target::parse("https://[fe80::1%25iface]:8443").unwrap(), net(true, "fe80::1%25iface", 8443));
         assert!(Target::parse("ftp://x").is_err());
         assert!(Target::parse("host/path").is_err());
         assert!(Target::parse("host:port").is_err());
     }
 
     #[test]
+    fn refuses_network_credentials_and_queries() {
+        for (address, message) in [
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "Remove the user name or password"),
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid", "Remove the user name or password"),
+            ("https://fixture.invalid?token=SYNTHETIC_QUERY", "Remove the query string"),
+            ("http://SYNTHETIC_USER@fixture.invalid/", "Remove the user name or password"),
+            ("fixture.invalid:8443?token=SYNTHETIC_QUERY", "Remove the query string"),
+            ("wss://[::1]?token=SYNTHETIC_QUERY", "Remove the query string"),
+            ("fixture.invalid?token=https://SYNTHETIC_QUERY", "Remove the query string"),
+            ("https://fixture.invalid?", "Remove the query string"),
+            ("https://@fixture.invalid", "Remove the user name or password"),
+        ] {
+            assert_refused(address, message);
+        }
+    }
+
+    fn assert_refused(address: &str, message: &str) {
+        let error = check_address(address).expect_err(address);
+        assert!(address_refusal(address).is_some(), "{address}: {error:?}");
+        let text = format!("{error:?}");
+        assert!(text.contains(message), "{address}: {text}");
+        assert!(!text.to_ascii_lowercase().contains("synthetic"), "{text}");
+    }
+
+    #[test]
+    fn refuses_network_fragments() {
+        for address in [
+            "https://fixture.invalid#token=SYNTHETIC_FRAG",
+            "https://fixture.invalid#@SYNTHETIC_FRAG",
+            "fixture.invalid:8443#SYNTHETIC_FRAG",
+            "ws://fixture.invalid/#next=https://SYNTHETIC_FRAG",
+            "fixture.invalid#next=https://SYNTHETIC_FRAG",
+        ] {
+            assert_refused(address, "Remove the fragment");
+        }
+    }
+
+    #[test]
+    fn refuses_percent_encoded_authorities() {
+        for address in [
+            "https%3A%2F%2FSYNTHETIC_USER%3ASYNTHETIC_PASS%40fixture.invalid",
+            "fixture.invalid%3Ftoken%3DSYNTHETIC_QUERY",
+            "https://SYNTHETIC_USER%3ASYNTHETIC_PASS%40fixture.invalid",
+            "https://[SYNTHETIC_USER%40fixture.invalid]:8443",
+            "https://[::1]%23SYNTHETIC_FRAG",
+            "ssh://fixture.invalid%3FSYNTHETIC_QUERY",
+        ] {
+            assert_refused(address, "Remove percent encoding");
+        }
+    }
+
+    #[test]
+    fn refuses_ssh_queries_and_fragments() {
+        for (address, message) in [
+            ("ssh://fixture.invalid?token=SYNTHETIC_QUERY", "Remove the query string"),
+            ("ssh://fixture.invalid?token=SYNTHETIC_QUERY@fixture.invalid", "Remove the query string"),
+            ("ssh://fixture.invalid#SYNTHETIC_FRAG/run/rex.sock", "Remove the fragment"),
+            ("ssh://operator@fixture.invalid:2222/run/rex.sock#SYNTHETIC_FRAG", "Remove the fragment"),
+            ("ssh://operator@fixture.invalid/run/rex.sock?SYNTHETIC_QUERY", "Remove the query string"),
+        ] {
+            assert_refused(address, message);
+        }
+    }
+
+    #[test]
     fn address_errors_name_the_problem_without_repeating_the_address() {
         for (address, problem) in [
-            ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "can't have a path or query"),
-            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH", "can't have a path or query"),
-            ("http://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "bad port"),
+            ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "Remove the query string"),
+            (
+                "https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH",
+                "Remove the user name or password",
+            ),
+            ("http://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "Remove the user name or password"),
+            ("https://fixture.invalid/SYNTHETIC_PATH", "can't have a path"),
             ("fixture.invalid:99999", "bad port"),
             ("SYNTHETIC_SCHEME://fixture.invalid", "unsupported scheme"),
             ("ftp://SYNTHETIC_USER@fixture.invalid", "unsupported scheme"),
@@ -455,15 +577,13 @@ mod tests {
     }
 
     #[test]
-    fn connection_errors_name_the_server_without_user_names_or_queries() {
+    fn connection_errors_name_the_server_without_ssh_user_names_or_unrecognized_hosts() {
         for (address, label) in [
             ("unix:///var/tmp/fixture/rex.sock", "/var/tmp/fixture/rex.sock"),
             ("Fixture.Invalid:8443/", "https://fixture.invalid:8443"),
             ("http://[fd7a::1]", "http://[fd7a::1]"),
-            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "the server"),
-            ("https://fixture.invalid?token=SYNTHETIC_QUERY", "the server"),
             ("ssh://SYNTHETIC_USER@fixture.invalid:2222/SYNTHETIC_PATH", "ssh://fixture.invalid"),
-            ("ssh://SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY", "the server"),
+            ("ssh://SYNTHETIC_USER@fixture.invalid,SYNTHETIC_HOST", "the server"),
         ] {
             assert_eq!(Target::parse(address).unwrap().label(), label, "{address}");
         }
@@ -476,7 +596,12 @@ mod tests {
             "https://studio:8443",
             "https://127.0.0.1:443",
             "https://[::1]:443",
+            "https://[fe80::1%25iface]:8443",
+            "https://[fe80::1%iface]:8443",
             "/run/user/1000/rex/server.sock",
+            "unix:///lab/user@fixture?one#two%three.sock",
+            "ssh://operator@fixture.invalid:2222/run/rex.sock",
+            "ssh://lab:operator@fixture.invalid:2222/run/rex.sock",
         ] {
             assert!(check_address(ok).is_ok(), "{ok}");
         }
