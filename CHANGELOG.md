@@ -156,6 +156,7 @@ launch is source only; older entries describe development before that launch.
 - Tab reaches more Settings actions, including Refresh, Stop Server, and shortcut keycaps. Use the arrow keys to choose a remote host icon (#1138).
 - Connect to bracketed IPv6 SSH addresses in both clients, including addresses with a custom port (#1143).
 - Settings keeps your shared-host draft and blocks Save when it sees the shared list change before sending the edit (#1141).
+- rex-tui waits briefly for Rex to close a cancelled file transfer before exiting (#1147).
 - Preserve pane and interface colors in rex-tui when `NO_COLOR` is set (#1101).
 - rex-gui exits with a graphics error if it cannot open its first window, and shows an error without closing existing windows if a later window fails (#1107).
 - rex-gui exits with a diagnostic if opening its first window returns an error. If opening a later window returns an error, rex-gui shows a notice and leaves existing windows open (#1107).

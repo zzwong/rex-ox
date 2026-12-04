@@ -369,3 +369,89 @@ class TuiTransfer(TuiLab):
 
     def test_limits_r27(self):
         self.limits_and_receipt("snapshot.2742", 27)
+
+
+@unittest.skipUnless(SERVERS, "set REX_LAB_TUI_MATRIX to run with private pinned servers")
+class TuiTransferShutdown(TuiLab):
+    name = "transfer-sigterm"
+
+    def shutdown(self, build, revision):
+        if SNAPSHOT and build.startswith("snapshot."):
+            self.lab("server", "start", "--rex", Path(SNAPSHOT).resolve())
+        else:
+            self.start(build)
+        self.lab("session", "transfer")
+        self.lab("relay", "start", "--audit-resume")
+        self.lab("relay", "rate", "256", "--only", "data")
+        sid, _, initial_block = self.target("transfer").split(",")
+        remote = self.lab_dir / "home" / "remote"
+        local = self.root / "local"
+        remote.mkdir()
+        local.mkdir()
+        upload = local / "upload.bin"
+        download = remote / "download.bin"
+        for source in (upload, download):
+            with source.open("wb") as file:
+                file.truncate(8 << 20)
+
+        def block_ids():
+            blocks = json.loads(self.lab("rex", "block", "list", "-s", sid, "--json"))["blocks"]
+            return {block["block_id"] for block in blocks}
+
+        with patch.dict(os.environ, TMPDIR=str(self.root)):
+            private = Lab(self.name)
+        env = private.env(TERM="xterm-256color", **api_revision_env(revision))
+        log = self.lab_dir / "logs" / "relay.log"
+        for direction, offer in [
+            ("Upload", TuiTransfer.offer("u", upload, remote)),
+            ("Download", TuiTransfer.offer("D", local, download)),
+        ]:
+            # The longest hold leaves the original connection open but withholds the reply past exit.
+            for reply_ms, min_exit, max_exit in [(0, 0, 5), (800, 0.7, 1.8), (10000, 1.8, 5)]:
+                with self.subTest(direction=direction, reply_ms=reply_ms):
+                    if reply_ms:
+                        self.lab("relay", "hold", "block.close", reply_ms)
+                    offset = log.stat().st_size
+                    with ExitStack() as cleanup:
+                        mirror = Mirror(GRID, env, "legacy", 120, 28)
+                        cleanup.callback(mirror.close)
+                        initial = host_modes(mirror.call(b"grid", time.monotonic() + 8))
+                        pty = Pty([str(TUI), "-S", endpoint(private, True), "transfer"], env, 120, 28, mirror)
+                        cleanup.callback(pty.close)
+                        script = Script(pty, legacy=False, server=None, capture=True)
+                        script.initial_modes = initial
+                        for token in ("wait-grid:lab$", *offer, "text:y", f"wait-grid:{direction} copying"):
+                            kind, _, arg = token.partition(":")
+                            script.execute(kind, arg, time.monotonic() + 8)
+                        self.assertEqual(len(block_ids() - {initial_block}), 1)
+                        if direction == "Download":
+                            self.assertTrue(list(local.glob(".rex-download-*")))
+
+                        signalled = time.monotonic()
+                        script.execute("signal", "TERM", signalled + max_exit)
+                        script.execute("wait-exit", "-15", signalled + max_exit)
+                        self.assertGreaterEqual(time.monotonic() - signalled, min_exit)
+                        script.execute("restored", "", time.monotonic() + 5)
+                        script.execute("wait", f"{direction} cancelled", time.monotonic() + 5)
+
+                    self.assertEqual(block_ids(), {initial_block})
+                    self.assertEqual(list(local.iterdir()), [upload])
+                    self.assertEqual(list(remote.iterdir()), [download])
+                    with log.open() as stream:
+                        stream.seek(offset)
+                        wire = stream.read()
+                    self.assertEqual(set(re.findall(r"down welcome r(\d+)$", wire, re.M)), {str(revision)}, wire)
+                    self.assertEqual(wire.count("up request block.close "), 1, wire)
+                    if reply_ms:
+                        self.assertIn(f"holding the reply to block.close for {reply_ms} ms", wire)
+                    if reply_ms == 800:
+                        self.assertIn("released the held reply", wire)
+
+    def test_r24(self):
+        self.shutdown("preview.25", 24)
+
+    def test_r25(self):
+        self.shutdown("snapshot.2683", 25)
+
+    def test_r27(self):
+        self.shutdown("snapshot.2742", 27)

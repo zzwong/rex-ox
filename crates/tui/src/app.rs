@@ -440,11 +440,14 @@ pub async fn run(server: String, launch: Launch<'_>) -> Result<()> {
         biased;
         number = termination.recv() => Termination::exit(number),
         report = async {
-            app.cancel_open();
-            app.cancel_script_question_before_close().await;
-            app.streams.clear();
-            app.close_forwards().await;
-            let report = app.transfer.shutdown().await;
+            // A slow transfer close must not delay replies to pending Rex requests.
+            let mut transfer = std::mem::take(&mut app.transfer);
+            let (report, ()) = tokio::join!(transfer.shutdown(), async {
+                app.cancel_open();
+                app.cancel_script_question_before_close().await;
+                app.streams.clear();
+                app.close_forwards().await;
+            });
             let retired = app.retired.clone();
             drop(app);
             retired.wait().await;

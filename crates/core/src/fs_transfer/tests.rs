@@ -651,6 +651,33 @@ async fn failed_upload(server: Server) -> anyhow::Error {
 }
 
 #[tokio::test]
+async fn joining_an_abandoned_download_write_reclaims_its_staging_directory() {
+    let dir = scratch("abandoned-write");
+    let to = dir.to_path_buf();
+    let commit = TransferCommit::tracking_download_writes();
+    let (started, writing) = oneshot::channel();
+    let (release, finish) = std::sync::mpsc::channel();
+    let mut write = Box::pin(commit.write_download(move || {
+        let staging = local::Staging::new(&to).unwrap();
+        started.send(()).unwrap();
+        finish.recv().unwrap();
+        staging
+    }));
+    tokio::select! {
+        started = writing => started.unwrap(),
+        _ = &mut write => panic!("the write should still own the staging directory"),
+    }
+    assert_eq!(dir.read_dir().unwrap().count(), 1);
+    drop(write);
+
+    let mut cleanup = Box::pin(commit.wait_for_download_writes());
+    assert!(futures_util::poll!(&mut cleanup).is_pending());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), cleanup).await.unwrap();
+    assert_eq!(dir.read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn a_close_before_the_end_message_is_a_failure_not_a_success() {
     let mut server = Server::new(|mut ws| Box::pin(async move { while ws.next().await.is_some() {} }));
     // Flush these with WELCOME so the close is already readable when the

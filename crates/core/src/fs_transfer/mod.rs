@@ -353,6 +353,7 @@ pub struct Uploaded {
 pub struct TransferCommit {
     state: AtomicU8,
     block: OnceLock<Arc<DetachedBlock>>,
+    local_write: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl TransferCommit {
@@ -361,6 +362,27 @@ impl TransferCommit {
     const STARTED: u8 = 2;
     const CREATING_BLOCK: u8 = 4;
     const WAIT_FOR_CLOSE: u8 = 8;
+
+    /// Let the caller join a staging write after dropping the download future.
+    pub fn tracking_download_writes() -> Self {
+        Self { local_write: Some(Arc::default()), ..Self::default() }
+    }
+
+    pub async fn wait_for_download_writes(&self) {
+        if let Some(write) = &self.local_write {
+            drop(write.lock().await);
+        }
+    }
+
+    async fn write_download<T: Send + 'static>(&self, write: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+        let guard = match &self.local_write {
+            Some(write) => Some(write.clone().lock_owned().await),
+            None => None,
+        };
+        // If the join is dropped, drop its staging result before releasing the guard.
+        let (result, _guard) = tokio::task::spawn_blocking(move || (write(), guard)).await?;
+        Ok(result)
+    }
 
     fn begin_block_creation(&self) -> bool {
         self.state.compare_exchange(Self::OPEN, Self::CREATING_BLOCK, Ordering::Relaxed, Ordering::Relaxed).is_ok()
@@ -680,16 +702,18 @@ pub async fn download_with_commit(
         .into());
     }
     let conn = DataConn::open_limited(t.server, &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
-    let (staging, counts, skipped_links) = receive_archive(conn, staging, declared, &mut progress).await?;
+    let (staging, counts, skipped_links) = receive_archive(conn, staging, declared, &commit, &mut progress).await?;
     progress(Progress { phase: Phase::Finishing, done: counts.size, total: counts.size });
     let bundle = bundle.to_owned();
-    let path = tokio::task::spawn_blocking(move || {
-        if !commit.begin() {
-            bail!("download cancelled before publication");
-        }
-        staging.publish(&bundle)
-    })
-    .await??;
+    let publish_commit = commit.clone();
+    let path = commit
+        .write_download(move || {
+            if !publish_commit.begin() {
+                bail!("download cancelled before publication");
+            }
+            staging.publish(&bundle)
+        })
+        .await??;
     drop(block);
     Ok(Downloaded { path, counts, skipped_links })
 }
@@ -701,6 +725,7 @@ async fn receive_archive(
     mut conn: DataConn,
     staging: local::Staging,
     declared: Counts,
+    commit: &TransferCommit,
     progress: &mut (impl FnMut(Progress) + Send),
 ) -> Result<(local::Staging, Counts, u64)> {
     let mut unpack = Some((tar::Reader::new(declared, LIMITS), staging));
@@ -717,11 +742,12 @@ async fn receive_archive(
             continue;
         }
         let (mut reader, mut staging) = unpack.take().expect("put back after each message");
-        let (reader, staging, pushed) = tokio::task::spawn_blocking(move || {
-            let pushed = reader.push(&chunk, &mut staging);
-            (reader, staging, pushed)
-        })
-        .await?;
+        let (reader, staging, pushed) = commit
+            .write_download(move || {
+                let pushed = reader.push(&chunk, &mut staging);
+                (reader, staging, pushed)
+            })
+            .await?;
         pushed?;
         progress(Progress { phase: Phase::Copying, done: reader.content(), total: declared.size });
         unpack = Some((reader, staging));

@@ -536,9 +536,7 @@ impl Transfer {
         let commit = job.commit.clone();
         let report = job.result().await;
         self.cleanups.retain(|cleanup| !cleanup.is_finished());
-        if report.direction == Direction::Download {
-            self.cleanups.extend(commit.block_cleanup());
-        }
+        self.cleanups.extend(commit.block_cleanup());
         report
     }
 }
@@ -736,13 +734,14 @@ fn start_job(ctl: Control, server: String, offer: Offer) -> Job {
     let start = Progress { phase: Phase::Preparing, done: 0, total: 0 };
     let (progress_tx, progress) = watch::channel(start);
     let (stop, stopped) = oneshot::channel();
-    let commit = Arc::new(TransferCommit::default());
+    let commit = Arc::new(TransferCommit::tracking_download_writes());
     let worker_commit = commit.clone();
     let task = tokio::spawn(async move {
         let work = copy(&ctl, &server, &offer, worker_commit.clone(), move |p| {
             progress_tx.send_replace(p);
         });
         let outcome = settle(work, stopped, direction, &worker_commit).await;
+        worker_commit.wait_for_download_writes().await;
         Report { direction, outcome, destination: worker_destination }
     });
     Job { direction, destination, commit, progress, last: start, stop: Some(stop), task }
