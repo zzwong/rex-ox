@@ -44,11 +44,13 @@ def main():
     for weight, ink, advance, style in [
         (100, 40, 750, "Thin"),
         (400, 140, 800, "Regular"),
+        (600, 210, 860, "Semibold"),
         (700, 260, 900, "Bold"),
     ]:
         master(weight, ink, advance, "Static Weight Test", style).save(
             Path(__file__).with_name(f"static-weight-{style.lower()}-test.ttf")
         )
+    master(700, 280, 960, "IBM Plex Sans", "Bold").save(Path(__file__).with_name("preferred-ui-bold-test.ttf"))
 
 
 if __name__ == "__main__":

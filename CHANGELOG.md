@@ -146,7 +146,7 @@ launch is source only; older entries describe development before that launch.
 - Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
 - Port forwards from another client keep working when you open, switch, or reconnect to a session in rex-gui or rex-tui.
 - Diagnostics keeps device pairing details out of API Console replies and directs you to the Rex command line to manage devices (#1315).
-- Headings and other emphasized text stay bold in rex-gui when IBM Plex Sans is not installed and the system has a suitable fallback font.
+- Without IBM Plex Sans, rex-gui uses a sans-serif font with real bold for headings when one is available, even if the system lists a semibold-only option first.
 - Onboarding keeps all Appearance choices reachable in narrow panes, shows hover feedback on selected choices, and distinguishes a partial Rex Agent Skill install from a complete one.
 - Open Onboarding Session shows the walkthrough again after finishing with the migration agent's pane open, adding it back as a tab beside the agent, and finds it in a renamed session (#1249).
 - rex-gui no longer shows a second desktop alert when the desktop is slow to confirm the first one (#1218).

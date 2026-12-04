@@ -1,0 +1,187 @@
+diff --git a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+index 13c8d63e..b8252fd2 100644
+--- a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+@@ -61,7 +61,8 @@ struct CosmicTextSystemState {
+     /// for every font face in a family.
+     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+     weight_instances: HashMap<(FontId, Weight), FontId>,
+-    system_font_fallback: String,
++    preferred_ui_family: String,
++    system_ui_fallback: Option<String>,
+     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+ }
+
+@@ -142,7 +143,7 @@ impl CosmicTextSystem {
+             .missing_glyphs(text, font_runs, missing_text_indices)
+     }
+
+-    pub fn new(system_font_fallback: &str) -> Self {
++    pub fn new(preferred_ui_family: &str) -> Self {
+         let system = Self(RwLock::new(CosmicTextSystemState {
+             font_system: FontSystem::new(),
+             scratch: ShapeBuffer::default(),
+@@ -152,7 +153,8 @@ impl CosmicTextSystem {
+             loaded_font_ids_by_key: HashMap::default(),
+             font_ids_by_family_cache: HashMap::default(),
+             weight_instances: HashMap::default(),
+-            system_font_fallback: system_font_fallback.to_string(),
++            preferred_ui_family: preferred_ui_family.to_owned(),
++            system_ui_fallback: None,
+             missing_glyph_sink: None,
+         }));
+         #[cfg(target_os = "linux")]
+@@ -160,7 +162,7 @@ impl CosmicTextSystem {
+         system
+     }
+
+-    pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
++    pub fn new_without_system_fonts(preferred_ui_family: &str) -> Self {
+         let font_system = FontSystem::new_with_locale_and_db(
+             "en-US".to_string(),
+             cosmic_text::fontdb::Database::new(),
+@@ -175,7 +177,8 @@ impl CosmicTextSystem {
+             loaded_font_ids_by_key: HashMap::default(),
+             font_ids_by_family_cache: HashMap::default(),
+             weight_instances: HashMap::default(),
+-            system_font_fallback: system_font_fallback.to_string(),
++            preferred_ui_family: preferred_ui_family.to_owned(),
++            system_ui_fallback: None,
+             missing_glyph_sink: None,
+         }))
+     }
+@@ -298,47 +301,78 @@ impl PlatformTextSystem for CosmicTextSystem {
+ }
+
+ impl CosmicTextSystemState {
+-    #[cfg(target_os = "linux")]
+-    fn select_system_ui_fallback(&mut self) {
+-        if self.font_system.db().faces().any(|face| {
++    fn has_preferred_ui_family(&self) -> bool {
++        self.font_system.db().faces().any(|face| {
+             face.families
+                 .iter()
+-                .any(|(family, _)| *family == self.system_font_fallback)
+-        }) {
++                .any(|(family, _)| *family == self.preferred_ui_family)
++        })
++    }
++
++    #[cfg(target_os = "linux")]
++    fn select_system_ui_fallback(&mut self) {
++        if self.has_preferred_ui_family() {
+             return;
+         }
+
+-        // Resolve a family, not a face, so each UI weight goes through normal matching.
+-        // Keep unpruned results: a regular-only family can cover the same glyphs as a later one.
+-        // Escape the hyphen so Fontconfig reads it as part of the family name.
+-        let families = gpui_util::new_std_command("fc-match")
+-            .args(["--all", "--format", "%{family[0]}\n", r"sans\-serif:lang=en"])
+-            .output()
+-            .ok()
+-            .filter(|output| output.status.success())
+-            .and_then(|output| String::from_utf8(output.stdout).ok())
+-            .unwrap_or_default();
+-        let mut seen = std::collections::HashSet::new();
+-        for family in families.lines().chain([
++        const BUILT_IN: [&str; 5] = [
+             "Adwaita Sans",
+             "Cantarell",
+             "Noto Sans",
+             "DejaVu Sans",
+             "Liberation Sans",
+-        ]) {
+-            if seen.insert(family) && self.has_ui_weights(family) {
+-                self.system_font_fallback = family.to_owned();
+-                break;
++        ];
++        let fontconfig = |command, args: &[&str]| {
++            gpui_util::new_std_command(command)
++                .args(args)
++                // Escape the hyphen so Fontconfig reads it as part of the family name.
++                .arg(r"sans\-serif:lang=en")
++                .output()
++                .ok()
++                .filter(|output| output.status.success())
++                .and_then(|output| String::from_utf8(output.stdout).ok())
++                .unwrap_or_default()
++        };
++        // Keep unpruned results for ranking, but use the alias expansion to exclude
++        // unrelated families: `fc-match --all` ranks every installed face.
++        let ranked = fontconfig("fc-match", &["--all", "--format", "%{family[0]}\n"]);
++        let expanded = fontconfig("fc-pattern", &["-c", "--format", r"%{[]family{%{family}\n}}"]);
++        // Fontconfig ignores case and blanks in family names. Keep the original
++        // spelling for fontdb, which looks up the family by its stored name.
++        let family_key = |family: &str| {
++            family
++                .chars()
++                .filter(|c| !c.is_whitespace())
++                .flat_map(char::to_lowercase)
++                .collect::<String>()
++        };
++        let sans_serif: std::collections::HashSet<_> =
++            expanded.lines().chain(BUILT_IN).map(family_key).collect();
++        let mut seen = std::collections::HashSet::new();
++        let mut closest = None;
++        for family in ranked.lines().chain(BUILT_IN) {
++            if !seen.insert(family) || !sans_serif.contains(&family_key(family)) {
++                continue;
++            }
++            match self.ui_bold_weight(family) {
++                Some(Weight::BOLD) => {
++                    self.system_ui_fallback = Some(family.to_owned());
++                    return;
++                }
++                Some(_) => {
++                    closest.get_or_insert(family);
++                }
++                None => {}
+             }
+         }
++        // Keep the first qualifying sans-serif when none can draw actual Bold.
++        self.system_ui_fallback = closest.map(str::to_owned);
+     }
+
+     #[cfg(target_os = "linux")]
+-    fn has_ui_weights(&mut self, family: &str) -> bool {
++    fn ui_bold_weight(&mut self, family: &str) -> Option<Weight> {
+         let mut font = gpui::font(family.to_owned());
+-        let Some(candidates) = self.load_family(family, &font.features, None).ok() else {
+-            return false;
+-        };
++        let candidates = self.load_family(family, &font.features, None).ok()?;
+         // Fontconfig may report synthetic weights. Require faces or axis instances we can draw.
+         let [regular, semibold, bold] =
+             [Weight::NORMAL, Weight::SEMIBOLD, Weight::BOLD].map(|weight| {
+@@ -349,8 +383,8 @@ impl CosmicTextSystemState {
+                 let face = self.font_system.db().face(loaded.font.id())?;
+                 (face.style == Style::Normal).then_some(loaded.variable_weight.unwrap_or(face.weight))
+             });
+-        matches!((regular, semibold, bold), (Some(regular), Some(semibold), Some(bold))
+-            if regular == Weight::NORMAL && semibold >= Weight::SEMIBOLD && bold >= semibold)
++        let (regular, semibold, bold) = (regular?, semibold?, bold?);
++        (regular == Weight::NORMAL && semibold >= Weight::SEMIBOLD && bold >= semibold).then_some(bold)
+     }
+
+     fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
+@@ -401,6 +435,9 @@ impl CosmicTextSystemState {
+         for bytes in fonts {
+             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+         }
++        if self.system_ui_fallback.is_some() && self.has_preferred_ui_family() {
++            self.system_ui_fallback = None;
++        }
+         Ok(())
+     }
+
+@@ -451,7 +488,8 @@ impl CosmicTextSystemState {
+             _ => Arc::from(Vec::new()),
+         };
+
+-        let name = gpui::font_name_with_fallbacks(name, &self.system_font_fallback);
++        let ui_family = self.system_ui_fallback.as_deref().unwrap_or(&self.preferred_ui_family);
++        let name = gpui::font_name_with_fallbacks(name, ui_family);
+
+         let families = self
+             .font_system

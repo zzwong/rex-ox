@@ -172,7 +172,7 @@ are vendored. The patch series is:
    and variable weight axes. Explicit font requests and per-glyph fallback
    are unchanged. Apply after renderer entries 1–4. Run
    `cargo test --locked -p rex-gui --test ui_font_fallback` with `fc-match`
-   on `PATH`. The tests swap the alias order and skip both
+   and `fc-pattern` on `PATH`. The tests swap the alias order and skip both
    regular-only and thin-and-bold families. Remove the patch when GPUI
    preserves UI weights without Plex and passes the same checks.
 6. `gpui-pre-wgpu-0.3.14-srgb-transfer.patch`: replace the omitted shader
@@ -181,6 +181,16 @@ are vendored. The patch series is:
    renderer test in a scratch workspace as above. It dispatches the real
    shader on a headless GPU and compares scalar and RGB results with the
    baseline equations, including at and around both breakpoints.
+7. `gpui-pre-wgpu-0.3.14-ui-bold-weight.patch`: prefer a sans-serif fallback
+   that resolves Bold to weight 700 over an earlier family that only offers
+   another heavy weight. Rank with `fc-match --all`, but consider only families
+   in the `fc-pattern -c` sans-serif expansion or the built-in list, ignoring
+   case and whitespace when comparing family names. Keep the first qualifying
+   sans-serif if none can draw Bold. Restore the preferred UI family when GPUI
+   registers it; previous layouts keep their font IDs. Apply after renderer
+   entries 1–6. The `ui_font_fallback` tests cover lowercase spaced aliases and
+   check that serif and monospace Bold do not displace a semibold-only sans-serif.
+   Remove this patch when the locked renderer passes those tests without it.
 
 The `gpui-base` fork stops caret timers in inactive windows; rex-gui sets the
 idle timeout through the published theme API. It remains pinned by revision in

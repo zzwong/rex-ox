@@ -50,4 +50,5 @@ gpui-pre-0.3.14-source-notices.patch
 gpui-pre-linux-0.3.14-source-notices.patch
 gpui-pre-wgpu-0.3.14-source-notices.patch
 gpui-pre-wgpu-0.3.14-srgb-transfer.patch
+gpui-pre-wgpu-0.3.14-ui-bold-weight.patch
 gpui-pre-0.3.14-original-text-example.patch

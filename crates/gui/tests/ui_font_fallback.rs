@@ -1,33 +1,38 @@
 #![cfg(target_os = "linux")]
 
-use std::{fs, process::Command, sync::Arc};
+use std::{borrow::Cow, fs, process::Command, sync::Arc};
 
 use gpui::{Font, FontRun, FontStyle, FontWeight, PlatformTextSystem, RenderGlyphParams, TextSystem, font, point, px};
 use gpui_wgpu::CosmicTextSystem;
 
 const CHILD: &str = "REX_TEST_UI_FONT_FALLBACK";
 const VARIABLE: &str = "Weight Test";
+const VARIABLE_FONT: (&str, &[u8]) = ("weight-test.ttf", include_bytes!("fixtures/weight-test.ttf"));
 const STATIC: &str = "Static Weight Test";
 const STATIC_BOLD: (&str, &[u8]) = ("bold.ttf", include_bytes!("fixtures/static-weight-bold-test.ttf"));
+const STATIC_REGULAR: (&str, &[u8]) = ("regular.ttf", include_bytes!("fixtures/static-weight-regular-test.ttf"));
+const STATIC_SEMIBOLD: (&str, &[u8]) = ("semibold.ttf", include_bytes!("fixtures/static-weight-semibold-test.ttf"));
+const PREFERRED_BOLD: &[u8] = include_bytes!("fixtures/preferred-ui-bold-test.ttf");
 
 fn run_isolated(
     test: &str,
     expected_family: &str,
-    sans_serif: &[&str],
-    sans: &[&str],
-    extra_fonts: &[(&str, &[u8])],
+    aliases: &[(&str, &[&str])],
+    font_files: &[(&str, &[u8])],
 ) -> anyhow::Result<()> {
     let scratch = tempfile::tempdir()?;
     let fonts = scratch.path().join("fonts");
     fs::create_dir(&fonts)?;
-    fs::write(fonts.join("weight-test.ttf"), include_bytes!("fixtures/weight-test.ttf"))?;
-    for (name, bytes) in extra_fonts {
+    for (name, bytes) in font_files {
         fs::write(fonts.join(name), bytes)?;
     }
-    let alias = |name, families: &[&str]| {
-        let prefer: String = families.iter().map(|family| format!("<family>{family}</family>")).collect();
-        format!("<alias><family>{name}</family><prefer>{prefer}</prefer></alias>")
-    };
+    let aliases_xml: String = aliases
+        .iter()
+        .map(|(name, families)| {
+            let prefer: String = families.iter().map(|family| format!("<family>{family}</family>")).collect();
+            format!("  <alias><family>{name}</family><prefer>{prefer}</prefer></alias>\n")
+        })
+        .collect();
     let config = scratch.path().join("fonts.conf");
     fs::write(
         &config,
@@ -37,11 +42,7 @@ fn run_isolated(
 <fontconfig>
   <dir prefix="relative">fonts</dir>
   <cachedir prefix="xdg">fontconfig</cachedir>
-  {}
-  {}
-</fontconfig>"#,
-            alias("sans-serif", sans_serif),
-            alias("sans", sans),
+{aliases_xml}</fontconfig>"#,
         ),
     )?;
     let result = Command::new(std::env::current_exe()?)
@@ -52,7 +53,7 @@ fn run_isolated(
         .output()?;
     assert!(
         result.status.success(),
-        "isolated font test failed (expected {expected_family}, sans-serif order {sans_serif:?}):\n{}\n{}",
+        "isolated font test failed (expected {expected_family}, aliases {aliases:?}):\n{}\n{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
@@ -64,14 +65,13 @@ fn ui_fallback_follows_fontconfig_sans_serif_order() -> anyhow::Result<()> {
     if let Ok(expected_family) = std::env::var(CHILD) {
         assert_regular_family(&expected_family)
     } else {
-        let fonts = [("regular.ttf", &include_bytes!("fixtures/static-weight-regular-test.ttf")[..]), STATIC_BOLD];
+        let fonts = [VARIABLE_FONT, STATIC_REGULAR, STATIC_BOLD];
         for order in [[STATIC, VARIABLE], [VARIABLE, STATIC]] {
             // Keep `sans` ranked separately so an unescaped pattern can't pass by accident.
             run_isolated(
                 "ui_fallback_follows_fontconfig_sans_serif_order",
                 order[0],
-                &order,
-                &[VARIABLE, STATIC],
+                &[("sans-serif", &order), ("sans", &[VARIABLE, STATIC])],
                 &fonts,
             )?;
         }
@@ -88,20 +88,112 @@ fn ui_fallback_skips_a_family_with_thin_and_bold_but_no_regular() -> anyhow::Res
         run_isolated(
             "ui_fallback_skips_a_family_with_thin_and_bold_but_no_regular",
             VARIABLE,
-            &order,
-            &order,
-            &[("thin.ttf", include_bytes!("fixtures/static-weight-thin-test.ttf")), STATIC_BOLD],
+            &[("sans-serif", &order)],
+            &[VARIABLE_FONT, ("thin.ttf", include_bytes!("fixtures/static-weight-thin-test.ttf")), STATIC_BOLD],
+        )
+    }
+}
+
+#[test]
+fn ui_fallback_prefers_bold_over_semibold() -> anyhow::Result<()> {
+    if let Ok(expected_family) = std::env::var(CHILD) {
+        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let bold = Font::default().bold();
+        let ui = TextSystem::new(system.clone()).resolve_font(&bold);
+        assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::BOLD, FontStyle::Normal));
+        assert_matching_advance(&system, ui, &font(expected_family).bold())
+    } else {
+        for alias in [VARIABLE, "weight  test"] {
+            run_isolated(
+                "ui_fallback_prefers_bold_over_semibold",
+                VARIABLE,
+                &[("sans-serif", &[STATIC, alias])],
+                &[VARIABLE_FONT, STATIC_REGULAR, STATIC_SEMIBOLD],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn ui_fallback_keeps_semibold_if_no_family_has_bold() -> anyhow::Result<()> {
+    if std::env::var_os(CHILD).is_some() {
+        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let ui = TextSystem::new(system.clone()).resolve_font(&Font::default().bold());
+        assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::SEMIBOLD, FontStyle::Normal));
+        Ok(())
+    } else {
+        run_isolated(
+            "ui_fallback_keeps_semibold_if_no_family_has_bold",
+            STATIC,
+            &[("sans-serif", &[STATIC])],
+            &[STATIC_REGULAR, STATIC_SEMIBOLD],
+        )
+    }
+}
+
+#[test]
+fn ui_fallback_keeps_semibold_sans_over_non_sans_bold() -> anyhow::Result<()> {
+    if let Ok(expected_family) = std::env::var(CHILD) {
+        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let text_system = TextSystem::new(system.clone());
+        let regular = text_system.resolve_font(&Font::default());
+        assert_matching_advance(&system, regular, &font(expected_family.clone()))?;
+        let bold = text_system.resolve_font(&Font::default().bold());
+        assert_eq!(system.font_weight_and_style(bold)?, (FontWeight::SEMIBOLD, FontStyle::Normal));
+        assert_matching_advance(&system, bold, &font(expected_family).bold())
+    } else {
+        for other in ["serif", "monospace"] {
+            run_isolated(
+                "ui_fallback_keeps_semibold_sans_over_non_sans_bold",
+                STATIC,
+                &[("sans-serif", &[STATIC]), (other, &[VARIABLE])],
+                &[VARIABLE_FONT, STATIC_REGULAR, STATIC_SEMIBOLD],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn registering_the_preferred_ui_family_replaces_the_cached_fallback() -> anyhow::Result<()> {
+    if let Ok(expected_family) = std::env::var(CHILD) {
+        let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
+        let text_system = TextSystem::new(system.clone());
+        let bold = Font::default().bold();
+        let initial = text_system.resolve_font(&bold);
+        assert_matching_advance(&system, initial, &font(expected_family.clone()).bold())?;
+
+        text_system.add_fonts(vec![Cow::Borrowed(STATIC_BOLD.1)])?;
+        assert_eq!(text_system.resolve_font(&bold), initial);
+
+        text_system.add_fonts(vec![Cow::Borrowed(PREFERRED_BOLD)])?;
+        let preferred = text_system.resolve_font(&bold);
+        assert_ne!(preferred, initial, "the UI still uses its startup fallback");
+        assert_matching_advance(&system, preferred, &font("IBM Plex Sans").bold())?;
+        // Existing layouts can still refer to the fallback ID.
+        assert_matching_advance(&system, initial, &font(expected_family).bold())
+    } else {
+        run_isolated(
+            "registering_the_preferred_ui_family_replaces_the_cached_fallback",
+            VARIABLE,
+            &[("sans-serif", &[VARIABLE])],
+            &[VARIABLE_FONT],
         )
     }
 }
 
 fn assert_regular_family(expected_family: &str) -> anyhow::Result<()> {
     let system = Arc::new(CosmicTextSystem::new("IBM Plex Sans"));
-    let expected = system.font_id(&font(expected_family.to_owned()))?;
     let ui = TextSystem::new(system.clone()).resolve_font(&Font::default());
     assert_eq!(system.font_weight_and_style(ui)?, (FontWeight::NORMAL, FontStyle::Normal));
+    assert_matching_advance(&system, ui, &font(expected_family.to_owned()))
+}
+
+fn assert_matching_advance(system: &CosmicTextSystem, ui: gpui::FontId, expected: &Font) -> anyhow::Result<()> {
+    let expected_id = system.font_id(expected)?;
     let m_advance = |id| system.advance(id, system.glyph_for_char(id, 'm').unwrap());
-    assert_eq!(m_advance(ui)?, m_advance(expected)?, "expected regular UI text from {expected_family}");
+    assert_eq!(m_advance(ui)?, m_advance(expected_id)?, "expected UI text from {}", expected.family);
     Ok(())
 }
 
@@ -111,9 +203,8 @@ fn missing_plex_preserves_ui_weight() -> anyhow::Result<()> {
         return run_isolated(
             "missing_plex_preserves_ui_weight",
             VARIABLE,
-            &["Lilex", VARIABLE],
-            &["Lilex", VARIABLE],
-            &[("regular-only-test.ttf", include_bytes!("fixtures/regular-only-test.ttf"))],
+            &[("sans-serif", &["Lilex", VARIABLE])],
+            &[VARIABLE_FONT, ("regular-only-test.ttf", include_bytes!("fixtures/regular-only-test.ttf"))],
         );
     }
 
