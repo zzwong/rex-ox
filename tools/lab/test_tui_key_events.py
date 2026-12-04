@@ -78,13 +78,17 @@ class TuiKeyEvents(TuiLab):
             csi(b"93;5u\x1b[93;5:3u\x1b[91u\x1b[91;1:3u"), "wait-cell:0,14: COPY",
             csi(b"106u\x1b[106;1:2u\x1b[106;1:3u\x1b[27u\x1b[27;1:3u"), "wait-grid:^] ? help",
             "relay-drop:client.key", csi(b"120;;120u"), "wait-relay:cut", "wait-relay:open",
-            "wait-cell:51,5:CSI 120u", "wait-grid:terminal input was dropped", "sleep:0.2", "grid:reconnected",
+            "wait-cell:51,5:CSI 120u", "wait-grid:Couldn't confirm the key was received.", "sleep:0.2",
+            "grid:reconnected",
             csi(b"120;1:2;120u\x1b[120;1:3u\x1b[121;;121u\x1b[121;1:3u"),
             "wait-cell:51,7:CSI 121;1:3u", "grid:recovered", relay=True,
         )
         self.assertEqual((self.root / "Left.wire").read_bytes(), b"\x1b[97u\x1b[97;1:2u\x1b[97;1:3u")
-        self.assertEqual((self.root / "Right.wire").read_bytes(),
-                         b"\x1b[15~\x1b[15;1:3~\x1b[9u\x1b[9;1:3u\x1b[120u\x1b[121u\x1b[121;1:3u")
+        right_wire = (self.root / "Right.wire").read_bytes()
+        self.assertEqual(right_wire, b"\x1b[15~\x1b[15;1:3~\x1b[9u\x1b[9;1:3u\x1b[120u\x1b[121u\x1b[121;1:3u")
+        # The unanswered press reached the addressed pane, but its queued
+        # repeat and release did not, so the pane saw it exactly once.
+        self.assertEqual(right_wire.count(b"\x1b[120u"), 1)
         relay = (self.lab_dir / "logs" / "relay.log").read_text()
         self.assertEqual(set(re.findall(r"down welcome r(\d+)$", relay, re.M)), {str(rev)})
 
