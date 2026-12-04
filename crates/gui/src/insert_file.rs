@@ -3,7 +3,7 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{control, upload, view::SessionView};
+use rex_core::{control, upload};
 
 use super::{Workspace, image_paste::PasteTarget};
 
@@ -26,7 +26,7 @@ impl FileChoice {
             && ws.file_target_ready()
             && self.target.is_current(ws)
             && ws.current_control(self.target.connection)
-            && self.tab.as_deref() == SessionView::of(&ws.view).active_window_id()
+            && self.tab.as_deref() == ws.snapshot().active_window_id()
             && self.focused.as_deref() == ws.chosen_pane()
     }
 }
@@ -50,7 +50,7 @@ impl Workspace {
     fn file_target_ready(&self) -> bool {
         !self.is_switching()
             && self.switches.host.is_none()
-            && self.attachment_connection == self.control_connection
+            && self.last_direct_epoch() == self.accepted_epoch()
             && self.pending_pane_focus().is_none_or(|focus| focus.block.is_some() && !focus.unanswered())
     }
 
@@ -70,7 +70,7 @@ impl Workspace {
     ) {
         // A second invocation replaces the previous chooser, not its target.
         self.file_choice = None;
-        if !self.current_control(self.control_connection) {
+        if !self.current_control(self.accepted_epoch()) {
             self.insert_file_notice("Insert File needs a Rex connection.", cx);
             return;
         }
@@ -84,7 +84,7 @@ impl Workspace {
             origin: cx.entity_id(),
             target,
             navigation: self.navigation,
-            tab: SessionView::of(&self.view).active_window_id().map(str::to_owned),
+            tab: self.snapshot().active_window_id().map(str::to_owned),
             focused,
             retired: Cell::new(false),
         });
@@ -129,7 +129,7 @@ impl Workspace {
                     }
                 };
                 let target = &choice.target;
-                let ctl = ws.ctl.clone().expect("checked live control");
+                let ctl = ws.installed_control().cloned().expect("checked live control");
                 let generation = target.connection;
                 let send = upload::send_on_connection(
                     &ctl,

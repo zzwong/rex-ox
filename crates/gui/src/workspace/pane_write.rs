@@ -142,7 +142,7 @@ impl PaneWrite {
 impl Workspace {
     pub(super) fn earlier_pane_input(&self, connection: u64) -> bool {
         self.focus_order.pane_input_pending(connection)
-            || self.input.as_ref().is_some_and(|input| input.focus_keys_pending(connection, &self.session_id))
+            || self.input.as_ref().is_some_and(|input| input.focus_keys_pending(connection, self.shown_id()))
     }
 
     pub(super) fn write_pane_input(&mut self, block: &str, bytes: &[u8]) {
@@ -155,16 +155,18 @@ impl Workspace {
 
     fn route_pane_write(&mut self, block: &str, data: ReportData<'_>) -> bool {
         let Some(input) = &self.input else { return false };
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         if let Some(queue) = &self.ordered_tx
             && self.earlier_pane_input(connection)
         {
             // A pending paste may not know its lane yet. Keep reports in the
             // same queue as the paste and any later focus changes and keys.
+            // The job tracks its order through `focus_order`, so it can't also borrow the whole root.
+            let session = self.shown_id().to_owned();
             let outcome = queue.queue_pane_write(PaneWrite::charge(data.byte_len()), &self.msg_tx, || {
                 PaneWrite::new(
                     connection,
-                    &self.session_id,
+                    &session,
                     block,
                     input,
                     data.into_owned(),
@@ -182,7 +184,7 @@ impl Workspace {
         } else {
             match data {
                 ReportData::Raw(bytes) => {
-                    input.write(&self.session_id, block, &bytes);
+                    input.write(self.shown_id(), block, &bytes);
                     true
                 }
                 ReportData::Mouse(write) => write.submit(),
@@ -255,14 +257,14 @@ impl Workspace {
         if !self.is_terminal_block(block) {
             return;
         }
-        if self.focus_order.pane_input_pending(self.control_connection) {
+        if self.focus_order.pane_input_pending(self.accepted_epoch()) {
             self.queue_pane_text(block.to_owned(), text, cx);
             return;
         }
         self.prepare_terminal_input(block, cx);
         let bracketed = self.terms.get(block).is_some_and(|t| t.pane.bracketed_paste());
         if let Some(input) = &self.input {
-            input.paste(&self.session_id, block, &text, bracketed);
+            input.paste(self.shown_id(), block, &text, bracketed);
             if !text.is_empty() {
                 self.note_pane_key();
             }

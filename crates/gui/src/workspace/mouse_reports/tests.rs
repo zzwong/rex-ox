@@ -134,7 +134,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
         workspace
             .update(app, |ws, _, cx| {
                 ws.control_connection = connection;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(1);
                 let replace_pane = |view: &mut Value| {
                     view["windows"][0]["focused_block_id"] = json!("b2");
@@ -152,7 +152,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                 }
                 ws.on_msg(
                     Msg::RecoveredView {
-                        control_id: ws.control_incarnation,
+                        control_id: ws.incarnation(),
                         attach_outcome: None,
                         connection,
                         session: "s".into(),
@@ -163,7 +163,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                     cx,
                 );
                 if matches!(after, AfterReconnect::NewerView | AfterReconnect::NewerViewReplacedPane) {
-                    assert_eq!(ws.revision, 2);
+                    assert_eq!(ws.view_floor(), 2);
                 }
             })
             .unwrap();

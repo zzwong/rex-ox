@@ -31,18 +31,17 @@ pub(super) type HeldKeys = HashMap<u32, HeldKey>;
 impl Workspace {
     fn terminal_key_connection(&self) -> u64 {
         // A resumed client keeps its attachment even before the workspace handles Back.
-        let attached = self.attachment_connection;
-        self.ctl.as_ref().map_or(attached, |ctl| {
+        let attached = self.last_direct_epoch();
+        self.installed_control().map_or(attached, |ctl| {
             let current = ctl.connection();
             if !ctl.same_client_on_connection(attached, current) {
                 return attached;
             }
             // An earlier choice can still be queued on the old socket. Keep the key
             // there so TerminalInput refuses it instead of sending to the old focus.
-            if current != self.control_connection
-                && (self.focus_order.pending(self.control_connection) || self.pending_pane_focus().is_some())
-            {
-                return self.control_connection;
+            let accepted = self.accepted_epoch();
+            if current != accepted && (self.focus_order.pending(accepted) || self.pending_pane_focus().is_some()) {
+                return accepted;
             }
             current
         })
@@ -66,9 +65,9 @@ impl Workspace {
         }
         let connection = self.terminal_key_connection();
         let focus = self.pending_pane_focus();
-        let focus_queued = self.focus_order.pending(self.control_connection);
+        let focus_queued = self.focus_order.pending(self.accepted_epoch());
         if focus.is_some_and(|focus| focus.block.is_none())
-            || self.focus_order.pane_input_pending(self.control_connection)
+            || self.focus_order.pane_input_pending(self.accepted_epoch())
         {
             self.send_key_after_focus_on(connection, key, prefix, physical);
             self.note_pane_key();
@@ -88,7 +87,7 @@ impl Workspace {
                     physical.pair_release &=
                         key.action == "press" && prefix.is_empty() && self.reports_key_releases(&block);
                     if let Some(hold) = input.physical_key_on_connection(
-                        &self.session_id,
+                        self.shown_id(),
                         (connection, &block),
                         key.to_json(),
                         prefix,
@@ -99,9 +98,9 @@ impl Workspace {
                     }
                 }
             } else if pin {
-                input.key_to_block_on_connection(connection, &self.session_id, &block, key.to_json(), prefix);
+                input.key_to_block_on_connection(connection, self.shown_id(), &block, key.to_json(), prefix);
             } else {
-                input.focused_key_on_connection(connection, &self.session_id, &block, key.to_json(), prefix);
+                input.focused_key_on_connection(connection, self.shown_id(), &block, key.to_json(), prefix);
             }
             self.note_pane_key();
             self.ends.typed(&block, Instant::now());
@@ -127,13 +126,13 @@ impl Workspace {
         if key.action == "repeat"
             && let Some(held) = physical.and_then(|physical| self.held_terminal_keys.get(&physical.code))
         {
-            let deferred = held.repeat(&key, prefix, self.focus_order.pane_input_pending(self.control_connection));
+            let deferred = held.repeat(&key, prefix, self.focus_order.pane_input_pending(self.accepted_epoch()));
             self.queue_ordered_key(deferred);
             return;
         }
         let Some(input) = &self.input else { return };
         let defer =
-            self.ordered_tx.is_some() && connection == self.control_connection && self.focus_order.pending(connection);
+            self.ordered_tx.is_some() && connection == self.accepted_epoch() && self.focus_order.pending(connection);
         let physical = physical.map(|mut physical| {
             // We don't know which pane will receive the press. Keep the pair if a possible receiver reports releases.
             physical.pair_release &= key.action == "press"
@@ -142,7 +141,7 @@ impl Workspace {
             physical
         });
         let (deferred, hold) =
-            input.key_after_focus(connection, &self.session_id, key.to_json(), prefix, physical, defer);
+            input.key_after_focus(connection, self.shown_id(), key.to_json(), prefix, physical, defer);
         self.queue_ordered_key(deferred);
         if let Some((hold, physical)) = hold.zip(physical) {
             self.hold_terminal_key(physical.code, key, hold);
@@ -153,7 +152,7 @@ impl Workspace {
         if let Some((key, worker)) = key.zip(self.ordered_tx.as_ref()) {
             let _queued = worker.send(Ordered::KeyAfterFocus {
                 key,
-                sent: self.focus_order.track(self.control_connection),
+                sent: self.focus_order.track(self.accepted_epoch()),
                 discard: Default::default(),
             });
             #[cfg(feature = "terminal-bench")]
@@ -194,7 +193,7 @@ impl Workspace {
             action: "release",
             ..RexKey::default()
         };
-        if self.focus_order.pane_input_pending(self.control_connection) {
+        if self.focus_order.pane_input_pending(self.accepted_epoch()) {
             let release = held.input.release_ordered(release.to_json());
             self.queue_ordered_key(release);
         } else {

@@ -103,9 +103,9 @@ fn a_chooser_cannot_survive_visiting_another_pane_and_returning() {
                 .window
                 .update(cx, |ws, _, _| {
                     for block in ["b2", "b1"] {
-                        let mut view = ws.view.clone();
+                        let mut view = ws.snapshot().raw().clone();
                         view["windows"][0]["focused_block_id"] = json!(block);
-                        view["revision"] = json!(ws.revision + 1);
+                        view["revision"] = json!(ws.view_floor() + 1);
                         ws.on_view(view);
                         assert_eq!(ws.chosen_pane(), Some(block));
                     }

@@ -38,8 +38,8 @@ use crate::{
     workspace::{
         Command, Link, Msg, ShownLease, SwitchHandoff, Workspace,
         tests::{
-            accept_test_stream_with_limit, with_test_clipboard_workspace, with_test_workspace_then,
-            with_test_workspace_using,
+            accept_test_stream_with_limit, reinstall_test_control_at_accepted_epoch, with_test_clipboard_workspace,
+            with_test_workspace_then, with_test_workspace_using,
         },
     },
 };
@@ -99,7 +99,7 @@ impl Peer {
         }]});
         ws.link = Link::Up;
         ws.control_connection = self.ctl.connection();
-        ws.attachment_connection = ws.control_connection;
+        ws.attachment_connection = ws.accepted_epoch();
         ws.ctl = Some(self.ctl.clone());
         ws.input = Some(TerminalInput::new(self.ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));
     }
@@ -541,7 +541,7 @@ fn paste_reservation_cannot_cross_a_reconnect_after_target_validation() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, _| {
-                        assert_eq!(ws.control_connection, target.connection);
+                        assert_eq!(ws.accepted_epoch(), target.connection);
                         assert!(ws.reserve_pane_paste(&target, None, false).is_none());
                     })
                     .unwrap();
@@ -693,7 +693,7 @@ fn late_clipboard_results_are_dropped_after_pane_connection_or_owner_changes() {
                                     ws.closed.insert(A.into());
                                 }
                                 "connection" => ws.control_connection += 1,
-                                "control" => ws.control_incarnation += 1,
+                                "control" => reinstall_test_control_at_accepted_epoch(ws),
                                 _ => {}
                             }
                         })
@@ -1032,7 +1032,7 @@ fn queued_press_blocks_its_release_when_the_paste_finishes_during_enqueue() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, _| {
-                        let finishing_paste = ws.focus_order.track_pane_input(ws.control_connection);
+                        let finishing_paste = ws.focus_order.track_pane_input(ws.accepted_epoch());
                         ws.ordered_tx.as_ref().unwrap().before_pane_write(move || drop(finishing_paste));
                         ws.write(A, b"\x1b[<0;1;1M");
                         ws.write(A, b"\x1b[<0;1;1m");
@@ -1084,7 +1084,7 @@ fn click_waits_for_enters_reply(test: &'static str, click_while_pasting: bool) {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, _| {
-                        assert!(!ws.focus_order.pending(ws.control_connection));
+                        assert!(!ws.focus_order.pending(ws.accepted_epoch()));
                         ws.write(A, b"\x1b[<0;1;1M");
                     })
                     .unwrap()
@@ -1111,13 +1111,13 @@ fn start_ordered(ws: &mut Workspace, ctl: &Control) {
     for block in [A, B] {
         ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
     }
-    let attachments = crate::workspace::Attachments::new(ctl.clone(), ws.control_connection, SESSION.into());
+    let attachments = crate::workspace::Attachments::new(ctl.clone(), ws.accepted_epoch(), SESSION.into());
     ws.rt.spawn(crate::workspace::ordered_queue::run_ordered(
         rx,
         ctl.clone(),
         attachments,
         ws.msg_tx.clone(),
-        ws.control_incarnation,
+        ws.incarnation(),
     ));
 }
 
@@ -1129,17 +1129,12 @@ fn drive(app: &mut gpui_kit::TestApp, peer: &Peer) {
 }
 
 fn show_focus(ws: &mut Workspace, block: &str, revision: u64, cx: &mut gpui_kit::Context<Workspace>) {
-    let mut view = ws.view.clone();
+    let mut view = ws.snapshot().raw().clone();
     view["session_id"] = json!(SESSION);
     view["revision"] = json!(revision);
     view["windows"][0]["focused_block_id"] = json!(block);
     ws.on_msg(
-        Msg::View {
-            control_id: ws.control_incarnation,
-            connection: ws.control_connection,
-            session: SESSION.into(),
-            view,
-        },
+        Msg::View { control_id: ws.incarnation(), connection: ws.accepted_epoch(), session: SESSION.into(), view },
         cx,
     );
 }
@@ -1291,7 +1286,7 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
         peer.reply(&focus, json!({"payload": {"revision": 2}}));
         let view = peer.request("session.view");
         app.update(|cx| {
-            workspace.update(cx, |ws, _, _| assert!(ws.focus_order.pending(ws.control_connection))).unwrap();
+            workspace.update(cx, |ws, _, _| assert!(ws.focus_order.pending(ws.accepted_epoch()))).unwrap();
         });
         peer.reply_with_focus(&view, focused_after);
         if focused_after == B {
@@ -1367,7 +1362,7 @@ fn failed_text_write_discards_later_text_in_a_but_leaves_other_pane_input_and_im
             assert_eq!(report["payload"]["args"]["data"], "\x1b[<0;1;1M");
             app.update(|cx| {
                 workspace
-                    .update(cx, |ws, _, _| assert!(ws.focus_order.pane_input_pending(ws.control_connection)))
+                    .update(cx, |ws, _, _| assert!(ws.focus_order.pane_input_pending(ws.accepted_epoch())))
                     .unwrap();
             });
             peer.reply(&report, json!({"payload": {}}));
@@ -1506,7 +1501,7 @@ fn ordered_focus_paste_enter(
                         let second = layers[0]["blocks"].as_array_mut().unwrap().pop().unwrap();
                         if restore {
                             layers.push(json!({"layer_id": "fixture-float", "kind": "floating", "state": "minimized", "blocks": [second]}));
-                            ws.float_shelf.accept_tab(Some(crate::float_shelf::Tab::new(ws.control_connection, &ws.server, SESSION, "w1")));
+                            ws.float_shelf.accept_tab(Some(crate::float_shelf::Tab::new(ws.accepted_epoch(), ws.endpoint(), SESSION, "w1")));
                         }
                     }
                 })
@@ -1746,7 +1741,7 @@ fn a_fresh_paste_after_unanswered_focus_checks_the_current_view() {
                     .unwrap()
             });
             let read = peer.request("session.view");
-            let mut view = app.update(|cx| workspace.read(cx).unwrap().view.clone());
+            let mut view = app.update(|cx| workspace.read(cx).unwrap().snapshot().raw().clone());
             view["revision"] = json!(3);
             view["windows"][0]["focused_block_id"] = json!(A);
             peer.reply(&read, json!({"payload": view}));
@@ -1846,13 +1841,13 @@ fn relative_focus_does_not_reuse_the_only_pane_while_a_new_tab_is_pending() {
                         let (tx, worker) = crate::workspace::ordered_queue::channel();
                         ws.ordered_tx = Some(tx);
                         let attachments =
-                            crate::workspace::Attachments::new(peer.ctl.clone(), ws.control_connection, SESSION.into());
+                            crate::workspace::Attachments::new(peer.ctl.clone(), ws.accepted_epoch(), SESSION.into());
                         drop(ws.rt.spawn(crate::workspace::ordered_queue::run_ordered(
                             worker,
                             peer.ctl.clone(),
                             attachments,
                             ws.msg_tx.clone(),
-                            ws.control_incarnation,
+                            ws.incarnation(),
                         )));
                         ws.command_in(Command::CyclePane(true), window, cx);
                         ws.command_in(Command::NewTab, window, cx);
@@ -2043,15 +2038,15 @@ fn focus_cannot_overtake_key(test: &'static str, queued: bool) {
                         tx.send(Ordered::Call("fixture.hold".into(), json!({}))).ok().unwrap();
                     }
                     ws.ordered_tx = Some(tx);
-                    let _pending = queued.then(|| ws.focus_order.track(ws.control_connection));
+                    let _pending = queued.then(|| ws.focus_order.track(ws.accepted_epoch()));
                     let attachments =
-                        crate::workspace::Attachments::new(peer.ctl.clone(), ws.control_connection, SESSION.into());
+                        crate::workspace::Attachments::new(peer.ctl.clone(), ws.accepted_epoch(), SESSION.into());
                     drop(ws.rt.spawn(crate::workspace::ordered_queue::run_ordered(
                         worker,
                         peer.ctl.clone(),
                         attachments,
                         ws.msg_tx.clone(),
-                        ws.control_incarnation,
+                        ws.incarnation(),
                     )));
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"\x1b[>2u");
@@ -2108,7 +2103,7 @@ fn review_returning_to_the_cached_pane_pins_keys_until_the_focus_request_is_sent
                         peer.install(ws);
                         ws.ordered_tx = Some(tx);
                         ws.focus_pane(B, cx);
-                        let _pending = ws.focus_order.track(ws.control_connection);
+                        let _pending = ws.focus_order.track(ws.accepted_epoch());
                         ws.focus_pane(A, cx);
                         assert_eq!(ws.focused_block().as_deref(), Some(A));
                         ws.send_key(RexKey::named("enter"), cx);
@@ -2143,7 +2138,7 @@ fn review_remote_keys_ignore_a_queued_local_pane_choice() {
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
                         ws.ordered_tx = Some(tx);
-                        let _pending = ws.focus_order.track(ws.control_connection);
+                        let _pending = ws.focus_order.track(ws.accepted_epoch());
                         ws.focus_pane(B, cx);
                         for block in [None, Some(A)] {
                             ws.check_remote_send_key(block).unwrap();
@@ -2188,7 +2183,7 @@ fn review_printable_key_uses_the_receiving_panes_release_mode() {
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
                         ws.ordered_tx = Some(tx);
-                        let _pending = ws.focus_order.track(ws.control_connection);
+                        let _pending = ws.focus_order.track(ws.accepted_epoch());
                         let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                         terminal.vt_write(b"\x1b[>2u");
                         ws.terms.insert(B.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
@@ -2245,15 +2240,15 @@ fn a_same_socket_session_switch_cancels_the_queued_paste_and_rejects_a_late_view
                         peer.install(ws);
                         start_ordered(ws, &peer.ctl);
                         accept_palette_paste(ws, window, cx);
-                        let connection = ws.control_connection;
-                        let control_id = ws.control_incarnation;
-                        let mut old_view = ws.view.clone();
+                        let connection = ws.accepted_epoch();
+                        let control_id = ws.incarnation();
+                        let mut old_view = ws.snapshot().raw().clone();
                         old_view["revision"] = json!(2);
                         let (shown, mut applied) = tokio::sync::oneshot::channel();
                         ws.switches.attempt = Some(1);
                         ws.on_msg(
                             Msg::Switched {
-                                control_id: ws.control_incarnation,
+                                control_id: ws.incarnation(),
                                 attach_outcome: None,
                                 connection,
                                 seq: 1,
@@ -2307,23 +2302,23 @@ fn an_early_view_is_enough_even_if_the_recovery_read_fails() {
             workspace
                 .update(cx, |ws, window, cx| {
                     peer.install(ws);
-                    let connection = ws.control_connection;
+                    let connection = ws.accepted_epoch();
                     ws.attachment_connection -= 1;
                     ws.theme_delivery.suspend();
-                    let mut view = ws.view.clone();
+                    let mut view = ws.snapshot().raw().clone();
                     view["windows"][0]["focused_block_id"] = json!(B);
                     view["revision"] = json!(2);
                     for id in [A, B] {
                         ws.streams.insert(id.into(), tokio::sync::watch::channel(()).0.into());
                     }
                     ws.on_msg(
-                        Msg::View { control_id: ws.control_incarnation, connection, session: SESSION.into(), view },
+                        Msg::View { control_id: ws.incarnation(), connection, session: SESSION.into(), view },
                         cx,
                     );
                     assert_eq!(ws.focused_block().as_deref(), Some(B));
                     ws.on_msg(
                         Msg::RecoveredView {
-                            control_id: ws.control_incarnation,
+                            control_id: ws.incarnation(),
                             attach_outcome: None,
                             connection,
                             session: SESSION.into(),
@@ -2334,7 +2329,7 @@ fn an_early_view_is_enough_even_if_the_recovery_read_fails() {
                         cx,
                     );
                     // Notification navigation uses the recovery generation, not the view's arrival order.
-                    assert_eq!(ws.attachment_connection, connection);
+                    assert_eq!(ws.last_direct_epoch(), connection);
                     ws.command_in(Command::Paste, window, cx);
                 })
                 .unwrap();

@@ -190,9 +190,9 @@ pub struct PanePaste {
 
 impl PanePaste {
     pub(super) fn apply(self, ws: &mut Workspace, cx: &mut Context<Workspace>) {
-        if self.control_id == ws.control_incarnation
+        if self.control_id == ws.incarnation()
             && ws.current_control(self.connection)
-            && self.session == ws.session_id
+            && self.session == ws.shown_id()
             && !self.started.is_closed()
         {
             if let Some((focus, view)) = self.refreshed {
@@ -216,7 +216,7 @@ pub(super) struct PasteTarget {
 
 impl PasteTarget {
     fn session_is_shown(&self, ws: &Workspace) -> bool {
-        self.server == ws.server && self.session == ws.session_id && !ws.shown_destroyed
+        self.server == ws.endpoint() && self.session == ws.shown_id() && !ws.was_destroyed()
     }
 
     fn pane_is_present(&self, ws: &Workspace) -> bool {
@@ -224,9 +224,9 @@ impl PasteTarget {
     }
 
     pub(super) fn is_current(&self, ws: &Workspace) -> bool {
-        ws.control_incarnation == self.control
-            && ws.control_connection == self.connection
-            && ws.ctl.as_ref().is_none_or(|ctl| ctl.connection() == self.connection)
+        ws.incarnation() == self.control
+            && ws.accepted_epoch() == self.connection
+            && ws.installed_control().is_none_or(|ctl| ctl.connection() == self.connection)
             && self.pane_is_present(ws)
     }
 }
@@ -235,10 +235,10 @@ impl Workspace {
     pub(super) fn pane_paste_target(&self, block: Option<String>) -> Option<PasteTarget> {
         let target = PasteTarget {
             block: block.or_else(|| self.focused_block())?,
-            session: self.session_id.clone(),
-            server: self.server.clone(),
-            connection: self.control_connection,
-            control: self.control_incarnation,
+            session: self.shown_id().to_owned(),
+            server: self.endpoint().to_owned(),
+            connection: self.accepted_epoch(),
+            control: self.incarnation(),
         };
         (!target.session.is_empty() && target.pane_is_present(self)).then_some(target)
     }
@@ -271,7 +271,7 @@ impl Workspace {
             }
             return;
         }
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         let Some((worker, input)) = self.ordered_tx.as_ref().zip(self.input.as_ref()) else {
             self.start_pane_paste(block.or_else(|| self.chosen_pane().map(str::to_owned)), content, None, &[], cx);
             return;
@@ -280,7 +280,7 @@ impl Workspace {
             if focus.unanswered() {
                 Some(FocusBeforePaste::Refresh(focus.revision.clone()))
             } else {
-                focus.unseen_at(self.revision).then(|| FocusBeforePaste::Pending(focus.revision.clone()))
+                focus.unseen_at(self.view_floor()).then(|| FocusBeforePaste::Pending(focus.revision.clone()))
             }
         });
         let block = if prior_focus.is_none() {
@@ -300,10 +300,10 @@ impl Workspace {
         };
         let paste = QueuedPaste {
             connection,
-            session: self.session_id.clone(),
+            session: self.shown_id().to_owned(),
             prior_focus,
-            view: self.paste_view.subscribe(),
-            earlier_keys: input.focus_fence(connection, &self.session_id),
+            view: self.view_progress(),
+            earlier_keys: input.focus_fence(connection, self.shown_id()),
             input_receipt: self.connection_receipt.input.clone(),
             block,
             content,
@@ -455,7 +455,7 @@ impl Workspace {
         if !target.is_current(self) {
             return Err(NEEDS_TERMINAL);
         }
-        let ctl = self.ctl.clone().filter(control::Control::is_up).ok_or(DISCONNECTED)?;
+        let ctl = self.installed_control().filter(|ctl| ctl.is_up()).cloned().ok_or(DISCONNECTED)?;
         if self.current_control_revision().is_some_and(|revision| revision < MIN_REVISION) {
             return Err(UNSUPPORTED);
         }

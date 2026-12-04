@@ -83,10 +83,12 @@ impl Workspace {
     }
 
     pub(super) fn fetch_keymap_with_completion(&mut self, ready: Option<tokio::sync::oneshot::Sender<()>>) {
-        let (Some(ctl), Some(revision)) = (self.ctl.clone(), self.current_control_revision()) else { return };
+        let (Some(ctl), Some(revision)) = (self.installed_control().cloned(), self.current_control_revision()) else {
+            return;
+        };
         self.keymap_request += 1;
         let request = self.keymap_request;
-        let epoch = self.control_connection;
+        let epoch = self.accepted_epoch();
         let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
         if revision < rex_core::open_request::MIN_REVISION
             && let Some(actions) = req["actions"].as_array_mut()
@@ -94,7 +96,7 @@ impl Workspace {
             actions.retain(|action| action["name"] != rex_core::open_request::ACTION);
         }
         let tx = self.msg_tx.clone();
-        let incarnation = self.control_incarnation;
+        let incarnation = self.incarnation();
         self.rt.spawn(async move {
             // If keymap lookup fails, recovery still proceeds with built-in shortcuts.
             let value = ctl.call_on_connection(epoch, "client.keymap", req).await.ok();
@@ -169,7 +171,7 @@ impl Workspace {
 
     pub(super) fn apply_current_keymap(&mut self, request: u64, value: Value, cx: &mut Context<Self>) {
         self.take_keymap(&value);
-        self.keymap_stamp = Some((self.control_connection, request));
+        self.keymap_stamp = Some((self.accepted_epoch(), request));
         if let Some(palette) = &mut self.palette {
             palette.refresh_key_hints(&self.keys);
         }
@@ -184,7 +186,7 @@ impl Workspace {
     pub(super) fn on_keymap_changed(&mut self, ev: &Value) {
         let hash = ev["payload"]["hash"].as_str();
         // Returning to the displayed hash still supersedes any outstanding reply.
-        if self.keymap_stamp != Some((self.control_connection, self.keymap_request))
+        if self.keymap_stamp != Some((self.accepted_epoch(), self.keymap_request))
             || self.server_keymap.as_ref().is_none_or(|m| Some(m.hash.as_str()) != hash)
         {
             self.fetch_keymap();
@@ -422,7 +424,7 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
-            if let Some(cmd) = crate::hints::follow(k, &self.view) {
+            if let Some(cmd) = crate::hints::follow(k, self.snapshot().raw()) {
                 self.leader = None;
                 self.command_from_key(cmd, SwitchIntent::Chosen, window, cx);
             } else if !is_modifier(&k.key) {

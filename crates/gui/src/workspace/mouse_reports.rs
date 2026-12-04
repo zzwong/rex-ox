@@ -84,18 +84,18 @@ impl Workspace {
         if self.mouse_reports.pending.len() >= MAX_PENDING {
             return None;
         }
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         if let Some(input) = &self.input {
             if !self.current_control(connection)
-                || self.attachment_connection != connection
-                || self.shown_destroyed
+                || self.last_direct_epoch() != connection
+                || self.was_destroyed()
                 || self.mouse_reports.pending.iter().any(|report| {
                     report.block == block && report.check.is_some_and(|check| check.connection == connection)
                 })
             {
                 return None;
             }
-            let (hold, write) = input.prepare_mouse_press(connection, &self.session_id, block, bytes)?;
+            let (hold, write) = input.prepare_mouse_press(connection, self.shown_id(), block, bytes)?;
             return self.write_mouse_input(block, write).then(|| ReportPress {
                 unshifted,
                 hold: Some(Box::new(hold)),
@@ -148,10 +148,10 @@ impl Workspace {
 
     pub(super) fn on_recovered_mouse_view(&mut self, connection: u64, lease: ShownLease, view: Value) -> bool {
         let view = session::unwrap_view(view);
-        let confirmed = lease == ShownLease::Confirmed && SessionView::of(&view).supersedes(&self.session_id, 0);
+        let confirmed = lease == ShownLease::Confirmed && SessionView::of(&view).supersedes(self.shown_id(), 0);
         // Attachment confirmation is independent of whether its layout wins the revision check.
         let installed = self.apply_view(view);
-        if confirmed && !self.older_than_tab_transfer(&self.session_id, &self.view) {
+        if confirmed && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw()) {
             self.mouse_reports.recovered = Some(connection);
             self.check_recovered_mouse_modes();
         }
@@ -159,11 +159,10 @@ impl Workspace {
     }
 
     fn check_recovered_mouse_modes(&mut self) {
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         if self.mouse_reports.recovered != Some(connection) || !self.current_control(connection) {
             return;
         }
-        let Some(ctl) = &self.ctl else { return };
         self.mouse_reports.retain(|report| report.press_connection == connection || report.recovery_mode.is_some());
         self.mouse_reports.batch += 1;
         let check = Check { connection, batch: self.mouse_reports.batch };
@@ -177,10 +176,11 @@ impl Workspace {
                 blocks.insert(report.block.clone());
             }
         }
+        let Some(ctl) = self.installed_control() else { return };
         // The control link can recover before the terminal stream catches up.
         // Check the live PTY mode, not just the last mode the mirror displayed.
         for block in blocks {
-            let payload = json!({"session_id": self.session_id, "block_id": block, "method": "modes", "args": {}});
+            let payload = json!({"session_id": self.shown_id(), "block_id": block, "method": "modes", "args": {}});
             let response = ctl.request_on_connection(connection, "block.method", payload);
             let tx = self.msg_tx.clone();
             self.rt.spawn(async move {
@@ -198,8 +198,8 @@ impl Workspace {
         // Recovery cannot wait for earlier input; it could change the mode we just checked.
         let valid = !self.earlier_pane_input(check.connection)
             && mode.is_some()
-            && self.terminal_presence(&self.session_id, &block) == Some(true)
-            && !self.older_than_tab_transfer(&self.session_id, &self.view)
+            && self.terminal_presence(self.shown_id(), &block) == Some(true)
+            && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
             && self.mouse_mode(&block) == mode;
         self.mouse_reports.pending.retain_mut(|report| {
             if report.block == block && report.check == Some(check) {

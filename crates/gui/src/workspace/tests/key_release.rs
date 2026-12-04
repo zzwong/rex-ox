@@ -14,9 +14,9 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
             ws.view = view;
             ws.link = Link::Up;
             ws.control_connection = ctl.connection();
-            ws.attachment_connection = ws.control_connection;
+            ws.attachment_connection = ws.accepted_epoch();
             ws.control_state.install_bootstrap(ws.accepted_epoch());
-            ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.session_id.clone()));
+            ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
             ws.ctl = Some(ctl.clone());
             ws.input = Some(TerminalInput::new(ctl.clone(), rt.clone(), |_| {}));
             for block in ["b1", "b2"] {
@@ -84,7 +84,7 @@ async fn answer(peer: &mut TestPeer, request: &Value, payload: Value) {
 
 fn focus_pane(ws: WindowHandle<Workspace>, cx: &mut App, block: &str) {
     ws.update(cx, |ws, _, _| {
-        ws.show_session(ws.session_id.clone(), SessionTarget::ExactPane(block.into()));
+        ws.show_session(ws.shown_id().to_owned(), SessionTarget::ExactPane(block.into()));
         ws.view["windows"][0]["focused_block_id"] = json!(block);
         assert_eq!(ws.focused_block().as_deref(), Some(block));
     })
@@ -281,6 +281,55 @@ fn check_handled_press(name: &'static str, known_binding: bool) {
 }
 
 #[::core::prelude::v1::test]
+fn early_key_requires_client_continuity_before_back() {
+    with_test_workspace(module_path!(), "early_key_requires_client_continuity_before_back", |ws, cx| {
+        for resumed in [true, false] {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+            let (ctl, mut events, peer) = rt.block_on(connect_test_peer(&listener));
+            let (tx, mut reports) = mpsc::unbounded_channel();
+            ws.update(cx, |ws, _, _| {
+                install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), move |notice| {
+                    let _ = tx.send(notice);
+                });
+            })
+            .unwrap();
+            drop(peer);
+            let mut peer = rt.block_on(async {
+                let lost = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap();
+                assert!(matches!(lost, Some(control::Event::Lost(_))));
+                let peer = accept_test_peer(&listener, resumed).await;
+                let back = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap();
+                assert!(matches!(back, Some(control::Event::Back { connection: 2, resumed: r, .. }) if r == resumed));
+                peer
+            });
+            let key = rex_core::keys::RexKey::named("f9");
+            ws.update(cx, |ws, _, cx| {
+                assert_eq!(ws.accepted_epoch(), 1);
+                assert_eq!(ws.last_direct_epoch(), 1);
+                assert_eq!(ws.shown_id(), "fixture");
+                assert_eq!(ws.focused_block().as_deref(), Some("b1"));
+                assert!(ws.pending_pane_focus().is_none() && !ws.focus_order.pending(1));
+                ws.send_key(key.clone(), cx);
+            })
+            .unwrap();
+            rt.block_on(async {
+                if resumed {
+                    let press = expect_key(&mut peer, "f9", "press").await;
+                    assert_eq!(press["payload"], json!({"session_id": "fixture", "key": key.to_json()}));
+                    answer(&mut peer, &press, json!({"handled":false})).await;
+                } else {
+                    assert_eq!(reports.try_recv().unwrap(), rex_core::input::KEY_NOT_SENT);
+                }
+                quiet(&mut peer).await;
+                assert!(reports.try_recv().is_err());
+                ctl.close();
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn a_replacement_connection_cannot_receive_keys_for_the_old_attachment() {
     with_test_workspace(
         module_path!(),
@@ -371,14 +420,14 @@ fn back_keeps_a_press_already_accepted_on_the_resumed_connection() {
         let (tx, mut worker) = ordered_queue::channel();
         let _pending = ws
             .update(cx, |ws, _, _| {
-                assert_eq!(ws.attachment_connection, 1);
-                assert_eq!(ws.control_connection, 2);
+                assert_eq!(ws.last_direct_epoch(), 1);
+                assert_eq!(ws.accepted_epoch(), 2);
                 ws.ordered_tx = Some(tx);
                 // Keep focus on the ordered worker rather than taking its immediate path.
                 let pending = ws.focus_order.track(2);
                 ws.submit_focus(
                     "session.focus_direction",
-                    json!({"session_id": ws.session_id, "direction": "right", "wrap": true}),
+                    json!({"session_id": ws.shown_id(), "direction": "right", "wrap": true}),
                 );
                 pending
             })

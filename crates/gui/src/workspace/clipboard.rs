@@ -12,7 +12,6 @@ use rex_core::{
     clipboard::{Chunk, Write},
     control::Control,
     server::canonical_address,
-    view::SessionView,
 };
 use serde_json::Value;
 
@@ -126,7 +125,7 @@ impl Workspace {
             // Join before releasing the dormant scope: it may be the same one.
             history: cx.default_global::<ClipboardState>().history(instance),
             connection,
-            client: self.ctl.as_ref().and_then(|ctl| ctl.client_on_connection(connection)),
+            client: self.installed_control().and_then(|ctl| ctl.client_on_connection(connection)),
             admitted_at: Instant::now(),
         });
     }
@@ -144,13 +143,14 @@ impl Workspace {
 
     fn clipboard_pane(&self, block: &str) -> PaneKey {
         // The same pane may be reached through different server addresses.
-        let host = SessionView::of(&self.view)
+        let host = self
+            .snapshot()
             .block(block)
             .and_then(|block| block.raw()["host_id"].as_str())
             .filter(|host| !host.is_empty());
         let origin =
-            host.map_or_else(|| Origin::Endpoint(canonical_address(&self.server)), |host| Origin::Host(host.into()));
-        ((origin, self.session_id.clone()), block.to_owned())
+            host.map_or_else(|| Origin::Endpoint(canonical_address(self.endpoint())), |host| Origin::Host(host.into()));
+        ((origin, self.shown_id().to_owned()), block.to_owned())
     }
 
     fn accept_clipboard_write(&mut self, block: &str, window: &Window, cx: &mut Context<Self>) -> bool {
@@ -166,7 +166,7 @@ impl Workspace {
             || self.has_waiting_question()
             || self.pending_terminal_link.is_some()
             || self.rename.is_some();
-        if !dialog_open && self.chosen_pane() == Some(block) && !self.shown_destroyed && !self.closed.contains(block) {
+        if !dialog_open && self.chosen_pane() == Some(block) && !self.was_destroyed() && !self.closed.contains(block) {
             return true;
         }
         let now = cx.background_executor().now();
@@ -186,8 +186,8 @@ impl Workspace {
 
     fn accept_clipboard_read(&mut self, source: &ReadSource, window: &Window, cx: &mut Context<Self>) -> bool {
         cx.entity_id() == source.origin
-            && self.session_id == source.session
-            && self.control_incarnation == source.control_incarnation
+            && self.shown_id() == source.session
+            && self.incarnation() == source.control_incarnation
             && self.current_control(source.connection)
             // A slow read must not undo a later clipboard write.
             && cx.global::<ClipboardState>().last_written < source.copy
@@ -196,7 +196,7 @@ impl Workspace {
 
     pub(super) fn on_clipboard_written(&mut self, ev: &Value, source: Source<'_>, cx: &mut Context<Self>) {
         let (connection, received_at, window) = source;
-        if !self.current_control(connection) || matches!(self.link, super::Link::Lost(_)) {
+        if !self.current_control(connection) || matches!(self.status(), super::Link::Lost(_)) {
             return;
         }
         let Some(block) = ev["block_id"].as_str() else { return };
@@ -213,7 +213,7 @@ impl Workspace {
         }
         // Focus can move between windows while another delivery is still queued.
         if let (Some(id), Some(binding)) = (id, &self.clipboard_binding)
-            && !binding.history.borrow_mut().claim(&self.session_id, block, id)
+            && !binding.history.borrow_mut().claim(self.shown_id(), block, id)
         {
             return;
         }
@@ -230,9 +230,9 @@ impl Workspace {
         let Some(handle) = window.window_handle().downcast::<Self>() else { return };
         let source = ReadSource {
             origin: cx.entity_id(),
-            session: self.session_id.clone(),
+            session: self.shown_id().to_owned(),
             block: block.to_owned(),
-            control_incarnation: self.control_incarnation,
+            control_incarnation: self.incarnation(),
             connection,
             copy,
         };
@@ -242,7 +242,7 @@ impl Workspace {
                     if !ws.accept_clipboard_read(&source, window, cx) {
                         return None;
                     }
-                    let request = ws.ctl.as_ref()?.request_on_connection(
+                    let request = ws.installed_control()?.request_on_connection(
                         source.connection,
                         "block.method",
                         read.request(&source.session, &source.block),
@@ -425,7 +425,7 @@ pub(super) mod tests {
                 ws.on_server_event(
                     1,
                     &clipboard_event(session, block, payload),
-                    (ws.control_connection, Instant::now(), window),
+                    (ws.accepted_epoch(), Instant::now(), window),
                     cx,
                 );
             })
@@ -586,7 +586,7 @@ pub(super) mod tests {
                     ws.local_server = ws.server.clone();
                     ws.note_pane_key();
                     ws.prompt_requested(
-                        ws.control_connection,
+                        ws.accepted_epoch(),
                         &json!({"call_id": "fixture", "prompt": {"kind": "input"}}),
                         Instant::now(),
                         window,
@@ -596,7 +596,7 @@ pub(super) mod tests {
                 })
                 .unwrap();
             assert_blocked(cx);
-            workspace.update(cx, |ws, cx| ws.prompt_ended(ws.control_connection, &json!({"call_id":"fixture"}), cx));
+            workspace.update(cx, |ws, cx| ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"fixture"}), cx));
 
             deliver(handle, "shown", "focused", "copied", cx);
             assert_eq!(clipboard(cx), "copied");
@@ -626,7 +626,7 @@ pub(super) mod tests {
                 deliver(handle, "shown", "focused", "original copy", cx);
                 workspace.update(cx, |ws, cx| {
                     ws.focus_pane("unfocused", cx);
-                    ws.on_view(ws.view.clone());
+                    ws.on_view(ws.snapshot().raw().clone());
                 });
                 let focus = peer.request("session.focus_block");
                 assert_eq!(focus["payload"]["block_id"], "unfocused");
@@ -650,7 +650,7 @@ pub(super) mod tests {
                 let focus = peer.request("session.focus_block");
                 assert_eq!(focus["payload"]["block_id"], "focused");
                 workspace.update(cx, |ws, _| {
-                    let mut view = ws.view.clone();
+                    let mut view = ws.snapshot().raw().clone();
                     view["revision"] = json!(1);
                     view["windows"][0]["focused_block_id"] = json!("unfocused");
                     ws.on_view(view);
@@ -661,7 +661,7 @@ pub(super) mod tests {
 
                 peer.reply(&focus, json!({"payload": {"revision": 2}}));
                 workspace.update(cx, |ws, _| {
-                    let mut view = ws.view.clone();
+                    let mut view = ws.snapshot().raw().clone();
                     view["revision"] = json!(3);
                     ws.on_view(view);
                 });
@@ -816,7 +816,7 @@ pub(super) mod tests {
                             ws.view["windows"][0]["focused_block_id"] = json!("unfocused");
                         }),
                         "root" => {
-                            let view = workspace.read(cx).view.clone();
+                            let view = workspace.read(cx).snapshot().raw().clone();
                             let replacement = handle
                                 .update(cx, |_, window, cx| {
                                     window.replace_root(cx, |window, cx| {
@@ -1086,12 +1086,12 @@ pub(super) mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         ws.update(cx, |ws, cx| {
             ws.attachments = Some(crate::attachments::Attachments::new(
-                ws.ctl.clone().unwrap(),
-                ws.control_connection,
+                ws.installed_control().unwrap().clone(),
+                ws.accepted_epoch(),
                 "shown".into(),
             ));
             ws.control_state.install_bootstrap(ws.accepted_epoch());
-            ws.bind_clipboard(instance, ws.control_connection, cx);
+            ws.bind_clipboard(instance, ws.accepted_epoch(), cx);
             ws.pump_events(rx, cx);
         });
         tx
@@ -1287,7 +1287,7 @@ pub(super) mod tests {
                 app.read(|cx| {
                     let ws = workspace.read(cx);
                     assert_eq!(ws.server_keymap.as_ref().map(|m| m.hash.as_str()), Some("newer"));
-                    assert_eq!(ws.keymap_stamp, Some((ws.control_connection, newest)));
+                    assert_eq!(ws.keymap_stamp, Some((ws.accepted_epoch(), newest)));
                 });
             }
 
@@ -1304,7 +1304,7 @@ pub(super) mod tests {
                 app.read(|cx| {
                     let ws = workspace.read(cx);
                     assert_eq!(ws.server_keymap.as_ref().map(|m| &m.hash), previous_hash.as_ref());
-                    assert_ne!(ws.keymap_stamp, Some((ws.control_connection, newest)));
+                    assert_ne!(ws.keymap_stamp, Some((ws.accepted_epoch(), newest)));
                 });
                 reply(&mut peer, &newer, "newer");
                 app.run_until_parked();
@@ -1314,8 +1314,8 @@ pub(super) mod tests {
             app.read(|cx| {
                 let ws = workspace.read(cx);
                 assert_eq!(ws.server_keymap.as_ref().map(|m| m.hash.as_str()), Some("newer"));
-                assert_eq!(ws.keymap_stamp, Some((ws.control_connection, newest)));
-                assert_eq!(ws.clipboard_binding.as_ref().map(|b| b.connection), Some(ws.control_connection));
+                assert_eq!(ws.keymap_stamp, Some((ws.accepted_epoch(), newest)));
+                assert_eq!(ws.clipboard_binding.as_ref().map(|b| b.connection), Some(ws.accepted_epoch()));
                 assert_eq!(cx.global::<ClipboardState>().last_written, before);
             });
         });
@@ -1355,12 +1355,12 @@ pub(super) mod tests {
                 let (ready, mut foreign_proof) = tokio::sync::oneshot::channel();
                 app.update(|cx| {
                     new.update(cx, |ws, _| {
-                        let client = format!("foreign-{}", ws.ctl.as_ref().unwrap().client_id);
+                        let client = format!("foreign-{}", ws.installed_control().unwrap().client_id);
                         ws.msg_tx
                             .send(crate::workspace::Msg::Keymap {
                                 client,
-                                incarnation: ws.control_incarnation,
-                                connection: ws.control_connection,
+                                incarnation: ws.incarnation(),
+                                connection: ws.accepted_epoch(),
                                 request: ws.keymap_request,
                                 value: Some(json!({"config":{"instance_id":"foreign"}})),
                                 ready: Some(ready),
