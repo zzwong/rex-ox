@@ -124,8 +124,9 @@ qualification and explicit enablement by a maintainer.
 ### Hosted package previews and dependency cache
 
 Dispatch **Linux package preview** manually on a branch to test the x86-64
-tarball on Ubuntu and the RPM on Fedora. It runs on GitHub-hosted Ubuntu
-24.04, not on the release lab. A branch preview can restore an exact,
+tarball on Ubuntu and the RPM on Fedora. While the repository is private
+it runs on the self-hosted CI runners, not on the release lab. A branch
+preview can restore an exact,
 previously tested package from that branch and reruns the smoke tests on
 those files. A preview on `main` always builds and tests fresh packages.
 The workflow does not run automatically, build AArch64 packages or publish

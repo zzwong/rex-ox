@@ -318,8 +318,9 @@ cargo test --locked --workspace
 
 ## Hosted checks
 
-On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same commands
-and additional script tests. The
+While the repository is private, CI runs on the maintainers' self-hosted
+Ubuntu runners rather than GitHub-hosted ones. The `checks` job runs the
+same commands and additional script tests. The
 `dependencies` job runs pinned `cargo deny --locked check advisories bans
 licenses sources` for changes to the dependency graph or policy and once a
 week. Both jobs report a result for fork and same-repository pull requests.
