@@ -8,9 +8,44 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-HARDWARE = Path(__file__).resolve().parent / "hardware"
+LAB = Path(__file__).resolve().parent
+HARDWARE = LAB / "hardware"
 TARGET = "tester@fixture.invalid"
+
+sys.path.insert(0, str(HARDWARE))
+
+from paths import DEFAULT_SCRATCH, require_socket_room  # noqa: E402
+
+# stage.sh names each bundle rex-ox-kit- followed by twelve random characters.
+BUNDLE_DIRECTORY = "rex-ox-kit-" + "X" * 12
+# The budget paths.require_socket_room enforces for the kit's login socket.
+SOCKET_LIMIT = 107
+
+
+def short_root(bases=None):
+    """Create the fixture's root where the staged kit's longest socket path still fits.
+
+    stage.sh measures that path from TMPDIR, and a per-task scratch directory is usually too
+    deep, so TMPDIR is used only when it leaves room.
+    """
+    for base in dict.fromkeys(bases or (os.environ.get("TMPDIR") or "/var/tmp", "/var/tmp")):
+        base = Path(base).resolve()
+        # The kit refuses /tmp because it is RAM shared with everything else.
+        if base == Path("/tmp") or Path("/tmp") in base.parents:
+            continue
+        try:
+            require_socket_room(base / "rex-hw" / BUNDLE_DIRECTORY / DEFAULT_SCRATCH)
+        except ValueError:
+            continue
+        try:
+            return Path(tempfile.mkdtemp(dir=base))
+        except OSError:
+            continue
+    raise unittest.SkipTest(
+        f"No temporary directory leaves room for the kit's {SOCKET_LIMIT}-byte socket path; "
+        "set TMPDIR to a shorter directory such as /var/tmp")
 
 
 class HardwareStageTests(unittest.TestCase):
@@ -27,7 +62,7 @@ class HardwareStageTests(unittest.TestCase):
     def stage(self, *args, ssh_status=0, noisy=False, interrupted=False, fixture="dedicated",
               symlink_share=False, collision=False, clients=True, long_tmpdir=False, share_mode=None,
               local_mode=None, root_mode=None, broken_find=False, share_foreign=False):
-        root = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or "/var/tmp"))
+        root = short_root()
         self.addCleanup(self.remove_tree, root)
         release = root / "target/release"
         release.mkdir(parents=True)
@@ -316,3 +351,25 @@ sys.exit(97)
         result = subprocess.run([str(HARDWARE / "run.sh"), "--dry-run"], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 2)
         self.assertIn("required: --rex", result.stderr)
+
+    def test_long_tmpdir_still_stages_within_the_socket_limit(self):
+        # Contributors run the suite from per-task scratch directories whose names are longer
+        # than the kit's socket budget, so the fixture cannot nest its root under TMPDIR.
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/var/tmp"))) / ("é" * 24)
+        scratch.mkdir()
+        with patch.dict(os.environ, {"TMPDIR": str(scratch)}):
+            result, calls, kits = self.stage()
+            left = list(scratch.iterdir())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(kits), 1)
+        socket = kits[0] / "scratch/q-00000000/rex-lab/hw/rex-run/login-server.sock"
+        self.assertLessEqual(len(os.fsencode(socket)), SOCKET_LIMIT)
+        self.assertEqual(left, [], "the fixture left files under TMPDIR")
+
+    def test_no_short_enough_location_skips_with_the_socket_limit(self):
+        too_long = str(Path("/var/tmp") / ("long" * 20))
+        with self.assertRaises(unittest.SkipTest) as skipped:
+            short_root([too_long])
+        self.assertIn("107-byte socket path", str(skipped.exception))
+        self.assertIn("set TMPDIR to a shorter directory", str(skipped.exception))
