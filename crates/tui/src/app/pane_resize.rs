@@ -11,12 +11,12 @@ const RESIZE_UNCONFIRMED: &str = "Pane resize unconfirmed. Check the layout.";
 
 impl App {
     pub(super) fn resize_pane(&mut self, context: CommandContext, direction: ResizeDirection) {
-        let Some(connection) = context.connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c))
+        let Some(connection) = context.connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c))
         else {
             self.connection_changed();
             return;
         };
-        let epoch = self.layout_epoch;
+        let epoch = self.display.epoch();
         if context.layout_epoch != Some(epoch) || self.attachment.shown_has_newer_announcement() {
             self.status = Some(LAYOUT_CHANGED.into());
             return;

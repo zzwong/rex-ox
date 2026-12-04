@@ -96,7 +96,7 @@ async fn prepare(ctl: &Control, connection: u64, session: &str, block: &str, row
 
 impl App {
     pub(super) fn open_ports(&mut self, context: CommandContext) {
-        let Some(connection) = context.connection.filter(|&c| self.accepts(c) && self.displayed_connection == Some(c))
+        let Some(connection) = context.connection.filter(|&c| self.accepts(c) && self.display.displayed() == Some(c))
         else {
             self.connection_changed();
             return;
@@ -162,7 +162,7 @@ impl App {
                 if k.kind == KeyEventKind::Press
                     && k.modifiers.is_empty()
                     && received == picker.input_target()
-                    && self.painted_input.get() == received
+                    && self.display.target() == received
                     && self.ports_current(&picker) =>
             {
                 match (k.code, picker.forwards) {

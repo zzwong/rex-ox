@@ -47,7 +47,7 @@ use crate::{
     frame::{self, Cell, CursorState, Frame},
     host::{self, HostTerminal, Termination},
     host_picker::{Destination, HostPicker, RetiredControls, Step},
-    input::{self, Input, InputTarget, KeyInfo, PaintedConnection, Received},
+    input::{self, Input, InputTarget, KeyInfo, Received},
     keys,
     layout::{Border, Placement, Rect, place_window},
     status_line::{StatusTabs, Tab, columns},
@@ -58,6 +58,7 @@ mod attach_attempts;
 mod attachment;
 mod clipboard;
 mod closing;
+mod display_fence;
 mod floats;
 mod forwarding;
 mod navigation;
@@ -71,6 +72,7 @@ mod transfer;
 
 use attach_attempts::{AttachAttempts, Checked, CleanupRequest, DetachState, Detached, LeftShown};
 use attachment::{AcceptedAttachment, Recovery};
+use display_fence::DisplayFence;
 use open_offer::Offer;
 use script_questions::ScriptQuestions;
 use session_picker::Picker as SessionPicker;
@@ -285,20 +287,16 @@ struct TerminalStream {
 
 struct App {
     launch_server: String,
-    workspace: u64,
     host_name: Option<String>,
     host_picker: Option<HostPicker>,
     retired: RetiredControls,
     tasks: JoinSet<()>,
     attachment: AcceptedAttachment,
     input: TerminalInput,
-    /// Changes to either the session view or the host grid invalidate the paint stamp.
-    layout_epoch: u64,
+    display: DisplayFence,
     resize_pending: Option<u64>,
-    displayed_connection: Option<u64>,
     rearrangement_serial: u64,
     rearrangement: Option<(u64, tokio::task::AbortHandle)>,
-    painted_input: PaintedConnection,
     attach_attempts: AttachAttempts,
     closing: closing::Closing,
     navigation: navigation::Navigation,
@@ -727,7 +725,7 @@ fn draw_status_message(f: &mut Frame, y: u16, tabs_end: u16, text: &str, fg: Col
 impl App {
     fn first_snapshot_ready(&self) -> bool {
         let Some(block) = self.focused_block() else { return false };
-        self.displayed_connection == Some(self.attachment.generation())
+        self.display.displayed() == Some(self.attachment.generation())
             && !self.attachment.shown_has_newer_announcement()
             && !self.navigation.pending()
             && self.overlay.is_none()
@@ -743,9 +741,9 @@ impl App {
     }
 
     fn start_input(&mut self, terminal: &HostTerminal, rich_output: bool, synchronized: bool) -> Result<input::Reader> {
-        self.painted_input = PaintedConnection::with_input(terminal.input()?)?;
+        self.display.prepare_reader(terminal.input()?)?;
         self.render(rich_output, synchronized)?;
-        Ok(input::Reader::spawn(self.painted_input.clone())?)
+        Ok(self.display.spawn_reader()?)
     }
 
     fn new(
@@ -767,19 +765,16 @@ impl App {
         pane_sizing.observe_view(client.as_deref(), attachment.view());
         Self {
             launch_server: attachment.endpoint().to_owned(),
-            workspace: 0,
             host_name: None,
             host_picker: None,
             retired: RetiredControls::default(),
             tasks: JoinSet::new(),
             attachment,
             input,
-            layout_epoch: 0,
+            display: DisplayFence::default(),
             resize_pending: None,
-            displayed_connection: None,
             rearrangement_serial: 0,
             rearrangement: None,
-            painted_input: PaintedConnection::default(),
             attach_attempts: AttachAttempts::default(),
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
@@ -864,9 +859,8 @@ impl App {
         next.launch_server = self.launch_server.clone();
         next.retired = self.retired.clone();
         next.transfer.cleanups = std::mem::take(&mut self.transfer.cleanups);
-        next.workspace = self.workspace + 1;
         next.host_name = Some(host.name);
-        next.painted_input = self.painted_input.clone();
+        next.display = self.display.for_replacement_host();
         next.bindings.clone_from(&self.bindings);
         next.theme.clone_from(&self.theme);
         next.host_key_events = self.host_key_events;
@@ -893,10 +887,10 @@ impl App {
             menu.invalidate();
         }
         if matches!(&self.overlay, Some(Overlay::Transfer(panel)) if panel.can_confirm()) {
-            self.painted_input.clear();
+            self.display.clear_pane_target();
         }
         if self.size != (w, h) {
-            self.layout_epoch += 1;
+            self.display.layout_changed();
             if let Some(Overlay::PanePicker(picker)) = &mut self.overlay {
                 picker.invalidate(&mut self.rearrangement_serial);
             }
@@ -936,7 +930,7 @@ impl App {
     }
 
     fn on_workspace_input(&mut self, received: Received) -> Option<String> {
-        if received.workspace != self.workspace {
+        if received.workspace != self.display.workspace() {
             return None;
         }
         if matches!(received.input, Input::PasteTooLarge) {
@@ -1263,7 +1257,7 @@ impl App {
                         if !matches!(command, Command::Detach | Command::Help)
                             && !context.connection.is_some_and(|connection| {
                                 received == Some(connection)
-                                    && self.displayed_connection == received
+                                    && self.display.displayed() == received
                                     && self.accepts(connection)
                             })
                         {
@@ -1490,8 +1484,7 @@ impl App {
             block.to_owned()
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
-            if target.session != self.attachment.session()
-                || !self.displayed_connection.is_some_and(|c| self.accepts(c))
+            if target.session != self.attachment.session() || !self.display.displayed().is_some_and(|c| self.accepts(c))
             {
                 return None;
             }
@@ -1504,7 +1497,7 @@ impl App {
 
     fn send_key(&mut self, k: &KeyEvent, info: &KeyInfo, connection: Option<u64>) {
         let Some(key) = keys::to_rex(k, info) else { return };
-        let Some(connection) = connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c)) else {
+        let Some(connection) = connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
             self.status = Some(KEY_NOT_SENT.into());
             self.dirty = true;
             return;
@@ -1542,8 +1535,7 @@ impl App {
     }
 
     fn painted_picker(&mut self, connection: u64, received: Option<u64>) -> bool {
-        if received == Some(connection) && self.painted_input.get().connection() == received && self.accepts(connection)
-        {
+        if received == Some(connection) && self.display.target().connection() == received && self.accepts(connection) {
             return true;
         }
         self.connection_changed();
@@ -1570,7 +1562,7 @@ impl App {
     ) {
         let Some(connection) = context
             .connection
-            .filter(|&connection| self.displayed_connection == Some(connection) && self.accepts(connection))
+            .filter(|&connection| self.display.displayed() == Some(connection) && self.accepts(connection))
         else {
             self.connection_changed();
             return;
@@ -1783,7 +1775,7 @@ impl App {
     }
 
     fn open_resume(&mut self, context: CommandContext) {
-        let Some(connection) = context.connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c))
+        let Some(connection) = context.connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c))
         else {
             self.connection_changed();
             return;
@@ -2323,9 +2315,7 @@ impl App {
             connection,
             [self.attachment.session().to_owned()],
         );
-        self.displayed_connection = None;
-        self.painted_input.clear();
-        self.workspace += 1;
+        self.display.on_session_replaced_or_closed();
         self.prefix = None;
         self.prev = None;
         self.sync_activity(connection, false);
@@ -2337,7 +2327,7 @@ impl App {
 
     fn reset_panes(&mut self) {
         self.cancel_rearrangement();
-        self.layout_epoch += 1;
+        self.display.layout_changed();
         self.clear_pending_resize();
         self.forget_pointer_targets(|_| true);
         self.pointer_lost();
@@ -2483,9 +2473,8 @@ impl App {
             self.overlay = None;
             self.connection_changed();
         }
-        self.displayed_connection = None;
         self.clear_pending_resize();
-        self.painted_input.clear();
+        self.display.on_control_lost();
         self.check_float();
         self.reset_navigation();
         self.attach_attempts.interrupt_selection();
@@ -2571,7 +2560,7 @@ impl App {
         self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
         self.themed.retain(|block| terminals.contains(block.as_str()));
         if update.layout_changed() {
-            self.layout_epoch += 1;
+            self.display.layout_changed();
         }
         self.forget_pointer_targets(|block| !terminals.contains(block));
         let effects = self.attachment.apply_view(update);
@@ -2849,11 +2838,11 @@ impl App {
         self.prev = Some(f);
         self.placement = placement;
         self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
-        self.displayed_connection = if self.attachment.is_closed() { connection } else { self.current_input_view() };
-        self.closing.painted_revision = self.attachment.revision();
+        let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
+        self.display.frame_drawn(displayed, self.attachment.revision());
         self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
         self.cancel_ineligible_clipboard();
-        if self.displayed_connection.is_some()
+        if self.display.displayed().is_some()
             && self.overlay.is_none()
             && self.host_picker.is_none()
             && let Some(active) = self.attachment.view().active_window()
@@ -2864,7 +2853,7 @@ impl App {
             Some(Overlay::Transfer(panel)) if !panel.can_confirm() => None,
             Some(Overlay::Activity(_)) => connection,
             Some(Overlay::Prompt { kind: PromptKind::NewSession(connection), .. }) if h > 1 => Some(*connection),
-            _ => self.displayed_connection,
+            _ => self.display.displayed(),
         };
         let connection = painted.filter(|&connection| self.accepts(connection));
         let target = if let Some(stamp) = self.script_questions.open_stamp() {
@@ -2890,11 +2879,11 @@ impl App {
                 && self.host_picker.is_none()
                 && self.copy_mode.is_none()
         }) {
-            InputTarget::Layout { connection, epoch: self.layout_epoch }
+            InputTarget::Layout { connection, epoch: self.display.epoch() }
         } else {
             ports_target.unwrap_or(InputTarget::Pane(connection))
         };
-        self.painted_input.publish(self.workspace, target)?;
+        self.display.publish_target(target)?;
         Ok(())
     }
 
@@ -3392,6 +3381,8 @@ mod terminal_key_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use unicode_width::UnicodeWidthStr as _;
 
     use super::{test_peer::Peer, *};
@@ -3478,7 +3469,7 @@ mod tests {
                 data_tx,
                 msg_tx,
             );
-            app.displayed_connection = Some(1);
+            app.render_to(&mut Vec::new()).unwrap();
             app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
             if revision < 24 {
                 assert!(matches!(&app.overlay, Some(Overlay::Resume(r)) if r.lines[0].contains("unavailable")));
@@ -3635,16 +3626,16 @@ mod tests {
         ctl.close();
     }
 
-    pub(super) fn received_key(painted: &PaintedConnection, code: KeyCode, mods: KeyModifiers) -> Received {
+    pub(super) fn received_key(app: &App, code: KeyCode, mods: KeyModifiers) -> Received {
         Received {
             input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
-            workspace: 0,
-            target: painted.get(),
+            workspace: app.display.workspace(),
+            target: app.display.target(),
         }
     }
 
     pub(super) fn key(app: &mut App, code: KeyCode, mods: KeyModifiers) {
-        app.on_input(Received { workspace: app.workspace, ..received_key(&app.painted_input, code, mods) });
+        app.on_input(received_key(app, code, mods));
     }
 
     pub(super) fn prefix(app: &mut App) {
@@ -3730,7 +3721,7 @@ mod tests {
         app.render_to(&mut Vec::new()).unwrap();
         let Some(Overlay::Sessions(picker)) = app.overlay.as_ref() else { panic!("picker not open") };
         assert!(picker.chosen().is_some(), "cached title must be searchable");
-        let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+        let old_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
 
         app.panes.get_mut("a").unwrap().feed_local(b"\x1b]2;build-new\x07");
         app.on_input(old_enter);
@@ -3757,7 +3748,7 @@ mod tests {
                 .collect();
             install_picker(&mut app, 1, list);
             app.render_to(&mut Vec::new()).unwrap();
-            let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+            let old_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
             key(&mut app, KeyCode::Down, KeyModifiers::NONE);
             app.render_to(&mut Vec::new()).unwrap();
 
@@ -3796,6 +3787,90 @@ mod tests {
         }
     }
 
+    struct BrokenFrame {
+        fail_on_flush: bool,
+    }
+
+    impl Write for BrokenFrame {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_on_flush { Ok(bytes.len()) } else { Err(io::ErrorKind::BrokenPipe.into()) }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    pub(super) fn host_reader(app: &mut App) -> (input::Reader, io::PipeWriter) {
+        let (read, write) = io::pipe().unwrap();
+        app.display.prepare_reader(std::os::fd::OwnedFd::from(read).into()).unwrap();
+        app.render_to(&mut Vec::new()).unwrap();
+        (app.display.spawn_reader().unwrap(), write)
+    }
+
+    pub(super) async fn host_bytes(
+        app: &mut App,
+        reader: &mut input::Reader,
+        host: &mut io::PipeWriter,
+        bytes: &[u8],
+        events: usize,
+    ) {
+        host.write_all(bytes).unwrap();
+        for _ in 0..events {
+            assert!(app.on_input(reader.recv().await.unwrap()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_screen_only_offers_undo_after_draw() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+            let (mut reader, mut host) = host_reader(&mut app);
+            host.write_all(b"\x1dU").unwrap();
+            let stale_prefix = reader.recv().await.unwrap();
+            let stale_undo = reader.recv().await.unwrap();
+            app.show_closed_session();
+            host_bytes(&mut app, &mut reader, &mut host, b"\x1dU", 2).await;
+            no_request(&mut peer).await;
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.display.target(), InputTarget::Pane(Some(1)));
+            app.on_input(stale_prefix);
+            app.on_input(stale_undo);
+            no_request(&mut peer).await;
+            host_bytes(&mut app, &mut reader, &mut host, b"\x1dU", 2).await;
+            let undo = peer.next().await;
+            assert_eq!(undo["method"], rex_core::session::close::UNDO_METHOD);
+            assert_eq!(undo["payload"], json!({}));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_session_prompt_can_paint_its_own_connection_without_an_open_view() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+            app.show_closed_session();
+            let (mut reader, mut host) = host_reader(&mut app);
+            install_picker(&mut app, 1, vec![]);
+            app.render_to(&mut Vec::new()).unwrap();
+            assert!(matches!(app.display.target(), InputTarget::SessionPicker { connection: Some(1), .. }));
+            host_bytes(&mut app, &mut reader, &mut host, b"n", 1).await;
+            no_request(&mut peer).await;
+            // No accepted view is necessary for a visible create prompt.
+            assert!(!app.attachment.has_view_stamp());
+            assert!(matches!(app.overlay, Some(Overlay::Prompt { kind: PromptKind::NewSession(1), .. })));
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.display.target(), InputTarget::Pane(Some(1)));
+            host_bytes(&mut app, &mut reader, &mut host, b"fixture\r", 8).await;
+            let create = peer.next().await;
+            assert_eq!(create["method"], "session.create");
+            assert_eq!(create["payload"]["label"], "fixture");
+        })
+        .await
+        .unwrap();
+    }
+
     async fn reconnect_create_fence(resumed: bool, revision: u64) {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (listener, endpoint) = Peer::listen().await;
@@ -3806,7 +3881,7 @@ mod tests {
             let (msg_tx, mut msgs) = mpsc::unbounded_channel();
             let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
             let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
-            app.render_to(&mut Vec::new()).unwrap();
+            let (mut reader, mut host) = host_reader(&mut app);
             open_new_session_prompt(&mut app, 1);
             let old_prompt = app.overlay.take();
             prefix(&mut app);
@@ -3815,12 +3890,12 @@ mod tests {
             let mut parser = input::Parser::default();
             let mut buffered = Vec::new();
             // Alt+] can look like the start of an OSC reply until a pause.
-            parser.push(b"\x1b]\x1dc\x1d%", app.painted_input.get(), &mut buffered);
+            parser.push(b"\x1b]\x1dc\x1d%", app.display.target(), &mut buffered);
             assert!(buffered.is_empty());
             let queued_creates = ['c', '%'].map(|command| {
                 [
-                    received_key(&app.painted_input, KeyCode::Char(']'), KeyModifiers::CONTROL),
-                    received_key(&app.painted_input, KeyCode::Char(command), KeyModifiers::NONE),
+                    received_key(&app, KeyCode::Char(']'), KeyModifiers::CONTROL),
+                    received_key(&app, KeyCode::Char(command), KeyModifiers::NONE),
                 ]
             });
             drop(first);
@@ -3882,15 +3957,29 @@ mod tests {
             }
             app.on_msg(msgs.recv().await.unwrap());
             assert!(app.attachment.accepted_on(2));
-            prefix(&mut app);
-            key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
-            assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
-            no_request(&mut next).await;
+            app.on_resize(0, 24);
+            let mut empty = Vec::new();
+            app.render_to(&mut empty).unwrap();
+            assert!(empty.is_empty());
+            assert_eq!(app.display.displayed(), None);
+            assert_eq!(app.display.painted_revision(), 4);
+            assert_eq!(app.display.target(), InputTarget::Pane(None));
+            app.on_resize(80, 24);
+            for fail_on_flush in [false, true] {
+                assert!(app.render_frame(&mut BrokenFrame { fail_on_flush }, false, true).is_err());
+                assert_eq!(app.display.displayed(), None);
+                assert_eq!(app.display.painted_revision(), 4);
+                assert_eq!(app.display.target(), InputTarget::Pane(None));
+                host_bytes(&mut app, &mut reader, &mut host, b"\x1d%", 2).await;
+                assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+                no_request(&mut next).await;
+            }
             let mut bytes = Vec::new();
             app.render_to(&mut bytes).unwrap();
             assert!(!bytes.is_empty());
-            assert_eq!(app.displayed_connection, Some(2));
-            parser.push(b"Q", app.painted_input.get(), &mut buffered);
+            assert_eq!(app.display.displayed(), Some(2));
+            assert_eq!(app.display.painted_revision(), if resumed { 4 } else { 1 });
+            parser.push(b"Q", app.display.target(), &mut buffered);
             parser.flush(&mut buffered);
             for received in buffered {
                 app.on_input(received);
@@ -3926,8 +4015,7 @@ mod tests {
                     open_new_session_prompt(&mut app, 2);
                     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
                 } else {
-                    prefix(&mut app);
-                    key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
+                    host_bytes(&mut app, &mut reader, &mut host, &[0x1d, command as u8], 2).await;
                 }
                 let req = next.next().await;
                 assert_eq!(req["method"], method);
@@ -3942,7 +4030,7 @@ mod tests {
             next.answer(&attach, json!({"view":new_view})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "created");
-            assert_eq!(app.displayed_connection, None);
+            assert_eq!(app.display.displayed(), None);
             // A delayed read of the previous session may omit its ID in the reply.
             app.on_msg(AppMsg::View { connection: 2, session_id: "s".into(), view: Some(json!({"revision":99})) });
             assert_eq!(app.attachment.raw_view(), &new_view);
@@ -3970,8 +4058,6 @@ mod tests {
 
     #[tokio::test]
     async fn host_replacement_fences_queued_work_with_identical_ids() {
-        use std::{io::Write, os::fd::OwnedFd};
-
         use futures_util::StreamExt;
         use tokio::sync::mpsc::error::TryRecvError;
         use tokio_tungstenite::tungstenite::Message;
@@ -3993,14 +4079,10 @@ mod tests {
             let (mut app, mut inbox) =
                 workspace(endpoint_a.clone(), ctl, "same-session".into(), (1, view.clone()), (80, 24));
             assert!(app.accepts(1));
-            let (read, mut write) = std::io::pipe().unwrap();
-            app.painted_input = PaintedConnection::with_input(OwnedFd::from(read).into()).unwrap();
-            app.painted_input.publish(app.workspace, InputTarget::Pane(Some(1))).unwrap();
-            app.displayed_connection = Some(1);
-            let mut reader = input::Reader::spawn(app.painted_input.clone()).unwrap();
-            write.write_all(b"a").unwrap();
+            let (mut reader, mut write) = host_reader(&mut app);
+            write.write_all(b"aq\x1b[200~old paste").unwrap();
             let stale = reader.recv().await.unwrap();
-            assert_eq!(stale.workspace, app.workspace);
+            assert_eq!(stale.workspace, app.display.workspace());
             assert_eq!(stale.target.connection(), Some(1));
             app.msg_tx.send(AppMsg::Status("old host".into())).unwrap();
             app.data_tx
@@ -4048,21 +4130,24 @@ mod tests {
             assert_eq!(app.attachment.endpoint(), endpoint_b);
             assert!(app.accepts(1));
             assert_eq!(app.attachment.raw_view(), &view);
-            assert_ne!(app.workspace, stale.workspace);
+            assert_ne!(app.display.workspace(), stale.workspace);
             let status = peer_b.next().await;
             assert_eq!(status["method"], "block.method");
             assert_eq!(status["payload"]["method"], "program_status");
             assert_eq!(status["payload"]["session_id"], "same-session");
             assert_eq!(status["payload"]["block_id"], "same-block");
             peer_b.answer(&status, json!({"records":[]})).await;
-            app.displayed_connection = Some(1);
-            app.painted_input.publish(app.workspace, InputTarget::Pane(Some(1))).unwrap();
+            app.render_to(&mut Vec::new()).unwrap();
             assert!(app.on_input(stale).is_none());
+            let queued = reader.recv().await.unwrap();
+            assert_ne!(queued.workspace, app.display.workspace());
+            assert!(matches!(queued.input, Input::Key(k, _) if k.code == KeyCode::Char('q')));
+            assert!(app.on_input(queued).is_none());
             no_request(&mut peer_b).await;
 
             write.write_all(b"b").unwrap();
             let fresh = reader.recv().await.unwrap();
-            assert_eq!(fresh.workspace, app.workspace);
+            assert_eq!(fresh.workspace, app.display.workspace());
             assert!(app.on_input(fresh).is_none());
             let key = peer_b.next().await;
             assert_eq!(key["method"], "client.key");
@@ -4104,24 +4189,24 @@ mod tests {
             (1, "other", json!({"revision":99})),
             (0, "s", json!({"revision":99})),
         ] {
-            let epoch = app.layout_epoch;
+            let epoch = app.display.epoch();
             app.on_msg(AppMsg::View { connection: source, session_id: session.into(), view: Some(view) });
             assert_eq!(app.attachment.raw_view(), &original);
             assert!(app.attachment.accepted_on(1));
-            assert_eq!(app.layout_epoch, epoch);
+            assert_eq!(app.display.epoch(), epoch);
         }
-        let epoch = app.layout_epoch;
+        let epoch = app.display.epoch();
         let equal = json!({"session_id":"s", "revision":4, "label":"equal"});
         app.on_view(1, equal.clone());
         assert_eq!(app.attachment.raw_view(), &equal);
-        assert_eq!(app.layout_epoch, epoch);
+        assert_eq!(app.display.epoch(), epoch);
         assert!(app.prev.is_some());
         let newer = json!({"revision":5, "label":"omitted ID"});
         app.on_view(1, newer.clone());
         assert_eq!(app.attachment.session(), "s");
         assert_eq!(app.attachment.raw_view(), &newer);
         assert!(app.attachment.accepted_on(1));
-        assert_eq!(app.layout_epoch, epoch + 1);
+        assert_eq!(app.display.epoch(), epoch + 1);
         assert!(app.prev.is_some());
         no_request(&mut peer).await;
     }
@@ -4149,16 +4234,16 @@ mod tests {
                 assert_eq!(read["method"], "session.view");
                 assert_eq!(read["payload"], json!({"session_id":"s"}));
                 no_request(&mut next).await;
-                let epoch = app.layout_epoch;
+                let epoch = app.display.epoch();
                 let recovered = json!({"revision":revision, "label":"recovered"});
                 next.answer(&read, recovered.clone()).await;
                 app.on_msg(msgs.recv().await.unwrap());
                 assert_eq!(app.attachment.raw_view(), &recovered);
                 assert_eq!(app.attachment.session(), "s");
                 assert!(app.attachment.accepted_on(2));
-                assert_eq!(app.layout_epoch, epoch + 1);
+                assert_eq!(app.display.epoch(), epoch + 1);
                 assert!(app.prev.is_none());
-                assert_eq!(app.displayed_connection, None);
+                assert_eq!(app.display.displayed(), None);
                 no_request(&mut next).await;
             }
         })
@@ -4277,9 +4362,9 @@ mod tests {
         assert!(!app.first_snapshot_ready());
         app.panes.get_mut("b").unwrap().feed_local(b"\x1b[?2026l");
         assert!(app.first_snapshot_ready());
-        app.displayed_connection = None;
+        app.display.on_control_lost();
         assert!(!app.first_snapshot_ready());
-        app.displayed_connection = Some(1);
+        app.render_to(&mut Vec::new()).unwrap();
         assert!(app.first_snapshot_ready());
         app.attachment.note_change(1, "s", 5);
         assert!(!app.first_snapshot_ready());
@@ -4297,8 +4382,8 @@ mod tests {
             let paste = |app: &mut App| {
                 app.on_input(Received {
                     input: Input::PasteTooLarge,
-                    workspace: app.workspace,
-                    target: app.painted_input.get(),
+                    workspace: app.display.workspace(),
+                    target: app.display.target(),
                 });
             };
             if paste_first {
@@ -4321,8 +4406,8 @@ mod tests {
         assert_eq!(app.priority_notice(), Some(KEY_INPUT_RESTORED));
         app.on_input(Received {
             input: Input::PasteTooLarge,
-            workspace: app.workspace,
-            target: app.painted_input.get(),
+            workspace: app.display.workspace(),
+            target: app.display.target(),
         });
         app.render_to(&mut Vec::new()).unwrap();
         let row = rendered_status(&app);
@@ -4371,17 +4456,17 @@ mod tests {
             pane.feed_local(b"output returned");
             app.panes.insert("a".into(), pane);
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.painted_input.get().connection(), None);
+            assert_eq!(app.display.target().connection(), None);
             app.on_input(Received {
                 input: Input::PasteTooLarge,
-                workspace: app.workspace,
-                target: app.painted_input.get(),
+                workspace: app.display.workspace(),
+                target: app.display.target(),
             });
             app.render_to(&mut Vec::new()).unwrap();
             assert!(rendered_status(&app).contains("Paste rejected"));
             for kitty_code in [None, Some(u32::from('x'))] {
                 app.host_key_events = kitty_code.is_some();
-                let mut received = received_key(&app.painted_input, KeyCode::Char('x'), KeyModifiers::NONE);
+                let mut received = received_key(&app, KeyCode::Char('x'), KeyModifiers::NONE);
                 received.input = Input::Key(
                     KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
                     KeyInfo { kitty_code, ..KeyInfo::default() },
@@ -4411,7 +4496,7 @@ mod tests {
             }
             app.on_msg(msgs.recv().await.unwrap());
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.painted_input.get().connection(), Some(2));
+            assert_eq!(app.display.target().connection(), Some(2));
             assert_eq!(app.priority_notice(), Some("Key not sent. You can type again."));
             let no_key = tokio::time::Instant::now() + Duration::from_millis(100);
             while let Ok(request) = tokio::time::timeout_at(no_key, next.next()).await {
@@ -4489,7 +4574,7 @@ mod tests {
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.priority_notice(), Some(SESSION_NOT_REOPENED));
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.displayed_connection, None);
+            assert_eq!(app.display.displayed(), None);
             key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
             app.render_to(&mut Vec::new()).unwrap();
             let row = rendered_status(&app);
@@ -4511,7 +4596,7 @@ mod tests {
                 app.render_to(&mut Vec::new()).unwrap();
             }
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.painted_input.get().connection(), Some(2));
+            assert_eq!(app.display.target().connection(), Some(2));
             key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             let attach = next.next().await;
             assert_eq!(attach["method"], "session.attach");
@@ -4520,7 +4605,7 @@ mod tests {
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "other");
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.displayed_connection, Some(2));
+            assert_eq!(app.display.displayed(), Some(2));
             app.attachment.control().close();
         })
         .await
@@ -4553,9 +4638,9 @@ mod tests {
             assert_eq!(read["method"], "session.view");
             next.answer(&read, app.attachment.raw_view().clone()).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.displayed_connection, None);
+            assert_eq!(app.display.displayed(), None);
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.displayed_connection, Some(2));
+            assert_eq!(app.display.displayed(), Some(2));
             app.on_msg(AppMsg::View { connection: 2, session_id: "s".into(), view: None });
             assert!(app.priority_notice().is_none());
             app.attachment.control().close();
@@ -4723,7 +4808,7 @@ mod tests {
     async fn a_superseded_reopen_of_the_shown_session_can_refresh_it_before_the_switch() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
-            let workspace = app.workspace;
+            let workspace = app.display.workspace();
             let reopen = app.attach_attempts.start_recovery("s");
             app.open_session(1, reopen, "s".into(), false);
             let refresh = expect_session_request(&mut peer, "session.attach", "s").await;
@@ -4733,14 +4818,14 @@ mod tests {
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "s");
             assert_eq!(app.attachment.revision(), 5);
-            assert_eq!(app.workspace, workspace);
+            assert_eq!(app.display.workspace(), workspace);
             assert_eq!(app.attach_attempts.target(), Some("other"));
             no_request(&mut peer).await;
             answer_open(&mut peer, &attach, "other", 2).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "other");
             assert_eq!(app.attachment.revision(), 2);
-            assert_eq!(app.workspace, workspace + 1);
+            assert_eq!(app.display.workspace(), workspace + 1);
             expect_session_request(&mut peer, "session.detach", "s").await;
         })
         .await

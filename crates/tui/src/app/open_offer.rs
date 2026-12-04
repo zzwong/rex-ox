@@ -318,7 +318,7 @@ impl App {
 
     fn open_context_current(&self, connection: u64, session: &str, block: Option<&str>) -> bool {
         self.accepts(connection)
-            && self.displayed_connection == Some(connection)
+            && self.display.displayed() == Some(connection)
             && self.attachment.session() == session
             && !self.attach_attempts.switch_pending()
             && self.host_picker.is_none()
@@ -494,7 +494,7 @@ impl App {
         let (_, _, _, rows) = offer.target.review();
         if key.code != confirm
             || target != (InputTarget::OpenReview { connection: offer.connection, offer: offer.id })
-            || self.painted_input.get() != target
+            || self.display.target() != target
             || review_size(self.pane_area(), &rows).is_none()
         {
             return;
@@ -887,12 +887,12 @@ mod tests {
 
     async fn start_forward(app: &mut App, inbox: &mut Inbox, peer: &mut Peer, id: &str) -> Value {
         request(app, id, LOOPBACK, Instant::now());
-        let stale = app.painted_input.get();
+        let stale = app.display.target();
         app.review_open_offer();
         app.render_to(&mut Vec::new()).unwrap();
         app.on_open_key(forward_key(), stale);
         no_reply(peer).await;
-        app.on_open_key(forward_key(), app.painted_input.get());
+        app.on_open_key(forward_key(), app.display.target());
         let list = peer.next().await;
         assert_eq!(list["method"], "block_creator.list");
         peer.answer(&list, json!({"creators": [{"flavors": [{"flavor": tunnel::DIAL}]}]})).await;
@@ -942,7 +942,7 @@ mod tests {
         let (mut app, _, mut peer) = setup(27).await;
         request(&mut app, "decline", LOOPBACK, Instant::now());
         app.review_open_offer();
-        app.on_open_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), app.painted_input.get());
+        app.on_open_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), app.display.target());
         assert_eq!(wire_reply(&mut peer, "decline").await["payload"]["error"]["message"], CANCELLED.message);
         request(&mut app, "late", LOOPBACK, Instant::now() - Duration::from_secs(11));
         assert_eq!(wire_reply(&mut peer, "late").await["payload"]["error"]["message"], OPEN_EXPIRED.message);
@@ -1012,9 +1012,9 @@ mod tests {
         let (mut app, _, mut peer) = setup(27).await;
         request(&mut app, "1", "https://example.invalid/", Instant::now());
         app.review_open_offer();
-        app.on_open_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), app.painted_input.get());
+        app.on_open_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), app.display.target());
         assert_eq!(wire_reply(&mut peer, "1").await["payload"]["error"]["message"], CANCELLED.message);
-        app.on_open_key(copy_key(), app.painted_input.get());
+        app.on_open_key(copy_key(), app.display.target());
         app.check_open_offer();
 
         // The relative timeout starts when the control reader got the event.
@@ -1029,21 +1029,21 @@ mod tests {
         let (mut app, mut inbox, mut peer) = setup(25).await;
         app.host_key_events = true;
         request(&mut app, "1", "https://example.invalid/", Instant::now());
-        let before = app.painted_input.get();
+        let before = app.display.target();
         type_bytes(&mut app, b"\x1b[93;5u\x1b[93;5:3u\x1b[98u\x1b[98;1:3u");
         assert!(matches!(app.overlay, Some(Overlay::Open)));
         app.on_resize(25, 10);
         app.render_to(&mut Vec::new()).unwrap();
-        assert!(matches!(app.painted_input.get(), InputTarget::Layout { connection: 1, .. }));
+        assert!(matches!(app.display.target(), InputTarget::Layout { connection: 1, .. }));
         type_bytes(&mut app, b"\x1b[99u");
         app.on_resize(80, 24);
         app.render_to(&mut Vec::new()).unwrap();
-        assert!(matches!(app.painted_input.get(), InputTarget::OpenReview { .. }));
+        assert!(matches!(app.display.target(), InputTarget::OpenReview { .. }));
         app.on_key(copy_key(), &Default::default(), before);
         type_bytes(&mut app, b"\x1b[99;1:2u\x1b[99;1:3u");
         no_reply(&mut peer).await;
 
-        let seen = app.painted_input.get();
+        let seen = app.display.target();
         type_bytes(&mut app, b"\x1b[99u\x1b[99;1:2u\x1b[99;1:3u");
         app.on_open_key(copy_key(), seen);
         let reply = wire_reply(&mut peer, "1").await;
@@ -1076,7 +1076,7 @@ mod tests {
         app.on_msg(sampled);
         let url = "file:///fixture/build%20report.txt";
         let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
-        let stale = app.painted_input.get();
+        let stale = app.display.target();
 
         request(&mut app, "declined", url, Instant::now());
         app.review_open_offer();
@@ -1095,7 +1095,7 @@ mod tests {
         app.on_open_key(save, stale);
         no_reply(&mut peer).await;
 
-        let painted = app.painted_input.get();
+        let painted = app.display.target();
         app.on_open_key(save, painted);
         let download = tokio::time::timeout(Duration::from_secs(1), peer.next()).await.unwrap();
         assert_eq!(download["method"], "com.superlogical.terminal.download_begin");
@@ -1111,7 +1111,7 @@ mod tests {
         request(&mut app, "removed", url, Instant::now());
         app.review_open_offer();
         app.render_to(&mut Vec::new()).unwrap();
-        app.on_open_key(save, app.painted_input.get());
+        app.on_open_key(save, app.display.target());
         let download = tokio::time::timeout(Duration::from_secs(1), peer.next()).await.unwrap();
         assert_eq!(download["method"], "com.superlogical.terminal.download_begin");
         app.open_pane_closed("b");

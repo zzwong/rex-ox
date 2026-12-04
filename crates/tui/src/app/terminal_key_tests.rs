@@ -5,7 +5,9 @@ use super::{
 };
 use tokio::net::TcpListener;
 
-async fn connect(kitty: bool) -> (App, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
+type KeyFixture = (App, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>, mpsc::UnboundedReceiver<AppMsg>);
+
+async fn connect(kitty: bool) -> KeyFixture {
     let (listener, endpoint) = Peer::listen().await;
     let (connected, peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
     let (ctl, events) = connected.unwrap();
@@ -16,28 +18,16 @@ async fn connect(kitty: bool) -> (App, Peer, TcpListener, mpsc::UnboundedReceive
             {"block_id":"b", "flavor":"com.superlogical.terminal.shell", "owner":"fixture"}
         ]}]}]
     });
-    let mut app = App::new(
-        endpoint,
-        ctl,
-        "s".into(),
-        (1, view),
-        (80, 24),
-        stream::bounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+    let (msg_tx, msgs) = mpsc::unbounded_channel();
+    let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (80, 24), stream::bounded_channel().0, msg_tx);
     app.host_key_events = kitty;
-    publish(&mut app, 1);
-    (app, peer, listener, events)
-}
-
-fn publish(app: &mut App, connection: u64) {
-    app.displayed_connection = Some(connection);
-    app.painted_input.publish(0, InputTarget::Pane(Some(connection))).unwrap();
+    app.render_to(&mut Vec::new()).unwrap();
+    (app, peer, listener, events, msgs)
 }
 
 pub(super) fn type_bytes(app: &mut App, bytes: &[u8]) {
     let mut parsed = Vec::new();
-    input::Parser::default().push(bytes, app.painted_input.get(), &mut parsed);
+    input::Parser::default().push(bytes, app.display.target(), &mut parsed);
     for key in parsed {
         assert!(app.on_input(key).is_none());
     }
@@ -45,7 +35,7 @@ pub(super) fn type_bytes(app: &mut App, bytes: &[u8]) {
 
 #[tokio::test]
 async fn a_closed_stream_ends_a_kitty_hold_before_undo_close() {
-    let (mut app, mut peer, _, _) = connect(true).await;
+    let (mut app, mut peer, _, _, _) = connect(true).await;
     let (cancel, _receiver) = watch::channel(());
     app.streams.insert("a".into(), TerminalStream { id: 1, _cancel: cancel });
 
@@ -77,7 +67,7 @@ async fn expect_key(peer: &mut Peer, block: Option<&str>, name: &str, action: &s
 
 #[tokio::test]
 async fn kitty_repeats_and_release_keep_the_press_pane_and_identity() {
-    let (mut app, mut peer, _, _) = connect(true).await;
+    let (mut app, mut peer, _, _, _) = connect(true).await;
     type_bytes(&mut app, b"\x1b[49:33;2;33u");
     let press = expect_key(&mut peer, Some("a"), "digit_1", "press", "shift", "!").await;
     let mut incoming = app.attachment.raw_view().clone();
@@ -102,7 +92,7 @@ async fn kitty_repeats_and_release_keep_the_press_pane_and_identity() {
 
 #[tokio::test]
 async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
-    let (mut app, mut peer, _, _) = connect(true).await;
+    let (mut app, mut peer, _, _, _) = connect(true).await;
     type_bytes(&mut app, b"\x1b[93;5u\x1b[93;5:2u\x1b[93;1:3u\x1b[63u\x1b[63;1:3u");
     assert!(matches!(app.overlay, Some(Overlay::Commands { .. })));
     assert!(app.prefix.is_none());
@@ -124,7 +114,7 @@ async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
 async fn held_shift_page_keys_repeat_locally_in_scrollback() {
     use ghostty_vt::terminal::{Options, Terminal};
 
-    let (mut app, mut peer, _, _) = connect(true).await;
+    let (mut app, mut peer, _, _, _) = connect(true).await;
     let terminal = Terminal::new(Options { cols: 10, rows: 3, max_scrollback: 1024 }).unwrap();
     let mut pane = Pane::for_terminal(terminal).unwrap();
     pane.feed_local(b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
@@ -142,7 +132,7 @@ async fn held_shift_page_keys_repeat_locally_in_scrollback() {
 #[tokio::test]
 async fn an_unanswered_kitty_press_does_not_cross_a_reconnect() {
     tokio::time::timeout(Duration::from_secs(6), async {
-        let (mut app, mut first, listener, mut events) = connect(true).await;
+        let (mut app, mut first, listener, mut events, mut msgs) = connect(true).await;
         type_bytes(&mut app, b"\x1b[9u");
         expect_key(&mut first, Some("a"), "tab", "press", "", "\t").await;
         drop(first);
@@ -159,7 +149,12 @@ async fn an_unanswered_kitty_press_does_not_cross_a_reconnect() {
         let read = next.next().await;
         assert_eq!(read["method"], "session.view");
         next.answer(&read, app.attachment.raw_view().clone()).await;
-        publish(&mut app, 2);
+        while !app.attachment.accepted_on(2) {
+            app.on_msg(msgs.recv().await.unwrap());
+        }
+        // Recovered-view activity reads are separate from terminal input.
+        answer_program_status(&mut next, "s", &["a", "b"]).await;
+        app.render_to(&mut Vec::new()).unwrap();
         type_bytes(&mut app, b"\x1b[9;1:2u\x1b[9;1:3u\x1b[9u\x1b[9;1:3u");
         let press = expect_key(&mut next, Some("a"), "tab", "press", "", "\t").await;
         next.answer(&press, json!({})).await;

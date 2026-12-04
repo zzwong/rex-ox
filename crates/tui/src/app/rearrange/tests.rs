@@ -83,7 +83,7 @@ async fn move_uses_the_painted_selection_and_refuses_to_repeat_a_failed_move() {
     enter(&mut app);
     no_request(&mut peer).await;
     paint(&mut app);
-    let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+    let old_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
     for c in "DÉPÔT logs".chars() {
         key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
     }

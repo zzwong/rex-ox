@@ -26,8 +26,8 @@ async fn fixture() -> (App, Inbox, Peer) {
 
 fn key(app: &mut App, code: KeyCode) {
     app.on_input(Received {
-        workspace: app.workspace,
-        target: app.painted_input.get(),
+        workspace: app.display.workspace(),
+        target: app.display.target(),
         input: Input::Key(KeyEvent::new(code, KeyModifiers::NONE), KeyInfo::default()),
     });
 }
@@ -146,13 +146,13 @@ async fn cancelled_create_closes_its_acknowledged_block_without_activating_it() 
 async fn queued_enter_cannot_act_on_a_different_picker_tab() {
     let (mut app, mut inbox, mut peer) = fixture().await;
     open(&mut app, &mut inbox, &mut peer).await;
-    let old = app.painted_input.get();
+    let old = app.display.target();
     key(&mut app, KeyCode::Tab);
     paint(&mut app);
     key(&mut app, KeyCode::Tab);
     paint(&mut app);
     app.on_input(Received {
-        workspace: app.workspace,
+        workspace: app.display.workspace(),
         target: old,
         input: Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), KeyInfo::default()),
     });

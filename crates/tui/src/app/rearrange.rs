@@ -364,7 +364,7 @@ impl App {
     pub(super) fn open_rearrangement(&mut self, action: Action, context: CommandContext) {
         let Some(connection) = context
             .connection
-            .filter(|&connection| self.displayed_connection == Some(connection) && self.accepts(connection))
+            .filter(|&connection| self.display.displayed() == Some(connection) && self.accepts(connection))
         else {
             self.connection_changed();
             return;
@@ -373,7 +373,7 @@ impl App {
             self.status = Some(PENDING.into());
             return;
         }
-        if context.layout_epoch != Some(self.layout_epoch) || self.attachment.shown_has_newer_announcement() {
+        if context.layout_epoch != Some(self.display.epoch()) || self.attachment.shown_has_newer_announcement() {
             self.status = Some(STALE.into());
             return;
         }

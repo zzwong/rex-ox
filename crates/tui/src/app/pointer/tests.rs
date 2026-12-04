@@ -50,7 +50,11 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
 }
 
 fn input(app: &mut App, event: Event) {
-    app.on_input(Received { workspace: app.workspace, target: InputTarget::default(), input: Input::Event(event) });
+    app.on_input(Received {
+        workspace: app.display.workspace(),
+        target: InputTarget::default(),
+        input: Input::Event(event),
+    });
 }
 
 fn pointer(app: &mut App, kind: MouseEventKind, column: u16, modifiers: KeyModifiers) {
@@ -139,7 +143,18 @@ async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
     use MouseEventKind::{Down, Up};
     let (mut app, mut inbox, mut peer, _, mut events) = fixture().await;
     app.host_key_events = true;
-    app.displayed_connection = Some(1);
+    app.render_to(&mut Vec::new()).unwrap();
+    for block in ["left", "right"] {
+        let take = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(take["method"], "session.own_block");
+        assert_eq!(take["payload"], json!({"session_id":"s", "block_ids":[block], "mode":"take"}));
+        peer.answer(&take, json!({})).await;
+        let resize = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(resize["method"], "block.method");
+        assert_eq!(resize["payload"]["method"], "resize");
+        assert_eq!(resize["payload"]["block_id"], block);
+        peer.answer(&resize, json!({})).await;
+    }
     mouse(&mut app, Down(Left), 43);
     let focus = peer.next().await;
     expect_write(&mut peer, "right", "\x1b[<0;3;1M").await;
@@ -148,7 +163,7 @@ async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
     input(&mut app, Event::Paste("sample".into()));
     for kind in [KeyEventKind::Press, KeyEventKind::Repeat, KeyEventKind::Release] {
         app.on_input(Received {
-            workspace: app.workspace,
+            workspace: app.display.workspace(),
             target: InputTarget::Pane(Some(1)),
             input: Input::Key(
                 KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, kind),

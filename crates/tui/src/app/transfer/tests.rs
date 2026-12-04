@@ -232,16 +232,16 @@ fn uploads_refuse_conflicts_and_inconclusive_listings() {
 fn press(app: &mut App, code: KeyCode, mods: KeyModifiers) {
     app.on_input(Received {
         input: Input::Key(KeyEvent::new(code, mods), KeyInfo::default()),
-        workspace: app.workspace,
-        target: app.painted_input.get(),
+        workspace: app.display.workspace(),
+        target: app.display.target(),
     });
 }
 
 fn paste(app: &mut App, text: &str) {
     app.on_input(Received {
         input: Input::Event(crossterm::event::Event::Paste(text.into())),
-        workspace: app.workspace,
-        target: app.painted_input.get(),
+        workspace: app.display.workspace(),
+        target: app.display.target(),
     });
 }
 
@@ -290,14 +290,20 @@ async fn confirmation() -> (App, Peer) {
 #[tokio::test]
 async fn a_transfer_needs_confirmation_on_the_painted_panel() {
     tokio::time::timeout(Duration::from_secs(5), async {
+        use crate::app::tests::{host_bytes, host_reader};
         let (mut app, mut peer) = confirmation().await;
-        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        // Start the reader on the previous screen, not on the new confirmation.
+        let confirm = app.overlay.take();
+        let (mut reader, mut host) = host_reader(&mut app);
+        app.overlay = confirm;
+        assert!(app.display.target().layout_epoch().is_some());
+        host_bytes(&mut app, &mut reader, &mut host, b"y", 1).await;
         assert!(!app.transfer.running());
         app.render_to(&mut Vec::new()).unwrap();
-        paste(&mut app, "y");
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.display.target(), InputTarget::Pane(Some(1)));
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1b[200~y\x1b[201~\r", 2).await;
         assert!(!app.transfer.running());
-        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        host_bytes(&mut app, &mut reader, &mut host, b"y", 1).await;
         assert!(app.transfer.running());
         press(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
         press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE);

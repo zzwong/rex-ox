@@ -9,7 +9,6 @@ pub(super) struct Closing {
     pub(super) pending: bool,
     ending: Option<(u64, String)>,
     confirmation: u64,
-    pub(super) painted_revision: u64,
 }
 
 pub(super) struct ConfirmSession {
@@ -34,7 +33,7 @@ impl App {
     pub(super) fn close_target(&mut self, target: CloseTarget, context: CommandContext) {
         let Some(connection) = self.close_connection(context) else { return };
         let session = self.attachment.session();
-        if !matches!(target, CloseTarget::Session) && self.closing.painted_revision != self.attachment.revision() {
+        if !matches!(target, CloseTarget::Session) && self.display.painted_revision() != self.attachment.revision() {
             self.status = Some("View changed. Check the target and try again.".into());
             return;
         }
@@ -73,7 +72,7 @@ impl App {
     fn close_connection(&mut self, context: CommandContext) -> Option<u64> {
         let Some(connection) = context
             .connection
-            .filter(|&connection| self.displayed_connection == Some(connection) && self.accepts(connection))
+            .filter(|&connection| self.display.displayed() == Some(connection) && self.accepts(connection))
         else {
             self.connection_changed();
             return None;
@@ -250,9 +249,7 @@ impl App {
         self.overlay = None;
         self.reset_panes();
         self.attachment.close_shown();
-        self.displayed_connection = None;
-        self.painted_input.clear();
-        self.workspace += 1;
+        self.display.on_session_replaced_or_closed();
         self.prefix = None;
         self.dirty = true;
     }

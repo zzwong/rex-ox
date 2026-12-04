@@ -23,7 +23,7 @@ pub(super) struct Reply {
 
 impl App {
     fn float_connection(&mut self, received: Option<u64>) -> Option<u64> {
-        let Some(connection) = received.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c)) else {
+        let Some(connection) = received.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
             self.connection_changed();
             return None;
         };
@@ -36,7 +36,7 @@ impl App {
 
     fn float_command_connection(&mut self, context: CommandContext) -> Option<u64> {
         let connection = self.float_connection(context.connection)?;
-        if context.layout_epoch != Some(self.layout_epoch) {
+        if context.layout_epoch != Some(self.display.epoch()) {
             self.status = Some("Layout changed. Try the float command again.".into());
             return None;
         }

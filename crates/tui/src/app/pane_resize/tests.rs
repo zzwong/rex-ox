@@ -10,7 +10,7 @@ use crate::app::{
     CONNECTION_CHANGED, Control, Inbox,
     input::{Input, KeyInfo, Received},
     test_peer::Peer,
-    tests::{key, no_request, prefix},
+    tests::{host_bytes, host_reader, key, no_request, prefix},
 };
 
 fn view() -> Value {
@@ -112,7 +112,7 @@ async fn refused_resize_reports_and_reads_the_layout_without_retrying() {
 #[tokio::test]
 async fn resize_rejects_announced_changes_and_keys_from_an_older_paint() {
     let (mut app, _inbox, mut peer) = fixture(view()).await;
-    let old_target = app.painted_input.get();
+    let old_target = app.display.target();
     app.attachment.note_change(1, "s", 2);
     prefix(&mut app);
     key(&mut app, KeyCode::Char('H'), KeyModifiers::NONE);
@@ -175,15 +175,22 @@ async fn terminal_resize_between_keys_cannot_select_a_newly_visible_divider() {
     let (divider, _) = app.placement.resize_border("b", ResizeDirection::Right).unwrap();
     assert_eq!((divider.before.as_str(), divider.after.as_str()), ("a", "b"));
 
-    prefix(&mut app);
-    app.on_resize(201, 42);
-    paint(&mut app);
-    key(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
-    assert_eq!(app.status.as_deref(), Some(LAYOUT_CHANGED));
-    no_request(&mut peer).await;
-
-    prefix(&mut app);
-    key(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
+    let (cancel, receiver) = tokio::sync::watch::channel(());
+    app.streams.insert("b".into(), crate::app::TerminalStream { id: 7, _cancel: cancel });
+    let (mut reader, mut host) = host_reader(&mut app);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1d", 1).await;
+        app.on_resize(201, 42);
+        paint(&mut app);
+        assert!(app.is_current_stream("b", 7));
+        assert!(!receiver.has_changed().unwrap());
+        host_bytes(&mut app, &mut reader, &mut host, b"L", 1).await;
+        assert_eq!(app.status.as_deref(), Some(LAYOUT_CHANGED));
+        no_request(&mut peer).await;
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1dL", 2).await;
+    })
+    .await
+    .unwrap();
     let request = tokio::time::timeout(Duration::from_secs(1), peer.next()).await.unwrap();
     assert_eq!(request["method"], "session.resize_pane");
     assert_eq!(request["payload"]["before_block_id"], "b");

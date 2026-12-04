@@ -93,7 +93,7 @@ impl App {
     }
 
     pub(super) fn navigate(&mut self, direction: Direction, context: CommandContext) {
-        let Some(connection) = context.connection.filter(|&c| self.displayed_connection == Some(c) && self.accepts(c))
+        let Some(connection) = context.connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c))
         else {
             self.connection_changed();
             return;

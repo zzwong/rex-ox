@@ -69,7 +69,7 @@ impl App {
     fn clipboard_target(&self, connection: u64, block: &str) -> bool {
         self.accepts(connection)
             && self.attachment.accepted_on(connection)
-            && self.displayed_connection == Some(connection)
+            && self.display.displayed() == Some(connection)
             && self.clipboard.painted_block.as_deref() == Some(block)
             && self.clipboard.closed_block.as_deref() != Some(block)
             && self.active_window().and_then(|win| win["focused_block_id"].as_str()) == Some(block)
@@ -82,11 +82,11 @@ impl App {
     }
 
     fn clipboard_current(&self, source: &Source) -> bool {
-        self.workspace == source.workspace
+        self.display.workspace() == source.workspace
             && self.attachment.session() == source.session
             && self.clipboard.generation == source.generation
             && self.clipboard_target(source.connection, &source.block)
-            && self.painted_input.clipboard_focus() == Some(source.host_focus_losses)
+            && self.display.clipboard_focus() == Some(source.host_focus_losses)
     }
 
     pub(super) fn cancel_ineligible_clipboard(&mut self) {
@@ -100,14 +100,14 @@ impl App {
         if !self.clipboard_target(connection, block) {
             return None;
         }
-        let host_focus_losses = self.painted_input.clipboard_focus()?;
+        let host_focus_losses = self.display.clipboard_focus()?;
         self.clipboard.cancel();
         self.clipboard.generation += 1;
         match Write::parse(&event["payload"])? {
             Write::Inline(text) => Some(text),
             Write::Read(read) => {
                 let source = Source {
-                    workspace: self.workspace,
+                    workspace: self.display.workspace(),
                     connection,
                     session: self.attachment.session().to_owned(),
                     block: block.to_owned(),
@@ -151,7 +151,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Write as _, os::fd::OwnedFd, time::Duration};
+    use std::{io::Write as _, time::Duration};
 
     use crossterm::event::Event;
     use rex_core::{
@@ -170,14 +170,14 @@ mod tests {
         app::{
             TerminalStream,
             test_peer::Peer,
-            tests::{answer_program_status, no_request},
+            tests::{answer_program_status, host_reader, no_request},
         },
-        input::{self, Input, PaintedConnection},
+        input::Input,
     };
 
     async fn fixture() -> (App, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
         let (listener, endpoint) = Peer::listen().await;
-        let (connected, peer) =
+        let (connected, mut peer) =
             tokio::join!(Control::connect_as(&endpoint, "rex-tui"), Peer::accept(&listener, 27, false));
         let (ctl, events) = connected.unwrap();
         let (data_tx, _) = stream::bounded_channel();
@@ -193,8 +193,17 @@ mod tests {
             }]}]
         });
         let mut app = App::new(endpoint, ctl, "shown".into(), (1, view), (80, 24), data_tx, msg_tx);
-        app.displayed_connection = Some(1);
-        app.clipboard.painted_block = Some("front".into());
+        for block in ["front", "back"] {
+            app.streams.insert(block.into(), TerminalStream { id: 1, _cancel: watch::channel(()).0 });
+        }
+        app.render_to(&mut Vec::new()).unwrap();
+        for block in ["front", "back"] {
+            let resize = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(resize["method"], "block.method");
+            assert_eq!(resize["payload"]["method"], "resize");
+            assert_eq!(resize["payload"]["block_id"], block);
+            peer.answer(&resize, json!({})).await;
+        }
         (app, peer, listener, events)
     }
 
@@ -263,9 +272,7 @@ mod tests {
     #[tokio::test]
     async fn host_reports_fence_copies_before_the_app_dispatches_input() {
         let (mut app, mut peer, _, _) = fixture().await;
-        let (reader, mut host) = std::io::pipe().unwrap();
-        app.painted_input = PaintedConnection::with_input(OwnedFd::from(reader).into()).unwrap();
-        let mut input = input::Reader::spawn(app.painted_input.clone()).unwrap();
+        let (mut input, mut host) = host_reader(&mut app);
 
         let inline = write("front", json!({"text":"new copy"}));
         let large = write("front", json!({"id":7, "bytes":8}));
@@ -358,7 +365,10 @@ mod tests {
                     view["session_id"] = json!("elsewhere");
                     app.attachment.show_opened(1, "elsewhere".into(), view);
                 }
-                "workspace" => app.workspace += 1,
+                "workspace" => {
+                    app.display.on_session_replaced_or_closed();
+                    app.render_to(&mut Vec::new()).unwrap();
+                }
                 "announced" => {
                     app.attachment.note_change(1, "shown", 2);
                 }

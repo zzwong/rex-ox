@@ -381,7 +381,7 @@ mod tests {
             quiet(tokio::time::timeout(Duration::from_millis(50), next_unix(&mut second)).await);
             answer_unix(&mut second, &view, json!({"revision":4})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.displayed_connection, None);
+            assert_eq!(app.display.displayed(), None);
             for (method, payload, reply) in [
                 ("server.status", json!({}), json!({"instance_id":"fixture-instance"})),
                 (
@@ -417,7 +417,7 @@ mod tests {
             assert!(app.attachment.control().is_up());
             for connection in [1, 2] {
                 assert!(!app.accepts(connection));
-                app.painted_input.publish(app.workspace, InputTarget::Pane(Some(connection))).unwrap();
+                app.render_to(&mut Vec::new()).unwrap();
                 app.submit_prompt(PromptKind::NewSession(connection), "premature".into(), Some(connection));
             }
             no_request(&mut next).await;

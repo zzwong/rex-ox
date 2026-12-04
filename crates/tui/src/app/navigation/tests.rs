@@ -52,14 +52,14 @@ async fn a_pending_navigation_defers_the_shown_view_but_keeps_its_watermark() {
         let (mut app, mut msgs, mut peer) = fixture().await;
         select_history(&mut app, '<');
         request(&mut peer, "focus_history.reverse", json!({})).await;
-        let epoch = app.layout_epoch;
+        let epoch = app.display.epoch();
         let mut newer = view("s", "changed", "changed-pane");
         newer["revision"] = json!(7);
         app.on_msg(AppMsg::View { connection: 1, session_id: "s".into(), view: Some(newer.clone()) });
         assert_eq!(app.attachment.session(), "s");
         assert!(app.attachment.accepted_on(1));
         assert_eq!(app.attachment.revision(), 5);
-        assert_eq!(app.layout_epoch, epoch);
+        assert_eq!(app.display.epoch(), epoch);
         assert_eq!(app.focused_block().as_deref(), Some("start-pane"));
         assert!(app.attachment.newer_announced("s", 5));
         no_request(&mut peer).await;
@@ -67,7 +67,7 @@ async fn a_pending_navigation_defers_the_shown_view_but_keeps_its_watermark() {
         answer(&mut peer, "session.view", json!({"session_id":"s"}), newer).await;
         deliver(&mut app, &mut msgs).await;
         assert_eq!(app.attachment.revision(), 7);
-        assert_eq!(app.layout_epoch, epoch + 1);
+        assert_eq!(app.display.epoch(), epoch + 1);
         assert_eq!(app.focused_block().as_deref(), Some("changed-pane"));
         no_request(&mut peer).await;
     })

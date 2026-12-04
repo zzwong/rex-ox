@@ -547,7 +547,7 @@ impl App {
             self.transfer_details();
             return;
         }
-        let Some(connection) = received.filter(|&conn| self.displayed_connection == Some(conn) && self.accepts(conn))
+        let Some(connection) = received.filter(|&conn| self.display.displayed() == Some(conn) && self.accepts(conn))
         else {
             self.connection_changed();
             return;
@@ -646,7 +646,7 @@ impl App {
                     && key.kind == KeyEventKind::Press
                     && review.at_end
                     && received == Some(offer.binding.connection)
-                    && self.painted_input.get() == InputTarget::Pane(received)
+                    && self.display.target() == InputTarget::Pane(received)
                 {
                     if self.binding_current(&offer.binding) {
                         self.transfer.job = Some(start_job(
@@ -686,7 +686,7 @@ impl App {
             match task.await {
                 Ok(Ok(offer)) if self.binding_current(&offer.binding) => {
                     self.overlay = Some(Overlay::Transfer(Panel::Confirm(offer, Review::default())));
-                    self.painted_input.clear();
+                    self.display.clear_pane_target();
                 }
                 result => {
                     let detail = match result {

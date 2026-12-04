@@ -12,10 +12,10 @@ use super::*;
 use crate::{
     app::{
         test_peer::Peer,
-        tests::{key, no_request, prefix, received_key, recovery_fixture},
+        tests::{host_bytes, host_reader, key, no_request, prefix, received_key, recovery_fixture},
     },
     frame::Frame,
-    input::{Input, InputTarget, Received},
+    input::InputTarget,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -76,7 +76,7 @@ fn open(app: &mut App) -> String {
     key(app, KeyCode::Char('i'), KeyModifiers::NONE);
     let mut output = Vec::new();
     app.render_to(&mut output).unwrap();
-    assert!(matches!(app.painted_input.get(), InputTarget::ScriptQuestion(_)));
+    assert!(matches!(app.display.target(), InputTarget::ScriptQuestion(_)));
     String::from_utf8(output).unwrap()
 }
 
@@ -195,18 +195,21 @@ async fn input_stays_masked_and_has_one_reply_even_if_duplicated() {
         approve(&mut app);
         let input = json!({"kind": INPUT, "title":"Sample\u{1b}]52;\u{7}", "value":"pre-"});
         request(&mut app, &mut peer, &mut events, "1", input.clone()).await;
-        let frame = open(&mut app);
+        let (mut reader, mut writer) = host_reader(&mut app);
+        host_bytes(&mut app, &mut reader, &mut writer, b"\x1di\r", 3).await;
+        no_request(&mut peer).await;
+        let mut frame = Vec::new();
+        app.render_to(&mut frame).unwrap();
+        assert!(matches!(app.display.target(), InputTarget::ScriptQuestion(_)));
+        let frame = String::from_utf8(frame).unwrap();
         assert!(frame.contains("Sample ]52;"));
         assert!(frame.contains(&format!("From {}", app.attachment.endpoint())));
         assert!(!frame.contains("pre-"));
         let (cols, rows) = app.size;
         let mut host = Terminal::new(Options { cols, rows, max_scrollback: 0 }).unwrap();
         host.vt_write(frame.as_bytes());
-        app.on_input(Received {
-            workspace: 0,
-            input: Input::Event(crossterm::event::Event::Paste(format!("{SECRET}\n\u{7}"))),
-            target: app.painted_input.get(),
-        });
+        let paste = format!("\x1b[200~{SECRET}\n\x07\x1b[201~");
+        host_bytes(&mut app, &mut reader, &mut writer, paste.as_bytes(), 1).await;
         let mut frame = Vec::new();
         app.render_to(&mut frame).unwrap();
         assert!(!std::str::from_utf8(&frame).unwrap().contains(SECRET));
@@ -217,8 +220,8 @@ async fn input_stays_masked_and_has_one_reply_even_if_duplicated() {
             .format_to(&mut display)
             .unwrap();
         assert!(std::str::from_utf8(&display).unwrap().contains(&"•".repeat(4 + SECRET.len())));
-        let late_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
-        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let late_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
+        host_bytes(&mut app, &mut reader, &mut writer, b"\r", 1).await;
         let sent = expect_reply(&mut peer, prompt::reply("1", &Answer::Text(format!("pre-{SECRET}")))).await;
         peer.send(json!({
             "type": "response", "id":sent["id"],
@@ -344,7 +347,7 @@ async fn a_replacement_connection_cannot_receive_the_old_answer() {
         approve(&mut app);
         request(&mut app, &mut peer, &mut events, "same", json!({"kind": INPUT})).await;
         open(&mut app);
-        let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+        let old_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
 
         drop(peer);
         let mut peer = Peer::accept(&listener, 27, true).await;
