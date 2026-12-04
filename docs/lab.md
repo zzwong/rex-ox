@@ -80,14 +80,17 @@ in scratch and pass its absolute path with `--rex`; never use an installed
 binary. If you cannot get a fixture, skip the server-backed checks and report
 what you could not run.
 
-For **exact-pin qualification**, use preview.25 (r24), snapshot.2683 (r25
-and the r20 floor), and snapshot.2742 (r27). See
+For **exact-pin qualification**, use stable 1.0.1 (r27), preview.25 (r24),
+snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r27). Run the
+stable fixture without a revision cap to check what new users get. See
 [Rex API compatibility](rex-api-compatibility.md) for what those checks cover.
-The channel lists are not a historical index. The [startup qualification
-fixture table](#qualify-persistent-local-server-startup) records the executable
-SHA-256 digests for the pinned Linux x86-64 builds. If you cannot obtain and
-verify an exact build, skip and report the pinned checks that need it. Do not
-substitute a current channel build and report it as qualification.
+The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
+GNU executable SHA-256 is
+`302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f`.
+The [startup qualification fixture table](#qualify-persistent-local-server-startup)
+records the other pins. If you cannot obtain and verify an exact build, skip
+and report the pinned checks that need it. Do not substitute a current channel
+build and report it as qualification.
 For matrix commands below, set `REX_FIXTURES` to a directory you choose and
 put the verified executables in these version-named subdirectories:
 
@@ -97,6 +100,7 @@ export REX_FIXTURES=/absolute/path/to/fixtures
 
 ```text
 $REX_FIXTURES/
+  1.0.1/rex
   0.1.0-preview.25/rex
   0.1.0-snapshot.2683/rex
   0.1.0-snapshot.2742/rex
@@ -874,7 +878,7 @@ the client floor.
 
 ```sh
 tools/lab/lab.py smoke-main smoke --bin target/debug/rex-gui \
-    --rex /absolute/path/to/preview.25/rex
+    --rex "$REX_FIXTURES/1.0.1/rex"
 tools/lab/lab.py smoke-wayland smoke --backend gnome --bin target/debug/rex-gui \
     --rex /absolute/path/to/snapshot.2742/rex --api-revision 27
 ```

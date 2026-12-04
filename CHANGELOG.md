@@ -87,6 +87,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- Both Linux clients are tested with stable Rex Server 1.0.1. No changes to your settings are needed to connect (#1311).
 - Build both clients from source without a Rex server, and open the project changelog from About Rex or Settings.
 - Linux packages no longer include the KDE Blur protocol bindings, and the RPM licence no longer lists LGPL-2.1-or-later. Windows look the same.
 - Onboarding looks like Settings: the app icon on the first and last pages, picture tiles for the color scheme, a segmented control for the toolbar layout, per-agent rows on the agent skill step, and Back and Continue stay in view in small windows (#1247).

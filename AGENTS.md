@@ -40,7 +40,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qualified [server builds](docs/rex-api-compatibility.md). Check X11 and Wayland when the display backend matters. The lab starts `rex-gui` with animations off; turn them on to check anything animated. Say which checks you could not run.
+For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qualified [server builds](docs/rex-api-compatibility.md), including stable Rex Server 1.0.1 at r27. Check X11 and Wayland when the display backend matters. The lab starts `rex-gui` with animations off; turn them on to check anything animated. Say which checks you could not run.
 
 ## Code conventions
 

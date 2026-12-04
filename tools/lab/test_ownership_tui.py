@@ -40,6 +40,12 @@ class MixedOwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex(ProbeFailure, "unexpected TUI session picker"):
             picker_choice(screen(*rows), "U", "S")
 
+    def test_selects_session_with_a_cursor_and_visible_id_suffixes(self):
+        rows = ("│ 1 lab-U                    [a1b2c3d4] │",
+                "│>2 lab-S  (attached)        [e5f60718] │",
+                "╰ enter switch · / search ╯")
+        self.assertEqual(picker_choice(screen(*rows), "S", "U"), b"1")
+
     def test_checks_all_panes_for_missing_misdirected_duplicate_and_extra_input(self):
         expected = {"P": (0, 1), "Q": (1, 0), "U": (0, 0)}
         actual = {"P": Sample(60, 20, 0, 1, 0), "Q": Sample(60, 20, 1, 0, 0), "U": Sample(60, 20, 0, 0, 0)}

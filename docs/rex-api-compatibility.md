@@ -9,7 +9,8 @@ or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
 the client and server ranges. If rex-gui can't attach on launch, the
 [startup recovery panel](desktop-app.md#startup-recovery) shows the
-server's range when it reports one below the client floor.
+server's range when it reports one below the client floor. Stable Rex Server
+1.0.1 advertises r0–r31 and selects r27 with both clients.
 
 See the [current Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md).
 
@@ -153,6 +154,18 @@ pane or draw the unzoomed tiles behind it.
 The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
+
+## Newer revisions not offered by rex-ox
+
+Narrow checks on stable 1.0.1 observed these additions. They do not qualify
+any of the revisions for client use.
+
+| Revision | Addition observed on stable 1.0.1 |
+| --- | --- |
+| r28 | Tunnel info reports `requested_path` as supplied when the tunnel uses a Unix socket, alongside the resolved path. |
+| r29 | Tunnel info identifies the session's SSH agent tunnel with `ssh_agent`. |
+| r30 | Local server status reports `pairing`. The server documents methods to open, confirm, reject, close and remove pairings. No devices were paired in the lab. |
+| r31 | A deliberate Program Resume lookup can include the environment retained by a trusted rule. These values may contain secrets. |
 
 ## Shared host edits
 
@@ -657,9 +670,10 @@ opt-in check.
 
 ## Verification
 
-For current behavior checks, use preview.25 at r24, snapshot.2683 at r25
-and r20, and snapshot.2742 at r27. To check revision-dependent behavior, also
-pin snapshot.2742 to r26 or a lower revision (see [the lab kit](lab.md)).
+For current behavior checks, use stable 1.0.1 with the default client offer,
+preview.25 at r24, snapshot.2683 at r25 and r20, and snapshot.2742 at r27.
+To check revision-dependent behavior, also pin snapshot.2742 to r26 or a lower
+revision (see [the lab kit](lab.md)).
 The table records qualification history, including builds below today's floor.
 
 | Server | Build | Advertised | Selected |
@@ -670,6 +684,14 @@ The table records qualification history, including builds below today's floor.
 | `0.1.0-preview.25` | `b070aae6` | 0–24 | 24 |
 | `0.1.0-snapshot.2683` | `8d139115` | 0–25 | 25 |
 | `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
+| `1.0.1` (stable) | `fd6318a2` | 0–31 | 27 |
+
+The stable lab checked rex-gui on X11 and headless GNOME Wayland and rex-tui
+in a PTY. It exercised sessions, panes, input, clipboard, file transfer and
+Program Resume. The GUI also opened Onboarding and Settings. Both clients
+sent input over lab OpenSSH forwarding and through a TLS relay at a
+synthetic `.ts.net` address. These checks don't cover a live tailnet or
+pairing. File transfer and Program Resume are not available at the r20 floor.
 
 Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
@@ -689,18 +711,19 @@ distinction between compatibility refusal and an event-backlog close.
 Run it against a lab from the kit (`docs/lab.md`), never the installed desktop
 server: it renames a session and types commands into its terminal. Start the
 server binary to probe and a fixture shell, then choose the expected revision
-(`24` for preview.25, `25` for snapshot.2683, or `27` for snapshot.2742).
+(`24` for preview.25, `25` for snapshot.2683, or `27` for stable 1.0.1 and
+snapshot.2742).
 To exercise r20 on snapshot.2683 or r26 on snapshot.2742, set both
 `REX_OX_API_REVISION` and `REX_API_TEST_REVISION` to that revision for the
 probe command. Don't export the cap: the CI commands must run without it.
 
 ```sh
 lab() { tools/lab/lab.py api "$@"; }
-lab server start --rex /path/to/rex
+lab server start --rex "$REX_FIXTURES/1.0.1/rex"
 lab session api-compat-fixture -- /bin/sh -i
 d=$(lab path)
 REX_API_TEST_SOCKET="$d/rex-run/server.sock" REX_API_TEST_RELAY="$d/probe-relay.sock" \
-    REX_API_TEST_REVISION=24 cargo test --locked -p rex-core \
+    REX_API_TEST_REVISION=27 cargo test --locked -p rex-core \
     --test api_compatibility live_control_terminal_and_reconnect -- --exact --ignored --nocapture
 ```
 
@@ -730,6 +753,24 @@ The same file holds four more opt-in probes, run the same way by name:
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.
+
+## Scripts and commands inside Rex
+
+Neither client reads `REX_SESSION`. Stable Rex sets `REX_BLOCK` in new
+terminals instead. For a script that invokes the Rex CLI in a pane, let the
+CLI pick its context or pass the full block ID where a session is expected.
+The lab strips both variables from its inherited environment so an outside
+session can't supply context to a fixture.
+
+Put Lua modules next to the script that uses `require`. Rex does not search
+`LUA_PATH` by default. In `init.lua`, return to end a successful configuration
+or raise an error for an invalid one; `os.exit` raises rather than stopping
+Rex. Neither client loads server Lua itself.
+
+Neither client runs `rex wait`. A script that uses it can request `--json` to
+separate a terminal child's exit payload from a command error. On stable
+1.0.1 the lab observed status 3 for a missing target, status 1 for a timed-out
+wait, and the child's status and JSON payload for exits 2 and 130.
 
 ## Mac action arguments and client row
 

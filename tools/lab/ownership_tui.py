@@ -32,7 +32,7 @@ from tui import Mirror, Pty, TuiError, grid_text, host_modes
 NARROW = (64, 20)
 WIDE = (76, 26)
 MARKER = re.compile(r"RXBENCH[0-9]{8}")
-PICKER_ROW = re.compile(r"│\s*([1-9]) lab-([SU])(  \(attached\))?\s*│")
+PICKER_ROW = re.compile(r"│\s*>?([1-9]) lab-([SU])(  \(attached\))?\s*(?:\[[0-9a-f]{8}\]\s*)?│")
 
 
 def screen_matches(grid, size, session, tokens, focus):

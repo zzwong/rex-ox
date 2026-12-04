@@ -139,7 +139,7 @@ Most workspace shortcuts use `ctrl+shift`, so plain `ctrl` keys pass through to 
 
 ## Compatibility
 
-On main, rex-ox offers Rex API revisions **r20** to **r27** and negotiates the highest revision the server shares. Some features need more than the floor: Move Tab to New Window needs r22, file upload and download need r23, Program Resume needs r24, and `rex open` needs r25. On r27, a Program Resume lookup can identify a detected program. [Rex API compatibility](docs/rex-api-compatibility.md) records what each revision changes and which server builds were tested.
+Both clients are tested with **Rex Server 1.0.1** from the stable channel. By default, rex-ox offers Rex API revisions **r20** to **r27** and uses **r27** with that server. Other builds negotiate the highest revision they share with rex-ox. Some features need more than the floor: Move Tab to New Window needs r22, file upload and download need r23, Program Resume needs r24, and `rex open` needs r25. On r27, a Program Resume lookup can identify a detected program. [Rex API compatibility](docs/rex-api-compatibility.md) records what each revision changes and which server builds were tested.
 
 The desktop client runs on Wayland and X11. The terminal client does not need a desktop. See the [build guide](docs/building.md) for Linux build prerequisites, local checks, and optional testing.
 
