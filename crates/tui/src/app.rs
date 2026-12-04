@@ -1877,9 +1877,30 @@ impl App {
     }
 
     fn poll_session_picker(&mut self) {
+        let view = SessionView::of(&self.view);
+        let names = match &self.overlay {
+            Some(Overlay::Sessions(picker))
+                if picker.searching()
+                    && self.current_input_view() == Some(picker.connection)
+                    && !self.closing.closed
+                    && !self.navigation.pending()
+                    && view.session_id() == Some(self.session_id.as_str())
+                    && !self.announced.newer_than(&self.session_id, view.revision()) =>
+            {
+                Some((
+                    view.revision(),
+                    view.windows()
+                        .enumerate()
+                        .filter_map(|(i, window)| Some((window.id()?.to_owned(), self.window_name(window.raw(), i))))
+                        .collect(),
+                ))
+            }
+            _ => None,
+        };
         if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
-            let view = (self.view_connection == Some(picker.connection)).then(|| SessionView::of(&self.view));
-            self.dirty |= picker.poll(&self.session_id, view, &self.announced);
+            let view = (self.view_connection == Some(picker.connection)).then_some(view);
+            let changed = picker.poll(&self.session_id, view, &self.announced);
+            self.dirty |= changed | picker.decorate_current(&self.session_id, names, changed);
         }
     }
 
@@ -3094,13 +3115,13 @@ impl App {
         if !ui::has_default_label(w)
             && let Some(l) = w["label"].as_str()
         {
-            return l.to_owned();
+            return l.replace(char::is_control, " ");
         }
         w["focused_block_id"]
             .as_str()
             .and_then(|b| self.panes.get(b))
             .and_then(Pane::title)
-            .unwrap_or_else(|| (index + 1).to_string())
+            .map_or_else(|| (index + 1).to_string(), |title| title.replace(char::is_control, " "))
     }
 
     /// Lays out the status line's session name and window tabs.
@@ -3909,6 +3930,46 @@ mod tests {
         key(app, KeyCode::Char('n'), KeyModifiers::NONE);
         key(app, KeyCode::Char('w'), KeyModifiers::NONE);
         app.render_to(&mut Vec::new()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn picker_ignores_enter_painted_before_a_same_revision_title_change() {
+        let (mut app, _msgs, mut peer, _listener, _events) = recovery_fixture().await;
+        app.view["active_window_id"] = json!("window-a");
+        app.view["windows"] = json!([
+            { "window_id": "window-a", "focused_block_id": "a", "layers": [] },
+            { "window_id": "window-b", "label": "Explicit", "focused_block_id": "a", "layers": [] }
+        ]);
+        let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+        let mut pane = Pane::for_terminal(terminal).unwrap();
+        pane.feed_local(b"\x1b]2;build-old\x07");
+        app.panes.insert("a".into(), pane);
+        assert_eq!(app.window_name(&app.view["windows"][1], 1), "Explicit");
+
+        let connection = app.attachment.generation();
+        install_picker(&mut app, connection, vec![session::SessionEntry { id: "s".into(), label: "Main".into() }]);
+        let Some(Overlay::Sessions(picker)) = app.overlay.as_mut() else { panic!("picker not open") };
+        picker.start_search();
+        picker.paste("build-old");
+        app.poll_session_picker();
+        app.render_to(&mut Vec::new()).unwrap();
+        let Some(Overlay::Sessions(picker)) = app.overlay.as_ref() else { panic!("picker not open") };
+        assert!(picker.chosen().is_some(), "cached title must be searchable");
+        let old_enter = received_key(&app.painted_input, KeyCode::Enter, KeyModifiers::NONE);
+
+        app.panes.get_mut("a").unwrap().feed_local(b"\x1b]2;build-new\x07");
+        app.on_input(old_enter);
+        let Some(Overlay::Sessions(picker)) = app.overlay.as_mut() else { panic!("stale Enter closed picker") };
+        assert!(picker.chosen().is_none());
+        no_request(&mut peer).await;
+        let Some(Overlay::Sessions(picker)) = app.overlay.as_mut() else { panic!("picker not open") };
+        picker.stop_search("s");
+        picker.start_search();
+        picker.paste("build-new");
+        app.poll_session_picker();
+        app.render_to(&mut Vec::new()).unwrap();
+        let Some(Overlay::Sessions(picker)) = app.overlay.as_ref() else { panic!("picker not open") };
+        assert!(picker.chosen().is_some(), "new cached title must be searchable");
     }
 
     #[tokio::test]

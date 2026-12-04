@@ -169,6 +169,7 @@ impl Drop for Reader {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct Row {
     target: Target,
     title: String,
@@ -491,12 +492,54 @@ impl Picker {
         let terms: Vec<_> = lower.split_whitespace().collect();
         self.session_rows
             .iter()
-            .flat_map(|row| {
-                std::iter::once(row)
-                    .chain(search.catalogs.get(&row.target.session).into_iter().flat_map(|view| &view.rows))
-            })
+            .flat_map(|row| std::iter::once(row).chain(search.catalog_rows(&row.target.session).iter()))
             .filter(|row| row.matches(&terms))
             .collect()
+    }
+
+    pub(super) fn decorate_current(
+        &mut self,
+        current: &str,
+        names: Option<(u64, HashMap<String, String>)>,
+        catalog_changed: bool,
+    ) -> bool {
+        let Some(search) = &mut self.search else { return false };
+        if !catalog_changed
+            && let Some((revision, names)) = &names
+            && search
+                .local
+                .as_ref()
+                .is_some_and(|l| l.session == current && l.revision == *revision && l.names == *names)
+        {
+            return false;
+        }
+        let next = names.and_then(|(revision, names)| {
+            let catalog = search.catalogs.get(current).filter(|c| c.revision == revision)?;
+            let entry = self.sessions.iter().find(|s| s.id == current)?;
+            let session_label = label(Some(&entry.label), "Untitled");
+            let mut rows = catalog.rows.clone();
+            for row in &mut rows {
+                let window = match &row.target.location {
+                    Location::Window(window) | Location::Pane { window, .. } => window,
+                    Location::Session => continue,
+                };
+                let Some(title) = names.get(window) else { continue };
+                row.search.push(' ');
+                row.search.push_str(&title.to_lowercase());
+                match row.target.location {
+                    Location::Window(_) => row.title.clone_from(title),
+                    Location::Pane { .. } => row.parent = format!("{session_label} / {title}"),
+                    Location::Session => {}
+                }
+            }
+            Some(LocalRows { session: current.to_owned(), revision, names, rows })
+        });
+        let changed = next != search.local;
+        search.local = next;
+        if changed {
+            self.unpaint();
+        }
+        changed
     }
 
     pub fn poll(&mut self, current: &str, view: Option<SessionView<'_>>, announced: &Announced) -> bool {
@@ -678,10 +721,19 @@ fn draw_id_row(f: &mut Frame, x: u16, y: u16, width: u16, text: &str, id: &str, 
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct LocalRows {
+    session: String,
+    revision: u64,
+    names: HashMap<String, String>,
+    rows: Vec<Row>,
+}
+
 #[derive(Default)]
 struct Search {
     query: String,
     catalogs: HashMap<String, Catalog>,
+    local: Option<LocalRows>,
     updates: Option<mpsc::UnboundedReceiver<Update>>,
     worker: JoinSet<()>,
     started: bool,
@@ -695,6 +747,14 @@ enum Update {
 }
 
 impl Search {
+    fn catalog_rows(&self, session: &str) -> &[Row] {
+        let Some(catalog) = self.catalogs.get(session) else { return &[] };
+        match &self.local {
+            Some(local) if local.session == session && local.revision == catalog.revision => &local.rows,
+            _ => &catalog.rows,
+        }
+    }
+
     fn poll(
         &mut self,
         sessions: &[SessionEntry],
@@ -907,6 +967,47 @@ mod tests {
         (0..frame.rows)
             .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>() + "\n")
             .collect()
+    }
+
+    #[test]
+    fn attached_window_names_keep_ids_raw_terms_and_other_sessions_separate() {
+        let mut picker = Picker::new(1, 1);
+        let attached = session("session-01", "Attached");
+        let other = session("session-02", "Other");
+        picker.set_sessions(vec![attached.clone(), other.clone()], &attached.id);
+        picker.start_search();
+        let mut local_view = view(&attached.id, 8);
+        local_view["windows"].as_array_mut().unwrap().push(json!({"window_id": "window-02", "label": "Second"}));
+        let search = picker.search.as_mut().unwrap();
+        search.catalogs.insert(attached.id.clone(), Catalog::new(&attached, SessionView::of(&local_view)));
+        search.catalogs.insert(other.id.clone(), Catalog::new(&other, SessionView::of(&view(&other.id, 8))));
+        let names = HashMap::from([("window-01".into(), "Build".into()), ("window-02".into(), "Build".into())]);
+        assert!(picker.decorate_current(&attached.id, Some((8, names.clone())), true));
+        assert!(!picker.decorate_current(&attached.id, Some((8, names)), false));
+
+        picker.paste("window build");
+        draw(&mut picker);
+        let first = picker.chosen().unwrap().target;
+        assert_eq!(first.location, Location::Window("window-01".into()));
+        picker.move_selection(KeyCode::Down);
+        draw(&mut picker);
+        let second = picker.chosen().unwrap().target;
+        assert_eq!(second.location, Location::Window("window-02".into()));
+        assert_eq!(first.session, attached.id);
+        assert_eq!(second.session, attached.id);
+
+        picker.stop_search(&attached.id);
+        picker.start_search();
+        let search = picker.search.as_mut().unwrap();
+        search.catalogs.insert(attached.id.clone(), Catalog::new(&attached, SessionView::of(&local_view)));
+        let names = HashMap::from([("window-01".into(), "Build".into())]);
+        assert!(picker.decorate_current(&attached.id, Some((8, names)), true));
+        picker.paste("pane éditeur build pane-100");
+        assert!(frame_text(&draw(&mut picker)).contains("Attached / Build"));
+        assert_eq!(picker.chosen().unwrap().target.id(), "pane-100");
+        assert!(picker.decorate_current(&attached.id, None, false));
+        assert!(picker.chosen().is_none());
+        assert!(picker.rows().is_empty());
     }
 
     #[test]

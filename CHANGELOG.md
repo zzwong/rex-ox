@@ -122,6 +122,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.
 - Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
 - Diagnostics keeps device pairing details out of API Console replies and directs you to the Rex command line to manage devices (#1315).
