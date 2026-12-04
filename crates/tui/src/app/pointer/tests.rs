@@ -65,6 +65,20 @@ fn mouse(app: &mut App, kind: MouseEventKind, column: u16) {
     pointer(app, kind, column, KeyModifiers::NONE);
 }
 
+fn open_picker(app: &mut App) {
+    app.picker_request += 1;
+    let picker = crate::app::SessionPicker::new(app.picker_request, app.attachment.generation());
+    app.overlay = Some(crate::app::Overlay::Sessions(Box::new(picker)));
+}
+
+fn escape(app: &mut App) {
+    app.on_input(Received {
+        workspace: app.display.workspace(),
+        target: InputTarget::default(),
+        input: Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), KeyInfo::default()),
+    });
+}
+
 async fn write(peer: &mut Peer, block: &str, bytes: &str) -> Value {
     loop {
         let call = timeout(Duration::from_secs(2), peer.next()).await.unwrap();
@@ -417,4 +431,84 @@ async fn a_shift_selection_and_border_resize_stay_local() {
     mouse(&mut app, Up(Left), 44);
     assert!(app.drag.is_none());
     no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn a_picker_release_abandons_a_selection_drag() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    pointer(&mut app, Down(Left), 2, KeyModifiers::SHIFT);
+    mouse(&mut app, Drag(Left), 6);
+    assert!(matches!(app.drag, Some(super::Drag::Select { .. })));
+
+    open_picker(&mut app);
+    mouse(&mut app, Up(Left), 60);
+    assert!(app.drag.is_none(), "a dropped release must retire the drag");
+    assert!(app.status.is_none(), "a dropped release must not copy the old pane");
+    escape(&mut app);
+    assert!(app.overlay.is_none());
+    no_input(&mut peer).await;
+
+    mouse(&mut app, Down(Left), 43);
+    let focus = timeout(Duration::from_secs(1), peer.next()).await.unwrap();
+    assert_eq!(focus["method"], "session.focus_block");
+    assert_eq!(focus["payload"]["block_id"], "right");
+}
+
+#[tokio::test]
+async fn a_picker_release_abandons_a_divider_drag() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    mouse(&mut app, Down(Left), 40);
+    assert!(matches!(app.drag, Some(super::Drag::Border { .. })));
+    mouse(&mut app, Drag(Left), 44);
+    let resize = peer.next().await;
+    assert_eq!(resize["method"], "session.resize_pane");
+    peer.answer(&resize, json!({})).await;
+
+    open_picker(&mut app);
+    mouse(&mut app, Up(Left), 44);
+    assert!(app.drag.is_none(), "a dropped release must retire the divider drag");
+    escape(&mut app);
+    assert!(app.overlay.is_none());
+    no_input(&mut peer).await;
+
+    mouse(&mut app, Down(Left), 60);
+    let focus = timeout(Duration::from_secs(1), peer.next()).await.unwrap();
+    assert_eq!(focus["method"], "session.focus_block");
+    assert_eq!(focus["payload"]["block_id"], "right");
+    expect_write(&mut peer, "right", "\x1b[<0;20;1M").await;
+    mouse(&mut app, Up(Left), 60);
+    expect_write(&mut peer, "right", "\x1b[<0;20;1m").await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn a_picker_release_reaches_the_pressed_program_once() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    mouse(&mut app, Down(Left), 2);
+    expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+
+    open_picker(&mut app);
+    mouse(&mut app, Up(Left), 60);
+    expect_write(&mut peer, "left", "\x1b[<0;40;1m").await;
+    assert!(app.pointer.capture.is_none());
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn opening_the_picker_retires_a_local_drag() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag};
+    let (mut app, _, _, _, _) = fixture().await;
+    mouse(&mut app, Down(Left), 40);
+    mouse(&mut app, Drag(Left), 44);
+    assert!(matches!(app.drag, Some(super::Drag::Border { .. })));
+    app.open_sessions();
+    assert!(matches!(app.overlay, Some(crate::app::Overlay::Sessions(_))));
+    assert!(app.drag.is_none(), "opening the picker must retire a local drag");
 }

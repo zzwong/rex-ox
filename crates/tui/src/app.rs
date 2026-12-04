@@ -1062,6 +1062,7 @@ impl App {
             Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
                 self.on_mouse(m)
             }
+            Event::Mouse(_) => self.cancel_local_drag(),
             _ => {}
         }
         None
@@ -1434,6 +1435,13 @@ impl App {
             if let Some(p) = self.panes.get_mut(&block) {
                 p.clear_selection();
             }
+            self.dirty = true;
+        }
+    }
+
+    /// A modal takes the pointer, so a local drag cannot continue behind it.
+    fn cancel_local_drag(&mut self) {
+        if self.drag.take().is_some() {
             self.dirty = true;
         }
     }
@@ -1844,6 +1852,7 @@ impl App {
             self.connection_changed();
             return;
         }
+        self.cancel_local_drag();
         self.picker_request += 1;
         let mut picker = SessionPicker::new(self.picker_request, connection);
         picker.load(self.attachment.control().clone(), self.attachment.endpoint().to_owned());
