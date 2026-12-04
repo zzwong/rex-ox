@@ -104,6 +104,7 @@ struct Question {
     open: Option<u64>,
     text: String,
     selected: usize,
+    unknown_icons: bool,
 }
 
 impl Question {
@@ -139,7 +140,10 @@ impl Question {
             choice.subtitle = choice.subtitle.take().map(|s| label(&s));
             choice.detail = choice.detail.take().map(|s| label(&s));
         }
+        let unknown_icons =
+            prompt.choices.iter().any(|choice| choice.icon.as_deref().is_some_and(|name| icon(Some(name)).is_none()));
         let mut question = Self {
+            unknown_icons,
             text: String::new(),
             selected: prompt.choices.iter().position(|c| c.selected).unwrap_or(0),
             prompt,
@@ -240,7 +244,8 @@ impl Question {
         let subdued = Cell { fg: Color::Grey, bg, ..Cell::default() };
         let selected = Cell { fg: Color::Black, bg: Color::Cyan, attrs: BOLD, ..Cell::default() };
         ui::fill(f, r, bg);
-        ui::draw_box(f, r, "Script question", &border);
+        let box_title = if self.unknown_icons { "Question · Icons omitted" } else { "Script question" };
+        ui::draw_box(f, r, box_title, &border);
         let x = r.x + 2;
         let mut y = r.y + 1;
         for (lines, style) in [(&host, &subdued), (&title, &normal)] {

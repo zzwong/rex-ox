@@ -576,6 +576,31 @@ fn icons_share_one_column_and_a_missing_one_leaves_the_title_in_line() {
     assert_eq!(icon(row("Alpha")), "▸ ");
 }
 
+#[test]
+fn unsupported_icons_leave_one_static_marker_on_the_same_question() {
+    let mut held = question(json!({"kind":"pick", "items":[
+        {"id":"synthetic-first", "title":"First", "icon":"folder"},
+        {"id":"synthetic-hidden-id", "title":"Second", "icon":"synthetic-unsupported-icon"},
+    ]}));
+    let marker = "Question · Icons omitted";
+    let before = grid(&held, (28, 11)).join("\n");
+    assert_eq!(before.matches(marker).count(), 1);
+    assert!(held.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), None, true).is_none());
+    assert_eq!(held.selected, 1);
+    let after = grid(&held, (28, 11)).join("\n");
+    assert_eq!(after.matches(marker).count(), 1);
+    assert!(!after.contains("synthetic-unsupported-icon"));
+    assert!(!after.contains("synthetic-hidden-id"));
+    assert_eq!(grid(&held, (28, 11)).join("\n"), after);
+
+    for item in [json!({"id":"known", "title":"Known", "icon":"folder"}), json!({"id":"absent", "title":"No icon"})] {
+        let normal = question(json!({"kind":"pick", "items":[item]}));
+        let rendered = grid(&normal, (28, 11)).join("\n");
+        assert!(rendered.contains("Script question"));
+        assert!(!rendered.contains(marker));
+    }
+}
+
 fn footer(question: &Question) -> String {
     let lines = grid(question, (60, 20));
     let line = lines.iter().find(|line| line.contains("Esc Cancel")).unwrap();
