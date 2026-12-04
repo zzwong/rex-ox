@@ -34,8 +34,9 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, future::join_all};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
 pub use local::UploadPlan;
@@ -55,6 +56,7 @@ pub const MIN_REVISION: u64 = 23;
 pub const MESSAGE: usize = 64 * 1024;
 /// How long the server may take to write an upload after its last byte.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(120);
+const EXIT_CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 /// The most one job moves in either direction. These are this client's
 /// limits, not the server's: Rex advertises none.
@@ -237,15 +239,56 @@ pub async fn check_support(ctl: &Control, connection: u64) -> Result<()> {
     Ok(())
 }
 
-/// A job's detached block, closed on its own connection when the job ends
-/// however it ends.
-struct Block {
+struct DetachedBlock {
     ctl: Control,
     connection: u64,
     session: String,
     id: String,
-    open: bool,
+    cleanup: OnceLock<BlockCleanup>,
 }
+
+impl DetachedBlock {
+    fn close(&self) -> BlockCleanup {
+        self.cleanup
+            .get_or_init(|| {
+                let payload = json!({"session_id": self.session, "block_id": self.id});
+                let reply = self.ctl.request_on_connection(self.connection, "block.close", payload);
+                let ctl = self.ctl.clone();
+                let (done, wait) = watch::channel(());
+                tokio::spawn(async move {
+                    // The window or workspace may have moved to another connection.
+                    let _ = reply.await;
+                    drop(ctl);
+                    drop(done);
+                });
+                BlockCleanup(wait)
+            })
+            .clone()
+    }
+}
+
+/// The one close request for a detached block. Its task holds the original
+/// connection through the control request deadline.
+#[derive(Clone)]
+pub struct BlockCleanup(watch::Receiver<()>);
+
+impl BlockCleanup {
+    pub fn is_finished(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
+    pub async fn wait(mut self) {
+        let _ = self.0.changed().await;
+    }
+
+    /// Give all outstanding closes a shared grace period on exit.
+    pub async fn drain(cleanups: impl IntoIterator<Item = Self>) {
+        let _ = tokio::time::timeout(EXIT_CLOSE_LIMIT, join_all(cleanups.into_iter().map(Self::wait))).await;
+    }
+}
+
+/// Closes a job's block even if its worker is cancelled.
+struct Block(Arc<DetachedBlock>);
 
 impl Block {
     async fn new(t: &Target<'_>, commit: &TransferCommit) -> Result<Self> {
@@ -263,16 +306,17 @@ impl Block {
             })
             .open_detached()
             .await?;
-        let block = Self {
+        let block = Self(Arc::new(DetachedBlock {
             ctl: t.ctl.clone(),
             connection: t.connection,
             session: t.session.to_owned(),
             id: made.block_id,
-            open: true,
-        };
-        if !commit.confirm_block(&block.id) {
+            cleanup: OnceLock::new(),
+        }));
+        let _ = commit.block.set(block.0.clone());
+        if !commit.confirm_block() {
             if commit.wait_for_close() {
-                block.close().await;
+                block.0.close().wait().await;
             }
             bail!("transfer cancelled while creating its block");
         }
@@ -280,38 +324,16 @@ impl Block {
     }
 
     async fn call(&self, method: &str, args: Value) -> Result<Value> {
-        let payload = json!({"session_id": self.session, "block_id": self.id, "args": args});
-        self.ctl.call_on_connection(self.connection, method, payload).await
-    }
-
-    fn close_payload(&self) -> Value {
-        json!({"session_id": self.session, "block_id": self.id})
-    }
-
-    /// Closes the block. A failure is ignored: the transfer's own result
-    /// stands. The server keeps a detached block after its client has
-    /// gone, so one that can't be closed here stays until the session ends.
-    async fn close(mut self) {
-        self.open = false;
-        let _ = self.ctl.call_on_connection(self.connection, "block.close", self.close_payload()).await;
+        let block = &self.0;
+        let payload = json!({"session_id": block.session, "block_id": block.id, "args": args});
+        block.ctl.call_on_connection(block.connection, method, payload).await
     }
 }
 
 impl Drop for Block {
     fn drop(&mut self) {
-        if self.open {
-            // The request goes out now; nobody waits for its answer.
-            drop(self.ctl.request_on_connection(self.connection, "block.close", self.close_payload()));
-        }
+        self.0.close();
     }
-}
-
-/// Waits for a transfer block to close before its connection goes away.
-/// The job's own cleanup may have closed it already; neither an error nor
-/// a timeout is retried.
-pub async fn close_block(ctl: &Control, connection: u64, session: &str, block_id: &str, within: Duration) {
-    let payload = json!({"session_id": session, "block_id": block_id});
-    let _ = tokio::time::timeout(within, ctl.call_on_connection(connection, "block.close", payload)).await;
 }
 
 fn ticket(reply: &Value, method: &str) -> Result<String> {
@@ -330,7 +352,7 @@ pub struct Uploaded {
 #[derive(Default)]
 pub struct TransferCommit {
     state: AtomicU8,
-    block_id: OnceLock<String>,
+    block: OnceLock<Arc<DetachedBlock>>,
 }
 
 impl TransferCommit {
@@ -344,9 +366,8 @@ impl TransferCommit {
         self.state.compare_exchange(Self::OPEN, Self::CREATING_BLOCK, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     }
 
-    fn confirm_block(&self, id: &str) -> bool {
-        // Exit can only stop waiting for creation once it can read the ID.
-        let _ = self.block_id.set(id.to_owned());
+    fn confirm_block(&self) -> bool {
+        // Exit can only stop waiting for creation once it can read the block.
         self.state.fetch_and(!Self::CREATING_BLOCK, Ordering::Release) & Self::CANCELLED == 0
     }
 
@@ -358,7 +379,18 @@ impl TransferCommit {
 
     /// The detached block ID, once the server acknowledges its creation.
     pub fn block_id(&self) -> Option<&str> {
-        self.block_id.get().map(String::as_str)
+        self.block.get().map(|block| block.id.as_str())
+    }
+
+    /// Starts or joins the close of a confirmed block during shutdown.
+    /// Call on the Tokio runtime after stopping the transfer.
+    pub fn close_block(&self) -> Option<BlockCleanup> {
+        self.block.get().map(|block| block.close())
+    }
+
+    /// The cleanup already started by the worker, if it made a block.
+    pub fn block_cleanup(&self) -> Option<BlockCleanup> {
+        self.block.get()?.cleanup.get().cloned()
     }
 
     /// Prevents the commit, if it has not started. False means that an upload's
@@ -600,6 +632,7 @@ pub fn literal_download_arg(path: &str) -> String {
 /// Relative patterns resolve against the block's working directory.
 /// One root keeps its name. Multiple roots go into a new folder named
 /// `bundle`. Neither replaces anything already there.
+/// Waits for block cleanup before returning the download.
 pub async fn download(
     t: Target<'_>,
     paths: &[String],
@@ -607,10 +640,16 @@ pub async fn download(
     bundle: &str,
     progress: impl FnMut(Progress) + Send,
 ) -> Result<Downloaded> {
-    download_with_commit(t, paths, to, bundle, Arc::default(), progress).await
+    let commit = Arc::<TransferCommit>::default();
+    let result = download_with_commit(t, paths, to, bundle, commit.clone(), progress).await?;
+    if let Some(cleanup) = commit.block_cleanup() {
+        cleanup.wait().await;
+    }
+    Ok(result)
 }
 
-/// Like [`download`], with a handle that can stop publication of the archive.
+/// Like [`download`], with a handle that can stop publication of the archive
+/// and join block cleanup after the published path is returned.
 pub async fn download_with_commit(
     t: Target<'_>,
     paths: &[String],
@@ -651,7 +690,7 @@ pub async fn download_with_commit(
         staging.publish(&bundle)
     })
     .await??;
-    block.close().await;
+    drop(block);
     Ok(Downloaded { path, counts, skipped_links })
 }
 

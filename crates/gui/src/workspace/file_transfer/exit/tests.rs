@@ -42,13 +42,11 @@ fn exit_during_drag(name: &str, change: HostChange) {
                 ws.file_transfer.job = Some(Job {
                     id: ws.file_transfer.next(),
                     connection,
-                    session,
                     label: label(Direction::Upload),
                     state: State::Running {
                         progress,
                         seen: copying,
                         commit: commit.clone(),
-                        ctl: Some(ctl),
                         settling: false,
                         stopping: None,
                         task: TransferTask::new(task, commit.clone()),

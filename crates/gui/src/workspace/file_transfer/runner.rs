@@ -69,14 +69,11 @@ impl Workspace {
         let start = Progress { phase: Phase::Preparing, done: 0, total };
         let (tx, rx) = watch::channel(start);
         let connection = binding.connection;
-        let session = binding.session.clone();
         let commit = Arc::new(TransferCommit::default());
         let worker_commit = commit.clone();
-        let ctl = Arc::new(ctl);
-        let worker_ctl = ctl.clone();
         let task = self.rt.spawn(async move {
             let target = fs_transfer::Target {
-                ctl: &worker_ctl,
+                ctl: &ctl,
                 connection,
                 server: &binding.server,
                 session: &binding.session,
@@ -117,9 +114,9 @@ impl Workspace {
         });
         let task = TransferTask::new(task, commit.clone());
         let result = task.result.clone();
-        let state =
-            State::Running { progress: rx, seen: start, commit, ctl: Some(ctl), settling: false, stopping: None, task };
-        self.file_transfer.job = Some(Job { id, connection, session, label, state });
+        let state = State::Running { progress: rx, seen: start, commit, settling: false, stopping: None, task };
+        self.file_transfer.job = Some(Job { id, connection, label, state });
+        self.file_transfer.cleanups.retain(|cleanup| !cleanup.is_finished());
         let window = self.window_handle.downcast::<Self>().expect("workspace window");
         cx.spawn(async move |_, cx| {
             let Some(outcome) = result.await else { return };
@@ -169,13 +166,8 @@ impl Workspace {
             tone: Tone::Failed,
         };
         let state = State::Ended { ended, at: Instant::now(), stopped: false };
-        self.file_transfer.job = Some(Job {
-            id: self.file_transfer.next(),
-            connection: binding.connection,
-            session: binding.session.clone(),
-            label,
-            state,
-        });
+        self.file_transfer.job =
+            Some(Job { id: self.file_transfer.next(), connection: binding.connection, label, state });
         cx.notify();
     }
 
@@ -204,6 +196,11 @@ impl Workspace {
 
     fn transfer_ended(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
         let Some(job) = self.file_transfer.job.as_mut().filter(|j| j.id == id) else { return };
+        if matches!(outcome, Outcome::Downloaded { .. })
+            && let State::Running { commit, .. } = &job.state
+        {
+            self.file_transfer.cleanups.extend(commit.block_cleanup());
+        }
         let outcome = match &mut job.state {
             State::Running { commit, .. }
                 if job.label.direction == Direction::Upload

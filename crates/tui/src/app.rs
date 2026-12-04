@@ -889,7 +889,7 @@ impl App {
         self.host_picker = Some(HostPicker::open(&self.launch_server, &self.server, self.retired.clone()));
     }
 
-    fn switch_host(&self, destination: Destination) -> (Self, Inbox, mpsc::UnboundedReceiver<control::Event>) {
+    fn switch_host(&mut self, destination: Destination) -> (Self, Inbox, mpsc::UnboundedReceiver<control::Event>) {
         let Destination { host, candidate, session_id, view, .. } = destination;
         let (ctl, events, connection) = candidate.take();
         // Separate channels keep queued pane bytes and task replies from
@@ -897,6 +897,7 @@ impl App {
         let (mut next, inbox) = workspace(host.address, ctl, session_id, (connection, view), self.size);
         next.launch_server = self.launch_server.clone();
         next.retired = self.retired.clone();
+        next.transfer.cleanups = std::mem::take(&mut self.transfer.cleanups);
         next.workspace = self.workspace + 1;
         next.host_name = Some(host.name);
         next.painted_input = self.painted_input.clone();

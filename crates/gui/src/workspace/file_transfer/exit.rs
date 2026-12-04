@@ -10,22 +10,17 @@ use tokio::{task::AbortHandle, time};
 const EXIT_CLOSE_LIMIT: Duration = Duration::from_secs(2);
 
 enum TransferCleanup {
-    KnownBlock { ctl: Arc<Control>, connection: u64, session: String, id: String },
+    KnownBlock(Arc<TransferCommit>),
     PendingBlock { abort: AbortHandle, result: TransferResult },
 }
 
 impl TransferCleanup {
     async fn wait(self, deadline: time::Instant) {
         match self {
-            Self::KnownBlock { ctl, connection, session, id } => {
-                fs_transfer::close_block(
-                    &ctl,
-                    connection,
-                    &session,
-                    &id,
-                    deadline.saturating_duration_since(time::Instant::now()),
-                )
-                .await;
+            Self::KnownBlock(commit) => {
+                if let Some(cleanup) = commit.close_block() {
+                    let _ = time::timeout_at(deadline, cleanup.wait()).await;
+                }
             }
             Self::PendingBlock { abort, mut result } => {
                 if time::timeout_at(deadline, &mut result).await.is_err() {
@@ -38,12 +33,12 @@ impl TransferCleanup {
     }
 }
 
-type BlockCleanup = Shared<BoxFuture<'static, ()>>;
+type WindowCleanup = Shared<BoxFuture<'static, ()>>;
 
 /// Protects a closing window's connection and lets Quit join its cleanup.
 #[derive(Default)]
 struct TransferExits {
-    closing: HashMap<WindowId, BlockCleanup>,
+    closing: HashMap<WindowId, WindowCleanup>,
     quitting: bool,
 }
 
@@ -76,8 +71,7 @@ impl Workspace {
         if self.transfer_exit_pending(cx) || self.confirm_transfer_host_change(HostChange::CloseWindow, window, cx) {
             return true;
         }
-        // Publication no longer uses the block, but it still needs closing.
-        self.file_transfer.job.as_ref().is_some_and(Job::settling) && self.wait_then_close(cx)
+        self.wait_then_close(cx)
     }
 
     pub(in crate::workspace) fn request_transfer_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,9 +95,7 @@ impl Workspace {
     }
 
     fn stop_transfer_for_exit(&mut self, cx: &mut Context<Self>) -> Option<TransferCleanup> {
-        let Job { connection, session, state: State::Running { ctl, commit, stopping, task, .. }, .. } =
-            self.file_transfer.job.as_mut()?
-        else {
+        let Job { state: State::Running { commit, stopping, task, .. }, .. } = self.file_transfer.job.as_mut()? else {
             return None;
         };
         if commit.cancel_for_exit() {
@@ -111,14 +103,15 @@ impl Workspace {
             stopping.get_or_insert(Outcome::Cancelled);
             return Some(TransferCleanup::PendingBlock { abort: task.abort.clone(), result: task.result.clone() });
         }
-        let close = ctl.as_ref().zip(commit.block_id()).map(|(ctl, id)| TransferCleanup::KnownBlock {
-            ctl: ctl.clone(),
-            connection: *connection,
-            session: session.clone(),
-            id: id.to_owned(),
-        });
+        let active = commit.block_id().map(|_| TransferCleanup::KnownBlock(commit.clone()));
         self.stop_transfer(false, cx);
-        close
+        active
+    }
+
+    fn take_block_cleanups(&mut self) -> Vec<BlockCleanup> {
+        let mut cleanups = std::mem::take(&mut self.file_transfer.cleanups);
+        cleanups.retain(|cleanup| !cleanup.is_finished());
+        cleanups
     }
 
     pub(super) fn close_after_transfer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -128,12 +121,16 @@ impl Workspace {
     }
 
     fn wait_then_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(close) = self.stop_transfer_for_exit(cx) else { return false };
+        let active = self.stop_transfer_for_exit(cx);
+        let cleanups = self.take_block_cleanups();
+        if active.is_none() && cleanups.is_empty() {
+            return false;
+        }
         if self.cancel_geometry_capture() {
             cx.notify();
         }
         let handle = self.window_handle.downcast::<Self>().expect("workspace window");
-        let cleanup = self.wait_for_transfer_blocks(vec![close]);
+        let cleanup = self.wait_for_transfer_blocks(active.into_iter().collect(), cleanups);
         cx.default_global::<TransferExits>().closing.insert(handle.window_id(), cleanup.clone());
         cx.spawn(async move |_, cx| {
             cleanup.await;
@@ -164,33 +161,34 @@ impl Workspace {
             cx.notify();
         }
         let me = self.window_handle.window_id();
-        let mut closes = Vec::new();
+        let mut active = Vec::new();
+        let mut blocks = Vec::new();
         for handle in workspace_windows(cx) {
             if closing.contains_key(&handle.window_id()) {
                 continue;
             }
-            let close = if handle.window_id() == me {
-                self.stop_transfer_for_exit(cx)
+            let (commit, cleanups) = if handle.window_id() == me {
+                (self.stop_transfer_for_exit(cx), self.take_block_cleanups())
             } else {
                 handle
                     .update(cx, |ws, _, cx| {
                         if ws.cancel_geometry_capture() {
                             cx.notify();
                         }
-                        ws.stop_transfer_for_exit(cx)
+                        (ws.stop_transfer_for_exit(cx), ws.take_block_cleanups())
                     })
-                    .ok()
-                    .flatten()
+                    .unwrap_or_default()
             };
-            closes.extend(close);
+            active.extend(commit);
+            blocks.extend(cleanups);
         }
-        if closing.is_empty() && closes.is_empty() {
+        if closing.is_empty() && active.is_empty() && blocks.is_empty() {
             cx.quit();
             return;
         }
         let mut cleanups: Vec<_> = closing.into_values().collect();
-        if !closes.is_empty() {
-            cleanups.push(self.wait_for_transfer_blocks(closes));
+        if !active.is_empty() || !blocks.is_empty() {
+            cleanups.push(self.wait_for_transfer_blocks(active, blocks));
         }
         cx.spawn(async move |_, cx| {
             join_all(cleanups).await;
@@ -199,10 +197,12 @@ impl Workspace {
         .detach();
     }
 
-    fn wait_for_transfer_blocks(&self, closes: Vec<TransferCleanup>) -> BlockCleanup {
+    fn wait_for_transfer_blocks(&self, active: Vec<TransferCleanup>, cleanups: Vec<BlockCleanup>) -> WindowCleanup {
         let deadline = time::Instant::now() + EXIT_CLOSE_LIMIT;
         let task = self.rt.spawn(async move {
-            join_all(closes.into_iter().map(|close| close.wait(deadline))).await;
+            let active = active.into_iter().map(|close| close.wait(deadline));
+            let closing = cleanups.into_iter().map(|cleanup| time::timeout_at(deadline, cleanup.wait()));
+            tokio::join!(join_all(active), join_all(closing));
         });
         async move {
             let _ = task.await;

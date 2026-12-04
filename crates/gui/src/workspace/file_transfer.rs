@@ -20,7 +20,7 @@ use std::{
 use gpui_kit::{prelude::*, *};
 use rex_core::{
     control::Control,
-    fs_transfer::{self, LIMITS, Phase, Progress, TransferCommit, Unsupported, UploadPlan},
+    fs_transfer::{self, BlockCleanup, LIMITS, Phase, Progress, TransferCommit, Unsupported, UploadPlan},
     server, session,
     view::SessionView,
 };
@@ -364,8 +364,6 @@ enum State {
         progress: watch::Receiver<Progress>,
         seen: Progress,
         commit: Arc<TransferCommit>,
-        // A settling job can outlive a host switch, but its block cannot move.
-        ctl: Option<Arc<Control>>,
         settling: bool,
         stopping: Option<Outcome>,
         task: TransferTask,
@@ -382,7 +380,6 @@ enum State {
 struct Job {
     id: u64,
     connection: u64,
-    session: String,
     label: Label,
     state: State,
 }
@@ -463,6 +460,7 @@ pub(crate) struct Transfers {
     creator: Option<(u64, bool)>,
     probing: Option<u64>,
     job: Option<Job>,
+    cleanups: Vec<BlockCleanup>,
 }
 
 impl Transfers {
@@ -521,7 +519,7 @@ impl Transfers {
     /// provisional stop with a definitive result that was already arriving).
     fn take_switch_notice(&mut self) -> Self {
         let job = self.job.take();
-        Self { job, seq: self.seq, ..Self::default() }
+        Self { job, seq: self.seq, cleanups: std::mem::take(&mut self.cleanups), ..Self::default() }
     }
 
     /// The pane the browser that is opening belongs to.
@@ -963,13 +961,11 @@ mod tests {
             old.job = Some(Job {
                 id,
                 connection: 7,
-                session: "s1".into(),
                 label: label(Direction::Upload),
                 state: State::Running {
                     progress,
                     seen: copying,
                     commit: commit.clone(),
-                    ctl: None,
                     settling: false,
                     stopping: None,
                     task: TransferTask::new(task, commit),
@@ -1016,13 +1012,11 @@ mod tests {
                         ws.file_transfer.job = Some(Job {
                             id: 1,
                             connection: 7,
-                            session: "same".into(),
                             label: label(Direction::Upload),
                             state: State::Running {
                                 progress,
                                 seen: copying,
                                 commit: commit.clone(),
-                                ctl: None,
                                 settling: false,
                                 stopping: None,
                                 task: TransferTask::new(task, commit),

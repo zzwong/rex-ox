@@ -9,13 +9,11 @@ fn start_card_job(transfers: &mut Transfers, direction: Direction, rt: &tokio::r
     transfers.job = Some(Job {
         id,
         connection: 7,
-        session: "s1".into(),
         label: label(direction),
         state: State::Running {
             progress,
             seen,
             commit: commit.clone(),
-            ctl: None,
             settling: false,
             stopping: None,
             task: TransferTask::new(rt.spawn(std::future::pending()), commit),

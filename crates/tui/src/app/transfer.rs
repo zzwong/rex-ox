@@ -10,7 +10,7 @@ use crossterm::{
 };
 use rex_core::{
     control::Control,
-    fs_transfer::{self, LIMITS, MIN_REVISION, Phase, Progress, Target, TransferCommit, UploadPlan},
+    fs_transfer::{self, BlockCleanup, LIMITS, MIN_REVISION, Phase, Progress, Target, TransferCommit, UploadPlan},
     session::{
         self,
         create::{Create, NewBlock, unconfirmed_create_method},
@@ -481,6 +481,7 @@ impl Job {
 pub(super) struct Transfer {
     job: Option<Job>,
     report: Option<Report>,
+    pub(super) cleanups: Vec<BlockCleanup>,
 }
 
 impl Transfer {
@@ -508,9 +509,24 @@ impl Transfer {
     }
 
     pub(super) async fn shutdown(&mut self) -> Option<Report> {
-        let mut job = self.job.take()?;
-        job.request_stop(Stop::Exit);
-        Some(job.result().await)
+        let report = if let Some(mut job) = self.job.take() {
+            job.request_stop(Stop::Exit);
+            Some(self.finish(job).await)
+        } else {
+            None
+        };
+        BlockCleanup::drain(std::mem::take(&mut self.cleanups)).await;
+        report
+    }
+
+    async fn finish(&mut self, job: Job) -> Report {
+        let commit = job.commit.clone();
+        let report = job.result().await;
+        self.cleanups.retain(|cleanup| !cleanup.is_finished());
+        if report.direction == Direction::Download {
+            self.cleanups.extend(commit.block_cleanup());
+        }
+        report
     }
 }
 
@@ -679,7 +695,7 @@ impl App {
         }
         if self.transfer.job.as_ref().is_some_and(|job| job.task.is_finished()) {
             let job = self.transfer.job.take().expect("the transfer has finished");
-            self.transfer.report = Some(job.result().await);
+            self.transfer.report = Some(self.transfer.finish(job).await);
             self.dirty = true;
         }
     }

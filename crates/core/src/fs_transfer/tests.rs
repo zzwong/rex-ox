@@ -69,17 +69,13 @@ impl Fake {
     }
 
     async fn wait_for(&self, method: &str) {
-        self.wait_for_count(method, 1).await;
-    }
-
-    async fn wait_for_count(&self, method: &str, count: usize) {
         for _ in 0..200 {
-            if self.methods().iter().filter(|m| *m == method).count() >= count {
+            if self.methods().iter().any(|m| m == method) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("expected {count} calls to {method}; got {:?}", self.methods());
+        panic!("expected a call to {method}; got {:?}", self.methods());
     }
 }
 
@@ -89,7 +85,7 @@ struct Server {
     download_begin: Value,
     data: Option<DataScript>,
     data_prelude: Vec<Message>,
-    duplicate_close_reply: Option<oneshot::Receiver<()>>,
+    close_reply: Option<oneshot::Receiver<()>>,
 }
 
 impl Server {
@@ -100,7 +96,7 @@ impl Server {
             download_begin: recorded_result("com.superlogical.fs.download_begin"),
             data: Some(Box::new(data)),
             data_prelude: Vec::new(),
-            duplicate_close_reply: None,
+            close_reply: None,
         }
     }
 
@@ -110,7 +106,7 @@ impl Server {
         let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let streams: Arc<Mutex<usize>> = Arc::default();
         let fake = Fake { endpoint, calls: calls.clone(), streams: streams.clone() };
-        let Self { revision, creators, download_begin, mut data, mut data_prelude, mut duplicate_close_reply } = self;
+        let Self { revision, creators, download_begin, mut data, mut data_prelude, mut close_reply } = self;
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -147,9 +143,8 @@ impl Server {
                 ws.next().await.unwrap().unwrap();
                 ws.send(Message::text(welcome(revision, 0, revision, "token", false).to_string())).await.unwrap();
                 let (calls, creators, download_begin) = (calls.clone(), creators.clone(), download_begin.clone());
-                let mut duplicate_close_reply = duplicate_close_reply.take();
+                let mut close_reply = close_reply.take();
                 tokio::spawn(async move {
-                    let mut closed = false;
                     while let Some(Ok(msg)) = ws.next().await {
                         let Message::Text(t) = msg else { continue };
                         let req: Value = serde_json::from_str(t.as_str()).unwrap();
@@ -157,19 +152,15 @@ impl Server {
                         calls.lock().unwrap().push((method.clone(), req["payload"].clone()));
                         let mut reply = json!({"type": "response", "id": req["id"], "seq": 0});
                         if method == "block.close"
-                            && closed
-                            && let Some(gate) = duplicate_close_reply.take()
+                            && let Some(gate) = close_reply.take()
                         {
                             gate.await.unwrap();
-                            reply["error"] = json!({"code": "not_found", "message": "block already closed"});
-                        } else {
-                            reply["payload"] = match method.as_str() {
-                                "block_creator.list" => creators.clone(),
-                                "com.superlogical.fs.download_begin" => download_begin.clone(),
-                                m => recorded_result(m),
-                            };
-                            closed |= method == "block.close";
                         }
+                        reply["payload"] = match method.as_str() {
+                            "block_creator.list" => creators.clone(),
+                            "com.superlogical.fs.download_begin" => download_begin.clone(),
+                            m => recorded_result(m),
+                        };
                         if ws.send(Message::text(reply.to_string())).await.is_err() {
                             break;
                         }
@@ -332,7 +323,41 @@ async fn cancelling_before_download_publication_leaves_no_files() {
 }
 
 #[tokio::test]
-async fn an_aborted_download_can_await_one_close_after_drop_has_closed_the_block() {
+async fn a_download_returns_its_numbered_path_before_cleanup_answers() {
+    let mut server = Server::new(|mut ws| {
+        Box::pin(async move {
+            replay(&mut ws, &recorded_archive()).await;
+            ws.send(close(1000, "")).await.unwrap();
+            while ws.next().await.is_some() {}
+        })
+    });
+    let (reply, gate) = oneshot::channel();
+    server.close_reply = Some(gate);
+    let fake = server.start().await;
+    let ctl = connect(&fake).await;
+    let dir = scratch("download-before-cleanup-reply");
+    std::fs::write(dir.join("fixture"), "keep").unwrap();
+    let paths = ["tree".to_owned(), "part.bin".to_owned()];
+    let commit = Arc::<TransferCommit>::default();
+    let finished = download_with_commit(target(&ctl, &fake), &paths, &dir, "fixture", commit.clone(), |_| {});
+    let done = tokio::time::timeout(Duration::from_secs(2), finished).await.unwrap().unwrap();
+    assert_eq!(done.path, dir.join("fixture (2)"));
+    assert_eq!(listing(&dir), ["fixture", "fixture (2)"]);
+    assert_eq!(std::fs::read(done.path.join("tree/note.txt")).unwrap(), b"note\n");
+    fake.wait_for("block.close").await;
+    let cleanup = commit.block_cleanup().unwrap();
+    let exit = BlockCleanup::drain([cleanup.clone(), commit.close_block().unwrap()]);
+    tokio::pin!(exit);
+    assert!(futures_util::poll!(&mut exit).is_pending());
+    reply.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), exit).await.unwrap();
+    assert!(cleanup.is_finished());
+    ctl.call_on_connection(ctl.connection(), "block_creator.list", json!({})).await.unwrap();
+    assert_eq!(fake.methods().iter().filter(|m| *m == "block.close").count(), 1);
+}
+
+#[tokio::test]
+async fn an_aborted_download_and_exit_share_one_close_request() {
     let mut server = Server::new(|mut ws| {
         Box::pin(async move {
             ws.send(Message::binary(recorded_archive()[..8192].to_vec())).await.unwrap();
@@ -340,7 +365,7 @@ async fn an_aborted_download_can_await_one_close_after_drop_has_closed_the_block
         })
     });
     let (reply, gate) = oneshot::channel();
-    server.duplicate_close_reply = Some(gate);
+    server.close_reply = Some(gate);
     let fake = server.start().await;
     let ctl = connect(&fake).await;
     let dir = scratch("abort-download-close");
@@ -369,21 +394,17 @@ async fn an_aborted_download_can_await_one_close_after_drop_has_closed_the_block
     assert_eq!(commit.block_id(), block["block_id"].as_str());
     assert!(listing(&dir).is_empty());
     fake.wait_for("block.close").await;
-    let close = close_block(&ctl, ctl.connection(), "session:1", commit.block_id().unwrap(), Duration::from_secs(5));
+    let close = commit.close_block().unwrap().wait();
     tokio::pin!(close);
-    tokio::select! {
-        () = &mut close => panic!("close returned before the reply"),
-        () = fake.wait_for_count("block.close", 2) => {},
-    }
     assert!(futures_util::poll!(&mut close).is_pending());
     reply.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(1), close).await.expect("close must return on the error reply");
+    tokio::time::timeout(Duration::from_secs(1), close).await.expect("close must return on the reply");
     ctl.call_on_connection(ctl.connection(), "block_creator.list", json!({})).await.unwrap();
     let expected = json!({"session_id": "session:1", "block_id": block["block_id"]});
     let calls = fake.calls.lock().unwrap();
     let closes: Vec<_> =
         calls.iter().filter(|(method, _)| method == "block.close").map(|(_, payload)| payload).collect();
-    assert_eq!(closes, [&expected, &expected]);
+    assert_eq!(closes, [&expected]);
 }
 
 async fn failed_download(script: impl FnOnce(PeerWs) -> BoxFuture<'static, ()> + Send + 'static) -> anyhow::Error {
@@ -613,9 +634,8 @@ fn cancelling_before_or_during_block_creation_prevents_commit() {
     assert!(during.begin_block_creation());
     assert!(during.cancel_before_commit());
     assert!(during.awaiting_block_result());
-    assert!(!during.confirm_block("block:fixture"));
+    assert!(!during.confirm_block());
     assert!(!during.awaiting_block_result());
-    assert_eq!(during.block_id(), Some("block:fixture"));
     assert!(!during.begin());
 }
 
