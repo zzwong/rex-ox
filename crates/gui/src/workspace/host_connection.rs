@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{control::Control, session};
+use rex_core::session;
 use tokio::{runtime::Handle, sync::mpsc};
 
 use super::{
@@ -173,11 +173,11 @@ impl Workspace {
         if self.transfer_exit_pending(cx) {
             return;
         }
-        let resume_session = (!self.session_id.is_empty()).then(|| self.session_id.clone());
+        let resume_session = (!self.shown_id().is_empty()).then(|| self.shown_id().to_owned());
         self.drop_connection(window, cx);
         self.link = Link::Paused { host_name, resume_session };
         self.prune_unused_ssh_tunnels(cx);
-        let removed = !self.is_configured_target(&self.server);
+        let removed = !self.is_configured_target(self.endpoint());
         if removed {
             self.stop_all_forwards();
         }
@@ -185,7 +185,7 @@ impl Workspace {
         if !self.pending_attach.as_ref().is_some_and(|pending| pending.transferred)
             && !self.has_chosen_host_switch()
             && (removed || !self.started_via_cli_server)
-            && !rex_core::server::same_server(&self.server, &self.local_server)
+            && !rex_core::server::same_server(self.endpoint(), &self.local_server)
         {
             let seq = self.start_pre_flight_switch(
                 self.local_server.clone(),
@@ -225,9 +225,9 @@ impl Workspace {
 
     /// Acts on the disconnect (or reconnect) of the host this window shows.
     fn apply_host_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::host_link::is_disconnected(&self.server) {
+        if crate::host_link::is_disconnected(self.endpoint()) {
             self.disconnect_here(window, cx);
-        } else if matches!(self.link, Link::Disconnected { .. }) && self.is_configured_target(&self.server) {
+        } else if matches!(self.status(), Link::Disconnected { .. }) && self.is_configured_target(self.endpoint()) {
             self.reconnect_here(window, cx);
         }
     }
@@ -236,11 +236,11 @@ impl Workspace {
     /// it, waiting to be connected again. Unlike a pause it doesn't move the
     /// window to This Computer: the host is still listed and one click away.
     fn disconnect_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.transfer_exit_pending(cx) || matches!(self.link, Link::Paused { .. } | Link::Disconnected { .. }) {
+        if self.transfer_exit_pending(cx) || matches!(self.status(), Link::Paused { .. } | Link::Disconnected { .. }) {
             return;
         }
-        let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote host".to_owned());
-        let resume_session = (!self.session_id.is_empty()).then(|| self.session_id.clone());
+        let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote host".to_owned());
+        let resume_session = (!self.shown_id().is_empty()).then(|| self.shown_id().to_owned());
         // A forward needs the connection it was made over, so it ends before
         // the connection does.
         self.stop_all_forwards();
@@ -253,7 +253,7 @@ impl Workspace {
 
     /// Connects this window to its host again, reopening the session it held.
     fn reconnect_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Link::Disconnected { resume_session, .. } = &self.link else { return };
+        let Link::Disconnected { resume_session, .. } = self.status() else { return };
         let opening = resume_session.clone().map_or(Opening::Pick(None), Opening::Restore);
         self.reopen_host(opening, window, cx);
     }
@@ -263,11 +263,21 @@ impl Workspace {
         self.reconnect_here(window, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_test_host_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_event(rex_core::control::Event::Lost("fixture".into()), window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_test_host_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_event(rex_core::control::Event::Gone("fixture".into()), window, cx);
+    }
+
     pub fn resume_paused_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_configured_target(&self.server) {
+        if !self.is_configured_target(self.endpoint()) {
             return;
         }
-        let Link::Paused { resume_session, .. } = &self.link else {
+        let Link::Paused { resume_session, .. } = self.status() else {
             return;
         };
         // A previously shown session may have closed while the host was paused.
@@ -307,7 +317,7 @@ impl Workspace {
             return;
         }
         let host_name = crate::host_picker::redacted_endpoint_label(&server).unwrap_or(host_name);
-        let same_host = rex_core::server::same_server(&server, &self.server);
+        let same_host = rex_core::server::same_server(&server, self.endpoint());
         if !same_host
             && !self.settings.is_host_paused(&server)
             && self.confirm_transfer_host_change(
@@ -323,17 +333,17 @@ impl Workspace {
         {
             return;
         }
-        if same_host && matches!(self.link, Link::Disconnected { .. }) {
+        if same_host && matches!(self.status(), Link::Disconnected { .. }) {
             // Choosing the host it shows is one way to connect to it again.
             self.reconnect_host(window, cx);
             cx.notify();
             return;
         }
         if same_host {
-            if matches!(self.link, Link::Paused { .. }) {
+            if matches!(self.status(), Link::Paused { .. }) {
                 return;
             }
-            let connected = self.ctl.as_ref().is_some_and(Control::is_up);
+            let connected = self.is_connected();
             match target {
                 rex_core::session::HostTarget::Default => {
                     self.choose_switch_target();
@@ -408,8 +418,8 @@ impl Workspace {
     }
 
     fn ssh_keep_addresses(&self, settings: &crate::settings::Settings) -> [Option<&str>; 2] {
-        let active = matches!(self.link, Link::Connecting | Link::Up | Link::Lost(_) | Link::Restored(_))
-            .then_some(self.server.as_str());
+        let active = matches!(self.status(), Link::Connecting | Link::Up | Link::Lost(_) | Link::Restored(_))
+            .then_some(self.endpoint());
         let pending = self.switches.host.as_ref().map(|switch| switch.address.as_str());
         ssh_window_addresses(active, pending, &self.local_server, settings)
     }

@@ -580,7 +580,7 @@ async fn attempt(
 
 impl Workspace {
     pub(super) fn on_initial_failure(&mut self, failure: StartupFailure) {
-        if !matches!(self.link, Link::Connecting) {
+        if !matches!(self.status(), Link::Connecting) {
             return;
         }
         if std::mem::take(&mut self.falls_back)
@@ -611,7 +611,7 @@ impl Workspace {
     }
 
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {
-        let (server, tx, label) = (self.server.clone(), self.msg_tx.clone(), self.settings.client_label.clone());
+        let (server, tx, label) = (self.endpoint().to_owned(), self.msg_tx.clone(), self.settings.client_label.clone());
         let argv = self.startup_argv(&server);
         let mut pending = PendingAttach::new(retry);
         let (id, progress) = (pending.id, pending.progress.clone());
@@ -631,7 +631,7 @@ impl Workspace {
     }
 
     fn claim_startup_retry(&mut self) -> Option<RetryTarget> {
-        let Link::StartupFailed(failure) = &self.link else { return None };
+        let Link::StartupFailed(failure) = self.status() else { return None };
         if matches!(failure.retry, RetryTarget::Unconfirmed(_)) {
             return None;
         }
@@ -659,7 +659,7 @@ impl Workspace {
                 self.command_in(Command::Host(crate::host_picker::HostVerb::Switch, None), window, cx)
             }
             Action::EditHost | Action::ReviewHostKey if presentation.can_edit => {
-                let address = self.server.clone();
+                let address = self.endpoint().to_owned();
                 let id = self
                     .settings
                     .remote_hosts
@@ -684,22 +684,23 @@ impl Workspace {
     }
 
     pub(crate) fn startup_failure(&self) -> Option<Presentation> {
-        let Link::StartupFailed(failure) = &self.link else { return None };
-        let is_local = rex_core::server::same_server(&self.server, &self.local_server);
+        let Link::StartupFailed(failure) = self.status() else { return None };
+        let is_local = rex_core::server::same_server(self.endpoint(), &self.local_server);
         let host = self.startup_host_name();
-        Some(failure.presentation(&host, &self.server, is_local))
+        Some(failure.presentation(&host, self.endpoint(), is_local))
     }
 
     pub(crate) fn startup_host_name(&self) -> String {
-        if rex_core::server::same_server(&self.server, &self.local_server) {
+        let endpoint = self.endpoint();
+        if rex_core::server::same_server(endpoint, &self.local_server) {
             return "This Computer".into();
         }
-        let display_host = endpoint_host_label(&self.server);
+        let display_host = endpoint_host_label(endpoint);
         // A saved name may have been derived from a query or fragment.
-        if endpoint_without_query_or_fragment(&self.server) == self.server
-            && (display_host.is_some() || rex_core::server::is_local(&self.server))
+        if endpoint_without_query_or_fragment(endpoint) == endpoint
+            && (display_host.is_some() || rex_core::server::is_local(endpoint))
             && let Some(host) = self.settings.remote_hosts.iter().find(|host| {
-                rex_core::server::same_server(&host.address, &self.server)
+                rex_core::server::same_server(&host.address, endpoint)
                     && endpoint_without_query_or_fragment(&host.address) == host.address
                     && safe_host_name(&host.name)
             })

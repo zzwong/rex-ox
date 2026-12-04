@@ -1,19 +1,33 @@
 use std::{io, time::Duration};
 
 use futures::{SinkExt, StreamExt};
-use gpui_kit::AppContext;
+use gpui_kit::{App, AppContext, WindowHandle, WindowOptions};
 use rex_core::control::{CertificateProblem, Unanswered};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    super::tests::{accept_test_peer, with_test_clipboard_workspace, with_test_workspace},
+    super::tests::{
+        accept_test_peer, install_test_terminal_peer, test_workspace_root_at, with_test_clipboard_workspace,
+        with_test_workspace,
+    },
     *,
 };
 
 fn original() -> RetryTarget {
     RetryTarget::Original(Opening::Pick(None))
+}
+
+fn startup_fixture_at(cx: &mut App, rt: &tokio::runtime::Handle, endpoint: &str) -> WindowHandle<Workspace> {
+    cx.open_window(WindowOptions::default(), |window, cx| {
+        cx.new(|cx| {
+            let mut ws = test_workspace_root_at(rt, endpoint, window, cx);
+            ws.local_server = "activity-test".into();
+            ws
+        })
+    })
+    .unwrap()
 }
 
 fn ssh(problem: SshProblem) -> anyhow::Error {
@@ -126,42 +140,54 @@ fn only_startup_failure_shows_the_panel_and_retry_is_claimed_once() {
         |workspace, cx| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
-            workspace
-                .update(cx, |ws, window, cx| {
-                    ws.server =
-                        "https://private-user:private-password@lab.invalid:8443/?token=private-query@leaked".into();
-                    let error = anyhow::anyhow!("private frame containing a reconnect token");
-                    let failure = StartupFailure::classify(&error, Phase::Connect, original());
-                    assert!(ws.startup_failure().is_none());
-                    ws.on_initial_failure(failure.clone());
-                    let ui = ws.startup_failure().unwrap();
-                    assert_eq!(ui.title, "Could not connect to lab.invalid:8443.");
-                    assert!(!ui.tooltip().contains("private") && !ui.tooltip().contains("leaked"));
-                    for (endpoint, host) in [
-                        ("lab.invalid?redirect=https://private-query-value", "lab.invalid"),
-                        ("lab.invalid#redirect=https://private-fragment-value", "lab.invalid"),
-                        ("lab.invalid:bad?redirect=https://private-query-value", "Current Server"),
-                        ("https://[::1]private", "Current Server"),
-                        ("unknown://private-host", "Current Server"),
-                        ("ssh://a@b@private-host", "Current Server"),
-                    ] {
-                        ws.server = endpoint.into();
+            let error = anyhow::anyhow!("private frame containing a reconnect token");
+            let failure = StartupFailure::classify(&error, Phase::Connect, original());
+            for (endpoint, host) in [
+                (
+                    "https://private-user:private-password@lab.invalid:8443/?token=private-query@leaked",
+                    "lab.invalid:8443",
+                ),
+                ("lab.invalid?redirect=https://private-query-value", "lab.invalid"),
+                ("lab.invalid#redirect=https://private-fragment-value", "lab.invalid"),
+                ("lab.invalid:bad?redirect=https://private-query-value", "Current Server"),
+                ("https://[::1]private", "Current Server"),
+                ("unknown://private-host", "Current Server"),
+                ("ssh://a@b@private-host", "Current Server"),
+            ] {
+                startup_fixture_at(cx, rt.handle(), endpoint)
+                    .update(cx, |ws, window, _| {
+                        assert!(ws.startup_failure().is_none());
+                        ws.on_initial_failure(failure.clone());
                         let ui = ws.startup_failure().unwrap();
                         assert_eq!(ui.title, format!("Could not connect to {host}."), "{endpoint}");
-                        assert!(!ui.tooltip().contains("private"), "{endpoint}");
-                    }
-                    for link in [Link::Up, Link::Lost("lost".into()), Link::Failed("gone".into())] {
-                        ws.link = link.clone();
+                        assert!(!ui.tooltip().contains("private") && !ui.tooltip().contains("leaked"), "{endpoint}");
+                        window.remove_window();
+                    })
+                    .unwrap();
+            }
+            let _peer = workspace
+                .update(cx, |ws, window, cx| {
+                    let peer = install_test_terminal_peer(ws);
+                    for step in [Link::Up, Link::Lost("fixture".into()), Link::Failed("fixture".into())] {
+                        match &step {
+                            Link::Lost(_) => ws.observe_test_host_lost(window, cx),
+                            Link::Failed(_) => ws.observe_test_host_gone(window, cx),
+                            _ => {}
+                        }
                         ws.on_initial_failure(failure.clone());
-                        assert_eq!(ws.link, link);
+                        assert_eq!(ws.status(), &step);
                         assert!(ws.startup_failure().is_none());
                     }
-                    ws.rt = rt.handle().clone();
-                    ws.server = format!("http://{}", listener.local_addr().unwrap());
-                    ws.link = Link::StartupFailed(failure);
+                    peer
+                })
+                .unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            startup_fixture_at(cx, rt.handle(), &endpoint)
+                .update(cx, |ws, window, cx| {
+                    ws.on_initial_failure(failure);
                     ws.startup_failure_action(Action::Retry, window, cx);
                     ws.startup_failure_action(Action::Retry, window, cx);
-                    assert!(matches!(ws.link, Link::Connecting));
+                    assert!(matches!(ws.status(), Link::Connecting));
                 })
                 .unwrap();
             rt.block_on(async {
@@ -218,41 +244,41 @@ fn blank_add_host_name_cannot_leak_into_startup_recovery() {
             });
             app.run_until_parked();
             app.update(|cx| {
-                w.update(cx, |ws, window, cx| {
-                    ws.server = endpoint.into();
-                    ws.link = Link::Connecting;
-                    let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
-                    ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
-                    let index = ws.settings.remote_hosts.iter().position(|row| row.address == endpoint).unwrap();
-                    let title = format!("Could not connect to {host}.");
-                    let display = format!("https://{host}");
-                    let check = |ws: &Workspace| {
-                        let ui = ws.startup_failure().unwrap();
-                        assert_eq!(ui.title, title);
-                        assert!(ui.tooltip().starts_with(&format!("{title}\n")));
-                        assert!(!ui.tooltip().contains(old_name));
-                        assert_eq!(ws.settings.host_name(endpoint).as_deref(), Some(display.as_str()));
-                        let sidebar = crate::sidebar_hosts::ordered_hosts(
-                            &ws.local_server,
-                            &ws.server,
-                            &ws.settings.remote_hosts,
-                        );
-                        assert_eq!(sidebar.iter().find(|host| host.is_current).unwrap().name, display);
-                        let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
-                        let row = rows.iter().find(|row| row.current).unwrap();
-                        assert_eq!(row.title, display);
-                        assert_eq!(row.sub.as_deref(), Some(display.as_str()));
-                    };
-                    ws.startup_failure_action(Action::ChangeHost, window, cx);
-                    assert!(matches!(ws.palette.as_ref().unwrap().mode, Mode::Hosts(HostVerb::Switch)));
-                    check(ws);
-                    assert_eq!(ws.settings.remote_hosts[index].name, host);
-                    // Names cached by an older version must be safe without a rewrite.
-                    ws.settings.remote_hosts[index].name = old_name.into();
-                    check(ws);
-                    ws.close_palette(window, cx);
-                })
-                .unwrap();
+                let rt = w.read(cx).unwrap().rt.clone();
+                startup_fixture_at(cx, &rt, endpoint)
+                    .update(cx, |ws, window, cx| {
+                        let error = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+                        ws.on_initial_failure(StartupFailure::classify(&error, Phase::Connect, original()));
+                        let index = ws.settings.remote_hosts.iter().position(|row| row.address == endpoint).unwrap();
+                        let title = format!("Could not connect to {host}.");
+                        let display = format!("https://{host}");
+                        let check = |ws: &Workspace| {
+                            let ui = ws.startup_failure().unwrap();
+                            assert_eq!(ui.title, title);
+                            assert!(ui.tooltip().starts_with(&format!("{title}\n")));
+                            assert!(!ui.tooltip().contains(old_name));
+                            assert_eq!(ws.settings.host_name(endpoint).as_deref(), Some(display.as_str()));
+                            let sidebar = crate::sidebar_hosts::ordered_hosts(
+                                &ws.local_server,
+                                ws.endpoint(),
+                                &ws.settings.remote_hosts,
+                            );
+                            assert_eq!(sidebar.iter().find(|host| host.is_current).unwrap().name, display);
+                            let rows = host_picker::rows(HostVerb::Switch, &ws.listed_hosts(), &|_| None);
+                            let row = rows.iter().find(|row| row.current).unwrap();
+                            assert_eq!(row.title, display);
+                            assert_eq!(row.sub.as_deref(), Some(display.as_str()));
+                        };
+                        ws.startup_failure_action(Action::ChangeHost, window, cx);
+                        assert!(matches!(ws.palette.as_ref().unwrap().mode, Mode::Hosts(HostVerb::Switch)));
+                        check(ws);
+                        assert_eq!(ws.settings.remote_hosts[index].name, host);
+                        // Names cached by an older version must be safe without a rewrite.
+                        ws.settings.remote_hosts[index].name = old_name.into();
+                        check(ws);
+                        ws.close_palette(window, cx);
+                    })
+                    .unwrap();
             });
         }
     });
@@ -357,14 +383,7 @@ fn stage_paints_the_startup_failure_card_only_for_first_attach() {
                     .unwrap()
             });
             assert!(app.update(paints_card), "the stage should paint the recovery card");
-            app.update(|cx| {
-                workspace
-                    .update(cx, |ws, _, cx| {
-                        ws.link = Link::Lost("lost".into());
-                        cx.notify();
-                    })
-                    .unwrap()
-            });
+            app.update(|cx| workspace.update(cx, |ws, window, cx| ws.observe_test_host_lost(window, cx)).unwrap());
             assert!(!app.update(paints_card));
         },
     );
@@ -939,18 +958,17 @@ fn remembered_host_create_refusal_still_falls_back() {
 }
 
 fn remembered_host_create(name: &str, reply: CreateReply) {
-    with_test_workspace(module_path!(), name, move |workspace, cx| {
+    with_test_workspace(module_path!(), name, move |_, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (remote, local) = rt.block_on(async {
             (TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap())
         });
         let remote_address = format!("http://{}", remote.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let workspace = startup_fixture_at(cx, rt.handle(), &remote_address);
         workspace
             .update(cx, |ws, _, _| {
-                ws.rt = rt.handle().clone();
                 ws.msg_tx = tx;
-                ws.server = remote_address.clone();
                 ws.local_server = format!("http://{}", local.local_addr().unwrap());
                 ws.falls_back = true;
                 ws.start_attach(RetryTarget::Original(Opening::Restore("remembered".into())));
@@ -1022,7 +1040,7 @@ fn remembered_host_create(name: &str, reply: CreateReply) {
         }
         workspace
             .update(cx, |ws, window, cx| {
-                assert_eq!(ws.server, remote_address);
+                assert_eq!(ws.endpoint(), remote_address);
                 assert!(ws.switches.host.is_none());
                 let ui = ws.startup_failure().unwrap();
                 if matches!(reply, CreateReply::Confirmed) {
@@ -1050,13 +1068,14 @@ fn unsuccessful_restore_fallback_keeps_original_failure_and_host() {
         module_path!(),
         "unsuccessful_restore_fallback_keeps_original_failure_and_host",
         |workspace, cx| {
+            let rt = workspace.read(cx).unwrap().rt.clone();
+            let workspace = startup_fixture_at(cx, &rt, "https://remote.invalid");
             let notified = std::rc::Rc::new(std::cell::Cell::new(false));
             let observed = notified.clone();
             let entity = workspace.entity(cx).unwrap();
             let observer = cx.observe(&entity, move |_, _| observed.set(true));
             workspace
                 .update(cx, |ws, _, cx| {
-                    ws.server = "https://remote.invalid".into();
                     ws.local_server = std::env::var("HOME").unwrap() + "/absent.sock";
                     ws.falls_back = true;
                     let err = io::Error::from(io::ErrorKind::ConnectionRefused).into();
@@ -1104,9 +1123,10 @@ fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
                 let (ctl, events) = control.unwrap();
                 (ctl, events, peer)
             });
+            let runtime = workspace.read(cx).unwrap().rt.clone();
+            let workspace = startup_fixture_at(cx, &runtime, "https://remote.invalid");
             workspace
                 .update(cx, |ws, _, cx| {
-                    ws.server = "https://remote.invalid".into();
                     ws.local_server = std::env::var("HOME").unwrap() + "/absent.sock";
                     ws.falls_back = true;
                     let err = io::Error::from(io::ErrorKind::ConnectionRefused).into();
@@ -1137,9 +1157,9 @@ fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
                 .unwrap();
             cx.defer(move |cx| {
                 let ws = workspace.read(cx).unwrap();
-                assert_eq!(ws.session_id, "local-session");
-                assert_eq!(ws.server, ws.local_server);
-                assert!(matches!(ws.link, Link::Up));
+                assert_eq!(ws.shown_id(), "local-session");
+                assert_eq!(ws.endpoint(), ws.local_server);
+                assert!(matches!(ws.status(), Link::Up));
                 assert!(ws.startup_failure().is_none());
             });
         },

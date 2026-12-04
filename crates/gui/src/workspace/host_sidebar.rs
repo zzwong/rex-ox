@@ -148,8 +148,10 @@ impl Workspace {
         }) {
             return;
         }
-        let removed_paused = matches!(self.link, Link::Paused { .. }) && !self.is_configured_target(&self.server);
-        let hosts = listed_sidebar_hosts(&self.local_server, &self.server, &self.settings.remote_hosts, removed_paused);
+        let removed_paused =
+            matches!(self.status(), Link::Paused { .. }) && !self.is_configured_target(self.endpoint());
+        let hosts =
+            listed_sidebar_hosts(&self.local_server, self.endpoint(), &self.settings.remote_hosts, removed_paused);
         let shown: HashSet<String> =
             hosts.iter().filter(|host| self.sidebar_host_is_watched(host)).map(|host| host.canonical.clone()).collect();
         self.host_sidebar.states.retain(|key, _| hosts.iter().any(|h| h.canonical == *key));
@@ -205,7 +207,7 @@ impl Workspace {
     pub(crate) fn sidebar_host_is_online(&self, host: &SidebarHost) -> bool {
         if host.is_current {
             !matches!(
-                self.link,
+                self.status(),
                 Link::Paused { .. } | Link::Disconnected { .. } | Link::Failed(_) | Link::StartupFailed(_)
             )
         } else {
@@ -289,15 +291,15 @@ impl Workspace {
         from_refresh: bool,
         result: Result<Value, String>,
     ) {
-        let refresh_titles = from_refresh && session != self.session_id;
+        let refresh_titles = from_refresh && session != self.shown_id();
         let previous = refresh_titles.then(|| self.cached_title_targets(&session));
-        if session != self.session_id && self.sessions.is_loaded() && self.sessions.position(&session).is_none() {
+        if session != self.shown_id() && self.sessions.is_loaded() && self.sessions.position(&session).is_none() {
             self.sidebar_state.forget_session(&session);
         } else {
             if let Ok(view) = &result
                 && !self.older_than_tab_transfer(&session, view)
                 && self.note_badge_session_view(&session, view)
-                && !self.view_revisions.newer_than(&session, SessionView::of(view).revision())
+                && !self.announced_after(&session, SessionView::of(view).revision())
             {
                 let view = SessionView::of(view);
                 self.attention.keep_tabs(&session, &view.windows().filter_map(|w| w.id()).collect());
@@ -308,7 +310,7 @@ impl Workspace {
                 &session,
                 from_refresh,
                 result.as_ref().map_err(String::as_str),
-            ) && session != self.session_id
+            ) && session != self.shown_id()
             {
                 self.spawn_session_view(session.clone(), epoch);
             }
@@ -433,7 +435,7 @@ impl Workspace {
 
     pub(crate) fn sidebar_host_note(&self, host: &SidebarHost) -> Option<&'static str> {
         if host.is_current {
-            return match self.link {
+            return match self.status() {
                 Link::Lost(_) => Some("Reconnecting…"),
                 Link::Failed(_) | Link::StartupFailed(_) => Some("Offline"),
                 Link::Paused { .. } => Some("Paused"),
@@ -447,7 +449,7 @@ impl Workspace {
 
     pub(crate) fn sidebar_host_loading(&self, host: &SidebarHost) -> bool {
         if host.is_current {
-            return matches!(self.link, Link::Connecting | Link::Up | Link::Restored(_));
+            return matches!(self.status(), Link::Connecting | Link::Up | Link::Restored(_));
         }
         self.sidebar_host_watched(&host.canonical)
             && self
@@ -672,7 +674,7 @@ impl Workspace {
 
     pub(super) fn note_sidebar_control_lost(&mut self) {
         if let Some(connected) = self.sidebar_control_since.take() {
-            crate::sidebar_hosts::note_connection_left(&self.server, connected, Instant::now());
+            crate::sidebar_hosts::note_connection_left(self.endpoint(), connected, Instant::now());
         }
     }
 
@@ -681,33 +683,37 @@ impl Workspace {
     /// all belong to the sidebar, not to either connection's message pump.
     pub(super) fn take_host_sidebar(&mut self, destination: &str) -> Handoff {
         self.note_sidebar_control_lost();
-        let old = rex_core::server::canonical_address(&self.server);
+        let old = rex_core::server::canonical_address(self.endpoint());
         let new = rex_core::server::canonical_address(destination);
-        let sessions = (self.ctl.is_some() && self.sessions.is_loaded() && self.is_configured_target(&self.server))
-            .then(|| self.sessions.entries.clone());
+        let sessions = (self.installed_control().is_some()
+            && self.sessions.is_loaded()
+            && self.is_configured_target(self.endpoint()))
+        .then(|| self.sessions.entries.clone());
         let picker = self.host_sessions.transfer_for_host_switch(&old, sessions, destination, Instant::now());
         let mut hosts = std::mem::take(&mut self.host_sidebar);
         hosts.cache.cancel();
         hosts.inputs.get_mut().clear();
         hosts.configuration = None;
-        self.sidebar_state.snapshot_view(&self.session_id, &self.view);
-        self.sidebar_state.on_reconnect();
+        let mut outgoing = std::mem::take(&mut self.sidebar_state);
+        let shown = self.shown_id().to_owned();
+        outgoing.snapshot_view(&shown, self.snapshot().raw());
+        outgoing.on_reconnect();
         for (block, term) in &self.terms {
             if term.pane.ready() {
-                self.activity.carry_mirror_title(&self.session_id, block, term.pane.title());
+                self.activity.carry_mirror_title(&shown, block, term.pane.title());
             }
         }
         if self.sessions.is_loaded() || !self.sessions.entries.is_empty() {
             hosts.cache.seed(
                 &old,
                 HostSnapshot {
-                    status: if matches!(self.link, Link::Up) && self.current_control(self.control_connection) {
+                    status: if matches!(self.status(), Link::Up) && self.current_control(self.accepted_epoch()) {
                         HostStatus::Connected
                     } else {
                         HostStatus::Idle
                     },
                     sessions: self.sessions.entries.clone(),
-                    tabs: self.sidebar_state.take_tabs(),
+                    tabs: outgoing.take_tabs(),
                     activity: std::mem::take(&mut self.activity),
                     badge_list_at: self.badge_list_at,
                     badge_views: std::mem::take(&mut self.badge_views),
@@ -716,8 +722,8 @@ impl Workspace {
             );
         }
         let mut state = hosts.states.remove(&new).unwrap_or_default();
-        self.sidebar_state.swap_filter(&mut state);
-        hosts.states.insert(old, std::mem::take(&mut self.sidebar_state));
+        outgoing.swap_filter(&mut state);
+        hosts.states.insert(old, outgoing);
         let snapshot = hosts.cache.take(&new).unwrap_or_default();
         state.replace_tabs(snapshot.tabs);
         Handoff {
@@ -941,7 +947,7 @@ impl Workspace {
             self.badge_list_at = Some(list_at.max(self.badge_list_at.unwrap_or(list_at)));
             self.animate_sessions(&before);
             let live: HashSet<String> = self.sessions.entries.iter().map(|s| s.id.clone()).collect();
-            let shown = self.session_id.clone();
+            let shown = self.shown_id().to_owned();
             self.tab_reorder.retain_pending(|s| live.contains(s) || s == shown);
             self.badge_views.retain(|s, _| s == &shown || live.contains(s));
             self.activity.retain_sessions(|s| s == shown || live.contains(s));
@@ -977,7 +983,7 @@ impl Workspace {
     }
 
     pub fn session_name(&self, id: &str) -> String {
-        if id == self.session_id {
+        if id == self.shown_id() {
             return self.session_label();
         }
         let label = self.sessions.entries.iter().find(|s| s.id == id).map(|s| s.label.as_str()).unwrap_or_default();
@@ -985,7 +991,7 @@ impl Workspace {
     }
 
     pub fn refresh_sessions(&self) {
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let (tx, epoch) = (self.msg_tx.clone(), self.sessions.epoch());
         self.rt.spawn(async move {
             let list_at = Instant::now();
@@ -996,8 +1002,8 @@ impl Workspace {
     }
 
     fn spawn_session_view(&self, session: String, epoch: u64) {
-        let Some(ctl) = self.ctl.clone() else { return };
-        let (tx, connection) = (self.msg_tx.clone(), self.control_connection);
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let (tx, connection) = (self.msg_tx.clone(), self.accepted_epoch());
         self.rt.spawn(async move {
             let result = ctl
                 .call_on_connection(connection, "session.view", json!({"session_id": session}))
@@ -1018,12 +1024,12 @@ impl Workspace {
     }
 
     pub(super) fn load_new_sidebar_titles(&self, session: &str, previous: &HashSet<String>) {
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let blocks: Vec<_> = self.cached_title_targets(session).difference(previous).cloned().collect();
         if blocks.is_empty() {
             return;
         }
-        let (tx, session, connection) = (self.msg_tx.clone(), session.to_owned(), self.control_connection);
+        let (tx, session, connection) = (self.msg_tx.clone(), session.to_owned(), self.accepted_epoch());
         self.rt.spawn(async move {
             for block in blocks {
                 tokio::join!(
@@ -1035,7 +1041,7 @@ impl Workspace {
     }
 
     pub fn request_session_view(&mut self, session: &str, min_revision: u64) {
-        if session != self.session_id && self.sidebar_state.schedule_refresh(session, min_revision) {
+        if session != self.shown_id() && self.sidebar_state.schedule_refresh(session, min_revision) {
             self.spawn_session_view(session.to_owned(), self.sidebar_state.epoch());
         }
     }
@@ -1048,7 +1054,7 @@ impl Workspace {
 
     pub fn refresh_other_session_tabs(&mut self) {
         let ids: Vec<String> =
-            self.sessions.entries.iter().map(|s| s.id.clone()).filter(|id| *id != self.session_id).collect();
+            self.sessions.entries.iter().map(|s| s.id.clone()).filter(|id| id != self.shown_id()).collect();
         for id in ids {
             self.sidebar_state.prepare_retry(&id);
             self.request_session_view(&id, u64::MAX);
@@ -1068,7 +1074,14 @@ impl Workspace {
             return;
         }
         let argumentless = session_id.is_none();
-        let session_id = session_id.unwrap_or(&self.session_id);
+        let shown;
+        let session_id = match session_id {
+            Some(id) => id,
+            None => {
+                shown = self.shown_id().to_owned();
+                &shown
+            }
+        };
         if !self.sessions.entries.iter().any(|s| s.id == session_id) {
             return;
         }
@@ -1126,8 +1139,8 @@ impl Workspace {
         use crate::sidebar::{SessionTabsState, SidebarSessionInput, SidebarSessionTabs, SidebarTabInput};
 
         let mut sessions: Vec<(session::SessionEntry, bool)> = if self.sessions.entries.is_empty() {
-            let shown = (!self.session_id.is_empty())
-                .then(|| session::SessionEntry { id: self.session_id.clone(), label: self.session_label() });
+            let shown = (!self.shown_id().is_empty())
+                .then(|| session::SessionEntry { id: self.shown_id().to_owned(), label: self.session_label() });
             shown.into_iter().map(|s| (s, false)).collect()
         } else {
             self.sessions.entries.iter().cloned().map(|s| (s, false)).collect()
@@ -1136,12 +1149,12 @@ impl Workspace {
             sessions.insert((*at).min(sessions.len()), (s.clone(), true));
         }
 
-        let active_wid = self.view["active_window_id"].as_str().unwrap_or_default();
+        let active_wid = self.snapshot().active_window_id().unwrap_or_default();
         let icon_limit = self.settings.tab_icon_count();
         sessions
             .into_iter()
             .map(|(s, leaving)| {
-                let current = s.id == self.session_id && !leaving;
+                let current = s.id == self.shown_id() && !leaving;
                 let name = if leaving {
                     s.label.clone()
                 } else if current {
@@ -1150,7 +1163,7 @@ impl Workspace {
                     self.session_name(&s.id)
                 };
                 let mut status = if current {
-                    let tabs = session::windows(&self.view)
+                    let tabs = session::windows(self.snapshot().raw())
                         .enumerate()
                         .filter_map(|(i, w)| {
                             let wid = w["window_id"].as_str()?.to_owned();
@@ -1338,7 +1351,7 @@ impl Workspace {
     }
 
     pub fn session_label(&self) -> String {
-        self.view["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("rex").to_owned()
+        self.snapshot().raw()["label"].as_str().filter(|l| !l.is_empty()).unwrap_or("rex").to_owned()
     }
 }
 

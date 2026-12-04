@@ -31,7 +31,7 @@ pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, build
     let session = |id: &str, name: &str| SessionEntry { id: id.into(), label: name.into() };
     ws.sessions.entries = vec![session("same", "bench"), session("spare", "spare")];
     ws.settings.remote_hosts = vec![remote("builder", builder), remote("unknown", "unix:///unknown.sock")];
-    ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts);
+    ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts);
     let (_, active_window_id, tabs) = crate::sidebar::parse_view_tabs(&json!({
         "windows": [{"window_id": "w", "label": "terminal"}]
     }));
@@ -139,11 +139,24 @@ fn earlier_host_recovery_does_not_restart_a_settled_reveal() {
 }
 
 fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
+    use super::super::tests::{install_test_switch, test_workspace_root_at};
     use crate::{motion::Style, sidebar_hosts::SidebarHostUpdate, workspace::Link};
-    use gpui_kit::{App, AppContext, px, size};
+    use gpui_kit::{App, AppContext, WindowOptions, px, size};
 
-    super::super::tests::with_test_workspace_using(module_path!(), name, true, move |workspace, cx| {
+    super::super::tests::with_test_workspace_using(module_path!(), name, true, move |original, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = original.read(cx).unwrap().endpoint().to_owned();
+        let workspace = cx
+            .open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = test_workspace_root_at(rt.handle(), "unix:///later-reveal-fixture.sock", window, cx);
+                    ws.local_server = local;
+                    // This fixture paints an attached sidebar without starting RPCs for the shown host.
+                    ws.link = Link::Up;
+                    ws
+                })
+            })
+            .unwrap();
         let draw = |cx: &mut App| {
             cx.update_window(workspace.into(), |_, window, cx| {
                 window.refresh();
@@ -157,16 +170,13 @@ fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
         })
         .unwrap();
         let (earlier, observer, scroll) = workspace
-            .update(cx, |ws, _, _| {
-                ws.rt = rt.handle().clone();
+            .update(cx, |ws, _, cx| {
                 ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
-                ws.server = "unix:///later-reveal-fixture.sock".into();
-                ws.settings.remote_hosts = vec![remote("later", &ws.server)];
+                ws.settings.remote_hosts = vec![remote("later", ws.endpoint())];
                 ws.motion = Style::Off;
-                ws.link = Link::Up;
                 ws.sidebar_open = true;
                 ws.sidebar_window_visible = true;
-                ws.session_id = "shown".into();
+                assert!(install_test_switch(ws, "shown", serde_json::Value::Null, cx));
                 ws.sessions.load(
                     vec![SessionEntry { id: "shown".into(), label: "Shown".into() }],
                     0,
@@ -276,9 +286,9 @@ fn anything_keeps_the_exact_host_after_reorder_and_refuses_a_removed_result() {
             second.name = "builder".into();
             let snapshot = ws.host_sidebar.cache.get("/builder.sock").unwrap().clone();
             ws.host_sidebar.cache.seed("/unknown.sock", HostSnapshot { status: HostStatus::Connected, ..snapshot });
-            ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts);
+            ws.host_sidebar.listed = super::ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts);
             // The live host can have those same IDs too, but must not see either action.
-            ws.view = json!({"windows": [{"window_id": "w", "label": "terminal"}]});
+            ws.on_view(json!({"windows": [{"window_id": "w", "label": "terminal"}]}));
 
             let exact =
                 Action::GoObserved { host: "/unknown.sock".into(), session: "same".into(), tab: Some("w".into()) };
@@ -474,8 +484,8 @@ fn anything_search_is_passive_and_only_selection_preflights_a_stale_tab() {
                 workspace
                     .update(cx, |ws, window, cx| {
                         ws.on_msg(failure, cx);
-                        assert_eq!(ws.server, ws.local_server);
-                        assert_eq!(ws.session_id, "same");
+                        assert_eq!(ws.endpoint(), ws.local_server);
+                        assert_eq!(ws.shown_id(), "same");
                         let toast = ws.toast.as_ref().unwrap();
                         assert_eq!(toast.text.as_ref(), "That tab on builder has closed or moved.");
                         assert!(ws.observed_place_host(&address, "same", Some("w")).is_none());

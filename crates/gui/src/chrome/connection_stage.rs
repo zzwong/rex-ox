@@ -42,7 +42,7 @@ fn failure_chip(failure: &attach_failure::Presentation, theme: &Theme) -> AnyEle
 
 impl Workspace {
     pub fn link_indicator(&mut self, theme: &Theme, now: Instant, animating: &mut bool) -> Option<AnyElement> {
-        let (dot, label, tone): (Hsla, String, u32) = match &self.link {
+        let (dot, label, tone): (Hsla, String, u32) = match self.status() {
             Link::Up => return None,
             Link::Restored(at) => {
                 let t = now.duration_since(*at);
@@ -166,9 +166,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let on_accent = theme.on_accent();
-        let show_local = !rex_core::server::same_server(&self.server, &self.local_server);
+        let show_local = !rex_core::server::same_server(self.endpoint(), &self.local_server);
         let local_server = self.local_server.clone();
-        let can_resume = self.is_configured_target(&self.server);
+        let can_resume = self.is_configured_target(self.endpoint());
         let title = match (can_resume, away) {
             (false, _) => "Host removed".to_owned(),
             (true, HostAway::Paused) => format!("{host_name} is paused"),

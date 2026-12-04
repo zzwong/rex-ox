@@ -290,7 +290,7 @@ impl Workspace {
     }
 
     fn non_current_hosts(&self) -> Vec<(String, String)> {
-        probe_hosts(&self.settings, &self.server, &self.local_server)
+        probe_hosts(&self.settings, self.endpoint(), &self.local_server)
     }
 
     pub(super) fn probe_switcher_hosts(&mut self, force: bool) {

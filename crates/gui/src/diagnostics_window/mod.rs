@@ -230,7 +230,7 @@ impl DiagnosticsWindow {
 
     fn live_connection(&self, ticket: Ticket, cx: &App) -> Option<LiveConnection> {
         let ws = self.live_workspace(ticket, cx)?;
-        Some(LiveConnection { ctl: ws.ctl.clone()?, rt: ws.rt.clone(), epoch: ticket.connection.epoch })
+        Some(LiveConnection { ctl: ws.installed_control()?.clone(), rt: ws.rt.clone(), epoch: ticket.connection.epoch })
     }
 
     fn pick_target(&mut self, workspace: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1351,7 +1351,9 @@ mod tests {
                 })
                 .unwrap();
 
-            let control = ws.update(cx, |ws, _, _| ws.ctl.take().unwrap()).unwrap();
+            let control = ws.read(cx).unwrap().installed_control().unwrap();
+            control.close();
+            rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), control.wait_closed()).await }).unwrap();
             diag.update(cx, |diag, window, cx| {
                 diag.api.method_input.update(cx, |input, cx| input.set_value("fixture.offline", window, cx));
                 diag.api.payload_input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -1378,7 +1380,82 @@ mod tests {
                 })
                 .await;
             });
-            control.close();
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_stale_ticket_cannot_query_the_reconnected_peer() {
+        use crate::workspace::tests::{
+            accept_test_peer, accept_test_terminal_generation, install_test_terminal_peer_with_report,
+            with_test_workspace,
+        };
+        use futures::StreamExt as _;
+
+        with_test_workspace(module_path!(), "a_stale_ticket_cannot_query_the_reconnected_peer", |ws, cx| {
+            let (rt, listener, peer, ctl) = ws
+                .update(cx, |ws, _, _| {
+                    let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
+                    (rt, listener, peer, ws.installed_control().unwrap().clone())
+                })
+                .unwrap();
+            ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx)).unwrap();
+            let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+            let stale = diag.read(cx).unwrap().selection.ticket().unwrap();
+            assert_eq!(stale.connection.epoch, 1);
+            drop(peer);
+            let mut replacement = rt.block_on(async {
+                let peer = accept_test_peer(&listener, false).await;
+                tokio::time::timeout(Duration::from_secs(5), ctl.wait_up()).await.unwrap();
+                peer
+            });
+            assert!(ctl.is_up());
+            assert_eq!(ctl.connection(), 2);
+
+            diag.update(cx, |diag, window, cx| {
+                diag.api.method_input.update(cx, |input, cx| input.set_value("fixture.stale", window, cx));
+                diag.send(stale, window, cx);
+                assert!(diag.selection.ticket().is_none(), "WELCOME alone does not make a console target");
+                assert!(diag.selection.pending_call().is_none());
+            })
+            .unwrap();
+            ws.update(cx, |ws, _, _| accept_test_terminal_generation(ws, false)).unwrap();
+            diag.update(cx, |diag, window, cx| {
+                diag.send(stale, window, cx);
+                assert!(diag.selection.pending_call().is_none());
+                let current = diag.selection.ticket().unwrap();
+                assert_eq!(current.workspace, stale.workspace);
+                assert_eq!(current.connection.control, stale.connection.control);
+                assert_eq!(current.connection.epoch, 2);
+                diag.api.method_input.update(cx, |input, cx| input.set_value("fixture.current", window, cx));
+                diag.api
+                    .payload_input
+                    .update(cx, |input, cx| input.set_value(r#"{"session_id":"fixture"}"#, window, cx));
+                diag.send(current, window, cx);
+                assert!(diag.selection.pending_call().is_some());
+            })
+            .unwrap();
+            let requests = rt.block_on(async {
+                let mut requests = Vec::new();
+                let result = tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(Ok(message)) = replacement.next().await {
+                        if let Ok(text) = message.to_text()
+                            && let Ok(request) = serde_json::from_str::<Value>(text)
+                            && let Some(method) = request["method"].as_str()
+                        {
+                            requests.push((method.to_owned(), request["payload"].clone()));
+                            if method == "fixture.current" {
+                                return;
+                            }
+                        }
+                    }
+                    panic!("replacement disconnected before the current request");
+                })
+                .await;
+                result.expect("replacement did not receive the current request");
+                requests
+            });
+            assert_eq!(requests, vec![("fixture.current".to_owned(), json!({"session_id":"fixture"}))]);
+            ctl.close();
         });
     }
 

@@ -487,7 +487,7 @@ impl Workspace {
         }
 
         if self.settings.client_label != old_client_label
-            && let Some(ctl) = self.ctl.clone()
+            && let Some(ctl) = self.installed_control().cloned()
         {
             let label = self.settings.client_label.clone();
             let tx = self.msg_tx.clone();
@@ -499,16 +499,16 @@ impl Workspace {
         }
 
         if self.settings.remote_hosts != old_remote_hosts {
-            if !self.is_configured_target(&self.server)
-                && old_remote_hosts.iter().any(|h| rex_core::server::same_server(&h.address, &self.server))
+            if !self.is_configured_target(self.endpoint())
+                && old_remote_hosts.iter().any(|h| rex_core::server::same_server(&h.address, self.endpoint()))
             {
                 self.pause_active_connection("Remote host".to_owned(), window, cx);
-            } else if !matches!(self.link, Link::Paused { .. }) && self.settings.is_host_paused(&self.server) {
-                let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote Host".to_owned());
+            } else if !matches!(self.status(), Link::Paused { .. }) && self.settings.is_host_paused(self.endpoint()) {
+                let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote Host".to_owned());
                 self.pause_active_connection(host_name, window, cx);
-            } else if matches!(self.link, Link::Paused { .. })
+            } else if matches!(self.status(), Link::Paused { .. })
                 && !self.has_chosen_host_switch()
-                && !self.settings.is_host_paused(&self.server)
+                && !self.settings.is_host_paused(self.endpoint())
             {
                 self.resume_paused_host(window, cx);
             }

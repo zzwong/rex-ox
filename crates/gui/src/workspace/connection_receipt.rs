@@ -705,10 +705,10 @@ impl Workspace {
         destination: ReceiptDestination,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
-        let baseline = if self.current_control(self.control_connection) {
+        let baseline = if self.current_control(self.accepted_epoch()) {
             Baseline::Connected
         } else {
-            match &self.link {
+            match self.status() {
                 Link::Connecting => Baseline::Connecting,
                 Link::Up | Link::Restored(_) => Baseline::Reconnecting { loss_observed: false },
                 Link::Lost(_) => Baseline::Reconnecting { loss_observed: true },
@@ -751,8 +751,8 @@ impl Workspace {
             }
         });
         let mut recorder = Recorder::new(now, baseline);
-        if recorder.segment != 0 && self.ctl.is_some() {
-            recorder.input_connection = Some(self.control_connection);
+        if recorder.segment != 0 && self.installed_control().is_some() {
+            recorder.input_connection = Some(self.accepted_epoch());
         }
         let rows = Rows::new(recorder);
         self.connection_receipt.generation += 1;
@@ -970,9 +970,10 @@ mod receipt_tests {
         switching::PendingHostSwitch,
         tests::{
             accept_test_peer, connect_test_peer, install_test_terminal_control, install_test_terminal_peer,
-            with_test_clipboard_workspace, with_test_workspace_then, with_test_workspace_using,
+            test_workspace_root_at, with_test_clipboard_workspace, with_test_workspace_then, with_test_workspace_using,
         },
     };
+    use gpui_kit::{AppContext, WindowOptions};
     use rex_core::{control::Event, session};
     use serde_json::json;
 
@@ -1028,18 +1029,25 @@ mod receipt_tests {
             module_path!(),
             "close_reasons_and_endpoints_do_not_change_the_control_rows",
             true,
-            |handle, cx| {
+            |_, cx| {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
-                handle.update(cx, |ws, _, _| ws.rt = rt.handle().clone()).unwrap();
                 let mut phase_lists = Vec::new();
                 for (endpoint, reason) in [
                     ("ssh://fixture:canary@disallowed.invalid:2222/fixture/a", "token=CANARY-a\n400 gone C555"),
                     ("unix:///fixture/b.sock", "ACTUAL PEER REASON B\n5 back C678 handshake resumed"),
                 ] {
+                    let handle = cx
+                        .open_window(WindowOptions::default(), |window, cx| {
+                            cx.new(|cx| {
+                                let mut ws = test_workspace_root_at(rt.handle(), endpoint, window, cx);
+                                // Keep the shown root's status while omitting its transport.
+                                ws.link = Link::Up;
+                                ws
+                            })
+                        })
+                        .unwrap();
                     let phases = handle
                         .update(cx, |ws, window, cx| {
-                            ws.server = endpoint.into();
-                            ws.link = Link::Up;
                             let destination = ws.receipt_destination(handle.window_id(), cx.entity_id());
                             ws.start_receipt(destination, cx).unwrap();
                             ws.on_event(Event::Lost(reason.into()), window, cx);
@@ -1171,7 +1179,7 @@ mod receipt_tests {
                         ws.attachments = Some(crate::attachments::Attachments::new(
                             ctl.clone(),
                             ctl.connection(),
-                            ws.session_id.clone(),
+                            ws.shown_id().to_owned(),
                         ));
                         let destination = ws.receipt_destination(handle.window_id(), cx.entity_id());
                         ws.start_receipt(destination, cx).unwrap();
@@ -1200,8 +1208,8 @@ mod receipt_tests {
                         for event in queued {
                             ws.on_event(event, window, cx);
                         }
-                        assert_eq!(ws.control_connection, 1, "the closed socket must not be installed");
-                        assert!(matches!(ws.link, Link::Failed(_)));
+                        assert_eq!(ws.accepted_epoch(), 1, "the closed socket must not be installed");
+                        assert!(matches!(ws.status(), Link::Failed(_)));
                         assert_eq!(phases(ws), ["connected C1", "control lost C1"]);
                     })
                     .unwrap();
@@ -1217,14 +1225,14 @@ mod receipt_tests {
                     handle
                         .update(cx, |ws, window, cx| {
                             let peer = install_test_terminal_peer(ws);
-                            ws.local_server = ws.server.clone(); // No fallback host on pause.
+                            ws.local_server = ws.endpoint().to_owned(); // No fallback host on pause.
                             let destination = ws.receipt_destination(handle.window_id(), cx.entity_id());
                             ws.start_receipt(destination, cx).unwrap();
                             assert_eq!(phases(ws), ["connected C1"]);
                             if pause {
                                 ws.pause_active_connection("Fixture".into(), window, cx);
                             } else {
-                                assert!(crate::host_link::disconnect(&ws.server));
+                                assert!(crate::host_link::disconnect(ws.endpoint()));
                                 ws.host_links_changed(cx);
                             }
                             peer
@@ -1234,7 +1242,7 @@ mod receipt_tests {
                 app.read(|cx| {
                     let ws = handle.read(cx).unwrap();
                     assert!(matches!(
-                        (&ws.link, pause),
+                        (ws.status(), pause),
                         (Link::Disconnected { .. }, false) | (Link::Paused { .. }, true)
                     ));
                     assert_eq!(phases(ws), ["connected C1", "disconnected"]);
@@ -1326,7 +1334,7 @@ mod receipt_tests {
                     let _fixture = (rt, listener, peer);
                     let new = handle.entity(cx).unwrap();
                     assert_ne!(new.entity_id(), old.entity_id());
-                    assert_eq!(new.read(cx).server, endpoint);
+                    assert_eq!(new.read(cx).endpoint(), endpoint);
                     assert!(old.read(cx).copy_receipt().is_none());
                     assert!(new.read(cx).copy_receipt().is_none());
                 }
@@ -1336,34 +1344,39 @@ mod receipt_tests {
 
     #[::core::prelude::v1::test]
     fn same_host_root_replacement_erases_recording_even_with_diagnostics_closed() {
-        with_test_workspace_then(
+        with_test_clipboard_workspace(
             module_path!(),
             "same_host_root_replacement_erases_recording_even_with_diagnostics_closed",
-            true,
-            |handle, cx| {
+            |_, app| {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
-                let old = handle.entity(cx).unwrap();
-                handle
-                    .update(cx, |ws, _, _| {
-                        ws.rt = rt.handle().clone();
-                        ws.server = format!("unix://{}/private-fixture.sock", std::env::var("HOME").unwrap());
-                    })
-                    .unwrap();
-                arm_then_close_diagnostics(handle, cx);
-                handle
-                    .update(cx, |ws, window, cx| {
-                        ws.link = Link::Disconnected { host_name: "Fixture".into(), resume_session: None };
-                        ws.reopen_host(Opening::Pick(Some("fixture".into())), window, cx);
-                    })
-                    .unwrap();
-                move |cx| {
-                    let _rt = rt;
+                let endpoint = format!("unix://{}/private-fixture.sock", std::env::var("HOME").unwrap());
+                let (handle, old) = app.update(|cx| {
+                    let handle = cx
+                        .open_window(WindowOptions::default(), |window, cx| {
+                            cx.new(|cx| test_workspace_root_at(rt.handle(), &endpoint, window, cx))
+                        })
+                        .unwrap();
+                    let old = handle.entity(cx).unwrap();
+                    arm_then_close_diagnostics(handle, cx);
+                    assert!(crate::host_link::disconnect(&endpoint));
+                    handle.update(cx, |ws, _, cx| ws.host_links_changed(cx)).unwrap();
+                    (handle, old)
+                });
+                app.update(|cx| {
+                    handle
+                        .update(cx, |ws, window, cx| {
+                            assert!(matches!(ws.status(), Link::Disconnected { .. }));
+                            ws.reopen_host(Opening::Pick(Some("fixture".into())), window, cx);
+                        })
+                        .unwrap();
+                });
+                app.read(|cx| {
                     let new = handle.entity(cx).unwrap();
                     assert_ne!(new.entity_id(), old.entity_id());
-                    assert_eq!(old.read(cx).server, new.read(cx).server);
+                    assert_eq!(old.read(cx).endpoint(), new.read(cx).endpoint());
                     assert!(old.read(cx).copy_receipt().is_none());
                     assert!(new.read(cx).copy_receipt().is_none());
-                }
+                });
             },
         );
     }

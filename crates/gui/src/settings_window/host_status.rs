@@ -52,7 +52,7 @@ impl SettingsWindow {
                 handle
                     .read(cx)
                     .ok()
-                    .map(|ws| (ws.server.as_str(), matches!(ws.link, Link::Paused { .. }), ws.started_via_cli_server))
+                    .map(|ws| (ws.endpoint(), matches!(ws.status(), Link::Paused { .. }), ws.started_via_cli_server))
             }),
             address,
         )
@@ -71,10 +71,10 @@ impl SettingsWindow {
         let attached = workspace_windows(cx)
             .iter()
             .filter_map(|handle| handle.read(cx).ok())
-            .filter(|ws| rex_core::server::same_server(&ws.server, &host.address))
+            .filter(|ws| rex_core::server::same_server(ws.endpoint(), &host.address))
             .map(|ws| {
-                let current = ws.ctl.as_ref().is_some_and(|ctl| ws.current_control(ctl.connection()));
-                AttachedStatus::from_link(&ws.link, current)
+                let current = ws.installed_control().is_some_and(|ctl| ws.current_control(ctl.connection()));
+                AttachedStatus::from_link(ws.status(), current)
             })
             .max()?;
         Some(match attached {
@@ -168,9 +168,9 @@ impl SettingsWindow {
                     rt = Some(view.rt.clone());
                 }
                 if active.is_none()
-                    && let Some(ctl) = view.ctl.as_ref().filter(|c| c.is_up())
+                    && let Some(ctl) = view.installed_control().filter(|c| c.is_up())
                 {
-                    active = Some((view.server.clone(), ctl.clone()));
+                    active = Some((view.endpoint().to_owned(), ctl.clone()));
                 }
                 if rt.is_some() && active.is_some() {
                     break;
@@ -481,7 +481,8 @@ impl SettingsWindow {
 mod tests {
     use super::*;
     use crate::settings_window::{host_edit_tests::with_saved_remote, model::RemoteHostStatus};
-    use crate::workspace::tests::{install_test_terminal_peer, open_test_workspace};
+    use crate::workspace::tests::{connect_test_peer, install_test_terminal_control, test_workspace_root_at};
+    use gpui_kit::{AppContext, WindowOptions};
 
     #[::core::prelude::v1::test]
     fn attached_windows_report_their_best_live_status_and_all_count_for_pause() {
@@ -489,27 +490,40 @@ mod tests {
             module_path!(),
             "attached_windows_report_their_best_live_status_and_all_count_for_pause",
             |settings, cx| {
-                let first = workspace_windows(cx)[0];
-                let rt = first.read(cx).unwrap().rt.clone();
-                let second = open_test_workspace(&rt, cx);
+                let original = workspace_windows(cx)[0];
                 let host = settings.read(cx).unwrap().data.remote_hosts[0].clone();
-                let (_rt, _peer) = first
-                    .update(cx, |ws, _, _| {
-                        let peer = install_test_terminal_peer(ws);
-                        ws.server = host.address.clone();
-                        peer
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, _, _peer) = rt.block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    connect_test_peer(&listener).await
+                });
+                let first = cx
+                    .open_window(WindowOptions::default(), |window, cx| {
+                        cx.new(|cx| {
+                            let mut ws = test_workspace_root_at(rt.handle(), &host.address, window, cx);
+                            install_test_terminal_control(&mut ws, ctl.clone(), rt.handle().clone(), |err| {
+                                panic!("{err}")
+                            });
+                            ws
+                        })
                     })
                     .unwrap();
-                second
-                    .update(cx, |ws, _, _| {
-                        ws.server = format!("{}/", host.address);
-                        ws.link = Link::Lost("fixture".into());
-                        ws.started_via_cli_server = true;
+                let second = cx
+                    .open_window(WindowOptions::default(), |window, cx| {
+                        cx.new(|cx| {
+                            let mut ws = test_workspace_root_at(rt.handle(), &format!("{}/", host.address), window, cx);
+                            ws.started_via_cli_server = true;
+                            ws.observe_test_host_lost(window, cx);
+                            ws
+                        })
                     })
                     .unwrap();
+                original.update(cx, |_, window, _| window.remove_window()).unwrap();
                 let status = |cx: &App| settings.read(cx).unwrap().effective_host_status(&host, cx);
                 assert_eq!(status(cx), RemoteHostStatus::Connected);
-                first.update(cx, |ws, _, _| ws.ctl = None).unwrap();
+                ctl.close();
+                rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), ctl.wait_closed()).await })
+                    .unwrap();
                 assert_eq!(status(cx), RemoteHostStatus::Reconnecting);
                 settings
                     .update(cx, |sw, _, cx| {
@@ -521,7 +535,7 @@ mod tests {
                     })
                     .unwrap();
                 for workspace in [first, second] {
-                    workspace.update(cx, |ws, _, _| ws.link = Link::Failed("fixture".into())).unwrap();
+                    workspace.update(cx, |ws, window, cx| ws.observe_test_host_gone(window, cx)).unwrap();
                 }
                 assert_eq!(status(cx), RemoteHostStatus::Unavailable);
             },

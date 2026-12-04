@@ -41,8 +41,8 @@ impl Workspace {
             .filter(|h| h.paused || crate::host_link::is_disconnected(&h.address))
             .map(|h| rex_core::server::canonical_address(&h.address))
             .collect();
-        let active_ctl = self.ctl.as_ref().filter(|c| c.is_up()).cloned();
-        let active_server = active_ctl.as_ref().map(|_| self.server.clone());
+        let active_ctl = self.installed_control().filter(|c| c.is_up()).cloned();
+        let active_server = active_ctl.as_ref().map(|_| self.endpoint().to_owned());
         let client_label = (!self.settings.client_label.trim().is_empty()).then(|| self.settings.client_label.clone());
         let local_server = self.local_server.clone();
         let tx = self.msg_tx.clone();
@@ -109,9 +109,9 @@ impl Workspace {
                 .home_sync
                 .home_endpoint
                 .as_deref()
-                .is_some_and(|ep| rex_core::server::same_server(&self.server, ep))
+                .is_some_and(|ep| rex_core::server::same_server(self.endpoint(), ep))
                 && self.home_sync.home_hash.as_deref() != Some(hash.as_str());
-            let matches_local = rex_core::server::same_server(&self.server, &self.local_server)
+            let matches_local = rex_core::server::same_server(self.endpoint(), &self.local_server)
                 && self.home_sync.local_hash.as_deref() != Some(hash.as_str());
             if matches_home || matches_local || self.home_sync.home_endpoint.is_none() {
                 self.sync_home_hosts(true, cx);

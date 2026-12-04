@@ -7,7 +7,7 @@ use crate::{
 impl Workspace {
     fn badge_connected(&self) -> bool {
         // Restored is the connected state while the reconnect banner is on.
-        matches!(self.link, Link::Up | Link::Restored(_)) && self.current_control(self.control_connection)
+        matches!(self.status(), Link::Up | Link::Restored(_)) && self.current_control(self.accepted_epoch())
     }
 
     pub(crate) fn badge_sources(&self) -> Vec<HostSource<'_>> {
@@ -15,21 +15,22 @@ impl Workspace {
         let mut sources = Vec::new();
         if self.badge_connected() {
             let mut sessions = Vec::new();
-            if !self.shown_destroyed
-                && let Some(&view_at) = self.badge_views.get(&self.session_id)
+            let shown = self.shown_id();
+            if !self.was_destroyed()
+                && let Some(&view_at) = self.badge_views.get(shown)
             {
                 sessions.push(SessionSource {
-                    session: &self.session_id,
-                    revision: self.revision,
+                    session: shown,
+                    revision: self.view_floor(),
                     view_at,
                     kind: SourceKind::Attached,
                     window,
-                    tabs: Tabs::View(SessionView::of(&self.view)),
+                    tabs: Tabs::View(self.snapshot()),
                     activity: &self.activity,
                     attention: Some(&self.attention),
                 });
             }
-            for entry in self.sessions.entries.iter().filter(|entry| entry.id != self.session_id) {
+            for entry in self.sessions.entries.iter().filter(|entry| entry.id != shown) {
                 if let Some(&view_at) = self.badge_views.get(&entry.id)
                     && let Some(SessionTabsState::Loaded { revision, tabs, .. }) = self.sidebar_state.tabs_of(&entry.id)
                 {
@@ -46,7 +47,7 @@ impl Workspace {
                 }
             }
             sources.push(HostSource {
-                address: rex_core::server::canonical_address(&self.server),
+                address: rex_core::server::canonical_address(self.endpoint()),
                 list: self
                     .badge_list_at
                     .filter(|_| self.sessions.is_loaded())
@@ -84,7 +85,7 @@ impl Workspace {
 
     pub(super) fn note_badge_session_view(&mut self, session: &str, view: &Value) -> bool {
         let revision = SessionView::of(view).revision();
-        if session == self.session_id
+        if session == self.shown_id()
             || matches!(self.sidebar_state.tabs_of(session), Some(SessionTabsState::Loaded { revision: previous, .. }) if revision < *previous)
         {
             return false;
@@ -94,17 +95,17 @@ impl Workspace {
     }
 
     pub(super) fn badge_front_changed(&mut self, cx: &mut Context<Self>) {
-        let front = SessionView::of(&self.view).active_window_id().map(str::to_owned);
+        let front = self.snapshot().active_window_id().map(str::to_owned);
         self.release_unread_hold(front.as_deref());
         if self.front_tab_counts_as_seen()
             && self.badge_connected()
-            && !self.shown_destroyed
+            && !self.was_destroyed()
             && let Some(id) = front
         {
             self.remember_seen(&id);
-            if let Some(tab) = SessionView::of(&self.view).window(&id) {
+            if let Some(tab) = self.snapshot().window(&id) {
                 self.badge_acknowledge(
-                    &self.session_id,
+                    self.shown_id(),
                     tab.blocks().filter(|b| session::is_terminal(b.raw())).filter_map(|b| b.id()),
                     cx,
                 );
@@ -129,7 +130,7 @@ impl Workspace {
             };
             if let Some(at) = terminal.status_at {
                 reports.extend(terminal.records.iter().map(|(id, record)| Acknowledgement {
-                    address: rex_core::server::canonical_address(&self.server),
+                    address: rex_core::server::canonical_address(self.endpoint()),
                     session: session.to_owned(),
                     block: block.to_owned(),
                     id: id.clone(),

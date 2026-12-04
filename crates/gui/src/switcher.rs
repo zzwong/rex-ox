@@ -176,16 +176,16 @@ impl Workspace {
     }
 
     fn current_host_connected(&self) -> bool {
-        self.ctl.as_ref().is_some_and(rex_core::control::Control::is_up)
+        self.is_connected()
     }
 
     pub(crate) fn current_host_name(&self) -> String {
-        if matches!(self.link, crate::workspace::Link::StartupFailed(_)) {
+        if matches!(self.status(), crate::workspace::Link::StartupFailed(_)) {
             self.startup_host_name()
-        } else if server::same_server(&self.server, &self.local_server) {
-            self.settings.host_name(&self.server).unwrap_or_else(|| "This Computer".to_owned())
+        } else if server::same_server(self.endpoint(), &self.local_server) {
+            self.settings.host_name(self.endpoint()).unwrap_or_else(|| "This Computer".to_owned())
         } else {
-            self.settings.host_name(&self.server).unwrap_or_else(|| "Current Server".to_owned())
+            self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Current Server".to_owned())
         }
     }
 
@@ -202,7 +202,7 @@ impl Workspace {
 
     fn current_entries_slice(&self) -> Vec<SessionEntry> {
         if self.sessions.entries.is_empty() {
-            vec![SessionEntry { id: self.session_id.clone(), label: self.session_label() }]
+            vec![SessionEntry { id: self.shown_id().to_owned(), label: self.session_label() }]
         } else {
             self.sessions.entries.clone()
         }
@@ -213,13 +213,13 @@ impl Workspace {
             |address: &str| self.settings.remote_hosts.iter().find(|h| server::same_server(&h.address, address));
         let mut seen = HashSet::new();
         let mut raw: Vec<(String, String, String, IconName, Listed)> = Vec::new();
-        let current_canonical = server::canonical_address(&self.server);
+        let current_canonical = server::canonical_address(self.endpoint());
         seen.insert(current_canonical.clone());
         raw.push((
             current_canonical,
-            self.server.clone(),
+            self.endpoint().to_owned(),
             self.current_host_name(),
-            self.host_icon_for(&self.server),
+            self.host_icon_for(self.endpoint()),
             Listed::Current,
         ));
         let local_canonical = server::canonical_address(&self.local_server);
@@ -291,7 +291,7 @@ impl Workspace {
         let current_state = if self.current_host_connected() {
             HostState::Loaded { sessions: &current_sessions, refreshing: false }
         } else {
-            match &self.link {
+            match self.status() {
                 crate::workspace::Link::Connecting => HostState::Loading,
                 crate::workspace::Link::Lost(_) | crate::workspace::Link::Up | crate::workspace::Link::Restored(_) => {
                     HostState::Disconnected("Reconnecting…")
@@ -321,7 +321,7 @@ impl Workspace {
                 };
                 let is_current = h.listed == Listed::Current;
                 let is_local = match h.listed {
-                    Listed::Current => server::same_server(&self.server, &self.local_server),
+                    Listed::Current => server::same_server(self.endpoint(), &self.local_server),
                     Listed::ThisComputer => true,
                     Listed::Remote => false,
                 };
@@ -337,7 +337,7 @@ impl Workspace {
                         .remote_id
                         .as_ref()
                         .and_then(|id| self.settings.remote_hosts.iter().position(|h| &h.id == id)),
-                    current_session: is_current.then_some(self.session_id.as_str()),
+                    current_session: is_current.then_some(self.shown_id()),
                     state,
                 }
             })
@@ -434,8 +434,8 @@ impl Workspace {
                 if self.settings.set_host_paused(&host_address, false) {
                     self.save_settings(window, cx);
                 }
-                if server::same_server(&host_address, &self.server)
-                    && matches!(self.link, crate::workspace::Link::Paused { .. })
+                if server::same_server(&host_address, self.endpoint())
+                    && matches!(self.status(), crate::workspace::Link::Paused { .. })
                 {
                     surface.close(self, window, cx);
                     self.resume_paused_host(window, cx);
@@ -506,7 +506,7 @@ impl Workspace {
                     return;
                 }
                 surface.close(self, window, cx);
-                if is_current_host && matches!(self.link, crate::workspace::Link::Disconnected { .. }) {
+                if is_current_host && matches!(self.status(), crate::workspace::Link::Disconnected { .. }) {
                     self.reconnect_host(window, cx);
                 } else {
                     crate::host_link::reconnect(&host_address);
