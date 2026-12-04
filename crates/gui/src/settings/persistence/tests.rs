@@ -632,6 +632,28 @@ fn changing_a_saved_sound_does_not_change_the_play_sound_switch() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Runs a settings transaction that must succeed, waiting while a child forked
+/// by another test in this process still holds the writer's lock.
+///
+/// A fork copies this process's descriptors, and the child keeps its copy of
+/// `settings.lock` until it execs. If another thread forked while a save here
+/// held the lock, that copy holds it after this test closed every descriptor it
+/// took, so the transaction is refused with "try again" while there is no other
+/// writer. A refused lock wrote nothing, so the attempt is safe to repeat.
+fn save_past_inherited_lock<T>(mut save: impl FnMut() -> Result<T, String>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match save() {
+            Ok(value) => return value,
+            Err(err) if err.contains("try again") => {
+                assert!(Instant::now() < deadline, "a forked child never released the settings lock: {err}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("{err}"),
+        }
+    }
+}
+
 #[test]
 fn settings_writers_share_a_nonblocking_lock() {
     let dir = std::env::temp_dir().join(format!("rex-settings-lock-{}", std::process::id()));
@@ -660,10 +682,12 @@ fn settings_writers_share_a_nonblocking_lock() {
     assert!(err.contains("try again"), "{err}");
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     drop(lock);
-    Settings::update_committed_at_path(&path, |_| {
-        assert_eq!(save().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-    })
-    .unwrap();
+    save_past_inherited_lock(|| {
+        Settings::update_committed_at_path(&path, |_| {
+            assert_eq!(save().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        })
+        .map_err(|err| err.to_string())
+    });
 
     let host = RemoteHost {
         id: "studio".to_owned(),
@@ -675,20 +699,53 @@ fn settings_writers_share_a_nonblocking_lock() {
         allow_script_questions: false,
         script_questions_identity: None,
     };
-    let saved = Settings::update_remote_hosts(&path, |hosts| {
-        assert_eq!(save().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        hosts.push(host.clone());
-        Ok(())
-    })
-    .unwrap();
+    let saved = save_past_inherited_lock(|| {
+        Settings::update_remote_hosts(&path, |hosts| {
+            assert_eq!(save().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            hosts.push(host.clone());
+            Ok(())
+        })
+    });
     assert!(!saved.error_rule.enabled, "a host-only write must not touch activity policy");
-    let merged = save().unwrap();
+    let merged = save_past_inherited_lock(|| save().map_err(|err| err.to_string()));
     assert!(merged.error_rule.enabled);
     assert_eq!(merged.remote_hosts, saved.remote_hosts, "the stale delta must keep the host added to disk");
     let raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(raw["future"], 7);
     assert!(raw.get("activity_rules").is_none(), "all default rules are omitted");
     assert!(lock_path.is_file(), "never unlink the inode shared by writers");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A child process can hold the writer's lock for longer than the product waits,
+/// so a save that must succeed waits for it instead of reporting contention.
+/// Handing the descriptor to a child that outlives the writer holds the lock the
+/// same way a fork does until the child execs, and for as long as the child runs.
+#[test]
+fn a_save_waits_out_a_lock_held_by_a_child_process() {
+    use std::{
+        os::fd::OwnedFd,
+        process::{Command, Stdio},
+    };
+
+    let dir = std::env::temp_dir().join(format!("rex-settings-inherited-lock-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    fs::write(&path, r#"{"activity_rules":{"error":{"enabled":false}}}"#).unwrap();
+    let base = Settings::load_from_path(&path);
+    let mut edit = base.clone();
+    edit.error_rule.enabled = true;
+    let save = || edit.save_changes_to_path(&base, &path);
+
+    let lock = lock_settings(&path).unwrap();
+    // The child keeps its copy of the descriptor, and the lock with it, until it exits.
+    let mut child = Command::new("sleep").arg("1").stdin(Stdio::from(OwnedFd::from(lock))).spawn().unwrap();
+    let err = save().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "the writer's lock died with its descriptor");
+    let merged = save_past_inherited_lock(|| save().map_err(|err| err.to_string()));
+    assert!(merged.error_rule.enabled);
+    child.wait().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
