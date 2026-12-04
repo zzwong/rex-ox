@@ -14,6 +14,7 @@ struct Call {
     caller: String,
     summary: String,
     actions: Vec<String>,
+    body: String,
 }
 
 struct Daemon {
@@ -21,6 +22,12 @@ struct Daemon {
     next_id: AtomicU32,
     hold: Mutex<Option<HeldReply>>,
     capabilities: &'static [&'static str],
+    negotiation: Mutex<Option<HeldCapabilities>>,
+}
+
+struct HeldCapabilities {
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
 }
 
 struct HeldReply {
@@ -30,7 +37,12 @@ struct HeldReply {
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Daemon {
-    fn get_capabilities(&self) -> Vec<&str> {
+    async fn get_capabilities(&self) -> Vec<&str> {
+        let hold = self.negotiation.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.entered.send(()).unwrap();
+            hold.release.await.unwrap();
+        }
         self.capabilities.to_vec()
     }
 
@@ -41,7 +53,7 @@ impl Daemon {
         replace: u32,
         _icon: &str,
         summary: &str,
-        _body: &str,
+        body: &str,
         actions: Vec<&str>,
         _hints: HashMap<&str, Variant<'_>>,
         _expires: i32,
@@ -53,7 +65,7 @@ impl Daemon {
         let hold = if summary == "late" { self.hold.lock().unwrap().take() } else { None };
         let caller = header.sender().unwrap().to_string();
         let actions = actions.into_iter().map(Into::into).collect();
-        self.calls.send(Call { id, caller, summary: summary.into(), actions }).unwrap();
+        self.calls.send(Call { id, caller, summary: summary.into(), actions, body: body.into() }).unwrap();
         if let Some(hold) = hold {
             hold.release.await.unwrap();
             return ResponseDispatchNotifier::followed_by(id, connection, async move {
@@ -73,7 +85,17 @@ async fn serve(
     hold: Option<HeldReply>,
     capabilities: &'static [&'static str],
 ) -> Connection {
-    let daemon = Daemon { calls, next_id: AtomicU32::new(first_id), hold: Mutex::new(hold), capabilities };
+    let daemon = Daemon {
+        calls,
+        next_id: AtomicU32::new(first_id),
+        hold: Mutex::new(hold),
+        capabilities,
+        negotiation: Mutex::new(None),
+    };
+    serve_daemon(address, daemon).await
+}
+
+async fn serve_daemon(address: &Address, daemon: Daemon) -> Connection {
     Builder::address(address.clone()).name(DBUS_DEST).serve_at(DBUS_PATH, daemon).build().await.unwrap()
 }
 
@@ -81,7 +103,7 @@ fn alert(requests: &mpsc::UnboundedSender<NotificationRequest>, summary: &str) {
     requests
         .send(NotificationRequest {
             summary: summary.into(),
-            body: String::new(),
+            body: "A < B & C".into(),
             urgency: Urgency::Normal,
             target: Some(NotificationTarget {
                 source: WindowId::from(1),
@@ -260,6 +282,111 @@ async fn first_new_alert_reaches_a_replacement_bus() {
     })
     .await
     .expect("bus replacement test timed out");
+}
+
+#[tokio::test]
+async fn first_alert_is_renegotiated_when_the_old_daemon_removes_its_object() {
+    check_handoff(false).await;
+}
+
+#[tokio::test]
+async fn focus_signals_follow_the_accepting_daemon_across_handoff() {
+    check_handoff(true).await;
+}
+
+async fn check_handoff(keep_object: bool) {
+    let (_dir, address) = bus_path();
+    timeout(Duration::from_secs(15), async {
+        let mut bus = start_bus(&address).await;
+        let private = address.clone();
+        let (requests, rx) = mpsc::unbounded_channel();
+        let (activated, mut activations) = mpsc::unbounded_channel();
+        let notifier = tokio::spawn(run_notifier(rx, activated, async move || {
+            connect_dbus(notification_connection(Builder::address(private.clone()))).await
+        }));
+
+        let (a_calls, mut a_seen) = mpsc::unbounded_channel();
+        let (entered, wait_for_lookup) = oneshot::channel();
+        let (release, wait_to_reply) = oneshot::channel();
+        let a = serve_daemon(
+            &address,
+            Daemon {
+                calls: a_calls,
+                next_id: AtomicU32::new(1),
+                hold: Mutex::new(None),
+                capabilities: &["actions", "body-markup"],
+                negotiation: Mutex::new(Some(HeldCapabilities { entered, release: wait_to_reply })),
+            },
+        )
+        .await;
+        alert(&requests, "first");
+        wait_for_lookup.await.unwrap();
+        assert!(a.release_name(DBUS_DEST).await.unwrap());
+        let (b_calls, mut b_seen) = mpsc::unbounded_channel();
+        let b = serve(&address, b_calls, 1, None, &["actions", "body"]).await;
+        if !keep_object {
+            assert!(a.object_server().remove::<Daemon, _>(DBUS_PATH).await.unwrap());
+        }
+        release.send(()).unwrap();
+
+        if keep_object {
+            let first = a_seen.recv().await.unwrap();
+            assert_eq!(first.actions, FOCUS);
+            assert_eq!(first.body, "A &lt; B &amp; C");
+            alert(&requests, "second");
+            let second = b_seen.recv().await.unwrap();
+            assert_eq!(second.id, first.id, "the new owner can reuse a live notification ID");
+            assert_eq!(second.caller, first.caller);
+            assert_eq!(second.body, "A < B & C");
+
+            let stranger = Builder::address(address.clone()).build().await.unwrap();
+            stranger
+                .emit_signal(None::<&str>, DBUS_PATH, DBUS_IFACE, "NotificationClosed", &(first.id, 2u32))
+                .await
+                .unwrap();
+            activate(&stranger, &first, "wrong-token").await;
+            activate(&a, &first, "first-token").await;
+            let first_focus = timeout(Duration::from_secs(2), activations.recv())
+                .await
+                .expect("Focus from the previous daemon was lost")
+                .unwrap();
+            assert_eq!(first_focus.target.block.as_deref(), Some("first"));
+            assert_eq!(first_focus.token.as_deref(), Some("first-token"));
+            activate(&b, &second, "second-token").await;
+            let second_focus = activations.recv().await.unwrap();
+            assert_eq!(second_focus.target.block.as_deref(), Some("second"));
+            assert_eq!(second_focus.token.as_deref(), Some("second-token"));
+
+            alert(&requests, "closed");
+            let closed = b_seen.recv().await.unwrap();
+            b.emit_signal(None::<&str>, DBUS_PATH, DBUS_IFACE, "NotificationClosed", &(closed.id, 2u32)).await.unwrap();
+            activate(&b, &closed, "closed-token").await;
+        } else {
+            let first = timeout(DBUS_TIMEOUT * 2, b_seen.recv())
+                .await
+                .expect("the replacement never received the first alert")
+                .unwrap();
+            assert_eq!(first.summary, "first");
+            assert_eq!(first.actions, FOCUS);
+            assert_eq!(first.body, "A < B & C", "the new owner does not support markup");
+            activate(&b, &first, "retried-token").await;
+            assert_eq!(activations.recv().await.unwrap().token.as_deref(), Some("retried-token"));
+            assert!(a_seen.try_recv().is_err());
+        }
+        // The barrier also proves that no duplicate send or extra activation is queued.
+        alert(&requests, "barrier");
+        let barrier = b_seen.recv().await.unwrap();
+        assert_eq!(barrier.summary, "barrier");
+        activate(&b, &barrier, "barrier-token").await;
+        assert_eq!(activations.recv().await.unwrap().token.as_deref(), Some("barrier-token"));
+        drop(requests);
+        notifier.await.unwrap();
+        assert!(activations.recv().await.is_none());
+        assert!(b_seen.try_recv().is_err());
+        bus.kill().await.unwrap();
+    })
+    .await
+    .expect("notification handoff test timed out");
 }
 
 #[tokio::test]

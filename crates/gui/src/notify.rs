@@ -18,7 +18,7 @@ use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
 };
-use zbus::{OwnedGuid, Variant, connection::Builder, names::UniqueName};
+use zbus::{MatchRule, Message, MessageStream, Variant, connection::Builder, fdo, message::Type, names::UniqueName};
 
 use crate::{
     activity::State,
@@ -484,9 +484,11 @@ impl Notifier {
     }
 }
 
+type PendingKey = (UniqueName<'static>, u32);
+
 struct PendingMap {
-    order: VecDeque<u32>,
-    entries: HashMap<u32, NotificationActivation>,
+    order: VecDeque<PendingKey>,
+    entries: HashMap<PendingKey, NotificationActivation>,
 }
 
 impl PendingMap {
@@ -494,37 +496,62 @@ impl PendingMap {
         Self { order: VecDeque::new(), entries: HashMap::new() }
     }
 
-    fn insert(&mut self, id: u32, target: NotificationTarget) {
-        if self.entries.contains_key(&id) {
-            self.order.retain(|&x| x != id);
+    fn insert(&mut self, key: PendingKey, target: NotificationTarget) {
+        if self.entries.contains_key(&key) {
+            self.order.retain(|x| x != &key);
         }
         while self.order.len() >= MAX_PENDING_ACTIONS {
             if let Some(old) = self.order.pop_front() {
                 self.entries.remove(&old);
             }
         }
-        self.order.push_back(id);
-        self.entries.insert(id, NotificationActivation { target, token: None });
+        self.order.push_back(key.clone());
+        self.entries.insert(key, NotificationActivation { target, token: None });
     }
 
-    fn set_token(&mut self, id: u32, token: String) {
+    fn set_token(&mut self, key: &PendingKey, token: String) {
         if !token.is_empty()
-            && let Some(entry) = self.entries.get_mut(&id)
+            && let Some(entry) = self.entries.get_mut(key)
         {
             entry.token = Some(token);
         }
     }
 
-    fn take(&mut self, id: u32) -> Option<NotificationActivation> {
-        self.order.retain(|&x| x != id);
-        self.entries.remove(&id)
+    fn take(&mut self, key: &PendingKey) -> Option<NotificationActivation> {
+        let entry = self.entries.remove(key)?;
+        self.order.retain(|x| x != key);
+        Some(entry)
+    }
+
+    fn handle_signal(&mut self, signal: Message) -> Option<NotificationActivation> {
+        let header = signal.header();
+        let owner = header.sender()?;
+        match header.member()?.as_str() {
+            "ActivationToken" => {
+                let (id, token) = signal.body().deserialize::<(u32, String)>().ok()?;
+                self.set_token(&(owner.to_owned(), id), token);
+            }
+            "ActionInvoked" => {
+                let (id, action) = signal.body().deserialize::<(u32, String)>().ok()?;
+                if action == "default" || action.is_empty() {
+                    return self.take(&(owner.to_owned(), id));
+                }
+            }
+            "NotificationClosed" => {
+                let (id, _reason) = signal.body().deserialize::<(u32, u32)>().ok()?;
+                self.take(&(owner.to_owned(), id));
+            }
+            _ => {}
+        }
+        None
     }
 }
 
 struct DbusSession {
     proxy: zbus::Proxy<'static>,
-    signals: Option<zbus::proxy::SignalStream<'static>>,
-    capabilities: Option<(String, Vec<String>)>,
+    signals: Option<MessageStream>,
+    capabilities: Option<(UniqueName<'static>, Vec<String>)>,
+    pending: PendingMap,
 }
 
 async fn notification_connection(builder: Builder<'_>) -> zbus::Result<zbus::Connection> {
@@ -539,7 +566,7 @@ async fn connect_dbus(connection: impl Future<Output = zbus::Result<zbus::Connec
 
 async fn setup_dbus(conn: &zbus::Connection) -> Option<DbusSession> {
     let proxy = zbus::Proxy::new(conn, DBUS_DEST, DBUS_PATH, DBUS_IFACE).await.ok()?;
-    (!conn.is_closed()).then_some(DbusSession { proxy, signals: None, capabilities: None })
+    (!conn.is_closed()).then(|| DbusSession { proxy, signals: None, capabilities: None, pending: PendingMap::new() })
 }
 
 fn escape_markup_text(text: &str) -> Cow<'_, str> {
@@ -559,38 +586,74 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
 }
 
 enum NotifyOutcome {
-    Confirmed(Option<(u32, UniqueName<'static>)>),
+    Confirmed(Option<PendingKey>),
+    NotDelivered,
     Unanswered,
     ResetConnection,
 }
 
-async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) -> NotifyOutcome {
+async fn notification_owner(conn: &zbus::Connection) -> Option<UniqueName<'static>> {
+    tokio::time::timeout(DBUS_TIMEOUT, async {
+        let bus = fdo::DBusProxy::new(conn).await.ok()?;
+        bus.get_name_owner(DBUS_DEST.try_into().ok()?).await.ok().map(Into::into)
+    })
+    .await
+    .ok()?
+}
+
+async fn refresh_capabilities(session: &mut DbusSession) {
     let lookup = async {
         let reply = session.proxy.call_method("GetCapabilities", &()).await.ok()?;
-        let owner = reply.header().sender()?.to_string();
+        let owner = reply.header().sender()?.to_owned();
         Some((owner, reply.body().deserialize().ok()?))
     };
     if let Ok(Some(caps)) = tokio::time::timeout(DBUS_TIMEOUT, lookup).await {
         session.capabilities = Some(caps);
-    } else if let Some((owner, _)) = &session.capabilities {
-        // A failed lookup cannot tell us whether the previous daemon still owns the name.
-        let current_owner = async {
-            let bus = zbus::fdo::DBusProxy::new(session.proxy.connection()).await.ok()?;
-            bus.get_name_owner(DBUS_DEST.try_into().ok()?).await.ok()
-        };
-        if !matches!(tokio::time::timeout(DBUS_TIMEOUT, current_owner).await, Ok(Some(name)) if name.as_str() == owner)
-        {
-            session.capabilities = None;
-        }
+    } else if let Some((owner, _)) = &session.capabilities
+        && notification_owner(session.proxy.connection()).await.as_ref() != Some(owner)
+    {
+        // Only reuse capabilities when the same daemon still owns the name.
+        session.capabilities = None;
     }
+}
+
+async fn notification_signals(conn: &zbus::Connection) -> zbus::Result<MessageStream> {
+    // Preserve token → action → close ordering, even for alerts left by a previous owner.
+    // The pending map checks the actual sender, not the current owner of the well-known name.
+    let rule = MatchRule::builder().msg_type(Type::Signal).path(DBUS_PATH).interface(DBUS_IFACE).build()?;
+    MessageStream::for_match_rule(rule, conn, None).await
+}
+
+async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) -> NotifyOutcome {
+    refresh_capabilities(session).await;
+    let outcome = notify_once(session, req, DBUS_DEST).await;
+    if !matches!(outcome, NotifyOutcome::NotDelivered) {
+        return outcome;
+    }
+
+    // A dispatch error means the first attempt didn't reach Notify. A timeout doesn't.
+    let rejected = session.capabilities.take().map(|(owner, _)| owner);
+    refresh_capabilities(session).await;
+    let owner = match &session.capabilities {
+        Some((owner, _)) => Some(owner.clone()),
+        None => notification_owner(session.proxy.connection()).await,
+    };
+    match owner {
+        Some(owner) if rejected.as_ref() != Some(&owner) => notify_once(session, req, owner.as_str()).await,
+        _ => NotifyOutcome::NotDelivered,
+    }
+}
+
+async fn notify_once(session: &mut DbusSession, req: &NotificationRequest, fallback: &str) -> NotifyOutcome {
     // Even a handoff after negotiation must not send encoded text to a different daemon.
     let (dest, caps) =
-        session.capabilities.as_ref().map_or((DBUS_DEST, &[][..]), |(owner, caps)| (owner.as_str(), caps.as_slice()));
+        session.capabilities.as_ref().map_or((fallback, &[][..]), |(owner, caps)| (owner.as_str(), caps.as_slice()));
     let wants_actions = req.target.is_some() && caps.iter().any(|c| c == "actions");
     if wants_actions && session.signals.is_none() {
-        // A single stream preserves the daemon's token → action → close ordering.
-        session.signals =
-            tokio::time::timeout(DBUS_TIMEOUT, session.proxy.receive_all_signals()).await.ok().and_then(Result::ok);
+        session.signals = tokio::time::timeout(DBUS_TIMEOUT, notification_signals(session.proxy.connection()))
+            .await
+            .ok()
+            .and_then(Result::ok);
     }
     let has_action = wants_actions && session.signals.is_some();
     let actions: &[&str] = if has_action { &["default", "Focus"] } else { &[] };
@@ -609,13 +672,22 @@ async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) 
     match tokio::time::timeout(DBUS_TIMEOUT * 2, call).await {
         Ok(Ok(reply)) => match (reply.body().deserialize(), reply.header().sender()) {
             (Ok(id), Some(sender)) => {
-                NotifyOutcome::Confirmed((id != 0 && has_action).then(|| (id, sender.to_owned())))
+                NotifyOutcome::Confirmed((id != 0 && has_action).then(|| (sender.to_owned(), id)))
             }
             _ => NotifyOutcome::ResetConnection,
         },
         Ok(Err(zbus::Error::InputOutput(error))) if error.kind() == std::io::ErrorKind::TimedOut => {
             NotifyOutcome::Unanswered
         }
+        Ok(Err(zbus::Error::FDO(error))) => match *error {
+            fdo::Error::ServiceUnknown(_)
+            | fdo::Error::NameHasNoOwner(_)
+            | fdo::Error::UnknownObject(_)
+            | fdo::Error::UnknownInterface(_)
+            | fdo::Error::UnknownMethod(_) => NotifyOutcome::NotDelivered,
+            fdo::Error::NoReply(_) | fdo::Error::Timeout(_) | fdo::Error::TimedOut(_) => NotifyOutcome::Unanswered,
+            _ => NotifyOutcome::ResetConnection,
+        },
         _ => NotifyOutcome::ResetConnection,
     }
 }
@@ -626,45 +698,17 @@ async fn run_notifier(
     connect: impl AsyncFn() -> Option<DbusSession>,
 ) {
     let mut session: Option<DbusSession> = None;
-    let mut pending = PendingMap::new();
-    let mut pending_owner: Option<(OwnedGuid, UniqueName<'static>)> = None;
-
     loop {
         let req = if let Some(s) = session.as_mut() {
             tokio::select! {
                 req = rx.recv() => req,
                 msg = async { s.signals.as_mut()?.next().await }, if s.signals.is_some() => {
-                    let Some(sig) = msg else {
+                    let Some(Ok(signal)) = msg else {
                         session = None;
                         continue;
                     };
-                    let header = sig.header();
-                    // Another daemon can reuse an ID while an older target is still pending.
-                    if !pending_owner.as_ref().is_some_and(|(bus, daemon)| {
-                        bus == s.proxy.connection().server_guid() && header.sender() == Some(daemon)
-                    }) {
-                        continue;
-                    }
-                    match header.member().map(|member| member.as_str()) {
-                        Some("ActivationToken") => {
-                            if let Ok((id, token)) = sig.body().deserialize::<(u32, String)>() {
-                                pending.set_token(id, token);
-                            }
-                        }
-                        Some("ActionInvoked") => {
-                            if let Ok((id, action_key)) = sig.body().deserialize::<(u32, String)>()
-                                && (action_key == "default" || action_key.is_empty())
-                                && let Some(activation) = pending.take(id)
-                            {
-                                let _ = activated.send(activation);
-                            }
-                        }
-                        Some("NotificationClosed") => {
-                            if let Ok((id, _reason)) = sig.body().deserialize::<(u32, u32)>() {
-                                pending.take(id);
-                            }
-                        }
-                        _ => {}
+                    if let Some(activation) = s.pending.handle_signal(signal) {
+                        let _ = activated.send(activation);
                     }
                     continue;
                 }
@@ -681,23 +725,16 @@ async fn run_notifier(
             session = connect().await;
         }
         let Some(s) = session.as_mut() else { continue };
-        let action = match send_dbus_notify(s, &req).await {
-            NotifyOutcome::Confirmed(action) => action,
-            // GNOME ties grouped notifications to this sender. A late reply must
-            // not close their connection, register a target, or resend the alert.
-            NotifyOutcome::Unanswered => continue,
-            NotifyOutcome::ResetConnection => {
-                session = None;
-                continue;
+        match send_dbus_notify(s, &req).await {
+            NotifyOutcome::Confirmed(action) => {
+                if let (Some(key), Some(target)) = (action, req.target) {
+                    s.pending.insert(key, target);
+                }
             }
-        };
-        if let (Some((id, daemon)), Some(target)) = (action, req.target) {
-            let owner = (s.proxy.connection().server_guid().clone(), daemon);
-            if pending_owner.as_ref() != Some(&owner) {
-                pending = PendingMap::new();
-                pending_owner = Some(owner);
-            }
-            pending.insert(id, target);
+            // GNOME groups alerts by sender, so an unanswered or undelivered alert must not
+            // replace the connection or resend.
+            NotifyOutcome::Unanswered | NotifyOutcome::NotDelivered => {}
+            NotifyOutcome::ResetConnection => session = None,
         }
     }
 }
@@ -1209,7 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_actions_keep_hosts_separate_and_are_consumed_once() {
+    fn pending_actions_keep_daemons_and_hosts_separate_and_are_consumed_once() {
         let mut pending = PendingMap::new();
         let a = NotificationTarget {
             source: WindowId::from(1),
@@ -1218,15 +1255,17 @@ mod tests {
             block: Some("same-block".into()),
         };
         let b = NotificationTarget { host: "/lab/b.sock".into(), ..a.clone() };
-        pending.insert(1, a.clone());
-        pending.insert(2, b.clone());
-        pending.set_token(1, "token-a".into());
-        pending.set_token(2, "token-b".into());
-        let activated = pending.take(2).unwrap();
+        let first = (UniqueName::try_from(":1.1").unwrap(), 1);
+        let second = (UniqueName::try_from(":1.2").unwrap(), 1);
+        pending.insert(first.clone(), a.clone());
+        pending.insert(second.clone(), b.clone());
+        pending.set_token(&first, "token-a".into());
+        pending.set_token(&second, "token-b".into());
+        let activated = pending.take(&second).unwrap();
         assert_eq!(activated.target, b);
         assert_eq!(activated.token.as_deref(), Some("token-b"));
-        assert!(pending.take(2).is_none());
-        let activated = pending.take(1).unwrap();
+        assert!(pending.take(&second).is_none());
+        let activated = pending.take(&first).unwrap();
         assert_eq!(activated.target, a);
         assert_eq!(activated.token.as_deref(), Some("token-a"));
         assert!(pending.order.is_empty());
@@ -1242,22 +1281,23 @@ mod tests {
             session: "session".into(),
             block: None,
         };
-        pending.set_token(1, "unknown".into());
-        pending.insert(1, target.clone());
-        assert!(pending.take(1).unwrap().token.is_none());
+        let key = (UniqueName::try_from(":1.1").unwrap(), 1);
+        pending.set_token(&key, "unknown".into());
+        pending.insert(key.clone(), target.clone());
+        assert!(pending.take(&key).unwrap().token.is_none());
 
-        pending.insert(1, target.clone());
-        pending.set_token(1, "before-close".into());
-        pending.take(1);
-        pending.set_token(1, "after-close".into());
-        pending.insert(1, target.clone());
-        assert!(pending.take(1).unwrap().token.is_none());
+        pending.insert(key.clone(), target.clone());
+        pending.set_token(&key, "before-close".into());
+        pending.take(&key);
+        pending.set_token(&key, "after-close".into());
+        pending.insert(key.clone(), target.clone());
+        assert!(pending.take(&key).unwrap().token.is_none());
 
-        pending.insert(1, target.clone());
-        pending.set_token(1, "before-replacement".into());
-        pending.insert(1, target);
-        pending.set_token(1, String::new());
-        assert!(pending.take(1).unwrap().token.is_none());
+        pending.insert(key.clone(), target.clone());
+        pending.set_token(&key, "before-replacement".into());
+        pending.insert(key.clone(), target);
+        pending.set_token(&key, String::new());
+        assert!(pending.take(&key).unwrap().token.is_none());
     }
 
     #[test]
@@ -1269,13 +1309,14 @@ mod tests {
             session: format!("s{i}"),
             block: Some(format!("b{i}")),
         };
+        let key = |id| (UniqueName::try_from(":1.1").unwrap(), id);
         let last = MAX_PENDING_ACTIONS as u32 + 5;
         for i in 1..=last {
-            p.insert(i, target(i));
+            p.insert(key(i), target(i));
         }
         assert_eq!(p.entries.len(), MAX_PENDING_ACTIONS);
-        assert!(p.take(1).is_none());
-        let activated = p.take(last).unwrap();
+        assert!(p.take(&key(1)).is_none());
+        let activated = p.take(&key(last)).unwrap();
         assert_eq!(activated.target, target(last));
         assert!(activated.token.is_none());
     }
