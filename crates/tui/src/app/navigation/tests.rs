@@ -264,3 +264,52 @@ async fn delayed_back_cannot_override_a_newer_session_choice() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn forward_waits_for_the_detach_of_its_destination_and_any_detach_reply_wakes_it() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for reply in ["answered", "stale then answered", "timed out"] {
+            let (mut app, mut msgs, mut peer) = fixture().await;
+            select_history(&mut app, '<');
+            let cleanup = app.attach_attempts.selection_serial();
+            answer(&mut peer, "focus_history.reverse", json!({}), reverse_reply(7, "other", "older", "old-pane")).await;
+            deliver(&mut app, &mut msgs).await;
+            let old = view("other", "older", "old-pane");
+            answer(&mut peer, "session.attach", json!({"session_id":"other"}), json!({"view":old})).await;
+            deliver(&mut app, &mut msgs).await;
+            answer(&mut peer, "session.view", json!({"session_id":"other"}), old).await;
+            deliver(&mut app, &mut msgs).await;
+            assert_eq!(app.attachment.session(), "other");
+            let detach = request(&mut peer, "session.detach", json!({"session_id":"s"})).await;
+            app.render_to(&mut Vec::new()).unwrap();
+
+            select_history(&mut app, '>');
+            no_request(&mut peer).await;
+            if reply == "timed out" {
+                let result = Err(control::Unanswered { waited: Duration::from_secs(15) }.into());
+                app.on_msg(AppMsg::AttachmentDetached { connection: 1, seq: cleanup, session_id: "s".into(), result });
+                assert_eq!(app.status.as_deref(), Some(DETACH_UNRESOLVED));
+                request(&mut peer, "session.view", json!({"session_id":"other"})).await;
+                no_request(&mut peer).await;
+            } else {
+                if reply == "stale then answered" {
+                    let stale = cleanup + 100;
+                    let result = Ok(json!({}));
+                    app.on_msg(AppMsg::AttachmentDetached {
+                        connection: 1,
+                        seq: stale,
+                        session_id: "s".into(),
+                        result,
+                    });
+                    no_request(&mut peer).await;
+                }
+                peer.answer(&detach, json!({})).await;
+                deliver(&mut app, &mut msgs).await;
+                request(&mut peer, "session.attach", json!({"session_id":"s"})).await;
+            }
+            app.attachment.control().close();
+        }
+    })
+    .await
+    .unwrap();
+}

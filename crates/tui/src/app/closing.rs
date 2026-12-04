@@ -239,7 +239,6 @@ impl App {
             return;
         }
         let session = self.attachment.session();
-        self.extra_attachments.remove(session);
         self.attach_attempts.close_shown(session);
         self.finish_script_question(Answer::Cancelled, Some("Session closed"));
         self.cancel_open_for_context_change();

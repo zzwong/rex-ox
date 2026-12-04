@@ -167,7 +167,7 @@ impl App {
             self.stop_navigation(connection, seq, Some(target), "Still attaching to the destination. Try again.");
             return;
         }
-        match self.extra_attachments.get(session_id).map(|cleanup| cleanup.detach) {
+        match self.attach_attempts.detach_state(session_id) {
             Some(DetachState::Pending) => {
                 self.navigation.active.as_mut().unwrap().waiting_for_detach = Some(target);
                 return;
@@ -178,8 +178,7 @@ impl App {
             }
             _ => {}
         }
-        self.extra_attachments.remove(session_id);
-        self.attach_attempts.register_open(seq, connection, session_id);
+        self.attach_attempts.register_reattach(seq, connection, session_id);
         let response = self.attachment.control().request_on_connection(
             connection,
             "session.attach",

@@ -69,7 +69,7 @@ mod script_questions;
 mod session_picker;
 mod transfer;
 
-use attach_attempts::AttachAttempts;
+use attach_attempts::{AttachAttempts, Checked, CleanupRequest, DetachState, Detached, LeftShown};
 use attachment::{AcceptedAttachment, Recovery};
 use open_offer::Offer;
 use script_questions::ScriptQuestions;
@@ -183,22 +183,6 @@ enum AppMsg {
     },
     ScriptQuestionReplyFailed(u64),
     Status(String),
-}
-
-struct AttachmentCleanup {
-    original: u64,
-    seq: u64,
-    check_started_on: Option<u64>,
-    checking_on: Option<u64>,
-    awaiting_join: bool,
-    detach: DetachState,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DetachState {
-    Idle,
-    Pending,
-    TimedOut,
 }
 
 enum Overlay {
@@ -318,7 +302,6 @@ struct App {
     attach_attempts: AttachAttempts,
     closing: closing::Closing,
     navigation: navigation::Navigation,
-    extra_attachments: HashMap<String, AttachmentCleanup>,
     panes: HashMap<String, Pane>,
     /// One per block being followed; dropping the sender ends its stream.
     streams: HashMap<String, TerminalStream>,
@@ -796,7 +779,6 @@ impl App {
             attach_attempts: AttachAttempts::default(),
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
-            extra_attachments: HashMap::new(),
             panes: HashMap::new(),
             streams: HashMap::new(),
             next_stream: 0,
@@ -1990,7 +1972,7 @@ impl App {
             self.attach_attempts.cancel_selection();
             return;
         }
-        let detach = self.extra_attachments.get(&id).map(|cleanup| cleanup.detach);
+        let detach = self.attach_attempts.detach_state(&id);
         if detach == Some(DetachState::Pending) {
             self.status = Some("Still closing the previous attachment. Try again in a moment.".into());
             return;
@@ -2012,14 +1994,16 @@ impl App {
             });
             return;
         }
-        self.extra_attachments.remove(&id);
+        self.attach_attempts.register_reattach(seq, connection, &id);
         self.open_session_target(connection, seq, id, false, choice);
     }
 
     fn open_session(&mut self, connection: u64, seq: u64, id: String, created: bool) {
+        self.attach_attempts.register_open(seq, connection, &id);
         self.open_session_target(connection, seq, id, created, None);
     }
 
+    /// The caller has registered this open with `attach_attempts`.
     fn open_session_target(
         &mut self,
         connection: u64,
@@ -2028,7 +2012,6 @@ impl App {
         created: bool,
         choice: Option<OpenTarget>,
     ) {
-        self.attach_attempts.register_open(seq, connection, &id);
         let attach = id != self.attachment.session() || !self.attachment.accepted_on(connection);
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
@@ -2057,18 +2040,9 @@ impl App {
         self.attach_attempts.opening_for(id, self.attachment.control(), self.attachment.generation())
     }
 
-    fn detach_extra_session(&mut self, connection: u64, seq: u64, session_id: String) {
-        self.extra_attachments.insert(
-            session_id.clone(),
-            AttachmentCleanup {
-                original: connection,
-                seq,
-                check_started_on: Some(connection),
-                checking_on: None,
-                awaiting_join: false,
-                detach: DetachState::Pending,
-            },
-        );
+    fn submit_detach(&mut self, detach: CleanupRequest) {
+        let (connection, seq) = (detach.connection(), detach.seq());
+        let session_id = detach.session_id().to_owned();
         let response = self.attachment.control().request_on_connection(
             connection,
             "session.detach",
@@ -2081,90 +2055,32 @@ impl App {
     }
 
     fn track_unopened_session(&mut self, connection: u64, seq: u64, id: String, uncertain: bool) {
-        if !self.attachment.control().same_client_on_connection(connection, self.attachment.generation())
-            && self.accepts(self.attachment.generation())
-        {
-            return;
-        }
-        let in_use = id == self.attachment.session()
-            || self.attach_attempts.target() == Some(id.as_str())
-            || self.opening_session(&id);
-        if in_use && !uncertain {
-            return;
-        }
-        let cleanup = self.extra_attachments.entry(id).or_insert(AttachmentCleanup {
-            original: connection,
-            seq,
-            check_started_on: None,
-            checking_on: None,
-            awaiting_join: false,
-            detach: DetachState::Idle,
-        });
-        cleanup.awaiting_join |= uncertain;
-        // An attach can complete after an earlier inventory or detach.
-        // Wait for any outstanding reply, then check the new evidence.
-        cleanup.check_started_on = None;
-        if !in_use {
+        if self.attach_attempts.track_unshown(&self.attachment, connection, seq, id, uncertain) {
             self.reconcile_extra_attachments();
         }
     }
 
     fn reconcile_extra_attachments(&mut self) {
-        let connection = self.attachment.generation();
-        if !self.accepts(connection) {
-            return;
+        for check in self.attach_attempts.reconcile(&self.attachment) {
+            let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
+            let (connection, seq) = (check.connection(), check.seq());
+            let session_id = check.session_id().to_owned();
+            self.tasks.spawn(async move {
+                let attached = check_attachment(&ctl, connection, &session_id).await;
+                let _ = tx.send(AppMsg::AttachmentChecked { connection, seq, session_id, attached });
+            });
         }
-        let (ctl, tx, tasks) = (self.attachment.control(), &self.msg_tx, &mut self.tasks);
-        self.extra_attachments.retain(|id, cleanup| {
-            if !ctl.same_client_on_connection(cleanup.original, connection) {
-                // Keep the record if another loss raced this check. A genuinely
-                // new client cannot have inherited the attachment.
-                return ctl.connection() != connection || !ctl.is_up();
-            }
-            if cleanup.detach != DetachState::Pending
-                && cleanup.check_started_on != Some(connection)
-                && cleanup.checking_on != Some(connection)
-            {
-                cleanup.check_started_on = Some(connection);
-                cleanup.checking_on = Some(connection);
-                let (ctl, tx, session_id, seq) = (ctl.clone(), tx.clone(), id.clone(), cleanup.seq);
-                tasks.spawn(async move {
-                    let attached = check_attachment(&ctl, connection, &session_id).await;
-                    let _ = tx.send(AppMsg::AttachmentChecked { connection, seq, session_id, attached });
-                });
-            }
-            true
-        });
     }
 
     fn on_attachment_checked(&mut self, connection: u64, seq: u64, session_id: String, attached: Option<bool>) {
         if !self.accepts(connection) {
             return;
         }
-        let opening = self.opening_session(&session_id);
-        let Some(cleanup) = self.extra_attachments.get_mut(&session_id).filter(|cleanup| cleanup.seq == seq) else {
-            return;
-        };
-        cleanup.checking_on = None;
-        if opening || session_id == self.attachment.session() || self.attach_attempts.target() == Some(&session_id) {
-            return;
-        }
-        if cleanup.check_started_on != Some(connection) {
-            self.reconcile_extra_attachments();
-            return;
-        }
-        match attached {
-            Some(false) if !cleanup.awaiting_join => {
-                self.extra_attachments.remove(&session_id);
-            }
-            Some(false) => {}
-            Some(true) if cleanup.detach == DetachState::Idle => {
-                self.detach_extra_session(connection, seq, session_id);
-            }
-            Some(true) | None => {
-                // Keep the record so a later resume can try again.
-                self.status = Some(ATTACHMENT_UNCONFIRMED.into());
-            }
+        match self.attach_attempts.checked(&self.attachment, connection, seq, session_id, attached) {
+            Checked::Done => {}
+            Checked::Recheck => self.reconcile_extra_attachments(),
+            Checked::Detach(detach) => self.submit_detach(detach),
+            Checked::Unconfirmed => self.status = Some(ATTACHMENT_UNCONFIRMED.into()),
         }
     }
 
@@ -2347,7 +2263,7 @@ impl App {
                     return;
                 }
                 if attached == Some(false) {
-                    self.extra_attachments.remove(&session_id);
+                    self.attach_attempts.register_reattach(seq, connection, &session_id);
                     self.open_session_target(connection, seq, session_id, false, choice);
                 } else {
                     self.finish_target_open(seq);
@@ -2359,26 +2275,14 @@ impl App {
                 self.on_attachment_checked(connection, seq, session_id, attached);
             }
             AppMsg::AttachmentDetached { connection, seq, session_id, result } => {
-                if let Some(cleanup) = self.extra_attachments.get_mut(&session_id).filter(|cleanup| cleanup.seq == seq)
-                {
-                    match result {
-                        Ok(_) if cleanup.check_started_on.is_none() => {
-                            cleanup.detach = DetachState::Idle;
-                            self.reconcile_extra_attachments();
+                match self.attach_attempts.detached(seq, &session_id, &result) {
+                    Detached::Ignored | Detached::Settled => {}
+                    Detached::Recheck => self.reconcile_extra_attachments(),
+                    Detached::Failed => {
+                        if self.accepts(connection) {
+                            self.status = Some(ATTACHMENT_UNCONFIRMED.into());
                         }
-                        Ok(_) => {
-                            self.extra_attachments.remove(&session_id);
-                        }
-                        Err(error) => {
-                            // A late detach may still take effect. A later inventory can
-                            // clear this record, but must never cause a retry after a timeout.
-                            cleanup.detach =
-                                if control::is_unanswered(&error) { DetachState::TimedOut } else { DetachState::Idle };
-                            if self.accepts(connection) {
-                                self.status = Some(ATTACHMENT_UNCONFIRMED.into());
-                            }
-                            self.reconcile_extra_attachments();
-                        }
+                        self.reconcile_extra_attachments();
                     }
                 }
                 self.navigation_detached(&session_id);
@@ -2395,20 +2299,16 @@ impl App {
         if let Some(Overlay::Commands { context, .. }) = &mut self.overlay {
             context.connection = None;
         }
-        self.extra_attachments.remove(&session_id);
+        self.attach_attempts.showing(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
         if previous.id != self.attachment.session() {
             self.pane_sizing.new_attachment();
             self.retire_active_forwards();
             self.clean_retired_forwards();
-            // Rex doesn't cancel a pending attach when it handles a detach.
-            // The last open reply reconciles the previous session in that case.
-            if !previous.closed && !self.opening_session(&previous.id) {
-                if self.extra_attachments.get(&previous.id).is_some_and(|cleanup| cleanup.awaiting_join) {
-                    self.track_unopened_session(connection, seq, previous.id, true);
-                } else {
-                    self.detach_extra_session(connection, seq, previous.id);
-                }
+            match self.attach_attempts.leave_shown(&self.attachment, connection, seq, previous.id, previous.closed) {
+                LeftShown::Done => {}
+                LeftShown::Reconcile => self.reconcile_extra_attachments(),
+                LeftShown::Detach(detach) => self.submit_detach(detach),
             }
         }
         self.reset_panes();
@@ -2485,21 +2385,9 @@ impl App {
                         .control()
                         .client_on_connection(connection)
                         .is_some_and(|client| event["client_id"] == client)
+                    && self.attach_attempts.joined(&self.attachment, connection, id)
                 {
-                    if let Some(cleanup) = self.extra_attachments.get_mut(id) {
-                        cleanup.awaiting_join = false;
-                        cleanup.check_started_on = None;
-                        self.reconcile_extra_attachments();
-                    } else {
-                        // Another open can join even after a later visit to this
-                        // session finished and its detach was acknowledged.
-                        self.track_unopened_session(
-                            connection,
-                            self.attach_attempts.selection_serial(),
-                            id.to_owned(),
-                            false,
-                        );
-                    }
+                    self.reconcile_extra_attachments();
                 }
             }
             Some("session_destroyed") => {
@@ -2508,7 +2396,6 @@ impl App {
                     if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
                         self.dirty |= picker.remove_session(id);
                     }
-                    self.extra_attachments.remove(id);
                     self.attach_attempts.note_destroyed(connection, id);
                 }
             }
@@ -4711,7 +4598,7 @@ mod tests {
                 assert_eq!(detach["payload"]["session_id"], "late");
                 peer.answer(&detach, json!({})).await;
                 app.on_msg(msgs.recv().await.unwrap());
-                assert!(app.extra_attachments.is_empty());
+                assert!(!app.attach_attempts.has_cleanups());
                 app.on_server_event(1, 0, &joined);
                 attachment_inventory(&mut peer, &["s", "late"]).await;
                 app.on_msg(msgs.recv().await.unwrap());
@@ -4999,7 +4886,7 @@ mod tests {
             assert_eq!(detach["payload"]["session_id"], "s");
             peer.answer(&detach, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert!(app.extra_attachments.is_empty());
+            assert!(!app.attach_attempts.has_cleanups());
             assert_eq!(app.attachment.session(), "other");
             app.attachment.control().close();
         })
@@ -5058,7 +4945,7 @@ mod tests {
                     app.on_lost(why.clone());
                 }
                 app.on_msg(msgs.recv().await.unwrap());
-                assert!(app.extra_attachments.contains_key("made"));
+                assert!(app.attach_attempts.detach_state("made").is_some());
                 if !lost_first {
                     app.on_lost(why);
                 }
@@ -5082,7 +4969,7 @@ mod tests {
                     let detach = next.next().await;
                     assert_eq!(detach["method"], "session.detach");
                     assert_eq!(detach["payload"]["session_id"], "made");
-                    assert!(app.extra_attachments.contains_key("made"));
+                    assert!(app.attach_attempts.detach_state("made").is_some());
                     next.answer(&detach, json!({})).await;
                     app.on_msg(msgs.recv().await.unwrap());
                 } else {
@@ -5090,7 +4977,7 @@ mod tests {
                     assert_eq!(recover["method"], "session.attach");
                     assert_eq!(recover["payload"]["session_id"], "s");
                 }
-                assert!(!app.extra_attachments.contains_key("made"));
+                assert!(app.attach_attempts.detach_state("made").is_none());
                 no_request(&mut next).await;
                 app.attachment.control().close();
             }
@@ -5149,7 +5036,7 @@ mod tests {
                 }
                 app.on_msg(msgs.recv().await.unwrap());
                 assert!(app.status.is_none());
-                assert!(app.extra_attachments.contains_key("beta"));
+                assert!(app.attach_attempts.detach_state("beta").is_some());
                 if !lost_first {
                     app.on_lost(why);
                 }
@@ -5177,7 +5064,7 @@ mod tests {
                 assert_eq!(detach["payload"]["session_id"], "beta");
                 next.answer(&detach, json!({})).await;
                 app.on_msg(msgs.recv().await.unwrap());
-                assert!(!app.extra_attachments.contains_key("beta"));
+                assert!(app.attach_attempts.detach_state("beta").is_none());
                 assert_eq!(app.attachment.session(), "gamma");
                 assert!(app.status.is_none());
                 no_request(&mut next).await;
@@ -5209,7 +5096,7 @@ mod tests {
                 app.on_msg(msgs.recv().await.unwrap());
                 if still_inconclusive {
                     assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
-                    assert!(app.extra_attachments.contains_key("made"));
+                    assert!(app.attach_attempts.detach_state("made").is_some());
                     app.reconcile_extra_attachments();
                 } else {
                     let detach = peer.next().await;
@@ -5217,7 +5104,7 @@ mod tests {
                     assert_eq!(detach["payload"]["session_id"], "made");
                     peer.answer(&detach, json!({})).await;
                     app.on_msg(msgs.recv().await.unwrap());
-                    assert!(!app.extra_attachments.contains_key("made"));
+                    assert!(app.attach_attempts.detach_state("made").is_none());
                     assert_ne!(app.status.as_deref(), Some(ATTACHMENT_UNCONFIRMED));
                 }
                 assert!(tokio::time::timeout(Duration::from_millis(350), peer.next()).await.is_err());
@@ -5239,12 +5126,12 @@ mod tests {
                 let detach = first.next().await;
                 assert_eq!(detach["method"], "session.detach");
                 assert_eq!(detach["payload"]["session_id"], "made");
-                assert!(app.extra_attachments.contains_key("made"));
+                assert!(app.attach_attempts.detach_state("made").is_some());
                 drop(first);
                 let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
                 app.on_lost(why);
                 app.on_msg(msgs.recv().await.unwrap());
-                assert!(app.extra_attachments.contains_key("made"));
+                assert!(app.attach_attempts.detach_state("made").is_some());
 
                 let mut next = Peer::accept(&listener, 27, true).await;
                 assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
@@ -5268,7 +5155,7 @@ mod tests {
                     next.answer(&detach, json!({})).await;
                     app.on_msg(msgs.recv().await.unwrap());
                 }
-                assert!(!app.extra_attachments.contains_key("made"));
+                assert!(app.attach_attempts.detach_state("made").is_none());
                 no_request(&mut next).await;
                 app.attachment.control().close();
             }
@@ -5316,7 +5203,7 @@ mod tests {
             assert_eq!(detach["payload"]["session_id"], "s");
             next.answer(&detach, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert!(app.extra_attachments.is_empty());
+            assert!(!app.attach_attempts.has_cleanups());
             assert_eq!(app.attachment.session(), "other");
             no_request(&mut next).await;
             app.attachment.control().close();
@@ -5329,17 +5216,7 @@ mod tests {
     async fn a_timed_out_detach_warns_and_cannot_be_retried_after_resume() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
-            app.extra_attachments.insert(
-                "extra".into(),
-                AttachmentCleanup {
-                    original: 1,
-                    seq: 1,
-                    check_started_on: Some(1),
-                    checking_on: None,
-                    awaiting_join: false,
-                    detach: DetachState::Pending,
-                },
-            );
+            app.attach_attempts.seed_pending_detach(1, 1, "extra");
             app.on_msg(AppMsg::AttachmentDetached {
                 connection: 1,
                 seq: 1,
@@ -5367,7 +5244,7 @@ mod tests {
             }
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
-            assert!(app.extra_attachments.contains_key("extra"));
+            assert!(app.attach_attempts.detach_state("extra").is_some());
             no_request(&mut next).await;
             app.attachment.control().close();
         })
@@ -5379,17 +5256,7 @@ mod tests {
     async fn switching_back_waits_for_a_timed_out_detach_to_take_effect() {
         tokio::time::timeout(Duration::from_secs(4), async {
             let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
-            app.extra_attachments.insert(
-                "old".into(),
-                AttachmentCleanup {
-                    original: 1,
-                    seq: 0,
-                    check_started_on: Some(1),
-                    checking_on: None,
-                    awaiting_join: false,
-                    detach: DetachState::TimedOut,
-                },
-            );
+            seed_timed_out_detach(&mut app, 0, "old");
             for ids in [json!(["s", "old"]), json!([null]), json!(["s"])] {
                 app.switch_from_picker("old".into(), 1, Some(1));
                 let list = peer.next().await;
@@ -5398,14 +5265,303 @@ mod tests {
                 app.on_msg(msgs.recv().await.unwrap());
                 if ids != json!(["s"]) {
                     assert_eq!(app.priority_notice(), Some(DETACH_UNRESOLVED));
-                    assert!(app.extra_attachments.contains_key("old"));
+                    assert!(app.attach_attempts.detach_state("old").is_some());
                     no_request(&mut peer).await;
                 }
             }
             let attach = peer.next().await;
             assert_eq!(attach["method"], "session.attach");
             assert_eq!(attach["payload"]["session_id"], "old");
-            assert!(!app.extra_attachments.contains_key("old"));
+            assert!(app.attach_attempts.detach_state("old").is_none());
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    fn unanswered() -> anyhow::Error {
+        control::Unanswered { waited: Duration::from_secs(15) }.into()
+    }
+
+    /// A cleanup whose detach was sent on connection 1 and then went unanswered.
+    fn seed_timed_out_detach(app: &mut App, seq: u64, id: &str) {
+        app.attach_attempts.seed_pending_detach(1, seq, id);
+        app.on_msg(AppMsg::AttachmentDetached { connection: 1, seq, session_id: id.into(), result: Err(unanswered()) });
+        assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+    }
+
+    /// Receives the next reply and checks which connection, cleanup and session it is for.
+    async fn checked(msgs: &mut mpsc::UnboundedReceiver<AppMsg>, at: u64, cleanup: u64, id: &str) -> AppMsg {
+        let msg = msgs.recv().await.unwrap();
+        match &msg {
+            AppMsg::AttachmentChecked { connection, seq, session_id, .. }
+            | AppMsg::AttachmentDetached { connection, seq, session_id, .. } => {
+                assert_eq!((*connection, *seq, session_id.as_str()), (at, cleanup, id));
+            }
+            _ => panic!("expected a cleanup reply"),
+        }
+        msg
+    }
+
+    #[tokio::test]
+    async fn an_absent_inventory_waits_for_the_late_join_and_then_detaches_once() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            let seq = app.attach_attempts.begin(Some("late"));
+            app.on_msg(AppMsg::SessionOpened {
+                connection: 1,
+                seq,
+                session_id: "late".into(),
+                created: false,
+                view: Err(unanswered()),
+            });
+            attachment_inventory(&mut peer, &["s"]).await;
+            let absent = checked(&mut msgs, 1, seq, "late").await;
+            app.on_msg(absent);
+            no_request(&mut peer).await;
+
+            let joined = json!({"type":"session_event","payload":{"session_id":"late","event":{
+                "type":"client_connected","payload":{"client_id":"fixture"}
+            }}});
+            app.on_server_event(1, 0, &joined);
+            attachment_inventory(&mut peer, &["s", "late"]).await;
+            let present = checked(&mut msgs, 1, seq, "late").await;
+            app.on_msg(present);
+            let detach = expect_session_request(&mut peer, "session.detach", "late").await;
+            peer.answer(&detach, json!({})).await;
+            let done = checked(&mut msgs, 1, seq, "late").await;
+            app.on_msg(done);
+            no_request(&mut peer).await;
+            assert_ne!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_replies_for_another_record_or_connection_are_ignored() {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.track_unopened_session(1, 7, "extra".into(), false);
+            let list = peer.next().await;
+            assert_eq!(list["method"], "client.list");
+            for (connection, seq) in [(1, 6), (0, 7), (2, 7)] {
+                let session_id = "extra".to_owned();
+                app.on_msg(AppMsg::AttachmentChecked { connection, seq, session_id, attached: Some(true) });
+            }
+            app.on_msg(AppMsg::AttachmentDetached {
+                connection: 1,
+                seq: 6,
+                session_id: "extra".into(),
+                result: Err(unanswered()),
+            });
+            no_request(&mut peer).await;
+            assert!(app.status.is_none());
+
+            peer.answer(&list, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "extra"]}]})).await;
+            let present = checked(&mut msgs, 1, 7, "extra").await;
+            app.on_msg(present);
+            let detach = expect_session_request(&mut peer, "session.detach", "extra").await;
+            app.on_msg(AppMsg::AttachmentDetached {
+                connection: 1,
+                seq: 6,
+                session_id: "extra".into(),
+                result: Ok(json!({})),
+            });
+            peer.answer(&detach, json!({})).await;
+            let done = checked(&mut msgs, 1, 7, "extra").await;
+            app.on_msg(done);
+            no_request(&mut peer).await;
+            assert!(app.status.is_none());
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleanup_continues_on_a_resumed_client_and_is_dropped_by_a_fresh_one() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for resumed in [true, false] {
+                let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+                app.track_unopened_session(1, 3, "extra".into(), false);
+                let mut first = first;
+                assert_eq!(first.next().await["method"], "client.list");
+                drop(first);
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                app.on_lost(why);
+                let failed = checked(&mut msgs, 1, 3, "extra").await;
+                assert!(matches!(failed, AppMsg::AttachmentChecked { attached: None, .. }));
+                app.on_msg(failed);
+                assert_ne!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+
+                let mut next = Peer::accept(&listener, 27, resumed).await;
+                assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: r }) if r == resumed));
+                app.on_back(2, resumed);
+                if resumed {
+                    for _ in 0..2 {
+                        let read = next.next().await;
+                        match read["method"].as_str() {
+                            Some("client.list") => {
+                                next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "extra"]}]}))
+                                    .await
+                            }
+                            Some("session.view") => assert_eq!(read["payload"]["session_id"], "s"),
+                            _ => panic!("unexpected request {read}"),
+                        }
+                    }
+                    let present = checked(&mut msgs, 2, 3, "extra").await;
+                    app.on_msg(present);
+                    let detach = expect_session_request(&mut next, "session.detach", "extra").await;
+                    next.answer(&detach, json!({})).await;
+                    let done = checked(&mut msgs, 2, 3, "extra").await;
+                    app.on_msg(done);
+                } else {
+                    expect_session_request(&mut next, "session.attach", "s").await;
+                }
+                no_request(&mut next).await;
+                app.attachment.control().close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_join_during_a_detach_rechecks_only_after_the_detach_is_answered() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for still_attached in [false, true] {
+                let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+                app.track_unopened_session(1, 4, "extra".into(), false);
+                attachment_inventory(&mut peer, &["s", "extra"]).await;
+                let present = checked(&mut msgs, 1, 4, "extra").await;
+                app.on_msg(present);
+                let detach = expect_session_request(&mut peer, "session.detach", "extra").await;
+
+                let joined = json!({"type":"session_event","payload":{"session_id":"extra","event":{
+                    "type":"client_connected","payload":{"client_id":"fixture"}
+                }}});
+                app.on_server_event(1, 0, &joined);
+                no_request(&mut peer).await;
+
+                peer.answer(&detach, json!({})).await;
+                let done = checked(&mut msgs, 1, 4, "extra").await;
+                app.on_msg(done);
+                let ids: &[&str] = if still_attached { &["s", "extra"] } else { &["s"] };
+                attachment_inventory(&mut peer, ids).await;
+                let recheck = checked(&mut msgs, 1, 4, "extra").await;
+                app.on_msg(recheck);
+                if still_attached {
+                    let detach = expect_session_request(&mut peer, "session.detach", "extra").await;
+                    peer.answer(&detach, json!({})).await;
+                    let done = checked(&mut msgs, 1, 4, "extra").await;
+                    app.on_msg(done);
+                }
+                no_request(&mut peer).await;
+                assert!(app.status.is_none());
+                app.attachment.control().close();
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_inventory_never_detaches_the_shown_or_wanted_session() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            let reopen = app.attach_attempts.begin(Some("s"));
+            app.on_msg(AppMsg::SessionOpened {
+                connection: 1,
+                seq: reopen,
+                session_id: "s".into(),
+                created: false,
+                view: Err(unanswered()),
+            });
+            no_request(&mut peer).await;
+            let wanted = app.attach_attempts.begin(Some("wanted"));
+            app.track_unopened_session(1, wanted, "wanted".into(), false);
+            no_request(&mut peer).await;
+
+            app.track_unopened_session(1, 9, "other".into(), false);
+            for _ in 0..2 {
+                attachment_inventory(&mut peer, &["s", "wanted", "other"]).await;
+            }
+            let mut replies = Vec::new();
+            for _ in 0..2 {
+                replies.push(msgs.recv().await.unwrap());
+            }
+            replies.sort_by_key(|msg| match msg {
+                AppMsg::AttachmentChecked { seq, session_id, .. } => (*seq, session_id.clone()),
+                _ => panic!("expected an inventory reply"),
+            });
+            assert!(matches!(&replies[0], AppMsg::AttachmentChecked { connection: 1, seq, session_id, .. } if *seq == reopen && session_id == "s"));
+            assert!(matches!(&replies[1], AppMsg::AttachmentChecked { connection: 1, seq: 9, session_id, .. } if session_id == "other"));
+            for reply in replies {
+                app.on_msg(reply);
+            }
+            let detach = expect_session_request(&mut peer, "session.detach", "other").await;
+            peer.answer(&detach, json!({})).await;
+            let done = checked(&mut msgs, 1, 9, "other").await;
+            app.on_msg(done);
+            no_request(&mut peer).await;
+            assert_eq!(app.attach_attempts.target(), Some("wanted"));
+            app.attachment.control().close();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_detach_survives_resume_and_revisits_until_confirmed_absent() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+            seed_timed_out_detach(&mut app, 2, "old");
+            no_request(&mut first).await;
+            for ids in [json!(["s", "old"]), json!([null])] {
+                app.switch_from_picker("old".into(), 1, Some(1));
+                let list = first.next().await;
+                assert_eq!(list["method"], "client.list");
+                first.answer(&list, json!({"clients":[{"client_id":"fixture", "session_ids":ids}]})).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                assert_eq!(app.priority_notice(), Some(DETACH_UNRESOLVED));
+                no_request(&mut first).await;
+            }
+
+            drop(first);
+            let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+            app.on_lost(why);
+            let mut next = Peer::accept(&listener, 27, true).await;
+            assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+            app.on_back(2, true);
+            for _ in 0..2 {
+                let read = next.next().await;
+                match read["method"].as_str() {
+                    Some("client.list") => {
+                        next.answer(&read, json!({"clients":[{"client_id":"fixture", "session_ids":["s", "old"]}]}))
+                            .await
+                    }
+                    Some("session.view") => {
+                        assert_eq!(read["payload"]["session_id"], "s");
+                        next.answer(&read, json!({"session_id":"s", "revision":4, "label":"main", "windows":[]})).await
+                    }
+                    _ => panic!("unexpected request {read}"),
+                }
+            }
+            for _ in 0..2 {
+                app.on_msg(msgs.recv().await.unwrap());
+            }
+            assert_eq!(app.priority_notice(), Some(ATTACHMENT_UNCONFIRMED));
+            no_request(&mut next).await;
+
+            app.render_to(&mut Vec::new()).unwrap();
+            app.switch_from_picker("old".into(), 2, Some(2));
+            let list = next.next().await;
+            assert_eq!(list["method"], "client.list");
+            next.answer(&list, json!({"clients":[{"client_id":"fixture", "session_ids":["s"]}]})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            expect_session_request(&mut next, "session.attach", "old").await;
             app.attachment.control().close();
         })
         .await
