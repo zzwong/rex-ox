@@ -104,7 +104,9 @@ struct Question {
     open: Option<u64>,
     text: String,
     selected: usize,
-    unknown_icons: bool,
+    /// The warning for items naming an icon Rex doesn't know, read once when
+    /// the question opens so a redraw can't repeat it.
+    icon_notice: Option<String>,
 }
 
 impl Question {
@@ -140,10 +142,17 @@ impl Question {
             choice.subtitle = choice.subtitle.take().map(|s| label(&s));
             choice.detail = choice.detail.take().map(|s| label(&s));
         }
-        let unknown_icons =
-            prompt.choices.iter().any(|choice| choice.icon.as_deref().is_some_and(|name| icon(Some(name)).is_none()));
+        let unknown_icons: Vec<(String, String)> = prompt
+            .choices
+            .iter()
+            .filter_map(|choice| {
+                let name = choice.icon.as_deref().filter(|name| icon(Some(name)).is_none())?;
+                Some((label(&choice.id), label(name)))
+            })
+            .collect();
+        let icon_notice = icon_notice(&unknown_icons);
         let mut question = Self {
-            unknown_icons,
+            icon_notice,
             text: String::new(),
             selected: prompt.choices.iter().position(|c| c.selected).unwrap_or(0),
             prompt,
@@ -234,7 +243,8 @@ impl Question {
         let title = if self.prompt.title.is_empty() { fallback } else { &self.prompt.title };
         let title = wrapped(title, width, 3);
         let choices = self.prompt.choices.len() + usize::from(self.prompt.allow_other);
-        let reserved = host.len() + title.len() + 4;
+        let notice = self.icon_notice.as_deref().map(|text| wrapped(text, width, 2)).unwrap_or_default();
+        let reserved = host.len() + title.len() + notice.len() + 4;
         let visible = choices.min((f.rows as usize).saturating_sub(reserved + 1)).min(10);
         let h = (reserved + visible) as u16;
         let r = Rect { x: (f.cols - w) / 2, y: (f.rows - h) / 2, w, h };
@@ -242,13 +252,14 @@ impl Question {
         let border = Cell { fg: Color::Cyan, bg, ..Cell::default() };
         let normal = Cell { fg: Color::White, bg, ..Cell::default() };
         let subdued = Cell { fg: Color::Grey, bg, ..Cell::default() };
+        let warning = Cell { fg: Color::Yellow, bg, ..Cell::default() };
         let selected = Cell { fg: Color::Black, bg: Color::Cyan, attrs: BOLD, ..Cell::default() };
         ui::fill(f, r, bg);
-        let box_title = if self.unknown_icons { "Question · Icons omitted" } else { "Script question" };
+        let box_title = if self.icon_notice.is_some() { "Question · Icons omitted" } else { "Script question" };
         ui::draw_box(f, r, box_title, &border);
         let x = r.x + 2;
         let mut y = r.y + 1;
-        for (lines, style) in [(&host, &subdued), (&title, &normal)] {
+        for (lines, style) in [(&host, &subdued), (&title, &normal), (&notice, &warning)] {
             for line in lines {
                 f.put_clipped(x, y, width, line, style);
                 y += 1;
@@ -371,6 +382,33 @@ fn icon(name: Option<&str>) -> Option<char> {
 
 fn icon_column(name: Option<&str>) -> String {
     icon(name).map_or_else(|| EMPTY_ICON.to_owned(), |glyph| format!("{glyph} "))
+}
+
+/// How many characters of a script-supplied item id the warning shows. Long
+/// enough to recognize the row, short enough to leave room for the name.
+const NOTICE_ID_CHARS: usize = 80;
+
+/// An item id as the warning shows it, ellipsized past [`NOTICE_ID_CHARS`].
+fn notice_id(id: &str) -> String {
+    if id.chars().count() <= NOTICE_ID_CHARS {
+        return id.to_owned();
+    }
+    let mut short: String = id.chars().take(NOTICE_ID_CHARS - 1).collect();
+    short.push('…');
+    short
+}
+
+/// The warning for the items naming an icon Rex doesn't know: the first by id
+/// and name, and how many items joined it, as `customize/custom-ui.md` has
+/// them ignored.
+fn icon_notice(unknown: &[(String, String)]) -> Option<String> {
+    let (id, name) = unknown.first()?;
+    let more = match unknown.len() {
+        1 => String::new(),
+        2 => ", and one more item does".to_owned(),
+        n => format!(", and {} more items do", n - 1),
+    };
+    Some(format!("Item \u{201c}{}\u{201d} names an unknown icon \u{201c}{}\u{201d}{more}", notice_id(id), name))
 }
 
 fn safe_character(ch: char) -> bool {

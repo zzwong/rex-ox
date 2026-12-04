@@ -583,18 +583,23 @@ fn icons_share_one_column_and_a_missing_one_leaves_the_title_in_line() {
 fn unsupported_icons_leave_one_static_marker_on_the_same_question() {
     let mut held = question(json!({"kind":"pick", "items":[
         {"id":"synthetic-first", "title":"First", "icon":"folder"},
-        {"id":"synthetic-hidden-id", "title":"Second", "icon":"synthetic-unsupported-icon"},
+        {"id":"hidden-id", "title":"Second", "icon":"unsupported-icon"},
     ]}));
     let marker = "Question · Icons omitted";
-    let before = grid(&held, (28, 11)).join("\n");
+    let notice = "Item \u{201c}hidden-id\u{201d} names an unknown icon \u{201c}unsupported-icon\u{201d}";
+    let before = grid(&held, (100, 20)).join("\n");
     assert_eq!(before.matches(marker).count(), 1);
+    assert_eq!(before.matches(notice).count(), 1, "{before}");
     assert!(held.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), None, true).is_none());
     assert_eq!(held.selected, 1);
-    let after = grid(&held, (28, 11)).join("\n");
+    let after = grid(&held, (100, 20)).join("\n");
     assert_eq!(after.matches(marker).count(), 1);
-    assert!(!after.contains("synthetic-unsupported-icon"));
-    assert!(!after.contains("synthetic-hidden-id"));
-    assert_eq!(grid(&held, (28, 11)).join("\n"), after);
+    assert_eq!(after.matches(notice).count(), 1, "{after}");
+    assert_eq!(grid(&held, (100, 20)).join("\n"), after);
+    // The warning wraps inside the smallest question the client draws.
+    let small = grid(&held, (28, 11)).join("\n");
+    assert!(small.contains("Icons omitted"), "{small}");
+    assert!(small.contains("Esc Cancel"), "the footer fell outside the box: {small}");
 
     for item in [json!({"id":"known", "title":"Known", "icon":"folder"}), json!({"id":"absent", "title":"No icon"})] {
         let normal = question(json!({"kind":"pick", "items":[item]}));
@@ -667,4 +672,38 @@ fn a_pick_the_server_sends_without_items_is_an_empty_list() {
     );
     let not_a_list = json!({"call_id":"q", "prompt":{"kind":"pick", "items":{}}});
     assert!(Question::decode(&not_a_list, 1, Instant::now() + TIMEOUT).is_none());
+}
+
+#[test]
+fn unsupported_icons_name_the_item_and_the_name_once_per_question() {
+    let mut held = question(json!({"kind":"pick", "items":[
+        {"id":"synthetic-known", "title":"Known", "icon":"folder"},
+        {"id":"first", "title":"First", "icon":"unsupported-icon"},
+    ]}));
+    let notice = "Item \u{201c}first\u{201d} names an unknown icon \u{201c}unsupported-icon\u{201d}";
+    let before = grid(&held, (100, 20)).join("\n");
+    assert!(before.contains(notice), "the warning does not name the item: {before}");
+    assert_eq!(before.matches("unsupported-icon").count(), 1, "{before}");
+
+    assert!(held.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), None, true).is_none());
+    let after = grid(&held, (100, 20)).join("\n");
+    assert_eq!(after.matches("unsupported-icon").count(), 1, "moving the selection repeated it: {after}");
+    assert_eq!(grid(&held, (100, 20)).join("\n"), after, "a redraw repeated or changed it");
+}
+
+#[test]
+fn a_second_unsupported_icon_is_counted_in_the_same_warning() {
+    let held = question(json!({"kind":"pick", "items":[
+        {"id":"first", "title":"First", "icon":"unsupported-icon"},
+        {"id":"second", "title":"Second", "icon":"other-unsupported"},
+    ]}));
+    assert_eq!(
+        held.icon_notice.as_deref(),
+        Some(
+            "Item \u{201c}first\u{201d} names an unknown icon \u{201c}unsupported-icon\u{201d}, and one more item does"
+        ),
+    );
+    let rendered = grid(&held, (100, 20)).join("\n");
+    assert!(rendered.contains("Item \u{201c}first\u{201d}"), "{rendered}");
+    assert!(rendered.contains("one more"), "the count did not reach the screen: {rendered}");
 }

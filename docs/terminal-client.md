@@ -370,7 +370,12 @@ A pick lists up to 2,000 items and scrolls ten rows at a time. Each item's
 icon name draws a one-cell symbol in a column of its own, which stays one cell
 wide where the terminal treats ambiguous-width characters as double; a name
 Rex doesn't know, or an item with no icon, leaves that cell blank so titles
-stay in line, and the title beside it is plain text. A multiple-select question
+stay in line, and the title beside it is plain text. When an item names an
+icon Rex doesn't know, the question's title says **Icons omitted** and a line
+below it names the first item and the name that was ignored, plus how many
+more items did, once when the question opens rather than on every redraw.
+The r24 and r27 servers tested drop such names before rex-tui sees them, so
+the line appears only with a server that forwards them. A multiple-select question
 names how many rows are ticked beside the confirm label, such as `Enter Stage
 3`, and leaves the label bare when nothing is ticked; a long label is cut to
 leave room for the count. An empty list opens like any other question, says it

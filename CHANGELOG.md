@@ -131,7 +131,7 @@ launch is source only; older entries describe development before that launch.
 - In Appearance onboarding, Tab leaves focus in place while you use Compose. When you finish composing, Tab and Shift+Tab move between Back and Continue (#1298).
 - In Welcome onboarding, Tab leaves focus in place while you use Compose. When you finish composing, Tab and Shift+Tab move between Continue and Skip for now (#1360).
 - Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
-- Show a note when a script question in rex-tui leaves out an unsupported item icon.
+- rex-tui names the item and the icon Rex doesn't know when a script question leaves out an unsupported icon, once when it opens (#1241).
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.
 - Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
 - Port forwards from another client keep working when you open, switch, or reconnect to a session in rex-gui or rex-tui.
