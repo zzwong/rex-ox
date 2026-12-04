@@ -1,4 +1,7 @@
-use std::sync::{Mutex, atomic::AtomicU32};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU32, AtomicUsize},
+};
 
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -77,6 +80,255 @@ impl Daemon {
 }
 
 const FOCUS: [&str; 2] = ["default", "Focus"];
+struct PortalCall {
+    id: String,
+    caller: String,
+    fields: HashMap<String, String>,
+}
+
+struct RecordingPortal {
+    calls: mpsc::UnboundedSender<PortalCall>,
+    version: u32,
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.Notification")]
+impl RecordingPortal {
+    #[zbus(property, name = "version")]
+    fn version(&self) -> u32 {
+        self.version
+    }
+
+    async fn add_notification(
+        &self,
+        id: &str,
+        notification: HashMap<String, Variant<'_>>,
+        #[zbus(header)] header: Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let fields = notification.into_iter().map(|(key, val)| (key, String::try_from(val).unwrap())).collect();
+        let call = PortalCall { id: id.into(), caller: header.sender().unwrap().to_string(), fields };
+        let title = call.fields["title"].clone();
+        self.calls.send(call).unwrap();
+        if title == "denied" {
+            return Err(zbus::fdo::Error::AccessDenied("not allowed".into()));
+        }
+        if title == "late" {
+            tokio::time::sleep(DBUS_TIMEOUT + Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+}
+
+/// Refuses every registration, like a portal that has already identified the caller.
+struct RefusingRegistry {
+    attempts: Arc<AtomicUsize>,
+}
+
+#[zbus::interface(name = "org.freedesktop.host.portal.Registry")]
+impl RefusingRegistry {
+    fn register(&self, _app_id: &str, _options: HashMap<String, Variant<'_>>) -> zbus::fdo::Result<()> {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+        Err(zbus::fdo::Error::Failed("already identified".into()))
+    }
+}
+
+async fn serve_portal(
+    address: &Address,
+    version: u32,
+) -> (Connection, mpsc::UnboundedReceiver<PortalCall>, Arc<AtomicUsize>) {
+    let (calls, seen) = mpsc::unbounded_channel();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let service = Builder::address(address.clone())
+        .name(portal::DEST)
+        .serve_at(portal::PATH, RecordingPortal { calls, version })
+        .serve_at(portal::PATH, RefusingRegistry { attempts: attempts.clone() })
+        .build()
+        .await
+        .unwrap();
+    (service, seen, attempts)
+}
+
+async fn emit_portal_action(
+    from: &Connection,
+    destination: Option<&str>,
+    call: &PortalCall,
+    key: &str,
+    token: Option<&str>,
+) {
+    let params = token.map_or_else(Vec::new, |token| {
+        vec![Variant::from(HashMap::from([("activation-token", Variant::from(token))]))]
+    });
+    from.emit_signal(destination, portal::PATH, portal::IFACE, "ActionInvoked", &(&call.id, key, params))
+        .await
+        .unwrap();
+}
+
+async fn portal_action(portal: &Connection, call: &PortalCall, key: &str, token: Option<&str>) {
+    emit_portal_action(portal, Some(call.caller.as_str()), call, key, token).await;
+}
+
+async fn next_portal_call(seen: &mut mpsc::UnboundedReceiver<PortalCall>) -> PortalCall {
+    timeout(Duration::from_secs(8), seen.recv()).await.expect("no AddNotification on private bus").unwrap()
+}
+
+fn start_notifier(
+    address: &Address,
+    sandboxed: bool,
+) -> (
+    mpsc::UnboundedSender<NotificationRequest>,
+    mpsc::UnboundedReceiver<NotificationActivation>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (requests, rx) = mpsc::unbounded_channel();
+    let (activated, activations) = mpsc::unbounded_channel();
+    let address = address.clone();
+    let notifier = tokio::spawn(run_notifier(rx, activated, async move || {
+        let mut session = connect_dbus(notification_connection(Builder::address(address.clone()))).await?;
+        session.sandboxed = sandboxed;
+        Some(session)
+    }));
+    (requests, activations, notifier)
+}
+
+#[tokio::test]
+async fn background_alert_reaches_a_portal_only_bus_once() {
+    let (_dir, address) = bus_path();
+    let mut bus = start_bus(&address).await;
+    let (portal, mut seen, registrations) = serve_portal(&address, 2).await;
+    let (requests, mut activations, notifier) = start_notifier(&address, false);
+    let settings = Settings::default();
+    for (focus, enabled) in [(ActivityFocus::ReceivingWindow, true), (ActivityFocus::OutsideRex, false)] {
+        let settings = Settings { terminal_notifications: enabled, ..settings.clone() };
+        if decide_terminal(&settings, focus, true).desktop {
+            alert(&requests, "suppressed");
+        }
+    }
+    let mut first = alert_request("background", 1);
+    first.body = "A <b>literal</b> & B".into();
+    requests.send(first.clone()).unwrap();
+    let a = next_portal_call(&mut seen).await;
+    assert_eq!(a.fields["title"], "background");
+    assert_eq!(a.fields["body"], first.body);
+    assert_eq!(a.fields["priority"], "normal");
+    assert_eq!(a.fields["sound"], "silent");
+    assert_eq!(a.fields["default-action"], "focus");
+
+    let second = NotificationRequest { urgency: Urgency::Low, ..alert_request("background", 2) };
+    requests.send(second.clone()).unwrap();
+    let b = next_portal_call(&mut seen).await;
+    assert_ne!(a.id, b.id);
+    assert_eq!(b.fields["priority"], "low");
+    let stranger = Builder::address(address.clone()).build().await.unwrap();
+    emit_portal_action(&stranger, None, &b, "focus", Some("forged-token")).await;
+    emit_portal_action(&stranger, Some(b.caller.as_str()), &b, "focus", Some("forged-token")).await;
+    portal_action(&portal, &a, "ignore", None).await;
+    portal_action(&portal, &b, "focus", Some("desktop-token")).await;
+    portal_action(&portal, &b, "focus", None).await;
+    // xdg-desktop-portal broadcasts ActionInvoked.
+    emit_portal_action(&portal, None, &a, "focus", None).await;
+    for (expected, token) in [(second, Some("desktop-token")), (first, None)] {
+        let action = timeout(Duration::from_secs(2), activations.recv()).await.unwrap().unwrap();
+        assert_eq!(action.target, expected.target.unwrap());
+        assert_eq!(action.token.as_deref(), token);
+    }
+    assert!(timeout(Duration::from_millis(100), activations.recv()).await.is_err());
+    drop(requests);
+    notifier.await.unwrap();
+    assert!(seen.try_recv().is_err());
+    assert_eq!(registrations.load(Ordering::Relaxed), 1, "a refused registration was repeated");
+    bus.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn portal_clicks_count_only_from_the_portal_that_accepted_the_alert() {
+    let (_dir, address) = bus_path();
+    let mut bus = start_bus(&address).await;
+    let (old_portal, mut old_seen, _) = serve_portal(&address, 2).await;
+    let (requests, mut activations, notifier) = start_notifier(&address, false);
+    alert(&requests, "first");
+    let first = next_portal_call(&mut old_seen).await;
+    assert!(old_portal.release_name(portal::DEST).await.unwrap());
+    let (new_portal, mut new_seen, _) = serve_portal(&address, 2).await;
+    alert(&requests, "second");
+    let second = next_portal_call(&mut new_seen).await;
+    // The new owner of the portal name passes any owner filter, but it never accepted the first alert.
+    emit_portal_action(&new_portal, None, &first, "focus", None).await;
+    emit_portal_action(&new_portal, None, &second, "focus", None).await;
+    let activation = timeout(Duration::from_secs(2), activations.recv()).await.unwrap().unwrap();
+    assert_eq!(activation.target.block.as_deref(), Some("second"));
+    assert!(timeout(Duration::from_millis(100), activations.recv()).await.is_err());
+    drop(requests);
+    notifier.await.unwrap();
+    bus.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn sandbox_uses_only_the_portal_even_after_denial_or_a_missing_reply() {
+    let (_dir, address) = bus_path();
+    let mut bus = start_bus(&address).await;
+    let (direct, mut seen_direct) = mpsc::unbounded_channel();
+    let _daemon = serve(&address, direct, 1, None, &["actions"]).await;
+    let (portal, mut seen, registrations) = serve_portal(&address, 1).await;
+    let (requests, mut activations, notifier) = start_notifier(&address, true);
+    for rejected in ["denied", "late"] {
+        alert(&requests, rejected);
+        let rejected = next_portal_call(&mut seen).await;
+        alert(&requests, "next");
+        let next = next_portal_call(&mut seen).await;
+        assert_eq!(next.fields["title"], "next");
+        assert!(!next.fields.contains_key("sound"));
+        portal_action(&portal, &rejected, "focus", None).await;
+        portal_action(&portal, &next, "focus", None).await;
+        let activation = timeout(Duration::from_secs(2), activations.recv()).await.unwrap().unwrap();
+        assert_eq!(activation.target.block.as_deref(), Some("next"));
+        assert!(seen.try_recv().is_err());
+        assert!(seen_direct.try_recv().is_err());
+    }
+    drop(requests);
+    notifier.await.unwrap();
+    assert_eq!(registrations.load(Ordering::Relaxed), 0, "a sandboxed app registered with the host registry");
+    bus.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_alert_sent_to_a_daemon_never_moves_to_the_portal() {
+    let (_dir, address) = bus_path();
+    timeout(Duration::from_secs(15), async {
+        let mut bus = start_bus(&address).await;
+        let (_portal, mut portal_seen, _) = serve_portal(&address, 2).await;
+        let (requests, _activations, notifier) = start_notifier(&address, false);
+        let (calls, mut seen) = mpsc::unbounded_channel();
+        let (entered, wait_for_lookup) = oneshot::channel();
+        let (release, wait_to_reply) = oneshot::channel();
+        let daemon = serve_daemon(
+            &address,
+            Daemon {
+                calls,
+                next_id: AtomicU32::new(1),
+                hold: Mutex::new(None),
+                capabilities: &["actions"],
+                negotiation: Mutex::new(Some(HeldCapabilities { entered, release: wait_to_reply })),
+            },
+        )
+        .await;
+        alert(&requests, "first");
+        wait_for_lookup.await.unwrap();
+        // Notify then fails as undelivered, and the second lookup finds no daemon at all.
+        assert!(daemon.release_name(DBUS_DEST).await.unwrap());
+        assert!(daemon.object_server().remove::<Daemon, _>(DBUS_PATH).await.unwrap());
+        release.send(()).unwrap();
+
+        alert(&requests, "next");
+        let next = next_portal_call(&mut portal_seen).await;
+        assert_eq!(next.fields["title"], "next", "the undelivered alert went to the portal");
+        drop(requests);
+        notifier.await.unwrap();
+        assert!(portal_seen.try_recv().is_err());
+        assert!(seen.try_recv().is_err());
+        bus.kill().await.unwrap();
+    })
+    .await
+    .expect("portal route test timed out");
+}
 
 async fn serve(
     address: &Address,
@@ -99,20 +351,22 @@ async fn serve_daemon(address: &Address, daemon: Daemon) -> Connection {
     Builder::address(address.clone()).name(DBUS_DEST).serve_at(DBUS_PATH, daemon).build().await.unwrap()
 }
 
+fn alert_request(summary: &str, window: u64) -> NotificationRequest {
+    NotificationRequest {
+        summary: summary.into(),
+        body: String::new(),
+        urgency: Urgency::Normal,
+        target: Some(NotificationTarget {
+            source: WindowId::from(window),
+            host: "host".into(),
+            session: "session".into(),
+            block: Some(summary.into()),
+        }),
+    }
+}
+
 fn alert(requests: &mpsc::UnboundedSender<NotificationRequest>, summary: &str) {
-    requests
-        .send(NotificationRequest {
-            summary: summary.into(),
-            body: "A < B & C".into(),
-            urgency: Urgency::Normal,
-            target: Some(NotificationTarget {
-                source: WindowId::from(1),
-                host: "host".into(),
-                session: "session".into(),
-                block: Some(summary.into()),
-            }),
-        })
-        .unwrap();
+    requests.send(NotificationRequest { body: "A < B & C".into(), ..alert_request(summary, 1) }).unwrap();
 }
 
 async fn activate(daemon: &Connection, call: &Call, token: &str) {
@@ -196,9 +450,16 @@ async fn round_trip(
 }
 
 async fn start_bus(address: &Address) -> tokio::process::Child {
+    let config = tempfile::NamedTempFile::new_in(std::env::temp_dir()).unwrap();
+    // Do not let the runner's installed services fill in missing test doubles.
+    std::fs::write(
+        config.path(),
+        format!("<busconfig><type>session</type><listen>{address}</listen><policy context='default'><allow send_destination='*'/><allow receive_sender='*'/><allow own='*'/></policy></busconfig>"),
+    )
+    .unwrap();
     let mut bus = tokio::process::Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
-        .arg(format!("--address={address}"))
+        .args(["--nofork", "--nopidfile", "--print-address=1", "--config-file"])
+        .arg(config.path())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()

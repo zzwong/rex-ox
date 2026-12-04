@@ -457,7 +457,7 @@ flatpak run --user io.github.zzwong.RexOx//local
 | `xdg-run/rex:ro` | Connects to an existing local Rex server, including after it replaces its socket. Read-only protects the socket directory, not your sessions: the client can still run commands through Rex. Start Rex outside Flatpak. A custom socket needs its own narrow mount and explicit address. |
 | `network`, `ssh-auth`, `.ssh` persistence | Connects to remote hosts and makes loopback forwards available to your browser. The default SSH agent can sign for the app; its private keys are not mounted. Keep aliases and trusted host keys in the app's private `.ssh`. Host aliases, host-only `ProxyCommand` helpers and custom agent sockets are not imported. |
 | `xdg-download` | Gives the app read/write access to your configured Downloads directory, including relocated directories. On approval, a remote file is saved with mode `0600` without replacing an existing file, then passed to your desktop viewer. |
-| Wayland, fallback X11 and DRI | Opens a window on Wayland or X11. The package does not share IPC or need an unfiltered session bus. Links and files go through the desktop portal. Native app settings and unrelated files stay private. |
+| Wayland, fallback X11 and DRI | Opens a window on Wayland or X11. The package does not share IPC or need an unfiltered session bus. Links, files and notifications go through the desktop portal. Native app settings and unrelated files stay private. |
 
 The Flatpak qualification used the exact x86-64 tarball built locally by `scripts/package-linux.sh --tar-only`,
 `0.1.11 (f4e4ca1)`, on Flatpak 1.18.4. On X11 and headless GNOME Wayland,
@@ -468,10 +468,23 @@ bytes as the source. The host handler also reached a lab service through both
 manual and automatic loopback forwards. An older client without support for
 server open requests cannot pass these checks.
 
+Desktop notifications were checked separately, with a development build of
+the candidate packaged with the manifest's permissions rather than the release
+tarball. In a disposable Flatpak installation on headless GNOME 50.6 Wayland,
+with Flatpak 1.18.4, Freedesktop Platform 26.08 and xdg-desktop-portal 1.22.1,
+the notification daemon was not reachable from the sandbox. A background
+terminal alert appeared as a desktop banner through the notification portal,
+and clicking the banner selected the reporting pane in the running Rex window.
+GNOME left the window in the background; switch back to Rex to see the
+selected pane if your desktop does the same. The test used version 1 of the
+notification portal. On that version, the desktop controls any sound it plays
+for the banner.
+
 There is no bundled Rex server, host shell, home grant, Flatpak release asset
-or Flathub package. AArch64 and direct desktop notifications were not qualified.
-Repeat the sandbox and host-handler checks on the exact candidate before
-adding a bundle to a draft release.
+or Flathub package. AArch64 was not qualified. Inside Flatpak, Rex always uses
+the notification portal. Repeat the sandbox, host-handler, notification banner
+and notification click checks on the exact candidate before adding a bundle to
+a draft release.
 
 ### Reproduce the AArch64 qualification
 

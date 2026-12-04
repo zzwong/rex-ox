@@ -1,12 +1,12 @@
-//! Desktop notifications (`org.freedesktop.Notifications`), rule gating, and
-//! non-blocking sound playback for `rex-gui`.
+//! Desktop notifications, rule gating, and non-blocking sound playback for `rex-gui`.
 
+mod portal;
 mod tailscale;
 
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -552,6 +552,8 @@ struct DbusSession {
     signals: Option<MessageStream>,
     capabilities: Option<(UniqueName<'static>, Vec<String>)>,
     pending: PendingMap,
+    portal: Option<portal::Portal>,
+    sandboxed: bool,
 }
 
 async fn notification_connection(builder: Builder<'_>) -> zbus::Result<zbus::Connection> {
@@ -566,7 +568,14 @@ async fn connect_dbus(connection: impl Future<Output = zbus::Result<zbus::Connec
 
 async fn setup_dbus(conn: &zbus::Connection) -> Option<DbusSession> {
     let proxy = zbus::Proxy::new(conn, DBUS_DEST, DBUS_PATH, DBUS_IFACE).await.ok()?;
-    (!conn.is_closed()).then(|| DbusSession { proxy, signals: None, capabilities: None, pending: PendingMap::new() })
+    (!conn.is_closed()).then(|| DbusSession {
+        proxy,
+        signals: None,
+        capabilities: None,
+        pending: PendingMap::new(),
+        portal: None,
+        sandboxed: Path::new("/.flatpak-info").is_file(),
+    })
 }
 
 fn escape_markup_text(text: &str) -> Cow<'_, str> {
@@ -588,6 +597,7 @@ fn escape_markup_text(text: &str) -> Cow<'_, str> {
 enum NotifyOutcome {
     Confirmed(Option<PendingKey>),
     NotDelivered,
+    UsePortal,
     Unanswered,
     ResetConnection,
 }
@@ -601,13 +611,22 @@ async fn notification_owner(conn: &zbus::Connection) -> Option<UniqueName<'stati
     .ok()?
 }
 
-async fn refresh_capabilities(session: &mut DbusSession) {
+/// Returns true when the bus refused the lookup itself: no daemon owns the name, or this
+/// process may not call it. Any other failure, including a timeout, returns false.
+async fn refresh_capabilities(session: &mut DbusSession) -> bool {
     let lookup = async {
-        let reply = session.proxy.call_method("GetCapabilities", &()).await.ok()?;
-        let owner = reply.header().sender()?.to_owned();
-        Some((owner, reply.body().deserialize().ok()?))
+        let reply = session.proxy.call_method("GetCapabilities", &()).await?;
+        let owner = reply.header().sender().ok_or(zbus::Error::InvalidReply)?.to_owned();
+        Ok((owner, reply.body().deserialize()?))
     };
-    if let Ok(Some(caps)) = tokio::time::timeout(DBUS_TIMEOUT, lookup).await {
+    let capabilities = tokio::time::timeout(DBUS_TIMEOUT, lookup).await;
+    if matches!(&capabilities, Ok(Err(zbus::Error::FDO(error)))
+        if matches!(**error, fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_) | fdo::Error::AccessDenied(_)))
+    {
+        session.capabilities = None;
+        return true;
+    }
+    if let Ok(Ok(caps)) = capabilities {
         session.capabilities = Some(caps);
     } else if let Some((owner, _)) = &session.capabilities
         && notification_owner(session.proxy.connection()).await.as_ref() != Some(owner)
@@ -615,6 +634,7 @@ async fn refresh_capabilities(session: &mut DbusSession) {
         // Only reuse capabilities when the same daemon still owns the name.
         session.capabilities = None;
     }
+    false
 }
 
 async fn notification_signals(conn: &zbus::Connection) -> zbus::Result<MessageStream> {
@@ -625,7 +645,11 @@ async fn notification_signals(conn: &zbus::Connection) -> zbus::Result<MessageSt
 }
 
 async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) -> NotifyOutcome {
-    refresh_capabilities(session).await;
+    if refresh_capabilities(session).await {
+        // The route is chosen before any Notify, so the portal never receives an alert
+        // that a daemon may already show.
+        return NotifyOutcome::UsePortal;
+    }
     let outcome = notify_once(session, req, DBUS_DEST).await;
     if !matches!(outcome, NotifyOutcome::NotDelivered) {
         return outcome;
@@ -633,6 +657,7 @@ async fn send_dbus_notify(session: &mut DbusSession, req: &NotificationRequest) 
 
     // A dispatch error means the first attempt didn't reach Notify. A timeout doesn't.
     let rejected = session.capabilities.take().map(|(owner, _)| owner);
+    // The first Notify may have reached a daemon, so this lookup never switches to the portal.
     refresh_capabilities(session).await;
     let owner = match &session.capabilities {
         Some((owner, _)) => Some(owner.clone()),
@@ -702,6 +727,16 @@ async fn run_notifier(
         let req = if let Some(s) = session.as_mut() {
             tokio::select! {
                 req = rx.recv() => req,
+                msg = async { s.portal.as_mut()?.next_signal().await }, if s.portal.as_ref().is_some_and(portal::Portal::listening) => {
+                    if let Some(msg) = msg {
+                        if let Some(action) = s.portal.as_mut().and_then(|p| p.activate(msg)) {
+                            let _ = activated.send(action);
+                        }
+                    } else {
+                        s.portal = None;
+                    }
+                    continue;
+                }
                 msg = async { s.signals.as_mut()?.next().await }, if s.signals.is_some() => {
                     let Some(Ok(signal)) = msg else {
                         session = None;
@@ -725,10 +760,21 @@ async fn run_notifier(
             session = connect().await;
         }
         let Some(s) = session.as_mut() else { continue };
-        match send_dbus_notify(s, &req).await {
+        let outcome = if s.sandboxed { NotifyOutcome::UsePortal } else { send_dbus_notify(s, &req).await };
+        match outcome {
             NotifyOutcome::Confirmed(action) => {
                 if let (Some(key), Some(target)) = (action, req.target) {
                     s.pending.insert(key, target);
+                }
+            }
+            NotifyOutcome::UsePortal => {
+                if s.portal.is_none() {
+                    s.portal = portal::Portal::new(s.proxy.connection()).await.ok();
+                }
+                if let Some(portal) = s.portal.as_mut()
+                    && !portal.send(req, s.sandboxed).await
+                {
+                    session = None;
                 }
             }
             // GNOME groups alerts by sender, so an unanswered or undelivered alert must not
