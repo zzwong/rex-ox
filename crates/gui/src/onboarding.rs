@@ -867,6 +867,16 @@ impl Workspace {
             .is_some_and(|focus| focus.first.is_focused(window) || focus.second.is_focused(window))
     }
 
+    pub(crate) fn appearance_footer_tab_target(&self, window: &Window, cx: &App) -> bool {
+        !self.overlay_has_keys(window, cx)
+            && self.current_footer_focus().is_some_and(|focus| {
+                focus.page == FooterPage::Appearance
+                    && (self.focus.is_focused(window)
+                        || focus.first.is_focused(window)
+                        || focus.second.is_focused(window))
+            })
+    }
+
     pub(crate) fn onboarding_footer_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(focus) = self.current_footer_focus() else { return false };
         let next = if focus.first.is_focused(window) {
@@ -1629,11 +1639,29 @@ mod tests {
             let stroke = |app: &mut App, key, expected: &FocusHandle| {
                 draw(app);
                 send(app, key, true, true);
-                app.update_window(workspace.into(), |_, window, _| assert!(expected.is_focused(window))).unwrap();
+                app.update_window(workspace.into(), |_, window, _| {
+                    assert!(expected.is_focused(window), "wrong focus after {key}");
+                })
+                .unwrap();
             };
             draw(app);
             draw(app);
             let (back, advance) = handles(app);
+            let pane = workspace.read(app).unwrap().focus.clone();
+            workspace
+                .update(app, |ws, window, cx| {
+                    gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "", None, window, cx);
+                })
+                .unwrap();
+            send(app, "multi_key", true, true);
+            stroke(app, "tab", &pane);
+            workspace
+                .update(app, |ws, window, cx| {
+                    gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "´", None, window, cx);
+                })
+                .unwrap();
+            stroke(app, "shift-tab", &pane);
+            workspace.update(app, gpui_kit::EntityInputHandler::unmark_text).unwrap();
             stroke(app, "tab", &back);
             stroke(app, "tab", &advance);
             stroke(app, "shift-tab", &back);

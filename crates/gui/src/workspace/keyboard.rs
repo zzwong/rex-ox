@@ -678,8 +678,8 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", SendTab, Some("Rex")),
         KeyBinding::new("shift-tab", SendBackTab, Some("Rex")),
-        KeyBinding::new("tab", NoAction, Some("TerminalTab")),
-        KeyBinding::new("shift-tab", NoAction, Some("TerminalTab")),
+        KeyBinding::new("tab", NoAction, Some("RawTab")),
+        KeyBinding::new("shift-tab", NoAction, Some("RawTab")),
         // The component library binds Inspector globally, including inside fields.
         KeyBinding::new("ctrl-shift-i", NoAction, None),
     ]);

@@ -274,9 +274,11 @@ impl Render for Workspace {
                 .and_then(|w| w.focused_block_id())
                 .is_some_and(|block| self.is_terminal_block(block));
         let copy_tab = self.copy.is_some() && self.focus.is_focused(window);
+        // Appearance needs the raw event so Compose can claim Tab before the footer moves focus.
+        let raw_tab = terminal_tab || copy_tab || self.appearance_footer_tab_target(window, cx);
         let root = div()
             .id("rex")
-            .key_context(if terminal_tab || copy_tab { "Rex TerminalTab" } else { "Rex" })
+            .key_context(if raw_tab { "Rex RawTab" } else { "Rex" })
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
                 // Child fields and overlays may take the press before the workspace sees it.
@@ -307,10 +309,7 @@ impl Render for Workspace {
                     cx.notify();
                 }
                 let mods = ev.keystroke.modifiers;
-                if (terminal_tab || copy_tab)
-                    && ev.keystroke.key == "tab"
-                    && mods.number_of_modifiers() == u8::from(mods.shift)
-                {
+                if raw_tab && ev.keystroke.key == "tab" && mods.number_of_modifiers() == u8::from(mods.shift) {
                     ws.tab_key(mods.shift, Some(ev), window, cx);
                     cx.stop_propagation();
                 }
