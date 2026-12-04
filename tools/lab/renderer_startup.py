@@ -15,7 +15,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core import Lab, is_installed_rex, prepare_private_directory, reap_owned_group  # noqa: E402
 from gnome import Gnome  # noqa: E402
-from lab import _down, _server_start, backend, check, display_env, relay_start, rex_command, x11_start  # noqa: E402
+from lab import (API_MAX_REVISION, API_MIN_REVISION, _down, _server_start, backend, check, display_env,  # noqa: E402
+                 relay_start, rex_command, x11_start)
 from ownership_probe import ControlPeer, Interrupt, require  # noqa: E402
 
 
@@ -132,7 +133,8 @@ def main():
     parser.add_argument("name", help="unused lab name")
     parser.add_argument("--bin", type=lambda s: Path(s).resolve(strict=True), required=True)
     parser.add_argument("--rex", type=lambda s: Path(s).resolve(strict=True), required=True)
-    parser.add_argument("--api-revision", type=int, choices=range(20, 28), required=True)
+    parser.add_argument("--api-revision", type=int,
+                        choices=range(API_MIN_REVISION, API_MAX_REVISION + 1), required=True)
     parser.add_argument("--backend", choices=("x11", "gnome"), default="x11")
     parser.add_argument("--launch", choices=("workspace", "bare", "settings"), default="workspace")
     args = parser.parse_args()

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core import prepare_private_directory, wait_for
 from gnome import Gnome
-from lab import _server_start, backend, gui_start, shot, x11_start
+from lab import API_MAX_REVISION, API_MIN_REVISION, _server_start, backend, gui_start, shot, x11_start
 from ownership_fixture import Fixture
 from ownership_probe import ControlPeer, ProbeFailure, View, dedicated_server, identifier, require, single_block, unique_ids
 from ownership_audit import identity_tag, workspace_welcomes
@@ -396,7 +396,7 @@ def main():
     p.add_argument("name")
     p.add_argument("--bin", type=Path, required=True, help="rex-gui built with --features terminal-bench")
     p.add_argument("--rex", type=Path, required=True)
-    p.add_argument("--revision", type=int, choices=range(20, 28), required=True)
+    p.add_argument("--revision", type=int, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1), required=True)
     p.add_argument("--backend", choices=("x11", "gnome"), required=True)
     p.add_argument("--case", choices=("handoff", "late", "close-late-tab", "close-detached-block"), required=True)
     p.add_argument("--shots", type=Path, help="save Close Tab screenshots to this existing directory")

@@ -4,8 +4,9 @@ A client and a Rex server talk over a versioned API on the server's control
 and data connections. This page summarises it. [README.md](../README.md)
 covers what the clients do.
 
-The default API offer is **r20–r27**; the clients use the highest shared
-revision. See the [compatibility matrix](rex-api-compatibility.md) for tested
+The default API offer is **r20–r30**; the clients use the highest shared
+revision. Rex Server 1.0.1 advertises r0–r31, so both clients select r30.
+See the [compatibility matrix](rex-api-compatibility.md) for tested
 builds and the
 [Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md)
 for the current protocol. A running server serves the reference for its own

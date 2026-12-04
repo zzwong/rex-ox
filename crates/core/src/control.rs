@@ -351,7 +351,7 @@ pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// `rex.ui` call and waits for `client.reply`, so a client that offers r17
 /// or newer has to answer every one of them. See [`crate::prompt`].
 pub const API_MIN_REVISION: u64 = 20;
-pub const API_REVISION: u64 = 27;
+pub const API_REVISION: u64 = 30;
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The message limit every server allows, for a welcome that doesn't say.
@@ -1566,6 +1566,9 @@ pub(crate) mod tests {
             (24, 10, 24),
             (25, 10, 25),
             (26, 10, 26),
+            (27, 0, 27),
+            (28, 0, 28),
+            (29, 0, 29),
             (API_REVISION, 10, above),
         ] {
             assert_eq!(
@@ -1595,6 +1598,21 @@ pub(crate) mod tests {
         let mut w = welcome(20, 0, 20, "secret-fixture", false);
         w["protocol"] = "unexpected".into();
         assert!(!parse_welcome(&w.to_string(), API_REVISION).err().unwrap().to_string().contains("secret-fixture"));
+    }
+
+    #[test]
+    fn stable_server_selects_only_the_highest_qualified_revision() {
+        for (cap, selected) in [(None, 30), (Some("28"), 28), (Some("29"), 29), (Some("27"), 27), (Some("20"), 20)] {
+            let offer = offered_revision(cap);
+            assert_eq!(offer, selected, "cap {cap:?}");
+            let w = welcome(selected, 0, 31, "fixture", false);
+            assert_eq!(parse_welcome(&w.to_string(), offer).unwrap().info.revision, selected);
+        }
+        for cap in ["19", "31", "1000", "invalid"] {
+            assert_eq!(offered_revision(Some(cap)), 30);
+        }
+        let wrong = welcome(31, 0, 31, "fixture", false);
+        assert!(parse_welcome(&wrong.to_string(), offered_revision(None)).err().unwrap().is::<CompatibilityError>());
     }
 
     #[test]
@@ -1637,7 +1655,7 @@ pub(crate) mod tests {
         assert_eq!(unqualified_server_revision(&err), Some(19));
         let message = err.to_string();
         assert!(message.contains("server advertises r19–r19 and selected r19"));
-        assert!(message.contains("supports r20–r27"));
+        assert!(message.contains("supports r20–r30"));
         assert!(message.contains("Use a compatible Rex client or server build"));
     }
 
@@ -1771,7 +1789,9 @@ pub(crate) mod tests {
             let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
             let hello: Value = serde_json::from_str(&msg).unwrap();
             assert_eq!(hello["client"]["kind"], "other");
-            ws.send(Message::text(welcome(20, 0, 20, "fixture", false).to_string())).await.unwrap();
+            assert_eq!(hello["api_min_revision"], 20);
+            assert_eq!(hello["api_revision"], 30);
+            ws.send(Message::text(welcome(30, 0, 31, "fixture", false).to_string())).await.unwrap();
         });
         let (_ctl, mut events) = Control::connect_observer(&endpoint, "observer").await.unwrap();
         peer.await.unwrap();

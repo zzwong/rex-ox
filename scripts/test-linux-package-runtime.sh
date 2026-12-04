@@ -15,6 +15,9 @@ REX_OX_API_REVISION: optional client cap (20 by default when testing r20)
 
 The default fixture is SHA-verified preview.25. Test r24 with no overrides
 and the floor with SMOKE_API_REVISION=20 (sets REX_OX_API_REVISION=20).
+For local stable 1.0.1 verification without a cap:
+  SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/1.0.1/rex" \
+    SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
 For local snapshot.2742 verification:
   SMOKE_REX_BIN="$HOME/.local/share/rex-ox/servers/0.1.0-snapshot.2742/rex" \
     SMOKE_API_REVISION=27 scripts/test-linux-package-runtime.sh ARCHIVE VERSION COMMIT TARGET
@@ -76,8 +79,8 @@ revision=${SMOKE_API_REVISION:-${cap:-24}}
 if [[ $revision == 20 && -z $cap ]]; then
     cap=20
 fi
-if [[ ! $revision =~ ^2[0-7]$ || ( -n $cap && ! $cap =~ ^2[0-7]$ ) ]]; then
-    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 27 when set.' >&2
+if [[ ! $revision =~ ^(2[0-9]|30)$ || ( -n $cap && ! $cap =~ ^(2[0-9]|30)$ ) ]]; then
+    echo 'SMOKE_API_REVISION and REX_OX_API_REVISION must be between 20 and 30 when set.' >&2
     exit 2
 fi
 

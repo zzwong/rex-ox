@@ -1,5 +1,6 @@
 """Lab environment, state and process registration without a display or server."""
 
+import argparse
 import fcntl
 import os
 import signal
@@ -12,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from core import Lab, stop_helper_group
 from gnome import Gnome
-from lab import display_env, down, free_display, lab_vulkan_driver, main, x11_start
+from lab import display_env, down, free_display, lab_vulkan_driver, main, revision_pair, x11_start
 
 
 class LabTests(unittest.TestCase):
@@ -68,7 +69,7 @@ class LabTests(unittest.TestCase):
     def test_api_revision_cap_is_passed_only_when_requested(self):
         self.lab.sock.touch()
         for command in (["gui", "start"], ["tui"]):
-            for options in ([], ["--api-revision", "20"]):
+            for options in ([], *(["--api-revision", cap] for cap in ("20", "28", "29", "30", "31"))):
                 with (self.subTest(command=command, options=options),
                       patch.dict(os.environ, {"REX_OX_API_REVISION": "21"}),
                       patch.object(sys, "argv", ["lab.py", self.lab.name, *command, "--bin", sys.executable, *options]),
@@ -78,9 +79,17 @@ class LabTests(unittest.TestCase):
                     main()
                 env = spawn.call_args.args[2] if command[0] == "gui" else drive.call_args.args[1]
                 if options:
-                    self.assertEqual(env["REX_OX_API_REVISION"], "20")
+                    self.assertEqual(env["REX_OX_API_REVISION"], options[1])
                 else:
                     self.assertNotIn("REX_OX_API_REVISION", env)
+
+    def test_revision_pair_accepts_only_the_qualified_range(self):
+        for revision in (28, 29, 30):
+            self.assertEqual(revision_pair(f"{revision},20"), (revision, 20))
+            self.assertEqual(revision_pair(f"27,{revision}"), (27, revision))
+        for pair in ("19,20", "30,31", "31,30", "30", "30,30,30", "invalid,30"):
+            with self.subTest(pair=pair), self.assertRaises(argparse.ArgumentTypeError):
+                revision_pair(pair)
 
     def test_vulkan_manifest_selection_uses_the_installed_host_driver(self):
         drivers = self.lab.dir / "drivers"

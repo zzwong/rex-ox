@@ -88,6 +88,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- Connect to Rex Server 1.0.1 using API revision 30 in both Linux clients. Older supported servers still connect at their highest shared revision (#1317).
 - Both Linux clients are tested with stable Rex Server 1.0.1. No changes to your settings are needed to connect (#1311).
 - Replace borrowed prose in the vendored text-wrapping example with original sample text.
 - Build both clients from source without a Rex server, and open the project changelog from About Rex or Settings.

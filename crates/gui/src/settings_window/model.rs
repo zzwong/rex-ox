@@ -2360,16 +2360,20 @@ mod tests {
 
     #[test]
     fn server_compatibility_uses_negotiated_revision_and_only_explicit_refusals() {
-        let ready = |negotiated_revision| {
+        let compatible = |server_revision, negotiated_revision| {
             ServerLiveLoad::Ready(Box::new(ServerLiveInfo {
                 status: rex_core::session::ServerStatus::default(),
-                version: Some(rex_core::session::ServerVersion { api_revision: API_REVISION, ..Default::default() }),
+                version: Some(rex_core::session::ServerVersion { api_revision: server_revision, ..Default::default() }),
                 negotiated_revision,
                 whoami: None,
                 installed: None,
             }))
             .compatibility()
         };
+        let ready = |negotiated_revision| compatible(31, negotiated_revision);
+        assert_eq!(compatible(31, Some(30)), ServerCompatibility::Full);
+        assert_eq!(compatible(31, Some(28)), ServerCompatibility::Limited(28));
+        assert_eq!(compatible(27, Some(27)).label(), "Compatible with fewer features (API r27)");
         let unavailable = |unqualified_revision| {
             ServerLiveLoad::Unavailable {
                 message: "Could not connect".to_owned(),

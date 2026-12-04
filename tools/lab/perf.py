@@ -20,7 +20,7 @@ from pathlib import Path
 
 from core import is_installed_rex, prepare_private_directory
 from fonts import write_config
-from lab import _server_start, api_revision
+from lab import API_MAX_REVISION, API_MIN_REVISION, _server_start, api_revision
 from perf_checks import (PerfError, committed, elapsed, fresh_grid, input_proof, load, markers_visible, quartiles,
                          require, residency, same_process, scene_with_markers, validate_run)
 from perf_link import Link, network_namespace
@@ -71,7 +71,8 @@ def options(args):
             "Pass the first client path along with its comparison path.")
     require(len(args.panes) == len(set(args.panes)), "List each pane count only once.")
     require(args.delay_ms <= 500, "Choose a delay from 1 to 500 ms each way.")
-    require(args.api_revision <= 27, "Choose a supported API revision from 20 to 27.")
+    require(API_MIN_REVISION <= args.api_revision <= API_MAX_REVISION,
+            f"Choose a supported API revision from {API_MIN_REVISION} to {API_MAX_REVISION}.")
     if args.profile or args.untrusted:
         require(not (args.compare_gui or args.compare_tui or args.switch or args.fault != "none"),
                 "Run profiling and certificate rejection separately from comparisons, switches and reconnects.")

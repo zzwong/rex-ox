@@ -1,16 +1,17 @@
 # Rex server API compatibility
 
-rex-ox offers **r20–r27** by default; `REX_OX_API_REVISION` can lower the
+rex-ox offers **r20–r30** by default; `REX_OX_API_REVISION` can lower the
 maximum. The client checks that the server selects the highest shared
 revision. The floor is r20 so every supported server can undo an undoable
-close. If the server's range excludes r20–r27, use a compatible client or
+close. If the server's range excludes r20–r30, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
 the client and server ranges. If rex-gui can't attach on launch, the
 [startup recovery panel](desktop-app.md#startup-recovery) shows the
 server's range when it reports one below the client floor. Stable Rex Server
-1.0.1 advertises r0–r31 and selects r27 with both clients.
+1.0.1 advertises r0–r31 and selects r30 with both clients. Snapshot.2742
+selects r27, and Settings reports it as compatible with fewer features.
 
 See the [current Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md).
 
@@ -49,6 +50,15 @@ loopback tunnel, control resume and data resume. Terminal byte counts varied,
 but framing and resume behavior matched. Separate fixtures checked creation
 keys and Program Resume with records present.
 
+The stable 1.0.1 replay used the same 48 requests at each of r27 through r30.
+It covered all five keyed creates, zoom with a focused float, generated
+names, Undo Close, a file ticket, a trusted Program Resume record, prompt and
+action replies, a TCP half-close, and both control and terminal data resume.
+The three catalogs matched after removing fixture host IDs. Request, reply
+and error shapes matched after removing the expected r30 pairing member.
+The peers saw 56–57 events each. Only foreground-process sampling varied;
+all other event shapes and counts matched between adjacent pins.
+
 | Revision | What changes for this client |
 | --- | --- |
 | r10 | Optional Tailscale `control_url`. Ignored. |
@@ -69,6 +79,9 @@ keys and Program Resume with records present.
 | r25 | rex-gui advertises `client.url.open` and handles `rex open` requests. The CLI uses the existing `client_perform_requested` event even at r24; rex-ox does not offer or act on the action below r25. rex-gui forwards remote loopback URLs and downloads files through the terminal before handing them to the desktop. rex-tui lets the user review and copy ordinary supported HTTP(S) URLs or save server files to the client machine. It can review and forward `localhost`, literal IPv4 loopback and `[::1]` URLs; the listener runs on the machine running rex-tui, which may differ from the machine displaying it. See [review links and files from Rex](terminal-client.md#review-links-and-files-from-rex). |
 | r26 | The five creates (`session.create`, `session.new_window`, `session.new_split`, `session.new_layer` and `session.new_block`) accept a top-level `idempotency_key`. The clients send a fresh key per intentional action on r26 or later, and omit it below r26. The reply schema is unchanged. |
 | r27 | A deliberate Program Resume lookup can return `source: "detected"`. On snapshot.2742, events can carry that source and the `detected` reason at older pins, but an r24–r26 lookup omits the source. The card reports only what its own records say. |
+| r28 | Unix socket tunnel info reports the supplied path alongside the resolved path. Both clients continue to forward TCP only. |
+| r29 | Tunnel info identifies a session's SSH agent listener. Neither client starts such a listener. |
+| r30 | Eligible local status and bootstrap include device pairing status. Neither client manages device pairing or adds background reads. The API Console keeps pairing details out of history. |
 
 At r26, dropping the reply to each create left one new object in the server's
 session list, view or detached block inventory. The client did not resend on
@@ -86,9 +99,8 @@ if Rex does not confirm it.
 
 The reset is qualified on r20–r30. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
-1.0.1 at r28, r29 and r30 with private client builds. The default offer stays
-r20–r27. A reset chosen before the connection changes is discarded; reopen
-Rename Session on the current connection to choose it again.
+1.0.1 at r28, r29 and r30. A reset chosen before the connection changes is
+discarded; reopen Rename Session on the current connection to choose it again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them without
 new code when they were supported. A method added after r20 is gated on the
@@ -158,17 +170,11 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
-## Newer revisions not offered by rex-ox
+## Revision 31 is not offered
 
-These checks on stable 1.0.1 cover specific candidate behavior. They do not
-change the default offer or qualify every operation at those revisions.
-
-| Revision | Addition observed on stable 1.0.1 |
-| --- | --- |
-| r28 | Tunnel info reports `requested_path` as supplied when the tunnel uses a Unix socket, alongside the resolved path. |
-| r29 | Tunnel info identifies the session's SSH agent tunnel with `ssh_agent`. |
-| r30 | Eligible local status and bootstrap include `pairing`. There is no pairing event or background refresh to add. The clients ignore the member and keep the existing trust checks. See [candidate pairing compatibility](#candidate-revision-local-pairing-compatibility). |
-| r31 | A deliberate Program Resume lookup can include the environment retained by a trusted rule. These values may contain secrets. |
+At r31 a deliberate Program Resume lookup can include environment values
+retained by a trusted rule. These values may contain secrets. Neither client
+selects r31, even when the server offers it.
 
 ## Shared host edits
 
@@ -399,8 +405,8 @@ retrying.
 
 ## Terminal notification delivery (OSC 9 and 777)
 
-On r20–r27, the terminal's `desktop_notification` event carries `title` and
-`body`, but no occurrence ID shared across connections. The control `seq`
+In the r20–r27 checks, the terminal's `desktop_notification` event carried
+`title` and `body`, but no occurrence ID shared across connections. The control `seq`
 is per connection and starts over on reconnect. Rex does not match alerts
 by text or time, so separate alerts with identical text are never merged.
 
@@ -633,7 +639,7 @@ snapshot.2683 r20 on Wayland. The open picker updated when a listener was
 removed and restored. The chosen forwards returned distinct service markers,
 listened only on local loopback, and closed on Stop.
 
-## Candidate revisions: tunnel compatibility
+## Tunnel compatibility at r28 and r29
 
 Rex 1.0.1 (`fd6318a2`) advertises r0–r31. Private wire peers offered r20
 through r27, r28 or r29 and selected their exact maximum. Each WELCOME
@@ -704,13 +710,10 @@ until the user approved it. The GUI handed the rewritten URL to a lab
 opener instead of launching a browser. Both apps passed the same byte and
 Stop checks.
 
-The five opt-in lifecycle probes below passed at r28 and r29 on 1.0.1 and
-on the r20, r24, r25, r26 and r27 fixture controls. The r20 filesystem probe
-checks refusal, not a round trip. TCP still depends on the dial flavor,
-not r28. There is no Unix-path or SSH-agent forwarding UI. The default
-connection range remains r20–r27.
+TCP still depends on the dial flavor, not r28. There is no Unix-path or
+SSH-agent forwarding UI.
 
-## Candidate revision: local pairing compatibility
+## Local pairing compatibility at r30
 
 On the same isolated Rex 1.0.1 server, peers offering r20–r29 and r20–r30
 selected r29 and r30, respectively. The server advertised r0–r31 and a
@@ -750,8 +753,7 @@ the `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
 GUI Remote Control still uses the configured grant for the server connection;
 requester identity does not widen the grant. These are focused candidate
 checks, not a claim that a live paired device or an external relay works.
-The default connection range stays r20–r27. Program Resume environment values
-belong to r31, not r30.
+Program Resume environment values belong to r31, not r30.
 
 ## Byte streams the reference leaves out
 
@@ -793,10 +795,9 @@ opt-in check.
 
 ## Verification
 
-For current behavior checks, use stable 1.0.1 with the default client offer,
-preview.25 at r24, snapshot.2683 at r25 and r20, and snapshot.2742 at r27.
-To check revision-dependent behavior, also pin snapshot.2742 to r26 or a lower
-revision (see [the lab kit](lab.md)).
+For current behavior checks, use stable 1.0.1 at the default r30 and pinned
+r28 and r29, preview.25 at r24, snapshot.2683 at r25 and r20, and
+snapshot.2742 at r27 and pinned r26 (see [the lab kit](lab.md)).
 The table records qualification history, including builds below today's floor.
 
 | Server | Build | Advertised | Selected |
@@ -807,9 +808,10 @@ The table records qualification history, including builds below today's floor.
 | `0.1.0-preview.25` | `b070aae6` | 0–24 | 24 |
 | `0.1.0-snapshot.2683` | `8d139115` | 0–25 | 25 |
 | `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
-| `1.0.1` (stable) | `fd6318a2` | 0–31 | 27 |
+| `1.0.1` (stable) | `fd6318a2` | 0–31 | 27 (previous default) |
+| `1.0.1` (stable) | `fd6318a2` | 0–31 | 28, 29, 30 |
 
-The stable lab checked rex-gui on X11 and headless GNOME Wayland and rex-tui
+The stable r27 lab checked rex-gui on X11 and headless GNOME Wayland and rex-tui
 in a PTY. It exercised sessions, panes, input, clipboard, file transfer and
 Program Resume. The GUI also opened Onboarding and Settings. Both clients
 sent input over lab OpenSSH forwarding and through a TLS relay at a
@@ -819,11 +821,19 @@ pairing. File transfer and Program Resume are not available at the r20 floor.
 Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
 
+All five lifecycle probes passed at the eight server and revision combinations
+listed in the probe matrix below. At r20, the filesystem probe checks refusal.
+Both clients attached, resumed, sent fresh input and stopped a TCP forward at
+r28, r29, r30, and on the r27 and r20 snapshot controls. The forward carried
+bytes before and after half-close and left no detached block. The r30 GUI
+checks covered both X11 and headless GNOME Wayland.
+
 The probe checks bootstrap, listing and attaching, status and keymap requests,
 session label events, terminal input and rendered output through libghostty, and
-control resume after dropping only the transport. After reconnect it verifies
-an event, restored terminal content, and new output without a fresh session
-attach.
+control resume after dropping only the transport. An independent observer
+also negotiates and reads status. After reconnect the app connection verifies
+its original identity, a new event, restored terminal content, and new output
+without a fresh session attach.
 
 Loopback fixtures cover supported and unsupported selections, optional and
 malformed WELCOME fields, unknown messages, resume token rotation, and the
@@ -833,12 +843,19 @@ distinction between compatibility refusal and an event-backlog close.
 
 Run it against a lab from the kit (`docs/lab.md`), never the installed desktop
 server: it renames a session and types commands into its terminal. Start the
-server binary to probe and a fixture shell, then choose the expected revision
-(`24` for preview.25, `25` for snapshot.2683, or `27` for stable 1.0.1 and
-snapshot.2742).
-To exercise r20 on snapshot.2683 or r26 on snapshot.2742, set both
-`REX_OX_API_REVISION` and `REX_API_TEST_REVISION` to that revision for the
-probe command. Don't export the cap: the CI commands must run without it.
+server binary to probe and a fixture shell, then choose the expected revision.
+
+| Server | Default selection | Additional pins to check |
+| --- | ---: | --- |
+| Stable 1.0.1 | 30 | 28, 29 |
+| snapshot.2742 | 27 | 26 |
+| snapshot.2683 | 25 | 20 |
+| preview.25 | 24 | — |
+
+For each additional pin, set both `REX_OX_API_REVISION` and
+`REX_API_TEST_REVISION` to that revision for the probe command. Don't export
+the cap: the CI commands must run without it. Keep the stable r27 result as
+a baseline; stable selects r30 by default.
 
 ```sh
 lab() { tools/lab/lab.py api "$@"; }
@@ -846,7 +863,7 @@ lab server start --rex "$REX_FIXTURES/1.0.1/rex"
 lab session api-compat-fixture -- /bin/sh -i
 d=$(lab path)
 REX_API_TEST_SOCKET="$d/rex-run/server.sock" REX_API_TEST_RELAY="$d/probe-relay.sock" \
-    REX_API_TEST_REVISION=27 cargo test --locked -p rex-core \
+    REX_API_TEST_REVISION=30 cargo test --locked -p rex-core \
     --test api_compatibility live_control_terminal_and_reconnect -- --exact --ignored --nocapture
 ```
 
@@ -875,8 +892,8 @@ The same file holds more opt-in probes, run the same way by name:
   takes no relay. Below r23 it checks only that the transfer is refused.
 - `local_pairing_wire_contract` checks status, bootstrap and the four
   non-opening calls in the pairing table. It needs a fresh lab Unix socket
-  and no relay. Use a private candidate build to select r29 or r30. Never
-  run it on a server with a pairing window or paired devices.
+  and no relay. Use a command-local cap of 29 for the r29 control. Never run
+  it on a server with a pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.

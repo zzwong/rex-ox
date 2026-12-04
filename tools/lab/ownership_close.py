@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
+from lab import API_MAX_REVISION, API_MIN_REVISION  # noqa: E402
 from ownership_fixture import Fixture  # noqa: E402
 from ownership_probe import (TIMEOUT, Cancelled, Interrupt, ProbeFailure, ProbeLab, View, dedicated_server,  # noqa: E402
                              direct_attachments, identifier, private_peers, require, single_block, unique_ids)
@@ -154,7 +155,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", metavar="NAME")
     parser.add_argument("--rex", type=Path, required=True, help="dedicated lab server binary")
-    parser.add_argument("--revision", type=int, required=True, choices=range(20, 28), help="exact revision in both welcomes")
+    parser.add_argument("--revision", type=int, required=True, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1),
+                        help="exact revision in both welcomes")
     parser.add_argument("--case", required=True, choices=("late-tab", "detached-block"))
     args = parser.parse_args()
     interrupt = Interrupt()

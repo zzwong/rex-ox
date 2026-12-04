@@ -80,9 +80,11 @@ in scratch and pass its absolute path with `--rex`; never use an installed
 binary. If you cannot get a fixture, skip the server-backed checks and report
 what you could not run.
 
-For **exact-pin qualification**, use stable 1.0.1 (r27), preview.25 (r24),
-snapshot.2683 (r25 and the r20 floor), and snapshot.2742 (r27). Run the
-stable fixture without a revision cap to check what new users get. See
+For **exact-pin qualification**, use stable 1.0.1 (r28, r29 and r30),
+preview.25 (r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742
+(r26 and r27). Run stable without a cap to check the default r30 selection
+and snapshot.2742 without a cap to check its r27 selection. Use explicit
+caps for the lower pins on those builds. See
 [Rex API compatibility](rex-api-compatibility.md) for what those checks cover.
 The channel lists are not a historical index. The stable 1.0.1 Linux x86-64
 GNU executable SHA-256 is
@@ -152,7 +154,9 @@ window opens; to change one later, `gui stop` and start it again.
 
 Pass `--api-revision 20` to `gui start` or `tui` to exercise the floor on a
 newer server. The kit sets `REX_OX_API_REVISION` only for that client launch;
-the kit rejects values below r20, and the client ignores values above r27.
+the kit rejects values below r20, and the client ignores values above r30.
+A single-client lab can drive a private build that supports a different
+maximum. Confirm the selected revision before counting a pinned run.
 
 `gui start --bare` passes no server and no session, as a launch from the
 app menu does, so rex-gui decides where to open; it reopens the last

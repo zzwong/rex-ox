@@ -517,10 +517,18 @@ target=aarch64-unknown-linux-gnu
 scripts/test-linux-package-runtime.sh "$archive" "$version" "$commit" "$target"
 ```
 
-Repeat at r27 with the approved snapshot.2742 lab fixture and at r25 and
-r20 with snapshot.2683. Do not use an installed Rex server.
+Repeat with the approved stable 1.0.1 fixture at the default r30 and pinned
+r28 and r29, snapshot.2742 at r27, and snapshot.2683 at r25 and r20. Do not
+use an installed Rex server.
 
 ```sh
+fixture=/absolute/path/to/1.0.1/rex
+SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh \
+    --rex "$fixture" "$archive" "$version" "$commit" "$target"
+for pin in 28 29; do
+    SMOKE_API_REVISION=$pin REX_OX_API_REVISION=$pin scripts/test-linux-package-runtime.sh \
+        --rex "$fixture" "$archive" "$version" "$commit" "$target"
+done
 fixture=/absolute/path/to/snapshot.2742/rex
 SMOKE_API_REVISION=27 scripts/test-linux-package-runtime.sh \
     --rex "$fixture" "$archive" "$version" "$commit" "$target"

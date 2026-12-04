@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from core import is_installed_rex  # noqa: E402
-from lab import api_revision_env, endpoint, server_start  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, api_revision_env, endpoint, server_start  # noqa: E402
 from terminal_bench import (BenchError, guard_socket_paths, private_lab, session, summary)  # noqa: E402
 from terminal_link import BenchRelay, ControlPing  # noqa: E402
 from tui import Mirror, Pty, TuiError, grid_text, host_modes, write_private  # noqa: E402
@@ -212,7 +212,8 @@ def main():
     for name in ("rex", "bin", "grid-bin", "compare", "out"):
         parser.add_argument("--" + name, type=lambda p: Path(p).expanduser().resolve(),
                             required=name in ("rex", "bin", "grid-bin"))
-    parser.add_argument("--api-revision", type=int, choices=range(20, 28), required=True)
+    parser.add_argument("--api-revision", type=int,
+                        choices=range(API_MIN_REVISION, API_MAX_REVISION + 1), required=True)
     parser.add_argument("--panes", type=int, choices=(1, 8), default=1)
     parser.add_argument("--host", choices=("legacy", "sync"), default="legacy")
     parser.add_argument("--rate", type=int, default=0, help="outer PTY read rate in bytes/s, 0 for unlimited")

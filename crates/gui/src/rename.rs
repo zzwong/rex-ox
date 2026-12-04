@@ -268,6 +268,9 @@ mod tests {
         for revision in 20..=30 {
             assert!(super::supports_generated_name(revision), "missing reset at r{revision}");
         }
+        assert!(
+            (rex_core::control::API_MIN_REVISION..=rex_core::control::API_REVISION).all(super::supports_generated_name)
+        );
         for revision in [19, 31, u64::MAX] {
             assert!(!super::supports_generated_name(revision), "unexpected reset at r{revision}");
         }

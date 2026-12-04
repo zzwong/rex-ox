@@ -738,6 +738,8 @@ def reason_for(error):
 
 
 def validate_options(parser, args):
+    if args.api_revision is not None and args.api_revision > kit.API_MAX_REVISION:
+        parser.error(f"--api-revision must be between {kit.API_MIN_REVISION} and {kit.API_MAX_REVISION}")
     if args.expect_path_wake and args.case not in ("outage", "all"):
         parser.error("--expect-path-wake requires an outage case")
     if args.x11_display and args.backend != "x11":
@@ -808,7 +810,6 @@ def run(name, args, *, outside_net=None):
                             require(elf.find(b"front-activity") >= 0, "outage-build")
                         if args.case in ("handoff", "all"):
                             require(elf.find(b"handoff-input") >= 0, "gui-build")
-                    require(args.api_revision is None or args.api_revision <= 27, "revision")
                     require(shutil.which("xsel") if args.backend == "x11" else
                             shutil.which("wl-copy") and shutil.which("wl-paste"), "clipboard-tool")
                     phase = "reserve"

@@ -105,13 +105,24 @@ async fn live_control_terminal_and_reconnect() {
         let (ctl, mut events) =
             Control::connect_as(&format!("unix://{relay_path}"), "rex-tui-api-probe").await.unwrap();
         let info = ctl.connection_info().unwrap();
+        let identity = ctl.client_on_connection(ctl.connection()).unwrap();
         let (bootstrapped, _) = session::bootstrap(&ctl).await.unwrap();
         let version = session::server_version(&ctl).await.unwrap();
         println!(
-            "Rex {}: selected r{}, advertised r{}–r{}",
-            version.rex_version, info.revision, info.server_min_revision, info.server_max_revision
+            "Rex {}: selected r{}, advertised r{}–r{}, limit {} bytes",
+            version.rex_version,
+            info.revision,
+            info.server_min_revision,
+            info.server_max_revision,
+            info.max_message_bytes
         );
         assert_eq!(info.revision, expected);
+        let (observer, _events) = Control::connect_observer(&endpoint, "rex-api-observer-probe").await.unwrap();
+        assert_eq!(observer.connection_info(), Some(info));
+        assert_ne!(observer.client_id, identity);
+        session::server_status(&observer).await.unwrap();
+        observer.close();
+        println!("Independent observer selected r{} with the same server range and message limit", info.revision);
         session::server_status(&ctl).await.unwrap();
         ctl.call("client.keymap", json!({})).await.unwrap();
         let entries = session::list_sessions(&ctl).await.unwrap();
@@ -136,6 +147,7 @@ async fn live_control_terminal_and_reconnect() {
             }
         }
         assert_eq!(ctl.connection_info(), Some(info));
+        assert_eq!(ctl.client_on_connection(ctl.connection()).as_deref(), Some(identity.as_str()));
         // No fresh attach: the resumed client must still have the original session.
         session_label(&ctl, &mut events, &entry.id, "api-compat-fixture").await;
         shell_round_trip(&ctl, &endpoint, &entry.id, block, Some(&before)).await;

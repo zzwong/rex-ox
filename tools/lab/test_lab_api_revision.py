@@ -1,0 +1,39 @@
+"""Lab frontends that cap the client offer the whole qualified revision range."""
+
+import argparse
+import importlib
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+LAB = Path(__file__).resolve().parent
+sys.path[:0] = [str(LAB), str(LAB / "hardware")]
+
+from lab import API_MAX_REVISION, API_MIN_REVISION  # noqa: E402
+
+FRONTENDS = ("tui_redraw", "renderer_startup", "ownership_gui", "ownership_probe", "ownership_close", "run")
+
+
+class RevisionChoiceTests(unittest.TestCase):
+    def revision_action(self, name):
+        """Return the parser action for the revision cap without running the tool."""
+        seen = {}
+
+        def capture(parser, *_args, **_kwargs):
+            seen["parser"] = parser
+            raise SystemExit(0)
+
+        with patch.object(argparse.ArgumentParser, "parse_args", capture), self.assertRaises(SystemExit):
+            importlib.import_module(name).main()
+        return next(action for action in seen["parser"]._actions
+                    if "--revision" in action.option_strings or "--api-revision" in action.option_strings)
+
+    def test_every_frontend_accepts_the_qualified_range_and_rejects_outside_it(self):
+        for name in FRONTENDS:
+            with self.subTest(frontend=name):
+                action = self.revision_action(name)
+                self.assertEqual(tuple(action.choices), tuple(range(API_MIN_REVISION, API_MAX_REVISION + 1)))
+
+    def test_hardware_help_shows_the_qualified_range(self):
+        self.assertEqual(self.revision_action("run").metavar, f"{API_MIN_REVISION}..{API_MAX_REVISION}")

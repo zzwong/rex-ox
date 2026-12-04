@@ -13,8 +13,8 @@ case $target in
 esac
 [[ $(uname -m) == x86_64 ]] || { echo 'The runtime container must be x86_64.' >&2; exit 2; }
 revision=${SMOKE_API_REVISION:-${REX_OX_API_REVISION:-}}
-if [[ -n $revision && ! $revision =~ ^2[0-7]$ ]]; then
-    echo 'SMOKE_API_REVISION must be between 20 and 27.' >&2
+if [[ -n $revision && ! $revision =~ ^(2[0-9]|30)$ ]]; then
+    echo 'SMOKE_API_REVISION must be between 20 and 30.' >&2
     exit 2
 fi
 here=$(dirname -- "$(realpath -e -- "$0")")

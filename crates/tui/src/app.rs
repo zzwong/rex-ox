@@ -3663,7 +3663,7 @@ mod tests {
 
     #[tokio::test]
     async fn resume_lookup_is_deliberate_revision_gated_and_pane_scoped() {
-        for revision in [20, 21, 22, 23, 24, 27] {
+        for revision in [20, 21, 22, 23, 24, 27, 28, 29, 30] {
             let (listener, endpoint) = Peer::listen().await;
             let (connected, mut peer) =
                 tokio::join!(Control::connect_as(&endpoint, "rex-tui"), Peer::accept(&listener, revision, false));
@@ -4179,7 +4179,8 @@ mod tests {
             reconnect_create_fence(false, 24),
             reconnect_create_fence(true, 25),
             reconnect_create_fence(true, 26),
-            reconnect_create_fence(false, 27)
+            reconnect_create_fence(false, 27),
+            reconnect_create_fence(true, 30)
         );
     }
 

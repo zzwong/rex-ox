@@ -784,7 +784,9 @@ impl DiagnosticsWindow {
                 .into_any_element(),
             kit::row("Platform", None, value(facts.platform.clone().unwrap_or_else(|| "Unknown".to_owned())), theme)
                 .into_any_element(),
-            kit::row("API revisions offered", None, value(facts.offered()), theme).into_any_element(),
+            kit::row("Server API revisions", None, value(facts.offered()), theme).into_any_element(),
+            kit::row("Client API offer", None, value(crate::diagnostics::offered_api_range()), theme)
+                .into_any_element(),
             kit::row("API revision in use", None, value(revision), theme).into_any_element(),
             kit::row("Uptime", None, value(facts.uptime(SystemTime::now())), theme).into_any_element(),
             kit::row("Endpoint", None, value(endpoint.to_owned()), theme).into_any_element(),

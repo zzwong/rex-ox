@@ -270,12 +270,16 @@ def display_env(lab: Lab) -> dict:
     return {"WAYLAND_DISPLAY": d["name"], **Gnome(lab).session_env()}
 
 
+API_MIN_REVISION = 20
+API_MAX_REVISION = 30
+
+
 def api_revision(value: str) -> int:
     # rex-core ignores a cap outside the revisions it offers, which would
     # silently give an uncapped lab; refuse the ones below the floor here.
     revision = int(value)
-    if revision < 20:
-        raise argparse.ArgumentTypeError(f"r{revision} is below the client's floor, r20")
+    if revision < API_MIN_REVISION:
+        raise argparse.ArgumentTypeError(f"r{revision} is below the client's floor, r{API_MIN_REVISION}")
     return revision
 
 
@@ -286,11 +290,12 @@ def api_revision_env(revision: int | None) -> dict:
 def revision_pair(value: str) -> tuple[int, int]:
     try:
         local, remote = map(int, value.split(","))
-        if all(20 <= revision <= 27 for revision in (local, remote)):
+        if all(API_MIN_REVISION <= revision <= API_MAX_REVISION for revision in (local, remote)):
             return local, remote
     except ValueError:
         pass
-    raise argparse.ArgumentTypeError("expected two API revisions from 20 to 27, in local,remote order")
+    raise argparse.ArgumentTypeError(
+        f"expected two API revisions from {API_MIN_REVISION} to {API_MAX_REVISION}, in local,remote order")
 
 
 def lab_vulkan_driver(directory: Path = Path("/usr/share/vulkan/icd.d")) -> Path | None:

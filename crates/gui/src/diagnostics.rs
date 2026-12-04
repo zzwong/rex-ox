@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(
             report(Some(version())).version_info(),
             format!(
-                "rex-gui {}, API r20–r27\nRex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)",
+                "rex-gui {}, API r20–r30\nRex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)",
                 rex_core::build_version!()
             )
         );
@@ -237,6 +237,26 @@ mod tests {
             max_message_bytes: 1_048_576,
         });
         assert!(r.version_info().ends_with("Negotiated API r20 (server supports r0–r25)"));
+        r.server = Some(rex_core::session::ServerVersion {
+            rex_version: "1.0.1".into(),
+            commit: "fd6318a2".into(),
+            api_revision: 31,
+            ..version()
+        });
+        r.connection = Some(rex_core::control::ConnectionInfo {
+            revision: 30,
+            server_min_revision: 0,
+            server_max_revision: 31,
+            max_message_bytes: 1_048_576,
+        });
+        assert_eq!(
+            r.version_info(),
+            format!(
+                "rex-gui {}, API r20–r30\nRex 1.0.1 (API r31, linux_amd64, fd6318a)\n\
+                 Negotiated API r30 (server supports r0–r31)",
+                rex_core::build_version!()
+            )
+        );
         assert!(!r.version_info().contains(SOCKET_PATH));
     }
 
@@ -282,7 +302,7 @@ mod tests {
         let text = r.debug_info();
         assert_eq!(
             text,
-            "rex-gui 0.1.3 (ed2312c), API r20–r27\n\
+            "rex-gui 0.1.3 (ed2312c), API r20–r30\n\
              Rex 0.1.0-snapshot.2683 (API r25, linux_amd64, 8d13911)\n\
              Negotiated API r20 (server supports r0–r25)\n\
              Endpoint: This Computer (Unix socket)\n\

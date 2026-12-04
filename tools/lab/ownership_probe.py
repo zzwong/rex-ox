@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 
 from core import Lab, is_installed_rex, prepare_private_directory  # noqa: E402
-from lab import _down, _server_start  # noqa: E402
+from lab import API_MAX_REVISION, API_MIN_REVISION, _down, _server_start  # noqa: E402
 from ownership_fixture import Fixture, MARKERS, SLOTS  # noqa: E402
 from terminal_link import ControlSocket, PROTOCOL, TIMEOUT  # noqa: E402
 
@@ -470,7 +470,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", metavar="NAME")
     parser.add_argument("--rex", type=Path, required=True, help="dedicated lab server binary")
-    parser.add_argument("--revision", type=int, required=True, choices=range(20, 28), help="exact revision in both welcomes")
+    parser.add_argument("--revision", type=int, required=True, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1),
+                        help="exact revision in both welcomes")
     args = parser.parse_args()
     interrupt = Interrupt()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

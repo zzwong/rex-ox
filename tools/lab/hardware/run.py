@@ -22,7 +22,8 @@ sys.path[:0] = [str(HERE), str(LAB)]
 from cancel import answer, checkpoint, install, pause  # noqa: E402
 from core import Lab, is_installed_rex, prepare_private_directory, reap_owned_group  # noqa: E402
 from desktop import Desktop, command, wait_for  # noqa: E402
-from lab import ROLES_IN_STOP_ORDER, endpoint, relay_start, rex_command, server_start  # noqa: E402
+from lab import (API_MAX_REVISION, API_MIN_REVISION, ROLES_IN_STOP_ORDER, endpoint, relay_start,  # noqa: E402
+                 rex_command, server_start)
 from paths import CHECK_PREFIX, DEFAULT_SCRATCH, LAB_NAME, require_socket_room  # noqa: E402
 from results import (CHECKS, Results, complete_lines, horizontal_reports, ime_events, monitor_move,  # noqa: E402
                      pty_bytes, sample_path, scale_events, sidebar_events)
@@ -742,7 +743,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gui", type=Path, default=HERE / "bin/rex-gui")
     parser.add_argument("--rex", type=Path, required=True, help="path to a dedicated lab server, not the installed Rex")
-    parser.add_argument("--revision", type=int, choices=range(20, 28), metavar="20..27")
+    parser.add_argument("--revision", type=int, choices=range(API_MIN_REVISION, API_MAX_REVISION + 1),
+                        metavar=f"{API_MIN_REVISION}..{API_MAX_REVISION}")
     parser.add_argument("--out", type=Path, default=HERE / "results", help="private results directory; reuse it to resume")
     parser.add_argument("--scratch", type=Path, default=SCRATCH, help="private scratch subdirectory of the kit")
     parser.add_argument("--dry-run", action="store_true", help="private displays, synthetic input and theme fixture only")
