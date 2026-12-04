@@ -386,6 +386,17 @@ fn section_label(theme: &Theme, label: &str) -> Div {
 /// to the next step. Without a click it's the disabled form, tinted as the
 /// Mac app tints it.
 fn primary(id: &'static str, label: &str, arrow: bool, theme: &Theme, on_click: Option<Click>) -> AnyElement {
+    primary_with_focus(id, label, arrow, theme, on_click, None)
+}
+
+fn primary_with_focus(
+    id: &'static str,
+    label: &str,
+    arrow: bool,
+    theme: &Theme,
+    on_click: Option<Click>,
+    focus: Option<&FocusHandle>,
+) -> AnyElement {
     let enabled = on_click.is_some();
     let (bg, ink) = if enabled {
         (color(theme.accent), theme.on_accent())
@@ -411,7 +422,11 @@ fn primary(id: &'static str, label: &str, arrow: bool, theme: &Theme, on_click: 
         .child(label.to_owned())
         .when(arrow, |d| d.child(sized(IconName::ArrowRight, 16.0)));
     let button = match on_click {
-        Some(on_click) => button.cursor_pointer().hover(move |s| s.bg(hover)).on_click(on_click),
+        Some(on_click) => button
+            .when_some(focus, |d, focus| welcome_action_focus(d, focus, ink))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(on_click),
         None => button,
     };
     Control::new(crate::bounds::watching(button, id), enabled).into_any_element()
@@ -419,6 +434,17 @@ fn primary(id: &'static str, label: &str, arrow: bool, theme: &Theme, on_click: 
 
 /// A text action in the accent colour, which tints under the pointer.
 fn link(id: &'static str, back: bool, label: &'static str, theme: &Theme, on_click: Click) -> AnyElement {
+    link_with_focus(id, back, label, theme, on_click, None)
+}
+
+fn link_with_focus(
+    id: &'static str,
+    back: bool,
+    label: &'static str,
+    theme: &Theme,
+    on_click: Click,
+    focus: Option<&FocusHandle>,
+) -> AnyElement {
     let hover = alpha(theme.accent, 0.12);
     let link = div()
         .id(id)
@@ -434,10 +460,26 @@ fn link(id: &'static str, back: bool, label: &'static str, theme: &Theme, on_cli
         .text_size(px(13.0))
         .text_color(color(theme.accent))
         .hover(move |s| s.bg(hover))
+        .when_some(focus, |d, focus| welcome_action_focus(d, focus, color(Theme::ink_on(theme.bg))))
         .on_click(on_click)
         .when(back, |d| d.child(sized(IconName::ArrowLeft, 14.0)))
         .child(label);
     crate::bounds::watching(link, id).into_any_element()
+}
+
+fn welcome_action_focus(control: Stateful<Div>, focus: &FocusHandle, ink: Hsla) -> Stateful<Div> {
+    control
+        .track_focus(focus)
+        .border_2()
+        .border_color(transparent_black())
+        .focus_visible(move |style| style.border_color(ink))
+}
+
+pub(crate) struct WelcomeFocus {
+    session: String,
+    block: String,
+    advance: FocusHandle,
+    skip: FocusHandle,
 }
 
 /// A Settings button inside a card, reported under `id` for the lab.
@@ -680,10 +722,17 @@ impl Workspace {
         frame_origin: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (block, pane) = session::blocks(&self.view)
+        let Some((block, pane)) = session::blocks(&self.view)
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
-            .find_map(|b| self.painted_bounds(b).map(|r| (b.to_owned(), r)))?;
+            .find_map(|b| self.painted_bounds(b).map(|r| (b.to_owned(), r)))
+        else {
+            self.onboarding_welcome_focus = None;
+            return None;
+        };
+        if !self.is_welcome_block(&block) {
+            self.onboarding_welcome_focus = None;
+        }
         let inset = self.pane_inset(&block, pane);
         let rect = Bounds {
             origin: point(pane.origin.x - frame_origin.x, pane.origin.y - frame_origin.y + px(inset)),
@@ -752,31 +801,96 @@ impl Workspace {
             },
             _ => Page {
                 hero: Some(app_hero(theme, if short { 80.0 } else { 128.0 }, false)),
-                ..self.welcome_page(theme, cx)
+                ..self.welcome_page(block, theme, cx)
             },
         }
     }
 
-    fn welcome_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let block = self.here_onboarding_block();
+    fn is_welcome_block(&self, block: &str) -> bool {
+        self.onboarding_steps.get(block).is_none_or(|step| step.is_empty())
+    }
+
+    fn current_welcome_focus(&self) -> Option<&WelcomeFocus> {
+        let focus = self.onboarding_welcome_focus.as_ref()?;
+        (focus.session == self.session_id
+            && self.chosen_pane() == Some(focus.block.as_str())
+            && self.is_welcome_block(&focus.block)
+            && self.painted_bounds(&focus.block).is_some()
+            && session::blocks(&self.view).any(|block| block["block_id"] == focus.block && is_onboarding(block)))
+        .then_some(focus)
+    }
+
+    pub(crate) fn welcome_action_has_focus(&self, window: &Window) -> bool {
+        self.current_welcome_focus()
+            .is_some_and(|focus| focus.advance.is_focused(window) || focus.skip.is_focused(window))
+    }
+
+    pub(crate) fn welcome_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(focus) = self.current_welcome_focus() else { return false };
+        let next = if focus.advance.is_focused(window) {
+            &focus.skip
+        } else if focus.skip.is_focused(window) {
+            &focus.advance
+        } else if self.focus.is_focused(window) {
+            if back { &focus.skip } else { &focus.advance }
+        } else {
+            return false;
+        };
+        next.focus(window, cx);
+        true
+    }
+
+    fn welcome_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
+        let active = self.is_welcome_block(block) && self.chosen_pane() == Some(block);
+        let (advance, skip) = if active {
+            if self
+                .onboarding_welcome_focus
+                .as_ref()
+                .is_none_or(|focus| focus.session != self.session_id || focus.block != block)
+            {
+                self.onboarding_welcome_focus = Some(WelcomeFocus {
+                    session: self.session_id.clone(),
+                    block: block.into(),
+                    advance: cx.focus_handle().tab_stop(true),
+                    skip: cx.focus_handle().tab_stop(true),
+                });
+            }
+            let focus = self.onboarding_welcome_focus.as_ref().unwrap();
+            (Some(focus.advance.clone()), Some(focus.skip.clone()))
+        } else {
+            self.onboarding_welcome_focus = None;
+            (None, None)
+        };
+        let block = block.to_owned();
         let footer = div()
             .flex()
             .flex_col()
             .items_center()
             .gap(px(8.0))
-            .child(primary(
+            .tab_group()
+            .child(primary_with_focus(
                 "onboarding-welcome-continue",
                 "Continue",
                 true,
                 theme,
-                Some(Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&block, "appearance", cx)))),
+                Some(Box::new(cx.listener(move |ws, event, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) || ws.welcome_action_has_focus(window) {
+                        ws.set_onboarding_step(&block, "appearance", cx);
+                    }
+                }))),
+                advance.as_ref(),
             ))
-            .child(link(
+            .child(link_with_focus(
                 "onboarding-welcome-skip",
                 false,
                 "Skip for now",
                 theme,
-                Box::new(cx.listener(|ws, _, window, cx| ws.finish_onboarding(window, cx))),
+                Box::new(cx.listener(|ws, event, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) || ws.welcome_action_has_focus(window) {
+                        ws.finish_onboarding(window, cx);
+                    }
+                })),
+                skip.as_ref(),
             ));
         Page {
             hero: None,
@@ -1308,6 +1422,64 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn welcome_tab_routes_to_the_footer_and_enter_advances() {
+        use crate::workspace::{
+            Link, bind_keys,
+            tests::{focused_pane_view, with_test_workspace},
+        };
+
+        let name = "welcome_tab_routes_to_the_footer_and_enter_advances";
+        with_test_workspace(module_path!(), name, |workspace, app| {
+            bind_keys(app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    ws.session_id = "welcome-fixture".into();
+                    ws.view = focused_pane_view(FLAVOR);
+                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    layer["kind"] = json!("tiled");
+                    layer["layout"] = json!({"block_id": "b1"});
+                    ws.link = Link::Up;
+                    ws.focus.focus(window, cx);
+                })
+                .unwrap();
+            // The stage prepaints the pane before the next frame can mount the overlay.
+            for _ in 0..2 {
+                app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            }
+            let (advance, skip) = workspace
+                .update(app, |ws, _, _| {
+                    let focus = ws.current_welcome_focus().expect("the tiled Welcome pane and its footer rendered");
+                    (focus.advance.clone(), focus.skip.clone())
+                })
+                .unwrap();
+            let stroke = |app: &mut App, key: &'static str, expected: &FocusHandle| {
+                app.update_window(workspace.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let keystroke = Keystroke::parse(key).unwrap();
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: keystroke.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                    assert!(expected.is_focused(window), "wrong focus after {key}");
+                })
+                .unwrap();
+            };
+            stroke(app, "tab", &advance);
+            stroke(app, "tab", &skip);
+            stroke(app, "shift-tab", &advance);
+            stroke(app, "escape", &advance);
+            assert!(workspace.read(app).unwrap().is_welcome_block("b1"));
+            stroke(app, "enter", &advance);
+            assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("appearance"));
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn first_name_reads_the_gecos_field() {

@@ -436,6 +436,14 @@ impl Workspace {
         if dispatch == KeyDispatch::Taken {
             return;
         }
+        if !composing
+            && !k.modifiers.modified()
+            && matches!(k.key.as_str(), "enter" | "space")
+            && self.welcome_action_has_focus(window)
+        {
+            // The focused GPUI button owns this press and synthesizes its click on key-up.
+            return;
+        }
         let physical_key = dispatch.physical_key(ev);
         let alt_press_shift = if ev.is_held
             && let Some(KeyRepeat::Terminal { alt_press_shift }) = self.repeat_for(&k.key, physical)
@@ -741,6 +749,9 @@ impl Workspace {
         }
         if composing {
             self.note_pane_key();
+            return;
+        }
+        if !self.overlay_has_keys(window, cx) && self.welcome_tab(back, window, cx) {
             return;
         }
         let key = rex_core::keys::RexKey {
