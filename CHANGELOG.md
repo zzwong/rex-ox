@@ -131,6 +131,7 @@ launch is source only; older entries describe development before that launch.
 - When you use Undo Close in a shared tab, the reopened terminal fits your window instead of the other window (#1365).
 - Rex sends a desktop alert to the replacement notification service if the previous one disappears during delivery. You can still click Focus on alerts the previous service already displayed (#1194).
 - On X11, closing a tab menu with a key still held no longer adds an accent to the next letter you type in the terminal (#1281).
+- rex-tui keeps Undo available after you close a session while the connection drops and comes back twice (#1339).
 - Open Onboarding Session opens the Onboarding session that another app or window created a moment earlier instead of making a second one (#1301).
 - Changing the desktop’s title-bar buttons no longer resizes the terminal while the sidebar toolbar is hidden. Open windows keep their buttons while desktop settings restart, then pick up the new layout or use the default if none is set.
 - rex-tui says what is wrong with a server address it can't use, such as a path, query or bad port, without repeating the address, so a token copied from a service URL doesn't reach stderr (#1129).

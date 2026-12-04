@@ -722,6 +722,15 @@ impl Control {
         *up && *epoch == current && (peer.client_since..=current).contains(&original)
     }
 
+    /// Events on a socket that a newer handshake replaced still arrive in
+    /// order, so attributing them can't require that socket to be live; it
+    /// only needs both handshakes in the latest client chain. This is for
+    /// attributing queued events, not for authorizing requests.
+    pub fn same_client_on_event(&self, original: u64, source: u64) -> bool {
+        let (epoch, peer) = &*self.peer.borrow();
+        peer.client_since <= original && original <= source && source <= *epoch
+    }
+
     /// The SSH forward and generation of this handshake, not the address's
     /// current forward, which may have been replaced in the meantime.
     pub fn ssh_attachment(&self, connection: u64) -> Option<SshAttachment> {
@@ -2131,8 +2140,14 @@ pub(crate) mod tests {
                 assert!(matches!(events.recv().await, Some(Event::Lost(_))));
                 assert!(matches!(events.recv().await, Some(Event::Back { connection, resumed: r })
                     if connection == generation && r == resumed));
+                assert!(!ctl.same_client_on_connection(generation - 1, generation - 1));
                 assert!(ctl.same_client_on_connection(since, generation));
                 assert!(!ctl.same_client_on_connection(since - 1, generation));
+                assert!(ctl.same_client_on_event(since, generation));
+                assert!(!ctl.same_client_on_event(since - 1, generation));
+                assert!(!ctl.same_client_on_event(since, generation + 1));
+                assert!(!ctl.same_client_on_event(generation, generation - 1));
+                assert_eq!(ctl.same_client_on_event(since, generation - 1), since < generation);
             }
             ctl.close();
             advance.send(()).unwrap();

@@ -153,9 +153,11 @@ impl App {
                 if whole_session && !unknown {
                     self.closing.ending = None;
                 }
+                let closed = whole_session && session == self.attachment.session() && self.attachment.is_closed();
                 self.status = Some(match reply {
                     Ok(_) if whole_session => "Session closed".into(),
                     Ok(_) => format!("Closed · {} to undo", self.bindings.shortcut(Command::UndoClose)),
+                    Err(_) if unknown && closed => "Session closed".into(),
                     Err(_) if unknown => CLOSE_UNCONFIRMED.into(),
                     Err(_) => connection_status(self.attachment.control(), connection, "Rex refused the close."),
                 });
@@ -225,11 +227,12 @@ impl App {
         }
         let local = self.closing.ending.as_ref().is_some_and(|(sent, session)| {
             session == self.attachment.session()
-                && (*sent == connection || self.attachment.control().same_client_on_connection(*sent, connection))
+                && (*sent == connection || self.attachment.control().same_client_on_event(*sent, connection))
         });
         if local {
             self.closing.ending = None;
             self.show_closed_session();
+            self.status = Some("Session closed".into());
         }
         local
     }

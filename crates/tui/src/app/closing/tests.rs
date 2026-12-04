@@ -171,6 +171,85 @@ async fn local_destruction_on_the_superseded_request_socket_keeps_the_session_cl
 }
 
 #[tokio::test]
+async fn local_destruction_on_a_superseded_resume_keeps_undo_available() {
+    destruction_on_superseded_connection(true).await;
+}
+
+#[tokio::test]
+async fn destruction_on_a_fresh_client_does_not_complete_the_old_close() {
+    destruction_on_superseded_connection(false).await;
+}
+
+async fn destruction_on_superseded_connection(second_resumed: bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        use crate::app::test_peer::Peer;
+        let (mut app, mut msgs, mut first, listener, mut events) = recovery_fixture().await;
+        command(&mut app, 'S');
+        app.render_to(&mut Vec::new()).unwrap();
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let close = first.next().await;
+        assert_eq!(close["method"], "session.destroy");
+        assert_eq!(close["payload"], json!({"session_id":"s", "undoable":true}));
+        drop(first);
+
+        let mut second = Peer::accept(&listener, 27, second_resumed).await;
+        second
+            .send(json!({"type":"event", "payload":{"type":"session_destroyed", "payload":{"session_id":"s"}}}))
+            .await;
+        let Some(lost @ control::Event::Lost(_)) = events.recv().await else { panic!("expected Lost on 1") };
+        let Some(back @ control::Event::Back { connection: 2, resumed }) = events.recv().await else {
+            panic!("expected Back on 2");
+        };
+        assert_eq!(resumed, second_resumed);
+        let Some(destroyed @ control::Event::Server { connection: 2, .. }) = events.recv().await else {
+            panic!("expected destruction on 2");
+        };
+        drop(second);
+        let mut third = Peer::accept(&listener, 27, true).await;
+        let Some(lost_again @ control::Event::Lost(_)) = events.recv().await else { panic!("expected Lost on 2") };
+        let Some(resumed @ control::Event::Back { connection: 3, resumed: true }) = events.recv().await else {
+            panic!("expected Back on 3");
+        };
+
+        assert!(app.attachment.control().is_up());
+        assert_eq!(app.attachment.control().connection(), 3);
+        assert_eq!(app.on_control(lost), None);
+        assert_eq!(app.on_control(back), None);
+        assert_eq!(app.attachment.generation(), 1);
+        let reason = app.on_control(destroyed);
+        if !second_resumed {
+            assert_eq!(reason.as_deref(), Some("the session was destroyed"));
+            assert!(!app.attachment.is_closed());
+            return;
+        }
+        assert_eq!(reason, None);
+        assert_eq!(app.on_control(lost_again), None);
+        assert_eq!(app.on_control(resumed), None);
+        assert!(app.accepts(3));
+        app.on_msg(msgs.recv().await.unwrap());
+        assert!(app.attachment.is_closed());
+        assert_eq!(app.status.as_deref(), Some("Session closed"));
+        assert_eq!(app.attachment.session(), "s");
+        let mut screen = Vec::new();
+        app.render_to(&mut screen).unwrap();
+        let screen = String::from_utf8(screen).unwrap();
+        assert!(screen.contains("Session closed"));
+        assert!(screen.contains("to undo"));
+        no_request(&mut third).await;
+        command(&mut app, 'U');
+        let undo = third.next().await;
+        assert_eq!(undo["method"], "client.undo_close");
+        third.answer(&undo, json!({"session_id":"s"})).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        let attach = third.next().await;
+        assert_eq!(attach["method"], "session.attach");
+        assert_eq!(attach["payload"]["session_id"], "s");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn a_closed_stream_cannot_mark_its_restored_pane_as_closed() {
     let (mut app, _msgs, _peer, _, _) = recovery_fixture().await;
     let (cancel, _rx) = watch::channel(());
