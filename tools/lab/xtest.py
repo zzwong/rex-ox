@@ -128,6 +128,19 @@ class X11:
     def close(self):
         self.x.XCloseDisplay(self.dpy)
 
+    @contextmanager
+    def keyboard_grab(self):
+        x, d = self.x, self.dpy
+        x.XGrabKeyboard.argtypes = [DISPLAY, XID, INT, INT, INT, XID]
+        x.XUngrabKeyboard.argtypes = [DISPLAY, XID]
+        # Async modes let the server process focus changes during the grab.
+        assert x.XGrabKeyboard(d, x.XDefaultRootWindow(d), False, 1, 1, CURRENT_TIME) == 0
+        try:
+            yield
+        finally:
+            x.XUngrabKeyboard(d, CURRENT_TIME)
+            x.XSync(d, False)
+
     def release_held(self):
         for code in tuple(self.held_keys):
             self.key(code, False)

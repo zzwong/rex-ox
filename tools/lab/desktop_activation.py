@@ -21,7 +21,7 @@ from lab import (_down, _server_start, api_revision, api_revision_env, backend, 
                  display_env, endpoint, gui_start, rex_command, shot, x11_start)
 from ownership_probe import ControlPeer
 from renderer_startup import RendererLab, no_drivers, require_renderer_diagnostic
-from xtest import INT, XEvent, XID
+from xtest import CURRENT_TIME, INT, REVERT_TO_PARENT, XEvent, XID
 
 GTK_LAUNCHER = '''
 imports.gi.versions.Gtk = '4.0';
@@ -265,6 +265,8 @@ printf 'exit=%s\\n' "$?" >> "$LAB_RECEIPT"
         self.focus(self.fixture)
         rank_a = socket_a.stat().st_mtime_ns
         self.checkpoint('delayed-a-background')
+        saved = self.lab.dir / 'state/rex-gui/last-session.json'
+        ids = {label: sid for sid, label in self.inventory()[1].items()}
         owner.send_signal(signal.SIGSTOP)
         try:
             until(lambda: '\tT (stopped)' in Path(f'/proc/{owner.pid}/status').read_text(), 'A did not stop')
@@ -272,14 +274,13 @@ printf 'exit=%s\\n' "$?" >> "$LAB_RECEIPT"
             self.focus(b)
             self.checkpoint('delayed-b-active', 'two')
             assert socket_b.stat().st_mtime_ns > rank_a == socket_a.stat().st_mtime_ns
+            until(lambda: json.loads(saved.read_text())['session_id'] == ids['two'], 'B did not save its session')
             self.focus(self.fixture)
         finally:
             owner.send_signal(signal.SIGCONT)
         # Last-session persistence runs in the focus callback. Wait for it to
         # prove A saw the queued focus-in before exercising desktop activation.
-        saved = self.lab.dir / 'state/rex-gui/last-session.json'
-        one = next(sid for sid, label in self.inventory()[1].items() if label == 'one')
-        until(lambda: json.loads(saved.read_text())['session_id'] == one, 'A did not process the queued focus-in')
+        until(lambda: json.loads(saved.read_text())['session_id'] == ids['one'], 'A did not process the queued focus-in')
         rank_b = socket_b.stat().st_mtime_ns
         print(json.dumps(dict(delayed_a_rank_before=rank_a, delayed_a_rank_after=socket_a.stat().st_mtime_ns,
                               delayed_b_rank=rank_b)), flush=True)
@@ -288,7 +289,79 @@ printf 'exit=%s\\n' "$?" >> "$LAB_RECEIPT"
         except AssertionError:
             self.checkpoint('delayed-focus-failed')
             raise
-        assert socket_a.stat().st_mtime_ns == rank_a and socket_b.stat().st_mtime_ns > rank_b
+        assert socket_b.stat().st_mtime_ns > rank_b
+        self.last_used_paused(a, socket_a, b, socket_b, second)
+        if not self.wayland:
+            self.focus_during_grab(a, socket_a, b, socket_b, second)
+
+    def focus_during_grab(self, a, socket_a, b, socket_b, second):
+        self.focus(a)
+        until(lambda: socket_a.stat().st_mtime_ns > socket_b.stat().st_mtime_ns, 'A did not record focus')
+        self.focus(self.fixture)
+        rank_b = socket_b.stat().st_mtime_ns
+        saved = self.lab.dir / 'state/rex-gui/last-session.json'
+        (session_b,) = (sid for sid, label in self.inventory()[1].items() if label == 'two')
+        second.send_signal(signal.SIGSTOP)
+        try:
+            until(lambda: '\tT (stopped)' in Path(f'/proc/{second.pid}/status').read_text(), 'B did not stop')
+            with self.display.keyboard_grab():
+                x, d = self.display.x, self.display.dpy
+                x.XSetInputFocus(d, b, REVERT_TO_PARENT, CURRENT_TIME)
+
+                def keyboard_focus():
+                    focus, revert = XID(), INT()
+                    x.XGetInputFocus(d, focus, revert)
+                    return focus.value == b
+
+                until(keyboard_focus, 'grab did not move keyboard focus to B')
+                # Leave before ungrabbing or resuming B so neither a normal
+                # FocusIn nor a query of the current focus can rank B.
+                self.focus(self.fixture)
+        finally:
+            second.send_signal(signal.SIGCONT)
+        until(lambda: json.loads(saved.read_text())['session_id'] == session_b, 'B did not process focus during the grab')
+        assert self.focused() == self.fixture
+        self.warm('focus-during-grab', b, 'two')
+        assert socket_b.stat().st_mtime_ns > rank_b
+
+    def last_used_paused(self, a, socket_a, b, socket_b, second):
+        self.focus(a)
+        until(lambda: socket_a.stat().st_mtime_ns > socket_b.stat().st_mtime_ns, 'A did not record focus')
+        self.checkpoint('last-used-a-active', 'one')
+        self.focus(self.fixture)
+        before = (socket_a.stat().st_mtime_ns, socket_b.stat().st_mtime_ns)
+        second.send_signal(signal.SIGSTOP)
+        try:
+            until(lambda: '\tT (stopped)' in Path(f'/proc/{second.pid}/status').read_text(), 'B did not stop')
+            self.focus(b)
+            self.display.run(['text:printf LAST"USEDTWO"\\\\n', 'enter'])
+            self.focus(self.fixture)
+            assert (socket_a.stat().st_mtime_ns, socket_b.stat().st_mtime_ns) == before
+        finally:
+            second.send_signal(signal.SIGCONT)
+        until(lambda: 'LASTUSEDTWO' in self.rex('capture', '-s', 'two', '--trim').splitlines(),
+              'queued input did not reach B')
+        print(json.dumps(dict(last_used=b, ranks_before=before,
+                              ranks_after=[socket_a.stat().st_mtime_ns, socket_b.stat().st_mtime_ns],
+                              display_order=[socket_a.stat().st_atime_ns, socket_b.stat().st_atime_ns])), flush=True)
+        try:
+            self.warm('last-used-paused', b, 'two', gesture=self.wayland)
+        except AssertionError:
+            actual = self.focused()
+            self.checkpoint('last-used-paused-failed', {a: 'one', b: 'two'}.get(actual))
+            raise
+
+    def focus_on_map(self, socket_a, b, sessions_before):
+        # Openbox must focus the window on map, without a pager request.
+        until(lambda: self.focused() == b, 'WM did not focus New Window on map')
+        socket_b = until(lambda: next((p for p in self.lab.run.glob('rex-act1-*/w-*') if p != socket_a), None),
+                         'New Window did not advertise')
+        (label,) = until(lambda: [label for sid, label in self.inventory()[1].items() if sid not in sessions_before],
+                         'New Window did not create a session')
+        rank = socket_b.stat()
+        self.warm('focus-on-map', b, label)
+        assert rank.st_mtime_ns > 0 and 1 <= rank.st_atime <= 5 and rank.st_atime_ns != rank.st_mtime_ns, \
+            'focus on map did not record a display order'
 
     def run(self):
         lab, args = self.lab, self.args
@@ -346,9 +419,13 @@ printf 'exit=%s\\n' "$?" >> "$LAB_RECEIPT"
             until(lambda: any(w[0] == a and w[3] for w in self.windows()), 'workspace not minimized')
             self.focus(self.fixture)
             self.warm('minimized', a, 'one', gesture=self.wayland)
+            (socket_a,) = lab.run.glob('rex-act1-*/w-*')
+            sessions_before = self.inventory()[1]
             self.display.run(['ctrl+shift+p', 'text:New Window', 'enter'])
             b = until(lambda: next(iter(self.workspace_ids() - {a}), 0), 'New Window did not open')
             assert any(w[:2] == [b, named.pid] for w in self.windows())
+            if not self.wayland:
+                self.focus_on_map(socket_a, b, sessions_before)
             self.focus(a)
             self.display.run(['ctrl+shift+comma'])
             settings = self.window(named.pid, 'Settings')

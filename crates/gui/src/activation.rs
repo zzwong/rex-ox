@@ -14,12 +14,13 @@ use std::{
         },
     },
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use gpui_kit::{App, Global, Task, Window, WindowHandle, WindowId};
+use gpui_kit::{App, Global, Platform, Task, Window, WindowHandle, WindowId};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use rustix::{
     fs::{self as at, AtFlags, FlockOperation, Mode, OFlags},
@@ -35,6 +36,10 @@ use tokio::{
 };
 
 use crate::workspace::Workspace;
+
+mod display_focus;
+mod focus_rank;
+use display_focus::{DisplayFocus, WindowKey};
 
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
 const GATE_WAIT: Duration = Duration::from_secs(10);
@@ -145,15 +150,14 @@ impl Scope {
             }
             match fs::symlink_metadata(&path) {
                 Ok(m) if m.file_type().is_socket() && same_user(m.uid()) => {
-                    ranked.push((m.mtime(), m.mtime_nsec(), path))
+                    ranked.push(focus_rank::Candidate::new(path, &m))
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
         }
-        ranked.sort_unstable_by(|a, b| b.cmp(a));
-        Ok(ranked.into_iter().map(|(_, _, path)| path).collect())
+        Ok(focus_rank::newest_first(ranked))
     }
 
     fn handoff(&self, token: Option<&str>, deadline: Instant) -> Result<bool> {
@@ -209,7 +213,7 @@ impl Scope {
         let path = self.path().join(format!("w-{nonce}"));
         at::renameat_with(at::CWD, &*staging, at::CWD, &path, at::RenameFlags::NOREPLACE)?;
         let (stop, stopped) = oneshot::channel();
-        Ok((Advertisement { path, _scope: self.clone(), _stop: stop, pending_focus: None }, stopped))
+        Ok((Advertisement { path, _scope: self.clone(), _stop: stop, pending_focus: None, key: None }, stopped))
     }
 }
 
@@ -254,14 +258,14 @@ fn same_user(uid: u32) -> bool {
 
 fn stamp(path: &Path, active: bool) -> Result<()> {
     let time = if active { clock_gettime(ClockId::Monotonic) } else { Default::default() };
-    set_rank(path, time)
+    set_rank(path, time, None)
 }
 
-fn set_rank(path: &Path, time: rustix::time::Timespec) -> Result<()> {
+fn set_rank(path: &Path, time: rustix::time::Timespec, order: Option<u32>) -> Result<()> {
     at::utimensat(
         at::CWD,
         path,
-        &at::Timestamps { last_access: time, last_modification: time },
+        &at::Timestamps { last_access: focus_rank::access_time(time, order), last_modification: time },
         AtFlags::SYMLINK_NOFOLLOW,
     )?;
     Ok(())
@@ -345,6 +349,7 @@ struct Advertisement {
     _scope: Arc<Scope>,
     _stop: oneshot::Sender<()>,
     pending_focus: Option<Task<()>>,
+    key: Option<WindowKey>,
 }
 
 impl Drop for Advertisement {
@@ -353,27 +358,74 @@ impl Drop for Advertisement {
     }
 }
 
-struct Windows(Arc<Scope>, HashMap<WindowId, Advertisement>);
+struct Windows {
+    scope: Arc<Scope>,
+    entries: HashMap<WindowId, Advertisement>,
+    platform: Option<Rc<dyn Platform>>,
+    reader: Option<DisplayFocus>,
+    wayland_drain: Option<Task<()>>,
+}
 impl Global for Windows {}
 
-pub fn install(scope: Option<Arc<Scope>>, cx: &mut App) {
+impl Windows {
+    fn watch(&mut self, window: &Window) -> Result<Option<WindowKey>> {
+        if let Some(platform) = self.platform.take() {
+            match DisplayFocus::new(window, platform) {
+                Ok(reader) => self.reader = reader,
+                Err(e) => eprintln!("rex-gui: could not create display focus reader: {e:#}"),
+            }
+        }
+        self.reader.as_ref().map(|reader| reader.watch(window)).transpose().map(Option::flatten)
+    }
+
+    fn record(&self, received: rustix::time::Timespec, events: &[(WindowKey, u32)]) {
+        for entry in self.entries.values() {
+            if let Some((_, order)) = events.iter().rev().find(|(key, _)| Some(key) == entry.key.as_ref()) {
+                entry.record_focus(received, Some(*order));
+            }
+        }
+    }
+}
+
+pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx: &mut App) {
     if let Some(scope) = scope {
-        cx.set_global(Windows(scope, HashMap::new()));
+        cx.set_global(Windows { scope, entries: HashMap::new(), platform, reader: None, wayland_drain: None });
         cx.on_window_closed(|cx, id| {
-            cx.global_mut::<Windows>().1.remove(&id);
+            cx.global_mut::<Windows>().entries.remove(&id);
         })
         .detach();
     }
 }
 
 pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx: &mut App) -> Result<()> {
-    let Some(scope) = cx.try_global::<Windows>().map(|w| w.0.clone()) else { return Ok(()) };
+    let Some(scope) = cx.try_global::<Windows>().map(|w| w.scope.clone()) else { return Ok(()) };
     let (listener, staging) = scope.stage()?;
     let listener = {
         let _rt = rt.enter();
         tokio::net::UnixListener::from_std(listener)?
     };
-    let (entry, stop) = scope.advertise(staging, handle.is_active(cx).unwrap_or(false))?;
+    let key = handle.update(cx, |_, window, cx| cx.global_mut::<Windows>().watch(window).ok().flatten())?;
+    let (mut entry, stop) = scope.advertise(staging, handle.is_active(cx).unwrap_or(false))?;
+    entry.key = key;
+    let windows = cx.global::<Windows>();
+    if windows.wayland_drain.is_none()
+        && let Some(DisplayFocus::Wayland(reader)) = &windows.reader
+    {
+        let (worker, mut ready) = reader.background_drain(cx.background_executor().clone());
+        let drain = cx.spawn(async move |cx| {
+            let _worker = worker;
+            while ready.recv().await.is_some() {
+                cx.update(|cx| {
+                    let windows = cx.global::<Windows>();
+                    if let Some(DisplayFocus::Wayland(reader)) = &windows.reader {
+                        windows.record(clock_gettime(ClockId::Monotonic), &reader.take_focus());
+                    }
+                });
+            }
+            cx.update(|cx| cx.global_mut::<Windows>().reader = None);
+        });
+        cx.global_mut::<Windows>().wayland_drain = Some(drain);
+    }
     let (tx, mut rx) = mpsc::channel(1);
     rt.spawn(async move { serve(|| async { listener.accept().await.map(|(stream, _)| stream) }, stop, tx).await });
     cx.spawn(async move |cx| {
@@ -396,18 +448,36 @@ pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx:
         }
     })
     .detach();
-    cx.global_mut::<Windows>().1.insert(handle.window_id(), entry);
+    cx.global_mut::<Windows>().entries.insert(handle.window_id(), entry);
     Ok(())
 }
 
 pub fn focus_changed(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let Some(entry) = cx.try_global::<Windows>().and_then(|w| w.1.get(&id)) else { return };
+    let Some(entry) = cx.try_global::<Windows>().and_then(|w| w.entries.get(&id)) else { return };
+    let active = window.is_window_active();
+    let received = clock_gettime(ClockId::Monotonic);
+    if active && let Some(key) = &entry.key {
+        let windows = cx.global::<Windows>();
+        if let Some(reader) = &windows.reader {
+            match reader.read(key) {
+                Ok(events) => {
+                    windows.record(received, &events);
+                    return;
+                }
+                Err(_) => {
+                    let windows = cx.global_mut::<Windows>();
+                    windows.wayland_drain = None;
+                    windows.reader = None;
+                }
+            }
+        }
+    }
     let mut pending = None;
-    if window.is_window_active() {
-        let received = clock_gettime(ClockId::Monotonic);
+    if active {
+        let entry = &cx.global::<Windows>().entries[&id];
         match x11_has_focus(window) {
-            Some(true) => entry.record_focus(received),
+            Some(true) => entry.record_focus(received, None),
             Some(false) => {}
             None => {
                 // Wayland exposes focus through events only. A stalled client can
@@ -415,21 +485,21 @@ pub fn focus_changed(window: &Window, cx: &mut App) {
                 pending = Some(cx.spawn(async move |cx| {
                     cx.update(|cx| {
                         if WindowHandle::<Workspace>::new(id).is_active(cx) == Some(true)
-                            && let Some(entry) = cx.global::<Windows>().1.get(&id)
+                            && let Some(entry) = cx.global::<Windows>().entries.get(&id)
                         {
-                            entry.record_focus(received);
+                            entry.record_focus(received, None);
                         }
                     });
                 }));
             }
         }
     }
-    cx.global_mut::<Windows>().1.get_mut(&id).unwrap().pending_focus = pending;
+    cx.global_mut::<Windows>().entries.get_mut(&id).unwrap().pending_focus = pending;
 }
 
 impl Advertisement {
-    fn record_focus(&self, received: rustix::time::Timespec) {
-        if let Err(e) = set_rank(&self.path, received) {
+    fn record_focus(&self, received: rustix::time::Timespec, order: Option<u32>) {
+        if let Err(e) = set_rank(&self.path, received, order) {
             eprintln!("rex-gui: could not record workspace focus: {e:#}");
         }
     }

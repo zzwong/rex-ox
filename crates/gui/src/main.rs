@@ -226,7 +226,7 @@ fn main() -> Result<ExitCode> {
     // SAFETY: Neither the Tokio runtime nor any other threads have started.
     let (platform, pane_clipboard) =
         unsafe { gpui_linux::current_platform_with_pane_clipboard(false, activation_token) };
-    let application = gpui_kit::Application::with_platform(platform);
+    let application = gpui_kit::Application::with_platform(platform.clone());
 
     // The network side runs on tokio; GPUI runs its own executor on the
     // main thread and talks to it through channels.
@@ -295,7 +295,7 @@ fn main() -> Result<ExitCode> {
             explicit_server.is_some() && !(server::is_local(&server) && server::same_server(&server, &local_server));
         // Closing the source during a transfer can leave no windows until its reply arrives.
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
-        activation::install(scope, cx);
+        activation::install(scope, Some(platform), cx);
         let publication =
             if gate.is_some() { activation::Publication::Required } else { activation::Publication::BestEffort };
         let opened = workspace::open_workspace(

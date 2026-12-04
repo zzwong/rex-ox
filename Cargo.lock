@@ -6201,6 +6201,7 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "usvg 0.46.0",
+ "wayland-client",
  "x11rb",
  "zbus 6.5.0",
 ]

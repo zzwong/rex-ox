@@ -188,6 +188,24 @@ fn focus_order_survives_minimize_and_close_and_gone_does_not_consume_token() {
 }
 
 #[test]
+fn socket_ranking_uses_display_focus_order_not_processing_order() {
+    let dir = private_runtime();
+    let (s, _a, a, _arx) = provider(dir.path(), false);
+    let (_, _b, b, _brx) = provider(dir.path(), false);
+    let stamp = |entry: &Advertisement, received, order| {
+        set_rank(&entry.path, rustix::time::Timespec { tv_sec: received, tv_nsec: 0 }, Some(order)).unwrap();
+    };
+
+    stamp(&b, 20, 200);
+    stamp(&a, 30, 100);
+    let b_in_scope = s.path().join(b.path.file_name().unwrap());
+    assert_eq!(s.candidates().unwrap(), [b_in_scope.clone(), a.path.clone()]);
+
+    stamp(&a, 40, 300);
+    assert_eq!(s.candidates().unwrap(), [a.path.clone(), b_in_scope]);
+}
+
+#[test]
 fn lost_and_stalled_replies_do_not_select_a_second_window() {
     for outcome in [None, Some(0xff), Some(HANDLED)] {
         let dir = private_runtime();
@@ -217,7 +235,7 @@ fn lost_and_stalled_replies_do_not_select_a_second_window() {
 
 #[test]
 fn workspace_advertisement_lives_with_the_window_not_its_root() {
-    use crate::workspace::tests::{test_workspace_root, with_test_clipboard_workspace};
+    use crate::workspace::tests::{test_workspace_root_at, with_test_clipboard_workspace};
     use gpui_kit::AppContext as _;
 
     with_test_clipboard_workspace(
@@ -228,18 +246,22 @@ fn workspace_advertisement_lives_with_the_window_not_its_root() {
             let s = scope(dir.path());
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             app.update(|cx| {
-                install(Some(s.clone()), cx);
+                install(Some(s.clone()), None, cx);
                 let auxiliary = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
                 publish(w, rt.handle(), cx).unwrap();
                 let candidates = s.candidates().unwrap();
                 assert_eq!(candidates.len(), 1);
                 auxiliary.update(cx, |_, window, _| window.activate_window()).unwrap();
                 let original = w.entity(cx).unwrap();
-                w.update(cx, |_, window, cx| {
-                    window.replace_root(cx, |window, cx| test_workspace_root(rt.handle(), window, cx));
+                w.update(cx, |ws, window, cx| {
+                    assert_ne!(ws.endpoint(), "replacement-host");
+                    window.replace_root(cx, |window, cx| {
+                        test_workspace_root_at(rt.handle(), "replacement-host", window, cx)
+                    });
                 })
                 .unwrap();
                 assert_ne!(original, w.entity(cx).unwrap());
+                assert_eq!(w.read(cx).unwrap().endpoint(), "replacement-host");
                 assert_eq!(s.candidates().unwrap(), candidates);
                 w.update(cx, |_, window, _| window.remove_window()).unwrap();
                 assert!(s.candidates().unwrap().is_empty());

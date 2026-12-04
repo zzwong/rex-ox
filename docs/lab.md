@@ -1025,9 +1025,14 @@ revision to expect. Run `--smoke` with snapshot.2683 at r25 and r20. The
 driver records workspace and focus IDs, app clients, sessions, screenshots
 and fresh pane input. A focused GTK launcher on GNOME receives F8 and executes the bare
 binary with a compositor token. The driver records token presence, not
-its value. The full run also pauses one workspace process while another
-gains focus and checks that relaunch still selects the newer workspace.
-Use a non-root account for the read-only storage checks.
+its value. The full run pauses one workspace while another gains focus and
+checks that delayed events don't change which workspace relaunch raises. It
+then sends input to a paused workspace and returns to the launcher before
+resuming it. Once the input reaches that workspace, relaunch must raise it
+and send the next keystroke there. On X11, the full run also relaunches
+while Openbox's newly mapped workspace has focus, and after focus passes
+through a paused workspace during a synthetic keyboard grab. Use a non-root
+account for the read-only storage checks.
 A headless lab does not qualify a physical desktop's launcher or window manager.
 
 To check a warm launch manually, spawn a **bare** process with the lab
