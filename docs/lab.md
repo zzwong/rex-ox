@@ -22,6 +22,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
+| `tab_drag_out.py` | window-local tab drag events and request comparison on X11 and Wayland |
 | `down`, `check` | stop everything; list anything still running |
 
 `lab.py` uses Python's standard library, run with `python3 -I`. The lab is
@@ -853,6 +854,56 @@ closes Settings itself in rex-gui. A normal X11 window-manager close
 request (`WM_DELETE_WINDOW`) does close it. Bare Xvfb supplies no Close
 button: use a GNOME lab to test the window controls, or restart rex-gui
 with `gui stop` and `gui start` to dismiss Settings on bare Xvfb.
+
+## Trace tab drags past the window edge
+
+Build the marker-enabled GUI. Run each backend with a fresh lab name and
+preview.25 at r24 or stable 1.0.1 at its default r30:
+
+```sh
+cargo build --locked -p rex-gui --features terminal-bench
+tools/lab/tab_drag_out.py drag-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24
+tools/lab/tab_drag_out.py drag-w30 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 30
+```
+
+The driver needs Python with GTK 4 introspection for a non-Rex window. It
+also opens a second Rex workspace. It uses native Wayland on headless GNOME
+or Xvfb at 1.25×, with animations on. Pass `--shots` to save screenshots in
+an existing directory outside the lab. Use a short private `TMPDIR` outside
+`/tmp`. The driver stops the display, server, and clients before returning.
+
+For each layout the driver repeats the same drags with tracing off and on.
+It compares ordered request names from both GUI profiles, without arguments,
+and checks session membership, tab order, selection and live GUI attachments.
+Both runs delay the reorder reply by 500 ms so the normal view notification
+can trigger its read first. This keeps the comparison from depending on
+which refresh wins the race. Releasing after returning over a different tab
+still reorders. Releasing outside doesn't. The lost-grab case deliberately
+activates the other window and hides the source while the button is held.
+
+The marker build writes at most 4,096 events per process plus a truncation
+notice to stderr, and only when the lab opts in. It writes no terminal text,
+titles, absolute pointer positions, or GUI-managed log files. Each JSON gesture
+reports the receiving surface, local position, logical size, scale, button,
+and event order. The Wayland result uses the last motion on the source
+surface, not the button event's cached position or a desktop pointer query.
+A missing or unusable release is marked `blocked` on that sequence. The
+forced loss is a cancellation control, not grounds to reject every drag on
+that backend. The driver exits nonzero for a request mismatch, a changed
+server outcome, or an unexpected event sequence or unusable release in the
+unforced cases.
+
+At r24 and r30, each display delivered one source-window release with a
+usable position in all 16 unforced cases per revision. This includes crossing
+both the second Rex workspace and the non-Rex window. On GNOME, a release
+just past the visible frame was still inside the surface's shadow margin.
+After forced focus loss and hiding the source, X11 delivered no source release
+in four of four cases: completion is blocked for that sequence. Native GNOME
+Wayland delivered one release after cancellation in four of four cases. A
+later gesture must not treat that release as a drop. These results don't
+qualify physical devices or other compositors.
 
 ## Check Compose after closing a tab menu
 

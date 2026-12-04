@@ -297,6 +297,10 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
+                #[cfg(feature = "terminal-bench")]
+                if ev.keystroke.key == "escape" {
+                    crate::terminal_bench::tab_drag::while_held(window, "escape");
+                }
                 if ev.keystroke.key == "escape" && ws.escape_tiled_drag() {
                     window.prevent_default();
                     cx.stop_propagation();

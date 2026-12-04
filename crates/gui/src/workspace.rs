@@ -1108,6 +1108,8 @@ impl Workspace {
                 ws.header_press = None;
                 ws.sidebar_top_press = None;
                 // A platform grab can deliver the release after deactivation.
+                #[cfg(feature = "terminal-bench")]
+                crate::terminal_bench::tab_drag::while_held(window, "activation-loss");
                 ws.cancel_shelf_press();
                 ws.cancel_tiled_drag();
                 ws.cancel_geometry_capture();

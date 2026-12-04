@@ -87,3 +87,20 @@ class OwnershipAudit:
                         return f"{line} grid={grid[0]}x{grid[1]}"
                 return line
         return None
+
+
+class RequestAudit(OwnershipAudit):
+    """Compare all request names without retaining any arguments or input."""
+
+    def __call__(self, message, upward):
+        message = obj(message)
+        if upward and message.get("type") == "request":
+            name = self.name(message.get("method"))
+            if name == "block.method":
+                name += "/" + self.name(obj(message.get("payload")).get("method"))
+            return "request-name " + name
+        return super().__call__(message, upward)
+
+    @staticmethod
+    def name(value):
+        return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", value) else "unknown"

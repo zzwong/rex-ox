@@ -318,7 +318,7 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
               bounds: bool | Path = False, *, api_revision: int | None = None, gui_path: Path | None = None,
               x11_session_bus: bool = False, terminal_trace: Path | None = None, actor: str | None = None,
               gnome_timeout: float | None = None, font_timeout: float | None = None,
-              relay_as_local: bool = False, vulkan_driver: Path | None = None):
+              relay_as_local: bool = False, vulkan_driver: Path | None = None, tab_drag_trace: bool = False):
     binary = str(Path(binary).resolve())
     if terminal_trace is not None and not terminal_trace.resolve().is_relative_to(lab.dir):
         raise SystemExit("the terminal trace must stay inside the lab")
@@ -356,7 +356,7 @@ def gui_start(lab: Lab, binary: str, session: str | None, relay: bool, settings:
     with lab.state_lock(), backend(lab, gnome_timeout=gnome_timeout) as display:
         probe = bounds if isinstance(bounds, Path) else lab.dir / "bounds.jsonl"
         open_log = profile / "open.log" if actor else lab.dir / "logs" / "open.log"
-        env = lab.env(REX_GUI_MOTION=motion, REX_GUI_OPEN_LOG=open_log,
+        env = lab.env(REX_GUI_MOTION=motion, REX_GUI_OPEN_LOG=open_log, REX_TAB_DRAG_TRACE=int(tab_drag_trace),
                       **({"REX_GUI_BOUNDS": probe} if bounds else {}), **display_env(lab),
                       **({"REX_TERM_BENCH_LOG": terminal_trace} if terminal_trace else {}),
                       **api_revision_env(api_revision), **private)

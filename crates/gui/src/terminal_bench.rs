@@ -13,6 +13,8 @@ use gpui_kit::WindowId;
 use gpui_linux::AtlasFrameStats;
 use rustix::time::{ClockId, clock_gettime};
 
+pub(crate) mod tab_drag;
+
 struct Trace {
     file: BufWriter<File>,
     markers: Vec<[u8; 8]>,

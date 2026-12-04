@@ -13,6 +13,9 @@ use crate::{
 
 mod session_labels;
 
+#[cfg(feature = "terminal-bench")]
+use crate::terminal_bench::tab_drag as trace;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub host: String,
@@ -103,6 +106,14 @@ pub(crate) fn press(row: Stateful<Div>, grab: Option<Grab>, cx: &Context<Workspa
         if ev.button == MouseButton::Left && ws.is_connected() && track.contains(ev.position) {
             let scope = ws.tab_transfer_scope();
             ws.tab_reorder.arm(scope, track.clone(), tab.clone(), start, ev.position);
+            #[cfg(feature = "terminal-bench")]
+            if let Some(drag) = &mut ws.tab_reorder.drag {
+                let lane = match track.lane.axis {
+                    Axis::X => "press-toolbar",
+                    Axis::Y => "press-sidebar",
+                };
+                drag.trace = trace::press(window, ev.position, lane);
+            }
         }
     }))
 }
@@ -287,7 +298,20 @@ impl TabReorder {
     }
 
     pub fn cancel(&mut self) -> bool {
+        #[cfg(feature = "terminal-bench")]
+        self.trace_cancel();
         self.end_drag().is_some()
+    }
+
+    #[cfg(feature = "terminal-bench")]
+    fn trace_cancel(&self) {
+        trace::cancel(self.drag.as_ref().and_then(|drag| drag.trace));
+    }
+
+    fn forget_drag(&mut self) {
+        #[cfg(feature = "terminal-bench")]
+        self.trace_cancel();
+        self.drag = None;
     }
 
     pub fn landed(&mut self) {
@@ -307,7 +331,7 @@ impl TabReorder {
 
     pub fn end_frame(&mut self, now: Instant) {
         if !std::mem::take(&mut self.seen) {
-            self.drag = None;
+            self.forget_drag();
             self.landing = None;
         }
         if let Some(landing) = &mut self.landing {
@@ -418,7 +442,19 @@ impl TabReorder {
     fn arm(&mut self, scope: Option<Scope>, track: Rc<Track>, tab: String, start: f32, press: Point<Pixels>) {
         self.landing = None;
         let origin = track.area.get().origin;
-        self.drag = Some(Drag { scope, track, tab, start, press, pointer: press, origin, started: false, frame: None });
+        self.drag = Some(Drag {
+            scope,
+            track,
+            tab,
+            start,
+            press,
+            pointer: press,
+            origin,
+            started: false,
+            frame: None,
+            #[cfg(feature = "terminal-bench")]
+            trace: None,
+        });
     }
 
     fn moved(&mut self, position: Point<Pixels>) -> bool {
@@ -489,6 +525,8 @@ struct Drag {
     /// The last frame drawn while dragging, which holds the slots a drop
     /// lands in. A press starts without one: the next frame brings it.
     frame: Option<Rc<Frame>>,
+    #[cfg(feature = "terminal-bench")]
+    trace: Option<u32>,
 }
 
 impl Drag {
@@ -647,13 +685,19 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = pressed.update(cx, |ws, _| {
-                        ws.tab_reorder.drag = None;
+                        ws.tab_reorder.forget_drag();
                         ws.tab_reorder.suppress_click = false;
                     });
+                    #[cfg(feature = "terminal-bench")]
+                    trace::new_left_down();
                 }
             });
             let moved = this.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                #[cfg(feature = "terminal-bench")]
+                if phase == DispatchPhase::Capture {
+                    trace::motion(window, ev.position, ev.pressed_button);
+                }
                 if phase == DispatchPhase::Capture
                     && let Some(ws) = moved.upgrade()
                     && ws.read(cx).tab_reorder.drag.is_some()
@@ -672,6 +716,11 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
             });
             let released = this.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                // The release can arrive even after Escape or deactivation cleared the reorder.
+                #[cfg(feature = "terminal-bench")]
+                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                    trace::release(window, ev.position);
+                }
                 if phase == DispatchPhase::Capture
                     && ev.button == MouseButton::Left
                     && let Some(ws) = released.upgrade()
