@@ -282,8 +282,8 @@ pub(super) mod tests {
         workspace::{
             Command, Link,
             tests::{
-                TestPeer, accept_test_stream_as, open_test_workspace, test_workspace_root,
-                with_test_clipboard_workspace, with_test_workspace_using,
+                TestPeer, accept_test_stream_as, open_test_workspace, reinstall_test_control_at_accepted_epoch,
+                test_workspace_root, with_test_clipboard_workspace, with_test_workspace_using,
             },
         },
     };
@@ -806,7 +806,7 @@ pub(super) mod tests {
                     let request = expect_read(&mut peer, id, 0);
                     app.update(|cx| match changed {
                         "session" => workspace.update(cx, |ws, _| ws.session_id = "not shown".into()),
-                        "incarnation" => workspace.update(cx, |ws, _| ws.control_incarnation += 1),
+                        "incarnation" => workspace.update(cx, |ws, _| reinstall_test_control_at_accepted_epoch(ws)),
                         "connection" => workspace.update(cx, |ws, _| ws.control_connection += 1),
                         "newer copy" => {
                             deliver(handle, "shown", "focused", "newer copy", cx);

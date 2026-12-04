@@ -320,6 +320,21 @@ pub(crate) fn install_test_terminal_control(
     ws.session_id = "fixture".into();
     ws.view = focused_pane_view("com.superlogical.terminal.shell");
     ws.link = Link::Up;
+    install_test_control(ws, ctl, rt, report);
+}
+
+/// Reinstall the installed control on the same root as a new installation at the epoch it
+/// already accepted. A new control numbers its first socket like the one it replaced, so only
+/// the incarnation tells the two installations apart. The shown session and view are kept,
+/// and the socket stays live, so a reply already requested on it still arrives.
+pub(crate) fn reinstall_test_control_at_accepted_epoch(ws: &mut Workspace) {
+    let ctl = ws.installed_control().expect("a control to reinstall").clone();
+    assert_eq!(ctl.connection(), ws.accepted_epoch(), "the reinstall must collide with the accepted epoch");
+    let rt = ws.rt.clone();
+    install_test_control(ws, ctl, rt, |error| panic!("{error}"));
+}
+
+fn install_test_control(ws: &mut Workspace, ctl: Control, rt: Handle, report: impl Fn(String) + Send + Sync + 'static) {
     ws.control_incarnation += 1;
     ws.control_connection = ctl.connection();
     ws.attachment_connection = ws.control_connection;
@@ -420,6 +435,25 @@ fn a_live_socket_is_neither_an_observed_back_nor_direct_attachment() {
             .unwrap();
         },
     );
+}
+
+#[::core::prelude::v1::test]
+fn a_same_epoch_reinstall_changes_only_the_incarnation() {
+    with_test_workspace(module_path!(), "a_same_epoch_reinstall_changes_only_the_incarnation", |ws, app| {
+        let _peer = ws
+            .update(app, |ws, _, _| {
+                let peer = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
+                let (incarnation, epoch, shown) = (ws.incarnation(), ws.accepted_epoch(), ws.snapshot().raw().clone());
+                reinstall_test_control_at_accepted_epoch(ws);
+                assert_eq!(ws.incarnation(), incarnation + 1);
+                assert_eq!((ws.accepted_epoch(), ws.last_direct_epoch()), (epoch, epoch));
+                assert!(ws.current_control(epoch));
+                assert_eq!(ws.shown_id(), "fixture");
+                assert_eq!(ws.snapshot().raw(), &shown);
+                peer
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
