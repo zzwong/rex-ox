@@ -232,7 +232,11 @@ impl X11Size {
                 if special.current != current {
                     special.current = current;
                     special.changed = true;
-                    if let Some(candidate) = special.candidate.take() {
+                    // A resize in a special mode does not prove the pre-flag
+                    // size was normal; it can be the preceding special frame.
+                    if let Some(candidate) = special.candidate.take()
+                        && self.normal.is_none()
+                    {
                         self.remember(candidate);
                     }
                 }
@@ -544,6 +548,30 @@ mod tests {
         assert_eq!(state.settle(Sample::X11Special(large), true), expected);
         state.observe(Sample::X11Normal(normal), Some(Sample::X11Special(large)));
         assert_eq!(state.settle(Sample::X11Normal(normal), false), expected);
+    }
+
+    #[test]
+    fn x11_nested_special_geometry_keeps_the_last_settled_normal_size() {
+        let mut state = State::default();
+        let id = WindowId::from(1);
+        let normal = [900., 620.];
+        let maximized = [1540., 940.];
+        let fullscreen = [1600., 1000.];
+        let expected = Some(Record::normal(normal));
+
+        assert!(state.update(id, true, Sample::X11Normal(normal)));
+        assert_eq!(state.record(false), expected);
+        // X11 can deliver Configure before the maximized flag.
+        assert!(state.update(id, true, Sample::X11Normal(maximized)));
+        assert!(state.update(id, true, Sample::X11Special(maximized)));
+        assert_eq!(state.record(false), None);
+        assert!(state.update(id, true, Sample::X11Special(fullscreen)));
+        assert_eq!(state.record(false), expected);
+        assert_eq!(state.record(true), expected);
+
+        assert!(state.update(id, true, Sample::X11Special(maximized)));
+        assert_eq!(state.record(false), expected);
+        assert_eq!(state.record(true), expected);
     }
 
     #[test]
