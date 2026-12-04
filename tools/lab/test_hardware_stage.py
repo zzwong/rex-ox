@@ -22,6 +22,8 @@ from paths import DEFAULT_SCRATCH, require_socket_room  # noqa: E402
 BUNDLE_DIRECTORY = "rex-ox-kit-" + "X" * 12
 # The budget paths.require_socket_room enforces for the kit's login socket.
 SOCKET_LIMIT = 107
+# tempfile.mkdtemp names its directory tmp followed by eight random characters.
+MKDTEMP_DIRECTORY = "tmp" + "X" * 8
 
 
 def short_root(bases=None):
@@ -36,7 +38,7 @@ def short_root(bases=None):
         if base == Path("/tmp") or Path("/tmp") in base.parents:
             continue
         try:
-            require_socket_room(base / "rex-hw" / BUNDLE_DIRECTORY / DEFAULT_SCRATCH)
+            require_socket_room(base / MKDTEMP_DIRECTORY / "rex-hw" / BUNDLE_DIRECTORY / DEFAULT_SCRATCH)
         except ValueError:
             continue
         try:
