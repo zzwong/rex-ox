@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use serde_json::json;
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::Message;
+use unicode_width::UnicodeWidthStr;
 
 #[path = "../src/app/test_peer.rs"]
 mod test_peer;
@@ -195,6 +196,71 @@ async fn json_listing_writes_only_ids_and_labels_in_server_order() {
         assert!(output.stderr.is_empty());
         assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
     }
+}
+
+/// The plain listing is text for a terminal, so a label or ID that carries a
+/// control character, a bidi override or a line separator is escaped instead
+/// of splitting the row, reordering it or moving the cursor. Padding follows
+/// the displayed label, with a bound, so one long name doesn't push every
+/// other row across the terminal.
+#[tokio::test]
+async fn plain_listing_escapes_controls_and_bounds_the_label_column() {
+    let ids = ["session:A", "session:B", "session:C\u{1}", "session:D", "session:E"];
+    let long = "x".repeat(200);
+    let sessions = json!([
+        {"session_id":ids[0], "label":"Build 雪"},
+        {"session_id":ids[1], "label":"two\nlines\u{1b}[31m red\u{7f}\u{9b}82"},
+        {"session_id":ids[2], "label":""},
+        {"session_id":ids[3], "label":long},
+        {"session_id":ids[4], "label":"evil\u{202e}gnp.exe\u{2028}next\u{2066}"},
+    ]);
+    let output = exchange(&["ls"], 27, async |peer| {
+        let subscribe = peer.next().await;
+        assert_eq!(subscribe["method"], "session.attach_all");
+        peer.answer(&subscribe, json!({})).await;
+        let list = peer.next().await;
+        assert_eq!(list["method"], "session.list");
+        peer.answer(&list, json!({"sessions": sessions.clone()})).await;
+        for id in ids {
+            let view = peer.next().await;
+            assert_eq!(view["method"], "session.view");
+            assert_eq!(view["payload"]["session_id"], id);
+            // Rex omits `windows` for an empty session.
+            peer.answer(&view, json!({"revision": 1, "session_id": id})).await;
+        }
+    })
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(text.ends_with('\n'), "{text:?}");
+    let lines: Vec<&str> = text.strip_suffix('\n').unwrap().split('\n').collect();
+    assert_eq!(lines.len(), ids.len(), "{text:?}");
+    // A bidi override, a line or paragraph separator and an isolate can't
+    // reach the terminal, where they would reorder or split the row.
+    let reorders = |ch: char| matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    for line in &lines {
+        assert!(!line.chars().any(char::is_control), "{line:?}");
+        assert!(!line.chars().any(reorders), "{line:?}");
+    }
+    assert!(lines[0].starts_with("Build 雪"), "{text:?}");
+    assert!(lines[0].contains("session:A"), "{text:?}");
+    let escaped = r"two\u{a}lines\u{1b}[31m red\u{7f}\u{9b}82";
+    assert!(lines[1].starts_with(escaped), "{text:?}");
+    assert!(lines[2].contains("session:C\\u{1}"), "{text:?}");
+    assert!(lines[3].starts_with(&long), "{text:?}");
+    let override_label = r"evil\u{202e}gnp.exe\u{2028}next\u{2066}";
+    assert!(lines[4].starts_with(override_label), "{text:?}");
+    assert!(lines[4].contains("session:E"), "{text:?}");
+    let columns: Vec<usize> = lines.iter().map(|line| line[..line.find("0 windows").unwrap()].width()).collect();
+    // Labels shorter than the bound share one column, held to the bound even
+    // though the widest label here is far longer; a longer label prints in
+    // full without padding the other rows out to its own width.
+    assert_eq!(columns[0], columns[2], "{columns:?} {text:?}");
+    assert_eq!(columns[0], columns[4], "{columns:?} {text:?}");
+    assert!(columns[0] <= 42, "{columns:?} {text:?}");
+    assert_eq!(columns[1], escaped.width() + 2, "{columns:?} {text:?}");
+    assert_eq!(columns[3], long.len() + 2, "{columns:?} {text:?}");
 }
 
 #[tokio::test]

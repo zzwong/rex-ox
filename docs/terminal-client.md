@@ -63,6 +63,14 @@ Exit status is 0 when the list is written, 1 on connection, read or
 output failure, and 2 for invalid command-line arguments. Errors go
 to stderr. Connection and inventory failures leave stdout empty.
 
+`ls` writes one line per session: the label, the window count, then the
+ID. A label or ID that contains a control character, a bidi formatting
+character or a line or paragraph separator is written with it escaped,
+as in `\u{a}` for a newline, `\u{1b}` for an escape or `\u{202e}` for a
+right-to-left override, so one session stays on one line and in order.
+The label column is padded up to 40 columns; a longer label prints in
+full without widening the other rows.
+
 `-S` takes a socket path, `unix://PATH`, or a host. A host is reached over
 HTTPS, which is how a Rex server with built-in Tailscale turned on is
 reachable from the rest of the tailnet; `rex server status` on that machine

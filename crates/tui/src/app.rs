@@ -20,6 +20,7 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
 };
+use unicode_width::UnicodeWidthStr as _;
 
 use rex_core::{
     control::{self, Control},
@@ -59,6 +60,7 @@ mod attachment;
 mod clipboard;
 mod closing;
 mod display_fence;
+mod display_text;
 mod floats;
 mod forwarding;
 mod navigation;
@@ -3381,16 +3383,40 @@ pub async fn list(server: &str) -> Result<()> {
     if sessions.is_empty() {
         println!("no sessions");
     }
-    let widest = sessions.iter().map(|s| s.label.chars().count()).max().unwrap_or(0);
+    let mut rows = Vec::with_capacity(sessions.len());
     for s in &sessions {
         let view = ctl.call("session.view", json!({"session_id": s.id})).await.unwrap_or_default();
         let view = if view.get("view").is_some() { &view["view"] } else { &view };
         let n = view["windows"].as_array().map_or(0, Vec::len);
         let windows = if n == 1 { "1 window".to_owned() } else { format!("{n} windows") };
-        println!("{:<widest$}  {windows:<10}  {}", s.label, s.id);
+        rows.push((listing_text(&s.label), windows, listing_text(&s.id)));
+    }
+    let label_column = rows.iter().map(|(label, ..)| label.width()).max().unwrap_or(0).min(LIST_LABEL_COLUMNS);
+    for (label, windows, id) in rows {
+        let pad = " ".repeat(label_column.saturating_sub(label.width()));
+        println!("{label}{pad}  {windows:<10}  {id}");
     }
     ctl.close();
     Ok(())
+}
+
+/// The widest label column the plain listing pads to, so one outlying name
+/// doesn't push every other row across the terminal.
+const LIST_LABEL_COLUMNS: usize = 40;
+
+/// A server string as one line of terminal text: anything a terminal would
+/// carry out rather than show, such as a control character or a bidi override,
+/// becomes a visible escape, so a label can't split the row or move the cursor.
+fn listing_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if display_text::safe_character(c) {
+            out.push(c);
+        } else {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -3402,8 +3428,6 @@ mod terminal_key_tests;
 #[cfg(test)]
 mod tests {
     use std::io;
-
-    use unicode_width::UnicodeWidthStr as _;
 
     use super::{test_peer::Peer, *};
 

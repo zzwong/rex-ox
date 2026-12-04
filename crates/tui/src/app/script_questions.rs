@@ -21,7 +21,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use super::{App, AppMsg};
+use super::{App, AppMsg, display_text::safe_character};
 use crate::{
     frame::{BOLD, Cell, CursorState, Frame},
     layout::Rect,
@@ -409,11 +409,6 @@ fn icon_notice(unknown: &[(String, String)]) -> Option<String> {
         n => format!(", and {} more items do", n - 1),
     };
     Some(format!("Item \u{201c}{}\u{201d} names an unknown icon \u{201c}{}\u{201d}{more}", notice_id(id), name))
-}
-
-fn safe_character(ch: char) -> bool {
-    !ch.is_control()
-        && !matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn label(text: &str) -> String {
