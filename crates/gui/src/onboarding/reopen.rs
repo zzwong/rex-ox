@@ -105,7 +105,16 @@ impl Workspace {
                     }
                 }
             };
-            match locate(&sessions, &current, read).await? {
+            let mut found = locate(&sessions, &current, &read).await?;
+            if found == Reopen::New {
+                // Another client can create the session while the list is in
+                // flight, so look again right before creating one. Only
+                // sessions that are new or renamed since need reading.
+                let (fresh, _) = socket.list_sessions().await?;
+                let unseen: Vec<SessionEntry> = fresh.into_iter().filter(|s| !sessions.contains(s)).collect();
+                found = locate(&unseen, &current, &read).await?;
+            }
+            match found {
                 Reopen::Found { session, block } => {
                     // Its tab need not be the session's active one. If the
                     // focus fails, the session still opens on its own tab.

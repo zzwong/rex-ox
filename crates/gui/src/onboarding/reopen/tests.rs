@@ -113,9 +113,10 @@ async fn answer(peer: &mut TestPeer, rpc: &Value, payload: Value) {
     peer.send(Message::text(response.to_string())).await.unwrap();
 }
 
-/// Starts a reopen from session `main` against a server whose sessions and
-/// views are given, and checks the requests it made up to the attach.
-fn reopen_requests(name: &'static str, sessions: Value, views: Value, created: Value) {
+/// Starts a reopen from session `main` against a server whose views are
+/// given, and checks the requests it made up to the attach. Each
+/// `session.list` gets the next of `lists`, then the last again.
+fn reopen_requests(name: &'static str, lists: Vec<Value>, views: Value, created: Value) {
     with_test_workspace(module_path!(), name, move |handle, app| {
         handle
             .update(app, |ws, _, _| {
@@ -123,21 +124,25 @@ fn reopen_requests(name: &'static str, sessions: Value, views: Value, created: V
                 let ctl = ws.installed_control().cloned().unwrap();
                 ws.session_id = "main".into();
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "main".into()));
-                ws.sessions.entries = sessions["sessions"]
+                ws.sessions.entries = lists[0]["sessions"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|s| entry(s["session_id"].as_str().unwrap(), s["label"].as_str().unwrap()))
                     .collect();
                 ws.start_onboarding();
-                let mut seen = Vec::new();
+                let (mut seen, mut listed) = (Vec::new(), 0);
                 rt.block_on(async {
                     loop {
                         let rpc = request(&mut peer).await;
                         let method = rpc["method"].as_str().unwrap().to_owned();
                         seen.push(rpc.clone());
                         match method.as_str() {
-                            "session.list" => answer(&mut peer, &rpc, sessions.clone()).await,
+                            "session.list" => {
+                                let list = &lists[listed.min(lists.len() - 1)];
+                                listed += 1;
+                                answer(&mut peer, &rpc, list.clone()).await;
+                            }
                             "session.view" => {
                                 let id = rpc["payload"]["session_id"].as_str().unwrap();
                                 answer(&mut peer, &rpc, views[id].clone()).await;
@@ -175,6 +180,31 @@ fn assert_requests(name: &str, seen: &[Value]) {
             assert_eq!((&focus["session_id"], &focus["block_id"]), (&json!("renamed"), &json!("walk")));
             assert_eq!(last["payload"]["session_id"], "renamed");
         }
+        "a_session_a_peer_creates_during_the_list_is_used_not_duplicated" => {
+            // The first list predates the peer's create; the second sees it.
+            assert_eq!(
+                methods(seen),
+                ["session.list", "session.list", "session.focus_block", "session.attach"],
+                "{seen:#?}"
+            );
+            let focus = &seen.iter().find(|rpc| rpc["method"] == "session.focus_block").unwrap()["payload"];
+            assert_eq!((&focus["session_id"], &focus["block_id"]), (&json!("peer"), &json!("walk")));
+            assert_eq!(last["payload"]["session_id"], "peer");
+        }
+        "a_session_is_created_when_the_second_list_still_has_none" => {
+            assert_eq!(
+                methods(seen),
+                ["session.list", "session.list", "session.create", "session.attach"],
+                "{seen:#?}"
+            );
+            let create = &seen.iter().find(|rpc| rpc["method"] == "session.create").unwrap()["payload"];
+            assert_eq!(create["label"], SESSION_LABEL);
+            assert_eq!(create["initial_windows"][0]["layout"]["block"]["flavor"], FLAVOR);
+            assert_eq!(last["payload"]["session_id"], "made");
+            // Sessions already read once aren't read again.
+            let views = seen.iter().filter(|rpc| rpc["method"] == "session.view").count();
+            assert_eq!(views, 1, "{seen:#?}");
+        }
         _ => unreachable!("{name}"),
     }
 }
@@ -183,7 +213,9 @@ fn assert_requests(name: &str, seen: &[Value]) {
 fn a_session_left_with_the_agent_gets_the_walkthrough_back() {
     reopen_requests(
         "a_session_left_with_the_agent_gets_the_walkthrough_back",
-        json!({"sessions": [{"session_id": "main", "label": "Main"}, {"session_id": "left", "label": SESSION_LABEL}]}),
+        vec![
+            json!({"sessions": [{"session_id": "main", "label": "Main"}, {"session_id": "left", "label": SESSION_LABEL}]}),
+        ],
         json!({"main": view_of(&[("m1", SHELL)]), "left": view_of(&[("agent", SHELL)])}),
         json!({"window_id": "w2", "block_ids": ["walk"]}),
     );
@@ -193,17 +225,40 @@ fn a_session_left_with_the_agent_gets_the_walkthrough_back() {
 fn a_walkthrough_in_any_session_is_shown_where_it_is() {
     reopen_requests(
         "a_walkthrough_in_any_session_is_shown_where_it_is",
-        json!({"sessions": [
+        vec![json!({"sessions": [
             {"session_id": "main", "label": "Main"},
             {"session_id": "left", "label": SESSION_LABEL},
             {"session_id": "renamed", "label": "Setup"},
-        ]}),
+        ]})],
         json!({
             "main": view_of(&[("m1", SHELL)]),
             "left": view_of(&[("agent", SHELL)]),
             "renamed": view_of(&[("walk", FLAVOR)]),
         }),
         json!({}),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_session_a_peer_creates_during_the_list_is_used_not_duplicated() {
+    reopen_requests(
+        "a_session_a_peer_creates_during_the_list_is_used_not_duplicated",
+        vec![
+            json!({"sessions": [{"session_id": "main", "label": "Main"}]}),
+            json!({"sessions": [{"session_id": "main", "label": "Main"}, {"session_id": "peer", "label": SESSION_LABEL}]}),
+        ],
+        json!({"main": view_of(&[("m1", SHELL)]), "peer": view_of(&[("walk", FLAVOR)])}),
+        json!({"session_id": "made"}),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_session_is_created_when_the_second_list_still_has_none() {
+    reopen_requests(
+        "a_session_is_created_when_the_second_list_still_has_none",
+        vec![json!({"sessions": [{"session_id": "main", "label": "Main"}]})],
+        json!({"main": view_of(&[("m1", SHELL)])}),
+        json!({"session_id": "made"}),
     );
 }
 
