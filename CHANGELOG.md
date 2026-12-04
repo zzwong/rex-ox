@@ -125,6 +125,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- On X11, closing a tab menu with a key still held no longer adds an accent to the next letter you type in the terminal (#1281).
 - Open Onboarding Session opens the Onboarding session that another app or window created a moment earlier instead of making a second one (#1301).
 - Changing the desktop’s title-bar buttons no longer resizes the terminal while the sidebar toolbar is hidden. Open windows keep their buttons while desktop settings restart, then pick up the new layout or use the default if none is set.
 - rex-tui says what is wrong with a server address it can't use, such as a path, query or bad port, without repeating the address, so a token copied from a service URL doesn't reach stderr (#1129).

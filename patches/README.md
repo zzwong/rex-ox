@@ -128,6 +128,8 @@ standalone `Cargo.lock`. The patch series is:
 
 34. `gpui-pre-linux-0.3.14-portal-layout-owner.patch`: subscribe before reading each settings portal owner's button layout and discard obsolete replies and signals. Keep the last layout while the portal has no owner. Report no preference when a new owner has no layout. Apply after Linux entries 1–33. Run `tools/lab/titlebar_followups.py --case restart` on X11 and Wayland. Remove this patch when the locked GPUI follows portal ownership and passes the same checks.
 
+35. `gpui-pre-linux-0.3.14-x11-compose-held-key.patch`: remember when the focus rejects Compose on the initial press, even if its keysym does not start a sequence. A modifier change can give the same held key a Compose keysym. Apply after Linux entries 1–34. Remove when the locked GPUI passes the X11 `tools/lab/tab_menu_compose.py` check.
+
 ## Renderer
 
 Cargo also builds `vendor/gpui-pre-wgpu` through `[patch.crates-io]`. Its

@@ -35,6 +35,7 @@ gpui-pre-linux-0.3.14-live-window-buttons.patch
 gpui-pre-0.3.14-window-close-capability.patch
 gpui-pre-linux-0.3.14-window-button-restrictions.patch
 gpui-pre-linux-0.3.14-portal-layout-owner.patch
+gpui-pre-linux-0.3.14-x11-compose-held-key.patch
 
 gpui-pre-wgpu-0.3.14-atlas-stats.patch
 gpui-pre-wgpu-0.3.14-glyph-paint-cache.patch

@@ -850,6 +850,29 @@ request (`WM_DELETE_WINDOW`) does close it. Bare Xvfb supplies no Close
 button: use a GNOME lab to test the window controls, or restart rex-gui
 with `gui stop` and `gui start` to dismiss Settings on bare Xvfb.
 
+## Check Compose after closing a tab menu
+
+Run the check with a fresh lab name and a dedicated Rex fixture:
+
+```sh
+tools/lab/tab_menu_compose.py compose-x27 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-snapshot.2742/rex" --revision 27
+```
+
+On Xvfb, the driver holds AltGr+apostrophe in US International and
+Shift+Insert with Compose on Insert. It dismisses the tab menu, releases
+the modifier, and lets the key repeat. The next letter typed in the pane
+must stay unaccented. The driver also checks with repeat off, with the key
+held across a window focus change, and with the release outside the window.
+A fresh press of the same key can still start a sequence that produces `é`.
+
+Run with `--backend gnome` for the Wayland control: Compose started in the
+menu must not carry into the pane, but a fresh sequence in the pane works.
+`--revision` checks the revision the GUI actually negotiated. Use
+`--api-revision 20 --revision 20` for the client floor. `--shots` saves
+screenshots to an existing directory outside the lab. The driver stops
+the private server and display on exit.
+
 ## Check desktop relaunch
 
 Run `tools/lab/desktop_activation.py` with a fresh lab name and a dedicated

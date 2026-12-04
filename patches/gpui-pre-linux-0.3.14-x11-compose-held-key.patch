@@ -1,0 +1,21 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 885de3c2..3ec23e91 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -1420,10 +1420,14 @@ impl X11Client {
+                         && let Some(mut compose_state) = state.compose_state.take()
+                     {
+                         let mut pre_edit = state.pre_edit_text.take();
+-                        let mut rejected = false;
+                         drop(state);
++                        // The first keysym may do nothing in Compose, but releasing a
++                        // modifier can turn a repeat of the same keycode into a prefix.
++                        let mut rejected = !is_held && !window.accepts_focused_text_input();
+                         let status = feed_xkb_compose(&mut compose_state, keysym, &mut pre_edit, || {
+-                            rejected = !window.accepts_focused_text_input();
++                            if is_held {
++                                rejected = !window.accepts_focused_text_input();
++                            }
+                             !rejected
+                         });
+                         state = self.0.borrow_mut();
