@@ -295,6 +295,10 @@ walk, which caches up to 32 confirmed places including the current pane.
 Choosing a pane, window, or session, or reconnecting, starts a new walk.
 Wait for the destination to appear before typing into it.
 
+Split Right needs at least three columns and Split Down needs at least three
+rows in the focused pane, measured at its unzoomed size. This leaves one cell
+for each pane and one for the divider.
+
 Keyboard resize moves the divider on the focused pane’s edge in the direction
 you press. If that edge has no divider, it moves the divider on the opposite
 edge. Each step moves about 5% of that split, rounded to at least one cell.

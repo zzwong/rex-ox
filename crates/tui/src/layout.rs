@@ -4,8 +4,10 @@
 //! ratios, rather than scaling each node's fractional rect, keeps exactly one
 //! border cell between neighbours at every size.
 
-use rex_core::view::Window;
+use rex_core::{session::create::Direction, view::Window};
 use serde_json::{Value, json};
+
+const MIN_SPLIT_EXTENT: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Rect {
@@ -110,6 +112,22 @@ impl Placement {
         self.layers.iter().flat_map(|l| &l.panes)
     }
 
+    pub fn split_fits(&self, window: &Value, area: Rect, block: &str, direction: Direction) -> bool {
+        let fits = |placement: &Self| {
+            placement.panes().any(|(id, rect)| {
+                id == block
+                    && match direction {
+                        Direction::Horizontal => rect.w >= MIN_SPLIT_EXTENT,
+                        Direction::Vertical => rect.h >= MIN_SPLIT_EXTENT,
+                    }
+            })
+        };
+        let view = Window::of(window);
+        let zoomed = view.fullscreen_zoomed_block_id().is_some() || view.tiled_zoomed_block_id().is_some();
+        // Focusing the new tile can end a zoom, so it must fit at the anchor's unzoomed size too.
+        fits(self) && (!zoomed || fits(&place(window, area, false)))
+    }
+
     pub fn pane_at(&self, x: u16, y: u16) -> Option<&(String, Rect)> {
         self.layers_at(x, y).find_map(|l| l.panes.iter().rev().find(|(_, r)| r.contains(x, y)))
     }
@@ -156,12 +174,16 @@ impl Placement {
 }
 
 pub fn place_window(window: &Value, area: Rect) -> Placement {
+    place(window, area, true)
+}
+
+fn place(window: &Value, area: Rect, honor_zoom: bool) -> Placement {
     let mut p = Placement::default();
     if area.w == 0 || area.h == 0 {
         return p;
     }
     let view = Window::of(window);
-    if let Some(z) = view.fullscreen_zoomed_block_id() {
+    if let Some(z) = view.fullscreen_zoomed_block_id().filter(|_| honor_zoom) {
         p.layers.push(Layer { panes: vec![(z.to_owned(), area)], ..Layer::default() });
         return p;
     }
@@ -173,7 +195,7 @@ pub fn place_window(window: &Value, area: Rect) -> Placement {
         let mut placed = Layer::default();
         let node = &layer["layout"];
         if layer["kind"] == "tiled" {
-            if let Some(z) = view.tiled_zoomed_block_id() {
+            if let Some(z) = view.tiled_zoomed_block_id().filter(|_| honor_zoom) {
                 placed.panes.push((z.to_owned(), area));
             } else {
                 place_node(node, area, &mut placed);
@@ -282,7 +304,7 @@ fn last_leaf(node: &Value) -> Option<String> {
 
 /// Splits `n` cells into before and after parts with one border cell between.
 fn divide(n: u16, ratio: f64) -> (u16, u16) {
-    if n < 3 {
+    if n < MIN_SPLIT_EXTENT {
         return (n, 0);
     }
     let usable = n - 1;

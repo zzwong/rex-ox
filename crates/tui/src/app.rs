@@ -31,7 +31,7 @@ use rex_core::{
     prompt::Answer,
     session::{
         self, LaunchTarget, attach_on_connection, checked_list_sessions_on_connection,
-        create::{Create, CreateAction, CreateSession, Direction, NewSplit, NewWindow, Side, is_create_unconfirmed},
+        create::{Create, CreateAction, CreateSession, NewWindow, is_create_unconfirmed},
         create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
     },
     stream::{self, DataMsg, QueuedData},
@@ -66,6 +66,7 @@ mod forwarding;
 mod navigation;
 mod open_offer;
 mod pane_resize;
+mod pane_split;
 mod pointer;
 mod rearrange;
 mod script_questions;
@@ -128,6 +129,7 @@ enum AppMsg {
         epoch: u64,
         result: Result<Value>,
     },
+    SplitDone(pane_split::Reply),
     ProgramStatus {
         connection: u64,
         block: String,
@@ -294,6 +296,7 @@ struct App {
     input: TerminalInput,
     display: DisplayFence,
     resize_pending: Option<u64>,
+    split_pending: Option<pane_split::Pending>,
     rearrangement_serial: u64,
     rearrangement: Option<(u64, tokio::task::AbortHandle)>,
     attach_attempts: AttachAttempts,
@@ -787,6 +790,7 @@ impl App {
             input,
             display: DisplayFence::default(),
             resize_pending: None,
+            split_pending: None,
             rearrangement_serial: 0,
             rearrangement: None,
             attach_attempts: AttachAttempts::default(),
@@ -1710,17 +1714,7 @@ impl App {
                 return None;
             }
             Command::SplitRight | Command::SplitDown => {
-                let direction =
-                    if command == Command::SplitRight { Direction::Horizontal } else { Direction::Vertical };
-                let mut split =
-                    NewSplit::new(self.attachment.session(), session::shell_layout(None), direction, Side::After);
-                split.focus = Some(true);
-                self.create_in_session(
-                    context,
-                    split,
-                    "Rex did not confirm the new pane. Check the tab.",
-                    "Could not split the pane. Check the tab and try again.",
-                );
+                self.split_pane(context, command);
                 return None;
             }
             Command::Zoom => ("session.zoom_block", json!({"session_id": s})),
@@ -2149,6 +2143,7 @@ impl App {
                 | AppMsg::PointerFocus(_)
                 | AppMsg::MouseMode(_)
                 | AppMsg::PaneResized { .. }
+                | AppMsg::SplitDone(_)
                 | AppMsg::Ports(_)
         ) && let Some(reason) = self.drain_control(events)
         {
@@ -2194,6 +2189,7 @@ impl App {
                 }
             }
             AppMsg::PaneResized { connection, epoch, result } => self.pane_resized(connection, epoch, result),
+            AppMsg::SplitDone(reply) => self.split_done(reply),
             AppMsg::ProgramStatus { connection, block, read, sample } => {
                 if self.accepts(connection) {
                     self.dirty |= self.activity.sample(&block, read, sample);
@@ -2353,6 +2349,7 @@ impl App {
         self.cancel_rearrangement();
         self.display.layout_changed();
         self.clear_pending_resize();
+        self.clear_pending_split();
         self.forget_pointer_targets(|_| true);
         self.pointer_lost();
         self.clipboard.clear_view();
@@ -2498,6 +2495,7 @@ impl App {
             self.connection_changed();
         }
         self.clear_pending_resize();
+        self.clear_pending_split();
         self.display.on_control_lost();
         self.check_float();
         self.reset_navigation();
@@ -2510,6 +2508,7 @@ impl App {
         self.clipboard.clear_view();
         self.reset_navigation();
         if self.attachment.generation() != connection {
+            self.clear_pending_split();
             self.retire_active_forwards();
         }
         self.clean_retired_forwards();
@@ -2862,6 +2861,7 @@ impl App {
         self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
         let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
         self.display.frame_drawn(displayed, self.attachment.revision());
+        self.finish_painted_split();
         self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
         self.cancel_ineligible_clipboard();
         if self.display.displayed().is_some()
@@ -4012,6 +4012,14 @@ mod tests {
         .unwrap();
     }
 
+    fn splittable_window() -> Value {
+        json!({"window_id":"a", "label":"build", "focused_block_id":"p", "layers":[{
+            "kind":"tiled", "layout":{"block_id":"p"}, "blocks":[
+                {"block_id":"p", "flavor":"fixture.placeholder", "owner":"fixture"}
+            ]
+        }]})
+    }
+
     async fn reconnect_create_fence(resumed: bool, revision: u64) {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (listener, endpoint) = Peer::listen().await;
@@ -4020,7 +4028,8 @@ mod tests {
             let (ctl, mut events) = connected.unwrap();
             let (data_tx, _data) = stream::bounded_channel();
             let (msg_tx, mut msgs) = mpsc::unbounded_channel();
-            let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "active_window_id":"a",
+                "windows":[splittable_window()]});
             let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
             let (mut reader, mut host) = host_reader(&mut app);
             open_new_session_prompt(&mut app, 1);
@@ -4161,8 +4170,18 @@ mod tests {
                 let req = next.next().await;
                 assert_eq!(req["method"], method);
                 assert_eq!(req["payload"].get("idempotency_key").is_some(), revision >= 26);
-                let payload = if command == 'n' { json!({"session_id":"created"}) } else { json!({}) };
+                let payload = match command {
+                    '%' => json!({"anchor_id":"p", "block_ids":["q"], "split_ids":["pq"],
+                        "revision":app.attachment.revision() + 1}),
+                    'n' => json!({"session_id":"created"}),
+                    _ => json!({}),
+                };
                 next.answer(&req, payload).await;
+                if command == '%' {
+                    let msg = msgs.recv().await.unwrap();
+                    assert!(matches!(msg, AppMsg::SplitDone(_)));
+                    app.on_msg(msg);
+                }
             }
             app.on_msg(msgs.recv().await.unwrap());
             let attach = next.next().await;
@@ -5905,8 +5924,8 @@ mod tests {
         let (ctl, _events) = connected.unwrap();
         let (data_tx, _data_rx) = stream::bounded_channel();
         let (msg_tx, mut msgs) = mpsc::unbounded_channel();
-        let view = json!({"label":"main", "windows":[
-            {"window_id":"a", "label":"build"}, {"window_id":"b", "label":"test"}
+        let view = json!({"label":"main", "active_window_id":"a", "windows":[
+            splittable_window(), {"window_id":"b", "label":"test"}
         ]});
         let mut app = App::new(endpoint, ctl.clone(), "fixture".into(), (1, view), (80, 24), data_tx, msg_tx);
         app.render_to(&mut Vec::new()).unwrap();
@@ -5942,8 +5961,10 @@ mod tests {
     #[tokio::test]
     async fn a_refused_create_shows_the_server_reason() {
         tokio::time::timeout(Duration::from_secs(4), async {
-            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
-            for command in ['%', 'c', 'n'] {
+            let view = json!({"session_id":"s", "revision":4, "label":"main", "active_window_id":"a",
+                "windows":[splittable_window()]});
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture_with_view(view).await;
+            for command in ['%', '%', 'c', 'n'] {
                 if command == 'n' {
                     open_new_session_prompt(&mut app, 1);
                     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);

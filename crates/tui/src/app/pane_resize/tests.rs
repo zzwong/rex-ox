@@ -47,6 +47,218 @@ fn paint(app: &mut App) {
     app.render_to(&mut Vec::new()).unwrap();
 }
 
+fn single_tile_view() -> Value {
+    json!({
+        "session_id":"s", "revision":1, "active_window_id":"w",
+        "windows":[{"window_id":"w", "focused_block_id":"a",
+            "layers":[{"kind":"tiled", "layout":{"block_id":"a"}, "blocks":[
+                {"block_id":"a", "flavor":"fixture.placeholder", "owner":"fixture"}
+            ]}]}]
+    })
+}
+
+#[tokio::test]
+async fn split_needs_three_cells_on_its_axis() {
+    for (key_char, direction, narrow, enough) in
+        [('%', "horizontal", (2, 10), (3, 10)), ('-', "vertical", (68, 3), (68, 4))]
+    {
+        let (mut app, _, mut peer) = fixture(single_tile_view()).await;
+        app.on_resize(narrow.0, narrow.1);
+        paint(&mut app);
+        prefix(&mut app);
+        key(&mut app, KeyCode::Char(key_char), KeyModifiers::NONE);
+        no_request(&mut peer).await;
+        assert_eq!(app.status.as_deref(), Some("No room to split. Enlarge the terminal."));
+        assert_eq!(app.focused_block().as_deref(), Some("a"));
+
+        app.on_resize(enough.0, enough.1);
+        paint(&mut app);
+        prefix(&mut app);
+        key(&mut app, KeyCode::Char(key_char), KeyModifiers::NONE);
+        let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(request["method"], "session.new_split");
+        assert_eq!(request["payload"]["direction"], direction);
+        assert_eq!(request["payload"]["focus"], true);
+        assert_eq!(request["payload"]["anchor_id"], "a");
+        assert!(app.status.is_none());
+        app.attachment.control().close();
+    }
+}
+
+#[tokio::test]
+async fn split_refusal_fits_the_status_row_at_40_columns() {
+    let (mut app, _, mut peer) = fixture(single_tile_view()).await;
+    app.on_resize(40, 3);
+    paint(&mut app);
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('-'), KeyModifiers::NONE);
+    no_request(&mut peer).await;
+    let mut frame = crate::frame::Frame::new(40, 1);
+    app.draw_status(&mut frame, 0);
+    let row: String = (0..frame.cols).map(|x| frame.get(x, 0).unwrap().text.as_str()).collect();
+    assert_eq!(row.trim(), "No room to split. Enlarge the terminal.");
+    app.attachment.control().close();
+}
+
+fn split_down(app: &mut App) {
+    prefix(app);
+    key(app, KeyCode::Char('-'), KeyModifiers::NONE);
+}
+
+fn split_view(revision: u64) -> Value {
+    let mut layout = single_tile_view();
+    layout["revision"] = json!(revision);
+    layout["windows"][0]["focused_block_id"] = json!("b");
+    let layer = &mut layout["windows"][0]["layers"][0];
+    layer["layout"] = json!({"split":{
+        "direction":"vertical", "ratio":0.5, "before":{"block_id":"a"}, "after":{"block_id":"b"}
+    }});
+    layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"b", "flavor":"fixture.placeholder"}));
+    layout
+}
+
+#[tokio::test]
+async fn split_waits_for_the_acknowledged_layout_to_be_painted() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (mut app, mut inbox, mut peer) = fixture(single_tile_view()).await;
+        app.on_resize(68, 5);
+        paint(&mut app);
+        split_down(&mut app);
+        let first = peer.next().await;
+        assert_eq!(first["method"], "session.new_split");
+        assert_eq!(first["payload"]["anchor_id"], "a");
+
+        paint(&mut app);
+        split_down(&mut app);
+        no_request(&mut peer).await;
+        assert_eq!(app.status.as_deref(), Some("Waiting for Rex to confirm the split."));
+
+        peer.answer(&first, json!({"anchor_id":"a", "block_ids":["b"], "split_ids":["ab"], "revision":3})).await;
+        app.on_msg(inbox.messages.recv().await.unwrap());
+        let mut older = app.attachment.raw_view().clone();
+        older["revision"] = json!(2);
+        app.on_view(1, older);
+        paint(&mut app);
+        split_down(&mut app);
+        no_request(&mut peer).await;
+        assert_eq!(app.status.as_deref(), Some("Waiting for Rex to confirm the split."));
+
+        app.on_view(1, split_view(3));
+        split_down(&mut app);
+        no_request(&mut peer).await;
+        assert_eq!(app.status.as_deref(), Some("Waiting for Rex to confirm the split."));
+
+        app.on_resize(68, 30);
+        paint(&mut app);
+        assert!(app.status.is_none());
+        split_down(&mut app);
+        let second = peer.next().await;
+        assert_eq!(second["method"], "session.new_split");
+        assert_eq!(second["payload"]["anchor_id"], "b");
+        app.attachment.control().close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn split_acknowledgment_can_follow_the_new_layout_paint() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (mut app, mut inbox, mut peer) = fixture(single_tile_view()).await;
+        split_down(&mut app);
+        let first = peer.next().await;
+        app.on_view(1, split_view(3));
+        paint(&mut app);
+        split_down(&mut app);
+        no_request(&mut peer).await;
+
+        peer.answer(&first, json!({"anchor_id":"a", "block_ids":["b"], "split_ids":["ab"], "revision":2})).await;
+        app.on_msg(inbox.messages.recv().await.unwrap());
+        assert!(app.status.is_none());
+        split_down(&mut app);
+        let second = peer.next().await;
+        assert_eq!(second["method"], "session.new_split");
+        assert_eq!(second["payload"]["anchor_id"], "b");
+        app.attachment.control().close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn split_reply_without_a_revision_waits_for_a_fresh_view_paint() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (mut app, mut inbox, mut peer) = fixture(single_tile_view()).await;
+        split_down(&mut app);
+        let first = peer.next().await;
+        peer.answer(&first, json!({"anchor_id":"a", "block_ids":["b"], "split_ids":["ab"]})).await;
+        let read = peer.next().await;
+        assert_eq!(read["method"], "session.view");
+        split_down(&mut app);
+        no_request(&mut peer).await;
+
+        peer.answer(&read, split_view(2)).await;
+        app.on_msg(inbox.messages.recv().await.unwrap());
+        split_down(&mut app);
+        no_request(&mut peer).await;
+        assert_eq!(app.status.as_deref(), Some("Waiting for Rex to confirm the split."));
+        paint(&mut app);
+        split_down(&mut app);
+        let second = peer.next().await;
+        assert_eq!(second["method"], "session.new_split");
+        assert_eq!(second["payload"]["anchor_id"], "b");
+        app.attachment.control().close();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn split_checks_the_focused_nested_tile_after_a_resize() {
+    let (mut app, _, mut peer) = fixture(view()).await;
+    prefix(&mut app);
+    app.on_resize(68, 7);
+    // The key still has the last painted stamp, and the old tile was tall enough.
+    key(&mut app, KeyCode::Char('-'), KeyModifiers::NONE);
+    no_request(&mut peer).await;
+    assert_eq!(app.status.as_deref(), Some("Layout changed. Try splitting again."));
+
+    paint(&mut app);
+    let (_, tile) = app.placement.panes().find(|(id, _)| id == "c").unwrap();
+    assert_eq!((tile.w, tile.h), (33, 2));
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('-'), KeyModifiers::NONE);
+    no_request(&mut peer).await;
+    assert_eq!(app.status.as_deref(), Some("No room to split. Enlarge the terminal."));
+    assert_eq!(app.focused_block().as_deref(), Some("c"));
+
+    // The same tile still has enough columns for a split right.
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
+    let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+    assert_eq!(request["method"], "session.new_split");
+    assert_eq!(request["payload"]["direction"], "horizontal");
+    assert_eq!(request["payload"]["anchor_id"], "c");
+    app.attachment.control().close();
+}
+
+#[tokio::test]
+async fn split_from_zoom_needs_room_when_focus_ends_the_zoom() {
+    let mut zoomed = view();
+    zoomed["windows"][0]["zoomed_block_id"] = json!("c");
+    zoomed["windows"][0]["tiled_zoomed_block_id"] = json!("c");
+    let (mut app, _, mut peer) = fixture(zoomed).await;
+    app.on_resize(68, 7);
+    paint(&mut app);
+    assert_eq!(app.placement.panes().next().unwrap().1.h, 6);
+    prefix(&mut app);
+    key(&mut app, KeyCode::Char('-'), KeyModifiers::NONE);
+    no_request(&mut peer).await;
+    assert_eq!(app.status.as_deref(), Some("No room to split. Enlarge the terminal."));
+    assert_eq!(app.focused_block().as_deref(), Some("c"));
+    app.attachment.control().close();
+}
+
 #[tokio::test]
 async fn resize_targets_the_exact_nested_split_and_keeps_the_server_view() {
     tokio::time::timeout(Duration::from_secs(3), async {
