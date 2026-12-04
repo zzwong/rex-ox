@@ -256,3 +256,106 @@ async fn explicit_and_environment_endpoints_keep_their_launch_precedence() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("Private session"));
     }
 }
+
+#[tokio::test]
+async fn invalid_endpoints_explain_the_format_without_repeating_the_address() {
+    for (endpoint, message) in [
+        ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "can't have a path or query"),
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH", "can't have a path or query"),
+        ("wss://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "bad port"),
+        ("fixture.invalid:SYNTHETIC_PORT", "bad port"),
+        ("ftp://SYNTHETIC_USER@fixture.invalid/?q=SYNTHETIC_QUERY", "unsupported scheme"),
+        ("SYNTHETIC_SCHEME://fixture.invalid", "unsupported scheme"),
+        ("https://[SYNTHETIC_HOST", "unclosed ["),
+        ("https://:SYNTHETIC_PORT", "no host"),
+        ("ssh://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT/SYNTHETIC_PATH?SYNTHETIC_QUERY", "bad port"),
+        ("ssh://SYNTHETIC_USER@-fixture.invalid/SYNTHETIC_PATH", "ssh://[user@]host[:port][/socket]"),
+        ("ssh://SYNTHETIC_USER@fixture.invalid/SYNTHETIC_PATH'SYNTHETIC_QUERY", "characters ssh can't forward"),
+    ] {
+        for from_environment in [false, true] {
+            for backtrace in ["0", "1"] {
+                for args in [["ls"].as_slice(), &["ls", "--json"]] {
+                    let mut command = Command::new(env!("CARGO_BIN_EXE_rex-tui"));
+                    command.kill_on_drop(true).env_remove("REX_OX_API_REVISION").env("RUST_LIB_BACKTRACE", backtrace);
+                    if from_environment {
+                        command.env("REX_SERVER", endpoint).env_remove("REX_SOCKET");
+                    } else {
+                        command.env_remove("REX_SERVER").env_remove("REX_SOCKET").args(["-S", endpoint]);
+                    }
+                    let output = tokio::time::timeout(Duration::from_secs(5), command.args(args).output())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let case = format!("{endpoint} {args:?} environment={from_environment} backtrace={backtrace}");
+                    assert_eq!(output.status.code(), Some(1), "{case}: {output:?}");
+                    assert!(output.stdout.is_empty(), "{case}: {output:?}");
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    if args.len() == 2 {
+                        assert_eq!(stderr, "Error: Could not connect to Rex\n", "{case}");
+                    } else {
+                        assert!(stderr.contains(message), "{case}: {stderr}");
+                    }
+                    assert!(!stderr.contains("SYNTHETIC"), "{case}: {stderr}");
+                }
+            }
+        }
+    }
+}
+
+/// A stand-in for ssh that fails the way OpenSSH does when the host doesn't resolve.
+fn failing_ssh(dir: &std::path::Path, stderr: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("ssh");
+    std::fs::write(&path, format!("#!/bin/sh\necho '{stderr}' >&2\nexit 255\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn connection_failures_name_the_server_by_its_label() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("label-stubs");
+    let (resolve, detail) = (dir.join("resolve"), dir.join("detail"));
+    std::fs::create_dir_all(&resolve).unwrap();
+    std::fs::create_dir_all(&detail).unwrap();
+    let stub = failing_ssh(
+        &resolve,
+        "ssh: Could not resolve hostname fixture.invalid?SYNTHETIC_QUERY: Name or service not known",
+    );
+    let other = failing_ssh(&detail, "ssh: fixture.invalid#SYNTHETIC_FRAG: Permission denied");
+    for (endpoint, ssh, expected) in [
+        ("ssh://SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY", &stub, "ssh couldn't find the host the server."),
+        ("ssh://fixture.invalid#SYNTHETIC_FRAG/run/x.sock", &other, "ssh couldn't log in to the server."),
+        ("ssh://SYNTHETIC_USER@fixture.invalid", &stub, "ssh couldn't find the host fixture.invalid."),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rex-tui"))
+            .args(["-S", endpoint, "ls"])
+            .env_remove("REX_OX_API_REVISION")
+            .env("REX_SSH_COMMAND", ssh)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{endpoint}: {stderr}");
+        assert!(!stderr.contains("SYNTHETIC"), "{endpoint}: {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn net_connection_failures_name_the_server_by_its_label() {
+    for (endpoint, expected) in [
+        ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "connect the server"),
+        ("https://fixture.invalid:8443", "connect https://fixture.invalid:8443"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rex-tui"))
+            .args(["-S", endpoint, "ls"])
+            .env_remove("REX_OX_API_REVISION")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{endpoint}: {stderr}");
+        assert!(!stderr.contains("SYNTHETIC"), "{endpoint}: {stderr}");
+    }
+}

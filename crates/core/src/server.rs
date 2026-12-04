@@ -72,11 +72,25 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 pub type Ws = WebSocketStream<MaybeTlsStream<Box<dyn Io>>>;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
     Unix(String),
     Net { tls: bool, host: String, port: u16 },
     Ssh(crate::ssh::SshTarget),
+}
+
+// Address errors never repeat the address: one copied from a service URL can
+// carry a user name, password or token, and these errors reach stderr and logs.
+const UNSUPPORTED_SCHEME: &str =
+    "the server address has an unsupported scheme; use https://, http://, ssh:// or unix://";
+const PATH_OR_QUERY: &str =
+    "the server address can't have a path or query; use a host and optional port, such as rex.your-tailnet.ts.net:8443";
+const NO_HOST: &str = "the server address has no host; use a host, such as rex.your-tailnet.ts.net, or a socket path";
+const UNCLOSED_BRACKET: &str = "the server address has an unclosed [; write an IPv6 address as [fd7a::1]:8443";
+
+/// The port in an address, with an error that names only the problem.
+pub(crate) fn parse_port(port: &str) -> Result<u16> {
+    port.parse().map_err(|_| anyhow!("the server address has a bad port; use a number up to 65535, such as 8443"))
 }
 
 impl Target {
@@ -95,15 +109,15 @@ impl Target {
         let (tls, rest) = match s.split_once("://") {
             Some(("https" | "wss", rest)) => (true, rest),
             Some(("http" | "ws", rest)) => (false, rest),
-            Some((scheme, _)) => bail!("{s}: unsupported scheme {scheme}"),
+            Some(_) => bail!(UNSUPPORTED_SCHEME),
             None => (true, s),
         };
         let authority = rest.strip_suffix('/').unwrap_or(rest);
-        if authority.is_empty() || authority.contains('/') {
-            bail!("{s}: expected a host, such as rex.your-tailnet.ts.net, or a socket path");
+        if authority.contains('/') {
+            bail!(PATH_OR_QUERY);
         }
         let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
-            let (host, after) = v6.split_once(']').ok_or_else(|| anyhow!("{s}: unclosed ["))?;
+            let (host, after) = v6.split_once(']').ok_or_else(|| anyhow!(UNCLOSED_BRACKET))?;
             (host, after.strip_prefix(':'))
         } else {
             match authority.rsplit_once(':') {
@@ -112,14 +126,26 @@ impl Target {
             }
         };
         if host.is_empty() {
-            bail!("{s}: expected a host, such as rex.your-tailnet.ts.net, or a socket path");
+            bail!(NO_HOST);
         }
         let port = match port {
-            Some(p) => p.parse().with_context(|| format!("{s}: bad port {p}"))?,
+            Some(p) => parse_port(p)?,
             None if tls => 443,
             None => 80,
         };
         Ok(Self::Net { tls, host: host.to_owned(), port })
+    }
+
+    /// The server for connection errors. A host that a name lookup could
+    /// never match, such as one carrying a user name or a query, isn't shown.
+    fn label(&self) -> String {
+        let plain = crate::ssh::is_plain_host;
+        match self {
+            Self::Unix(path) => path.clone(),
+            Self::Net { host, .. } if plain(host) => canonical_target(self.clone()),
+            Self::Ssh(t) if plain(t.host()) => format!("ssh://{}", t.host()),
+            Self::Net { .. } | Self::Ssh(_) => "the server".to_owned(),
+        }
     }
 }
 
@@ -311,13 +337,17 @@ async fn open_ws_configured(
     terminal_read_ahead: bool,
 ) -> Result<(Ws, WsPeer)> {
     // Logging in over SSH and setting up its forward come first.
-    let limit = match Target::parse(server.trim()) {
+    let target = Target::parse(server.trim());
+    let limit = match target {
         Ok(Target::Ssh(_)) => CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT,
         _ => CONNECT_TIMEOUT,
     };
-    tokio::time::timeout(limit, connect(server, path, subprotocol, config, terminal_read_ahead))
-        .await
-        .map_err(|_| anyhow!(ConnectTimeout { message: format!("{server}: no answer within {}s", limit.as_secs()) }))?
+    tokio::time::timeout(limit, connect(server, path, subprotocol, config, terminal_read_ahead)).await.map_err(
+        |_| {
+            let label = target.map_or_else(|_| "the server".to_owned(), |target| target.label());
+            anyhow!(ConnectTimeout { message: format!("{label}: no answer within {}s", limit.as_secs()) })
+        },
+    )?
 }
 
 async fn connect(
@@ -348,7 +378,9 @@ async fn connect(
             (Box::new(s), format!("ws://localhost{path}"))
         }
         Target::Net { tls, host, port } => {
-            let s = TcpStream::connect((host.as_str(), *port)).await.with_context(|| format!("connect {server}"))?;
+            let s = TcpStream::connect((host.as_str(), *port))
+                .await
+                .with_context(|| format!("connect {}", target.label()))?;
             // Keystrokes go out one small message at a time.
             s.set_nodelay(true)?;
             let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
@@ -369,11 +401,11 @@ async fn connect(
                 .unwrap_or_else(|| body.trim().to_owned());
             Err(anyhow!(HttpRefusal {
                 status,
-                message: format!("{server} refused the connection ({}): {reason}", resp.status()),
+                message: format!("{} refused the connection ({}): {reason}", target.label(), resp.status()),
             }))
         }
         Err(e) if let Target::Ssh(t) = &target => Err(crate::ssh::no_server(t, anyhow!(e))),
-        Err(e) => Err(anyhow!(e).context(format!("connect {server}"))),
+        Err(e) => Err(anyhow!(e).context(format!("connect {}", target.label()))),
     }
 }
 
@@ -397,6 +429,44 @@ mod tests {
         assert!(Target::parse("ftp://x").is_err());
         assert!(Target::parse("host/path").is_err());
         assert!(Target::parse("host:port").is_err());
+    }
+
+    #[test]
+    fn address_errors_name_the_problem_without_repeating_the_address() {
+        for (address, problem) in [
+            ("https://fixture.invalid/service?token=SYNTHETIC_QUERY", "can't have a path or query"),
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid/SYNTHETIC_PATH", "can't have a path or query"),
+            ("http://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT", "bad port"),
+            ("fixture.invalid:99999", "bad port"),
+            ("SYNTHETIC_SCHEME://fixture.invalid", "unsupported scheme"),
+            ("ftp://SYNTHETIC_USER@fixture.invalid", "unsupported scheme"),
+            ("wss://[SYNTHETIC_HOST", "unclosed ["),
+            ("https://:SYNTHETIC_PORT", "no host"),
+            ("", "no host"),
+            ("ssh://SYNTHETIC_USER@fixture.invalid:SYNTHETIC_PORT/SYNTHETIC_PATH", "bad port"),
+            ("ssh://SYNTHETIC_USER@[SYNTHETIC_HOST]/SYNTHETIC_PATH", "ssh://[user@]host[:port][/socket]"),
+            ("ssh://SYNTHETIC_USER@fixture.invalid/SYNTHETIC_PATH'SYNTHETIC_QUERY", "characters ssh can't forward"),
+        ] {
+            let err = Target::parse(address).unwrap_err();
+            let text = format!("{err:?}");
+            assert!(text.contains(problem), "{address}: {text}");
+            assert!(!text.contains("SYNTHETIC") && !text.contains("99999"), "{address}: {text}");
+        }
+    }
+
+    #[test]
+    fn connection_errors_name_the_server_without_user_names_or_queries() {
+        for (address, label) in [
+            ("unix:///var/tmp/fixture/rex.sock", "/var/tmp/fixture/rex.sock"),
+            ("Fixture.Invalid:8443/", "https://fixture.invalid:8443"),
+            ("http://[fd7a::1]", "http://[fd7a::1]"),
+            ("https://SYNTHETIC_USER:SYNTHETIC_PASS@fixture.invalid:8443", "the server"),
+            ("https://fixture.invalid?token=SYNTHETIC_QUERY", "the server"),
+            ("ssh://SYNTHETIC_USER@fixture.invalid:2222/SYNTHETIC_PATH", "ssh://fixture.invalid"),
+            ("ssh://SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY", "the server"),
+        ] {
+            assert_eq!(Target::parse(address).unwrap().label(), label, "{address}");
+        }
     }
 
     #[test]

@@ -50,7 +50,7 @@ impl SshTarget {
             Some((user, host)) => (host, Some(user)),
             None => (authority, None),
         };
-        let expected = || anyhow!("ssh://{rest}: expected ssh://[user@]host[:port][/socket]");
+        let expected = || anyhow!("the server address doesn't match ssh://[user@]host[:port][/socket]");
         let bracketed = host_part.strip_prefix('[');
         let (host, port) = if let Some(bracketed) = bracketed {
             let (literal, suffix) = bracketed.split_once(']').ok_or_else(expected)?;
@@ -66,7 +66,7 @@ impl SshTarget {
                 _ => (host_part, None),
             }
         };
-        let port = port.map(|p| p.parse::<u16>().with_context(|| format!("ssh://{rest}: bad port {p}"))).transpose()?;
+        let port = port.map(crate::server::parse_port).transpose()?;
         let bad = |c: char| c.is_whitespace() || c.is_control() || "'\"`$;&|<>\\".contains(c);
         if host.is_empty()
             || host.starts_with('-')
@@ -78,7 +78,7 @@ impl SshTarget {
         if let Some(path) = socket
             && path.contains(|c: char| c.is_control() || c == '\'')
         {
-            bail!("ssh://{rest}: the socket path has characters ssh can't forward");
+            bail!("the socket path in the server address has characters ssh can't forward");
         }
         let dest = match user {
             Some(u) => format!("{u}@{host}"),
@@ -90,6 +90,25 @@ impl SshTarget {
     /// The host, for messages.
     pub fn host(&self) -> &str {
         self.dest.rsplit('@').next().unwrap_or(&self.dest)
+    }
+
+    /// The host as messages name it. A host that a name lookup could never
+    /// match, such as one carrying a query or fragment, is replaced because
+    /// the user's address text must not reach error output.
+    pub fn name(&self) -> &str {
+        if is_plain_host(self.host()) { self.host() } else { "the server" }
+    }
+
+    /// An error for this host. ssh's own last line is cut down to what it
+    /// says about the host when the name is hidden.
+    pub(crate) fn error(&self, problem: SshProblem) -> SshError {
+        let problem = match problem {
+            SshProblem::Other(line) if self.name() != self.host() => {
+                SshProblem::Other(line.replace(&self.dest, self.name()).replace(self.host(), self.name()))
+            }
+            other => other,
+        };
+        SshError { host: self.name().to_owned(), problem }
     }
 
     fn base_args(&self) -> Vec<String> {
@@ -130,6 +149,10 @@ impl SshTarget {
         args.extend(["-N".into(), "-L".into(), format!("{local}:{remote}"), "--".into(), self.dest.clone()]);
         args
     }
+}
+
+pub(crate) fn is_plain_host(host: &str) -> bool {
+    host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%".contains(c))
 }
 
 /// What went wrong reaching a host over SSH, worded for the user who has
@@ -352,7 +375,7 @@ fn command(args: &[String]) -> Command {
 fn failed(t: &SshTarget, err: std::io::Error) -> anyhow::Error {
     let problem =
         if err.kind() == std::io::ErrorKind::NotFound { SshProblem::NoSsh } else { SshProblem::Other(err.to_string()) };
-    SshError { host: t.host().to_owned(), problem }.into()
+    t.error(problem).into()
 }
 
 /// Prints the login user's runtime directory. Only single quotes, which
@@ -375,15 +398,15 @@ async fn remote_socket(t: &SshTarget) -> Result<String> {
     }
     let out = tokio::time::timeout(SETUP_TIMEOUT, command(&runtime_lookup_args(t)).output())
         .await
-        .map_err(|_| SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut })?
+        .map_err(|_| t.error(SshProblem::TimedOut))?
         .map_err(|e| failed(t, e))?;
     if !out.status.success() {
         let problem = classify(&String::from_utf8_lossy(&out.stderr));
-        return Err(SshError { host: t.host().to_owned(), problem }.into());
+        return Err(t.error(problem).into());
     }
     let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if !dir.starts_with('/') {
-        bail!("{}: couldn't find the runtime directory to look for the Rex server in", t.host());
+        bail!("{}: couldn't find the runtime directory to look for the Rex server in", t.name());
     }
     Ok(format!("{dir}/rex/server.sock"))
 }
@@ -485,10 +508,10 @@ pub async fn local_socket(address: &str, t: &SshTarget) -> Result<PathBuf> {
             if let Some(mut s) = child.stderr.take() {
                 let _ = s.read_to_string(&mut err).await;
             }
-            return Err(SshError { host: t.host().to_owned(), problem: classify(&err) }.into());
+            return Err(t.error(classify(&err)).into());
         }
         if started.elapsed() > SETUP_TIMEOUT {
-            return Err(SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut }.into());
+            return Err(t.error(SshProblem::TimedOut).into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -654,7 +677,7 @@ fn review_args(t: &SshTarget) -> Vec<String> {
 async fn review_ssh(t: &SshTarget, args: &[String]) -> Result<std::process::Output> {
     tokio::time::timeout(SETUP_TIMEOUT, command(args).env("LC_ALL", "C").env("SSH_ASKPASS_REQUIRE", "never").output())
         .await
-        .map_err(|_| SshError { host: t.host().to_owned(), problem: SshProblem::TimedOut })?
+        .map_err(|_| t.error(SshProblem::TimedOut))?
         .map_err(|e| failed(t, e))
 }
 
@@ -694,7 +717,7 @@ async fn resolve_config(t: &SshTarget, args: &[String]) -> Result<Resolved> {
     {
         return Ok(resolved);
     }
-    bail!("Couldn't use this SSH configuration to review {}. Check the key with ssh in a terminal.", t.host());
+    bail!("Couldn't use this SSH configuration to review {}. Check the key with ssh in a terminal.", t.name());
 }
 
 async fn resolve_review(t: &SshTarget) -> Result<Resolved> {
@@ -712,7 +735,7 @@ async fn resolve_review_with(
     let (probe, forward) = tokio::try_join!(resolve(t, &probe), resolve(t, &forward))?;
     let lookup = if t.socket.is_none() { Some(resolve(t, &runtime_lookup_args(t)).await?) } else { None };
     if probe != forward || lookup.is_some_and(|lookup| lookup != forward) {
-        bail!("SSH uses different configurations to reach {}. Check the key with ssh in a terminal.", t.host());
+        bail!("SSH uses different configurations to reach {}. Check the key with ssh in a terminal.", t.name());
     }
     Ok(probe)
 }
@@ -763,7 +786,7 @@ async fn require_unknown_host_key(t: &SshTarget, keys: &[ScannedKey], resolved: 
             .iter()
             .position(|key| key.fingerprint == fingerprint && key.line.split_whitespace().nth(1) == Some(algorithm))
             .ok_or_else(|| {
-                anyhow!("{} didn't offer the same host key to ssh and ssh-keyscan. Check it in a terminal.", t.host())
+                anyhow!("{} didn't offer the same host key to ssh and ssh-keyscan. Check it in a terminal.", t.name())
             });
     }
     let problem = classify(&stderr);
@@ -775,9 +798,9 @@ async fn require_unknown_host_key(t: &SshTarget, keys: &[ScannedKey], resolved: 
             | SshProblem::Refused
             | SshProblem::TimedOut
     ) {
-        return Err(SshError { host: t.host().to_owned(), problem }.into());
+        return Err(t.error(problem).into());
     }
-    bail!("Couldn't confirm that {} has an unknown host key. Check it with ssh in a terminal.", t.host());
+    bail!("Couldn't confirm that {} has an unknown host key. Check it with ssh in a terminal.", t.name());
 }
 
 /// Reads `ssh-keygen -l` output: `256 SHA256:abc… host (ED25519)`.
@@ -819,7 +842,7 @@ pub async fn scan_host_keys(t: &SshTarget) -> Result<HostKeys> {
         }
     }
     if keys.is_empty() {
-        bail!("{} didn't offer any host keys to check", t.host());
+        bail!("{} didn't offer any host keys to check", t.name());
     }
     let checked = require_unknown_host_key(t, &keys, &r).await?;
     Ok(HostKeys { keys: vec![keys.swap_remove(checked)], known_hosts: r.known_hosts.clone(), resolved: r })
@@ -833,7 +856,7 @@ pub struct CheckedHostKeys {
 
 pub async fn recheck_host_keys(t: &SshTarget, mut keys: HostKeys) -> Result<CheckedHostKeys> {
     if resolve_review(t).await? != keys.resolved {
-        bail!("The SSH configuration for {} changed. Review the key again.", t.host());
+        bail!("The SSH configuration for {} changed. Review the key again.", t.name());
     }
     let checked = require_unknown_host_key(t, &keys.keys, &keys.resolved).await?;
     Ok(CheckedHostKeys { key: keys.keys.swap_remove(checked), known_hosts: keys.resolved.known_hosts })
@@ -864,7 +887,7 @@ pub fn trust(checked: CheckedHostKeys) -> Result<()> {
 /// answered: most often there's no server at that socket.
 pub fn no_server(t: &SshTarget, err: anyhow::Error) -> anyhow::Error {
     let at = t.socket.as_deref().unwrap_or("its default socket");
-    err.context(anyhow!("No Rex server answered at {at} on {}. Start one there with rex server start.", t.host()))
+    err.context(anyhow!("No Rex server answered at {at} on {}. Start one there with rex server start.", t.name()))
 }
 
 #[cfg(test)]
@@ -881,6 +904,16 @@ mod tests {
         let _setup = pending.try_lock().unwrap();
         assert_eq!(existing_local_socket(address), None);
         tunnels().lock().unwrap().remove(address);
+    }
+
+    #[test]
+    fn failure_messages_hide_hosts_a_lookup_could_not_match() {
+        let t = SshTarget::parse("SYNTHETIC_USER@fixture.invalid?SYNTHETIC_QUERY").unwrap();
+        assert_eq!(t.name(), "the server");
+        for problem in [SshProblem::Unresolved, SshProblem::Other("fixture.invalid?SYNTHETIC_QUERY: no".into())] {
+            assert!(!t.error(problem).to_string().contains("SYNTHETIC"));
+        }
+        assert_eq!(SshTarget::parse("studio.lan").unwrap().name(), "studio.lan");
     }
 
     #[test]
