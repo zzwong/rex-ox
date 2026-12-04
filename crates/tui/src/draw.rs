@@ -15,7 +15,7 @@ use rex_core::{
 
 use crate::{
     frame::{self, Cell, CursorState, Frame},
-    layout::{Line, Placement, Rect},
+    layout::{Border, Layer, Line, Placement, Rect},
     links::{Hyperlink, MAX_URL_BYTES},
     ui,
 };
@@ -29,7 +29,7 @@ pub fn draw_window(
 ) {
     let border = Cell { fg: Color::DarkGrey, ..Cell::default() };
     let multiple_panes = placement.panes().take(2).count() > 1;
-    for layer in &placement.layers {
+    for (index, layer) in placement.layers.iter().enumerate() {
         if let Some(frame) = &layer.frame {
             ui::fill(f, frame.rect, border.bg);
             ui::draw_box(f, frame.rect, &frame.label, &border);
@@ -48,7 +48,67 @@ pub fn draw_window(
         }
         if multiple_panes && let Some((_, rect)) = layer.panes.iter().find(|(id, _)| Some(id.as_str()) == focused) {
             ui::highlight_edges(f, *rect, area, Color::Cyan);
+            mark_focused_gutter(f, *rect, area, &layer.borders, &placement.layers[index + 1..]);
         }
+    }
+}
+
+/// Put a non-color cue on one real separator without touching terminal cells.
+fn mark_focused_gutter(f: &mut Frame, pane: Rect, area: Rect, borders: &[Border], above: &[Layer]) {
+    let right = area.x.saturating_add(area.w).min(f.cols);
+    let bottom = area.y.saturating_add(area.h).min(f.rows);
+    let mut best: Option<(u16, u16, u16, &str)> = None;
+    for border in borders {
+        let (fixed, start, end, vertical, divider, arrow) = match border.line {
+            Line::Vertical { x, y, len } if (area.x..right).contains(&x) => {
+                let arrow = if x.checked_add(1) == Some(pane.x) {
+                    "→"
+                } else if x == pane.x.saturating_add(pane.w) {
+                    "←"
+                } else {
+                    continue;
+                };
+                let start = y.max(pane.y).max(area.y);
+                let end = y.saturating_add(len).min(pane.y.saturating_add(pane.h)).min(bottom);
+                (x, start, end, true, "│", arrow)
+            }
+            Line::Horizontal { x, y, len } if (area.y..bottom).contains(&y) => {
+                let arrow = if y.checked_add(1) == Some(pane.y) {
+                    "↓"
+                } else if y == pane.y.saturating_add(pane.h) {
+                    "↑"
+                } else {
+                    continue;
+                };
+                let start = x.max(pane.x).max(area.x);
+                let end = x.saturating_add(len).min(pane.x.saturating_add(pane.w)).min(right);
+                (y, start, end, false, "─", arrow)
+            }
+            _ => continue,
+        };
+        let point = |pos| if vertical { (fixed, pos) } else { (pos, fixed) };
+        let mut length = 0;
+        for pos in start..end {
+            let (x, y) = point(pos);
+            // A higher float covers the entire frame rect, not just its terminal cells.
+            if above.iter().any(|layer| layer.frame.as_ref().is_some_and(|frame| frame.rect.contains(x, y)))
+                || f.get(x, y).is_none_or(|cell| cell.text != divider)
+            {
+                length = 0;
+                continue;
+            }
+            length += 1;
+            if best.as_ref().is_none_or(|(n, ..)| length > *n) {
+                let (x, y) = point(pos - (length - 1) / 2);
+                best = Some((length, x, y, arrow));
+            }
+        }
+    }
+    if let Some((_, x, y, arrow)) = best
+        && let Some(mut cell) = f.get(x, y).cloned()
+    {
+        cell.text = arrow.into();
+        f.set(x, y, cell);
     }
 }
 
@@ -285,9 +345,85 @@ mod tests {
         f
     }
 
+    fn hidden_cursor_focus_frame(window: &Value, area: Rect, focused: &str) -> Frame {
+        let mut f = Frame::new(area.x + area.w, area.y + area.h);
+        draw_window(&mut f, &place_window(window, area), area, Some(focused), |id, pane, f| {
+            let mut term = Terminal::new(Options { cols: pane.w, rows: pane.h, max_scrollback: 0 }).unwrap();
+            term.vt_write(format!("{id}\x1b[?25l").as_bytes());
+            let mut terminal_pane = Pane::for_terminal(term).unwrap();
+            assert!(draw_pane(&mut terminal_pane, f, pane, false).is_none());
+        });
+        f
+    }
+
+    #[test]
+    fn hidden_cursor_split_marks_the_same_gutter_toward_the_focused_pane() {
+        let area = Rect { x: 2, y: 3, w: 9, h: 7 };
+        for (direction, arrows) in [("horizontal", ["←", "→"]), ("vertical", ["↑", "↓"])] {
+            let window = json!({"layers":[{"kind":"tiled","layout":{"split":{
+                "direction":direction,"before":{"block_id":"A"},"after":{"block_id":"B"}
+            }}}]});
+            let placement = place_window(&window, area);
+            let left = hidden_cursor_focus_frame(&window, area, "A");
+            let right = hidden_cursor_focus_frame(&window, area, "B");
+            let (mut changed, mut corners) = (Vec::new(), Vec::new());
+            for y in area.y..area.y + area.h {
+                for x in area.x..area.x + area.w {
+                    let before = left.get(x, y).unwrap();
+                    let after = right.get(x, y).unwrap();
+                    if before.text != after.text {
+                        assert!(placement.border_at(x, y).is_some());
+                        assert!(placement.pane_at(x, y).is_none());
+                        assert_eq!((before.fg, after.fg), (Color::Cyan, Color::Cyan));
+                        changed.push([before.text.as_str(), after.text.as_str()]);
+                    }
+                    if before.text == "A" || before.text == "B" {
+                        assert_eq!(after.text, before.text);
+                        corners.push(before.text.as_str());
+                    }
+                }
+            }
+            assert_eq!(changed, [arrows]);
+            assert_eq!(corners, ["A", "B"]);
+        }
+    }
+
+    #[test]
+    fn nested_focus_mark_stays_on_the_gutter_segment_beside_the_focused_leaf() {
+        let area = Rect { x: 0, y: 0, w: 9, h: 21 };
+        let window = json!({"layers":[{"kind":"tiled","layout":{"split":{
+            "direction":"horizontal",
+            "before":{"split":{"direction":"vertical","before":{"block_id":"A"},"after":{"block_id":"B"}}},
+            "after":{"block_id":"C"}
+        }}}]});
+        let frame = hidden_cursor_focus_frame(&window, area, "B");
+        let placement = place_window(&window, area);
+        let pane = placement.panes().find(|(id, _)| id == "B").unwrap().1;
+        let x = pane.x + pane.w;
+        let y = pane.y + pane.h / 2;
+        assert_eq!(frame.get(x, y).unwrap().text, "←");
+        assert_eq!(frame.get(x, pane.y - 1).unwrap().text, "│");
+        assert_eq!(focus_marks(&frame), [(x, y)]);
+    }
+
     #[test]
     fn full_window_float_frame_covers_tiled_panes() {
         over_two_panes([0.0, 0.0, 1.0, 1.0], Rect { x: 0, y: 0, w: 80, h: 23 });
+    }
+
+    #[test]
+    fn full_height_float_keeps_its_wall_unmarked_when_it_hides_the_divider() {
+        let f = over_two_panes([0.5, 0.0, 0.4, 1.0], Rect { x: 40, y: 0, w: 32, h: 23 });
+        let wall = f.get(40, 11).unwrap();
+        assert_eq!((wall.text.as_str(), wall.fg), ("│", Color::DarkGrey));
+        assert!(focus_marks(&f).is_empty());
+    }
+
+    fn focus_marks(f: &Frame) -> Vec<(u16, u16)> {
+        (0..f.rows)
+            .flat_map(|y| (0..f.cols).map(move |x| (x, y)))
+            .filter(|&(x, y)| matches!(f.get(x, y).unwrap().text.as_str(), "←" | "→" | "↑" | "↓"))
+            .collect()
     }
 
     #[test]
@@ -296,7 +432,11 @@ mod tests {
         assert_eq!(f.get(7, 2).unwrap().text, "l");
         assert_eq!(f.get(72, 2).unwrap().text, "r");
         assert_eq!(f.get(40, 1).unwrap().text, "│");
+        assert_eq!(f.get(40, 11).unwrap().text, " ");
         assert_eq!(f.get(40, 20).unwrap().text, "│");
+        assert_eq!(f.get(40, 21).unwrap().text, "←");
+        assert_eq!(f.get(40, 21).unwrap().fg, Color::Cyan);
+        assert_eq!(focus_marks(&f), [(40, 21)]);
     }
 
     #[test]

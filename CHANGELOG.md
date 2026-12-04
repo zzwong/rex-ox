@@ -139,6 +139,7 @@ launch is source only; older entries describe development before that launch.
 - rex-tui says what is wrong with a server address it can't use, such as a path, query or bad port, without repeating the address, so a token copied from a service URL doesn't reach stderr (#1129).
 - In Appearance onboarding, Tab leaves focus in place while you use Compose. When you finish composing, Tab and Shift+Tab move between Back and Continue (#1298).
 - In Welcome onboarding, Tab leaves focus in place while you use Compose. When you finish composing, Tab and Shift+Tab move between Continue and Skip for now (#1360).
+- In rex-tui, an arrow on the divider points to the split pane that receives input, even when both programs hide the cursor.
 - Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
 - rex-tui names the item and the icon Rex doesn't know when a script question leaves out an unsupported icon, once when it opens (#1241).
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.
