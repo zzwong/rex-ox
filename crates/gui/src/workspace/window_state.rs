@@ -1,22 +1,14 @@
 //! Local window geometry, independent of the session visible in the window.
 
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    fs,
-    path::Path,
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowBounds, WindowId, px, size};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rustix::fs::{FileType, Mode as Permissions, OFlags, fstat, open};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+mod persistence;
+mod x11;
+
+use persistence::{Lease, Profile};
 
 const SETTLE: Duration = Duration::from_millis(350);
 const DEFAULT_SIZE: [f32; 2] = [1280., 820.];
@@ -29,7 +21,7 @@ struct Record {
 }
 
 impl Record {
-    fn normal(normal: [f32; 2]) -> Self {
+    const fn normal(normal: [f32; 2]) -> Self {
         Self { normal, maximized: false, fullscreen: false }
     }
 
@@ -46,59 +38,7 @@ impl Record {
     }
 }
 
-#[derive(Default)]
-struct Profile {
-    owner: u64,
-    record: Option<Record>,
-}
-
-impl Profile {
-    fn load(path: &Path) -> Option<Self> {
-        use std::io::Read as _;
-        let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Permissions::empty()).ok()?;
-        if FileType::from_raw_mode(fstat(&fd).ok()?.st_mode) != FileType::RegularFile {
-            return None;
-        }
-        let raw: Value = serde_json::from_reader(fs::File::from(fd).take(1024)).ok()?;
-        Some(Self { owner: raw.get("owner").and_then(Value::as_u64).unwrap_or_default(), record: Record::parse(&raw) })
-    }
-
-    fn write(
-        path: &Path,
-        owner: Option<u64>,
-        record: Option<Record>,
-        allowed: impl FnOnce() -> bool,
-    ) -> anyhow::Result<Option<u64>> {
-        let dir = path.parent().expect("window state directory");
-        fs::create_dir_all(dir)?;
-        // A timer or close in an older process must not take ownership back.
-        let _lock = crate::settings::lock_sibling(path, "workspace window state is being saved")?;
-        if !allowed() {
-            return Ok(None);
-        }
-        let profile = Self::load(path).unwrap_or_default();
-        let owner = if let Some(owner) = owner {
-            if owner != profile.owner || record == profile.record {
-                return Ok(Some(owner));
-            }
-            owner
-        } else {
-            profile.owner.checked_add(1).ok_or_else(|| anyhow::anyhow!("workspace window owner overflow"))?
-        };
-        let mut raw = json!({"owner": owner});
-        if let Some(record) = record.or(profile.record) {
-            raw["normal"] = json!(record.normal);
-            raw["maximized"] = json!(record.maximized);
-            raw["fullscreen"] = json!(record.fullscreen);
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut tmp, &raw)?;
-        tmp.persist(path)?;
-        Ok(Some(owner))
-    }
-}
-
-fn path() -> Option<std::path::PathBuf> {
+fn path() -> Option<PathBuf> {
     Some(crate::last_session::state_dir()?.join("workspace-window.json"))
 }
 
@@ -111,6 +51,7 @@ pub(super) struct Launch {
     fullscreen: bool,
     maximize_first: bool,
     fit_on_enter: bool,
+    fit_x11: bool,
 }
 
 impl Launch {
@@ -133,10 +74,14 @@ impl Launch {
             fullscreen,
             maximize_first: maximized && fullscreen,
             fit_on_enter: wayland && displays.len() != 1 && record.is_some(),
+            fit_x11: cx.compositor_name() == "X11" && record.is_some(),
         }
     }
 
     pub fn apply(self, window: &mut Window, cx: &Context<super::Workspace>) {
+        if self.fit_x11 {
+            window.on_next_frame(fit_x11_on_map);
+        }
         if self.fit_on_enter {
             let pending = Rc::new(Cell::new(None));
             let fitting = pending.clone();
@@ -175,6 +120,42 @@ impl Launch {
     }
 }
 
+fn fit_x11_on_map(window: &mut Window, cx: &mut App) {
+    let Some(xid) = x11::window_id(window) else { return };
+    let initial = window.bounds().size;
+    let scale = window.scale_factor();
+    let handle = window.window_handle();
+    let executor = cx.background_executor().clone();
+    let monitor = executor.clone().spawn(async move {
+        // A window manager can finish mapping after GPUI's first frame.
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            match x11::mapped_monitor(xid, scale) {
+                Some(x11::Placement::Mapped(output)) => return Some(output),
+                Some(x11::Placement::Mapping) if std::time::Instant::now() < deadline => {
+                    executor.timer(Duration::from_millis(25)).await;
+                }
+                _ => return None,
+            }
+        }
+    });
+    cx.spawn(async move |cx| {
+        if let Some(output) = monitor.await {
+            let _ = handle.update(cx, |_, window, _| {
+                let target = initial.min(&output);
+                if window.bounds().size == initial
+                    && !window.is_maximized()
+                    && !window.is_fullscreen()
+                    && target != initial
+                {
+                    window.resize(target);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
 fn fit_on_output(window: &mut Window, pending: &Cell<Option<Option<Size<Pixels>>>>, output: Size<Pixels>) {
     if pending.get() == Some(None) {
         return;
@@ -208,204 +189,91 @@ fn fullscreen_after_maximize(window: &Window, deadline: std::time::Instant) {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sample {
     Wayland(Record),
-    X11Normal([f32; 2]),
-    X11Special([f32; 2]),
+    X11 { xid: u32, size: [f32; 2], scale: f32, cached_special: bool },
+}
+
+impl Sample {
+    fn xid(self) -> Option<u32> {
+        if let Self::X11 { xid, .. } = self { Some(xid) } else { None }
+    }
 }
 
 #[derive(Default)]
 struct X11Size {
-    normal: Option<[f32; 2]>,
-    previous: Option<[f32; 2]>,
-    special: Option<SpecialSize>,
-}
-
-struct SpecialSize {
-    current: [f32; 2],
-    candidate: Option<[f32; 2]>,
-    changed: bool,
+    normal: Option<Record>,
+    special_size: Option<[u16; 2]>,
 }
 
 impl X11Size {
-    fn observe(&mut self, sample: Sample, last: Option<Sample>) {
-        if let Sample::X11Special(current) = sample {
-            if let Some(special) = &mut self.special {
-                if special.current != current {
-                    special.current = current;
-                    special.changed = true;
-                    // A resize in a special mode does not prove the pre-flag
-                    // size was normal; it can be the preceding special frame.
-                    if let Some(candidate) = special.candidate.take()
-                        && self.normal.is_none()
-                    {
-                        self.remember(candidate);
-                    }
-                }
-            } else {
-                let before = match last {
-                    Some(Sample::X11Normal(before)) => Some(before),
-                    _ => self.normal,
-                };
-                if let Some(before) = before.filter(|before| *before != current) {
-                    self.remember(before);
-                }
-                self.special = Some(SpecialSize {
-                    current,
-                    candidate: before.filter(|before| *before == current),
-                    changed: false,
-                });
+    /// Without a server reading, GPUI's cached flags stand in for the window
+    /// manager's, which is what the size was saved from before the reading existed.
+    fn settle(&mut self, sample: Sample, frame: Option<x11::Frame>) -> Option<Record> {
+        if let Sample::X11 { size, scale, cached_special, .. } = sample {
+            let frame = frame.unwrap_or_else(|| x11::Frame {
+                device_size: size.map(|v| (v * scale).round().clamp(0., f32::from(u16::MAX)) as u16),
+                special: cached_special,
+            });
+            if frame.special {
+                self.special_size = Some(frame.device_size);
+            } else if self.special_size != Some(frame.device_size)
+                && (!cached_special || self.special_size.is_some())
+                && frame.device_size.map(f32::from) == size.map(|v| (v * scale).round())
+            {
+                // A flag can clear before the WM restores the normal frame.
+                // Only a matching, non-special frame can replace the record.
+                self.special_size = None;
+                self.normal = Some(Record::normal(size));
             }
-        } else if let Sample::X11Normal(current) = sample
-            && self.special.as_ref().is_some_and(|special| special.changed || special.current != current)
-        {
-            self.special = None;
         }
-    }
-
-    fn remember(&mut self, normal: [f32; 2]) {
-        if self.normal != Some(normal) {
-            self.previous = self.normal.replace(normal);
-        }
-    }
-
-    fn settle(&mut self, sample: Sample, closing: bool) -> Option<Record> {
-        if let Some(special) = &self.special {
-            // Until another geometry event arrives, the flag alone cannot tell
-            // us which size came first. Never publish a rollback while waiting.
-            if let Some(candidate) = special.candidate {
-                return closing
-                    .then(|| self.normal.filter(|n| *n != candidate).or(self.previous))
-                    .flatten()
-                    .map(Record::normal);
-            }
-        } else if let Sample::X11Normal(current) = sample {
-            self.remember(current);
-        }
-        self.normal.map(Record::normal)
+        self.normal
     }
 }
 
 #[derive(Default)]
 struct State {
     last: Option<(WindowId, Sample)>,
-    owner: Option<u64>,
-    claim: Option<Claim>,
+    lease: Option<Arc<Lease>>,
+    claim: Option<Task<()>>,
     timer: Option<Task<()>>,
+    closing: Option<Task<()>>,
     windows: HashMap<WindowId, X11Size>,
 }
 impl Global for State {}
 
-struct Claim {
-    id: WindowId,
-    canceled: Arc<AtomicBool>,
-    _task: Task<()>,
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
-fn x11_focused(xid: u32) -> bool {
-    use x11rb::protocol::xproto::ConnectionExt as _;
-    let Ok((connection, _)) = x11rb::connect(None) else { return false };
-    connection.get_input_focus().ok().and_then(|reply| reply.reply().ok()).is_some_and(|r| r.focus == xid)
-}
-
-fn claim(window: &Window, cx: &mut App) {
-    let id = window.window_handle().window_id();
-    let state = cx.global_mut::<State>();
-    state.owner = None;
-    state.claim = None;
-    state.timer = None;
-    let Some(path) = path() else { return };
-    let xid = if cx.compositor_name() == "X11" {
-        match HasWindowHandle::window_handle(window).ok().map(|handle| handle.as_raw()) {
-            Some(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
-            Some(RawWindowHandle::Xlib(handle)) => u32::try_from(handle.window).ok(),
-            _ => return,
-        }
-    } else {
-        None
-    };
-    let canceled = Arc::new(AtomicBool::new(false));
-    let job = canceled.clone();
-    let executor = cx.background_executor().clone();
-    let task = cx.spawn(async move |cx| {
-        while !job.load(Ordering::Acquire) {
-            let (path, canceled) = (path.clone(), job.clone());
-            let result = executor
-                .spawn(async move {
-                    Profile::write(&path, None, None, || {
-                        !canceled.load(Ordering::Acquire)
-                            && xid.is_none_or(x11_focused)
-                            && !canceled.load(Ordering::Acquire)
-                    })
-                })
-                .await;
-            match result {
-                Ok(Some(owner)) => cx.update(|cx| {
-                    let state = cx.global_mut::<State>();
-                    if !job.load(Ordering::Acquire) {
-                        state.owner = Some(owner);
-                        if state.timer.is_none() {
-                            state.flush(false);
-                        }
-                    }
-                }),
-                Err(err)
-                    if err
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) =>
-                {
-                    executor.timer(Duration::from_millis(100)).await;
-                    continue;
-                }
-                Err(err) => eprintln!("rex-gui: could not record the active workspace: {err}"),
-                Ok(None) => {}
-            }
-            break;
-        }
-    });
-    cx.global_mut::<State>().claim = Some(Claim { id, canceled, _task: task });
-}
-
-pub(super) fn blur(window: &Window, cx: &mut App) {
-    if let Some(state) = cx.try_global::<State>()
-        && state.claim.as_ref().is_some_and(|claim| claim.id == window.window_handle().window_id())
-    {
-        cx.global_mut::<State>().claim = None;
-    }
-}
-
 impl State {
-    fn update(&mut self, id: WindowId, active: bool, sample: Sample) -> bool {
-        if !active || self.last == Some((id, sample)) {
-            return false;
-        }
-        if !matches!(sample, Sample::Wayland(_)) {
-            let last = self.last.filter(|(owner, _)| *owner == id).map(|(_, sample)| sample);
-            self.windows.entry(id).or_default().observe(sample, last);
-        }
-        self.last = Some((id, sample));
-        true
-    }
-
-    fn record(&mut self, closing: bool) -> Option<Record> {
+    fn record(&mut self, frame: Option<x11::Frame>) -> Option<Record> {
         let (id, sample) = self.last?;
-        match sample {
-            Sample::Wayland(record) => Some(record),
-            sample => self.windows.entry(id).or_default().settle(sample, closing),
-        }
+        resolve(sample, self.windows.entry(id).or_default(), frame)
     }
+}
 
-    fn flush(&mut self, closing: bool) {
-        if let (Some(path), Some(owner), Some(record)) = (path(), self.owner, self.record(closing))
-            && let Err(err) = Profile::write(&path, Some(owner), Some(record), || true)
-        {
-            eprintln!("rex-gui: could not save workspace window size: {err}");
-        }
+fn resolve(sample: Sample, x11: &mut X11Size, frame: Option<x11::Frame>) -> Option<Record> {
+    match sample {
+        Sample::Wayland(record) => Some(record),
+        Sample::X11 { .. } => x11.settle(sample, frame),
     }
+}
+
+fn flush_on_close(cx: &mut App) {
+    let executor = cx.background_executor().clone();
+    let state = cx.global_mut::<State>();
+    state.timer = None;
+    state.claim = None;
+    if let (Some((id, sample)), Some(lease), Some(path)) = (state.last, state.lease.clone(), path()) {
+        let version = lease.next_sample();
+        lease.blur();
+        // The window may be gone by the time the server is asked; settle then
+        // falls back to the cached flags. Reading it here would block the UI
+        // thread on a new X connection.
+        let mut x11 = state.windows.remove(&id).unwrap_or_default();
+        let retry = executor.clone();
+        state.closing = Some(executor.spawn(async move {
+            let frame = sample.xid().and_then(x11::frame);
+            let write = resolve(sample, &mut x11, frame).map(|record| (version, record));
+            lease.retry(path, write, retry).await;
+        }));
+    }
+    state.last = None;
 }
 
 pub(super) fn install(cx: &mut App) {
@@ -414,60 +282,86 @@ pub(super) fn install(cx: &mut App) {
     }
     cx.set_global(State::default());
     cx.on_window_closed(|cx, id| {
-        let state = cx.global_mut::<State>();
-        if state.last.is_some_and(|(owner, _)| owner == id) {
-            state.flush(true);
-            state.timer = None;
-            state.claim = None;
-            state.last = None;
-            state.owner = None;
+        if cx.global::<State>().last.is_some_and(|(owner, _)| owner == id) {
+            flush_on_close(cx);
         }
-        state.windows.remove(&id);
+        cx.global_mut::<State>().windows.remove(&id);
     })
     .detach();
     cx.on_app_quit(|cx| {
-        let state = cx.global_mut::<State>();
-        state.claim = None;
-        state.flush(true);
-        std::future::ready(())
+        if cx.global::<State>().last.is_some() {
+            flush_on_close(cx);
+        }
+        let pending = cx.global_mut::<State>().closing.take();
+        let deadline = cx.background_executor().timer(Duration::from_millis(150));
+        async move {
+            if let Some(pending) = pending {
+                // Stay within GPUI's quit budget if another writer holds the lock.
+                futures::future::select(pending, deadline).await;
+            }
+        }
     })
     .detach();
+}
+
+pub(super) fn blur(window: &Window, cx: &mut App) {
+    if let Some(state) = cx.try_global::<State>()
+        && state.last.is_some_and(|(id, _)| id == window.window_handle().window_id())
+        && let Some(lease) = &state.lease
+    {
+        lease.blur();
+    }
 }
 
 pub(super) fn observe(window: &Window, cx: &mut App, activation: bool) {
     if !cx.has_global::<State>() || !window.is_window_active() {
         return;
     }
-    let bounds = window.window_bounds();
-    let size = bounds.get_bounds().size;
-    let normal = [f32::from(size.width), f32::from(size.height)];
-    if !normal.iter().all(|v| v.is_finite() && *v > 0.) {
+    let Some(path) = path() else { return };
+    let bounds = window.window_bounds().get_bounds().size;
+    let size = [f32::from(bounds.width), f32::from(bounds.height)];
+    if !size.iter().all(|v| v.is_finite() && *v > 0.) {
         return;
     }
+    let cached_special = window.is_fullscreen() || window.is_maximized();
     let sample = match cx.compositor_name() {
-        "Wayland" => {
-            Sample::Wayland(Record { normal, maximized: window.is_maximized(), fullscreen: window.is_fullscreen() })
+        "Wayland" => Sample::Wayland(Record {
+            normal: size,
+            maximized: window.is_maximized(),
+            fullscreen: window.is_fullscreen(),
+        }),
+        "X11" => {
+            let Some(xid) = x11::window_id(window) else { return };
+            Sample::X11 { xid, size, scale: window.scale_factor(), cached_special }
         }
-        "X11" if window.is_fullscreen() || window.is_maximized() => Sample::X11Special(normal),
-        "X11" => Sample::X11Normal(normal),
         _ => return,
     };
+    let id = window.window_handle().window_id();
+    let executor = cx.background_executor().clone();
+    let state = cx.global_mut::<State>();
     if activation {
-        claim(window, cx);
+        // A closed workspace's final write must still land. Its lease already
+        // refuses to overwrite a newer owner.
+        if let Some(old) = state.lease.as_ref().filter(|_| state.last.is_some()) {
+            old.cancel();
+        }
+        let lease = Lease::new(&path, sample);
+        state.claim = Some(executor.spawn(lease.clone().retry(path.clone(), None, executor.clone())));
+        state.lease = Some(lease);
+    } else if state.last.is_none_or(|(owner, previous)| owner != id || previous == sample) {
+        return;
     }
-    let changed = cx.global_mut::<State>().update(window.window_handle().window_id(), true, sample);
-    if changed || activation {
-        let timer = cx.background_executor().timer(SETTLE);
-        let task = cx.spawn(async move |cx| {
-            timer.await;
-            cx.update(|cx| {
-                let state = cx.global_mut::<State>();
-                state.flush(false);
-                state.timer = None;
-            });
-        });
-        cx.global_mut::<State>().timer = Some(task);
-    }
+    let Some(lease) = state.lease.clone() else { return };
+    state.last = Some((id, sample));
+    let version = lease.next_sample();
+    let timer = executor.timer(SETTLE);
+    cx.global_mut::<State>().timer = Some(cx.spawn(async move |cx| {
+        timer.await;
+        let frame = executor.spawn(async move { sample.xid().and_then(x11::frame) }).await;
+        if let Some(record) = cx.update(|cx| cx.global_mut::<State>().record(frame)) {
+            executor.spawn(lease.retry(path, Some((version, record)), executor.clone())).await;
+        }
+    }));
 }
 
 #[cfg(test)]
@@ -480,7 +374,6 @@ mod tests {
         let screen = size(px(1600.), px(1000.));
         assert_eq!(fit([100., 900.], minimum, screen), size(px(760.), px(900.)));
         assert_eq!(fit([1000., 700.], minimum, screen), size(px(1000.), px(700.)));
-        // The same physical output now has twice the scale.
         let screen = size(px(800.), px(500.));
         assert_eq!(fit([1000., 700.], minimum, screen), screen);
         assert_eq!(fit([770., 490.], minimum, screen), size(px(770.), px(500.)));
@@ -497,115 +390,64 @@ mod tests {
             r#"{"normal":[1e99,800],"mode":"normal"}"#,
             r#"{"normal":[900,800],"mode":"unknown"}"#,
         ] {
-            fs::write(&path, text).unwrap();
+            std::fs::write(&path, text).unwrap();
             assert_eq!(Profile::load(&path).and_then(|p| p.record), None, "{text}");
         }
-        let record = Record { normal: [900., 620.], maximized: true, fullscreen: true };
-        Profile::write(&path, None, Some(record), || true).unwrap();
-        assert_eq!(Profile::load(&path).unwrap().record, Some(record));
-    }
-
-    #[test]
-    fn only_an_active_workspace_can_become_owner() {
-        let mut state = State::default();
-        let first = WindowId::from(1);
-        let second = WindowId::from(2);
-        let a = Record::normal([900., 620.]);
-        let b = Record { maximized: true, ..Record::normal([1000., 700.]) };
-        assert!(state.update(first, true, Sample::Wayland(a)));
-        assert!(!state.update(second, false, Sample::Wayland(b)));
-        assert_eq!(state.record(false), Some(a));
-        assert!(!state.update(first, true, Sample::Wayland(a)));
-        assert!(state.update(second, true, Sample::Wayland(b)));
-        assert!(!state.update(first, false, Sample::Wayland(a)));
-        assert_eq!(state.record(false), Some(b));
-    }
-
-    #[test]
-    fn x11_flag_alone_does_not_roll_back_a_settled_normal_size() {
-        let mut state = X11Size::default();
         let normal = [900., 620.];
-        let at_flag = Sample::X11Special(normal);
-        let at_resize = Sample::X11Special([1540., 940.]);
-        state.settle(Sample::X11Normal([980., 680.]), false);
-        state.settle(Sample::X11Normal(normal), false);
-        state.observe(at_flag, Some(Sample::X11Normal(normal)));
-        assert_eq!(state.settle(at_flag, false), None);
-        state.observe(at_resize, Some(at_flag));
-        assert_eq!(state.settle(at_resize, true), Some(Record::normal(normal)));
+        assert_eq!(
+            Record::parse(&serde_json::json!({"normal":normal, "maximized":true, "fullscreen":true})),
+            Some(Record { normal, maximized: true, fullscreen: true })
+        );
+    }
+
+    fn settle(state: &mut X11Size, size: [u16; 2], cache: bool, server: bool) -> Option<Record> {
+        state.settle(
+            Sample::X11 { xid: 1, size: size.map(f32::from), scale: 1., cached_special: cache },
+            Some(x11::Frame { device_size: size, special: server }),
+        )
     }
 
     #[test]
-    fn x11_resize_before_flag_uses_earlier_size_on_close() {
-        let mut state = X11Size::default();
-        let normal = [900., 620.];
-        let large = [1540., 940.];
-        let expected = Some(Record::normal(normal));
-        assert_eq!(state.settle(Sample::X11Normal(normal), false), expected);
-        state.settle(Sample::X11Normal(large), false);
-        state.observe(Sample::X11Special(large), Some(Sample::X11Normal(large)));
-        assert_eq!(state.settle(Sample::X11Special(large), false), None);
-        assert_eq!(state.settle(Sample::X11Special(large), true), expected);
-        state.observe(Sample::X11Normal(normal), Some(Sample::X11Special(large)));
-        assert_eq!(state.settle(Sample::X11Normal(normal), false), expected);
-    }
-
-    #[test]
-    fn x11_nested_special_geometry_keeps_the_last_settled_normal_size() {
-        let mut state = State::default();
-        let id = WindowId::from(1);
-        let normal = [900., 620.];
-        let maximized = [1540., 940.];
-        let fullscreen = [1600., 1000.];
-        let expected = Some(Record::normal(normal));
-
-        assert!(state.update(id, true, Sample::X11Normal(normal)));
-        assert_eq!(state.record(false), expected);
-        // X11 can deliver Configure before the maximized flag.
-        assert!(state.update(id, true, Sample::X11Normal(maximized)));
-        assert!(state.update(id, true, Sample::X11Special(maximized)));
-        assert_eq!(state.record(false), None);
-        assert!(state.update(id, true, Sample::X11Special(fullscreen)));
-        assert_eq!(state.record(false), expected);
-        assert_eq!(state.record(true), expected);
-
-        assert!(state.update(id, true, Sample::X11Special(maximized)));
-        assert_eq!(state.record(false), expected);
-        assert_eq!(state.record(true), expected);
-    }
-
-    #[test]
-    fn restored_x11_geometry_wins_in_both_exit_orders() {
-        let normal = Sample::X11Normal([900., 620.]);
-        let large = Sample::X11Normal([1540., 940.]);
-        let maximized = Sample::X11Special([1540., 940.]);
-        for before_flag in [false, true] {
+    fn x11_late_notification_is_distinguishable_from_a_genuine_normal_resize() {
+        for server_already_maximized in [false, true] {
             let mut state = X11Size::default();
-            state.settle(normal, false);
-            state.observe(maximized, Some(large));
-            let first = if before_flag { Sample::X11Special([900., 620.]) } else { large };
-            state.observe(first, Some(maximized));
-            state.settle(first, false);
-            state.observe(normal, Some(first));
-            assert_eq!(state.settle(normal, true), Some(Record::normal([900., 620.])));
+            let normal = [900, 620];
+            let large = [1540, 940];
+            settle(&mut state, normal, false, false);
+            let expected = Some(Record::normal(if server_already_maximized { normal } else { large }.map(f32::from)));
+            assert_eq!(settle(&mut state, large, false, server_already_maximized), expected);
+            assert_eq!(settle(&mut state, large, true, true), expected);
+            assert_eq!(settle(&mut state, [1600, 1000], true, true), expected);
+            assert_eq!(settle(&mut state, large, true, true), expected);
         }
     }
 
     #[test]
-    fn an_old_process_cannot_overwrite_the_current_owner() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("window.json");
-        let a = Record::normal([900., 620.]);
-        let b = Record::normal([1050., 730.]);
-        let first = Profile::write(&path, None, Some(a), || true).unwrap();
-        let second = Profile::write(&path, None, Some(b), || true).unwrap();
-        assert_eq!(Profile::load(&path).unwrap().record, Some(b));
-        assert_eq!(Profile::write(&path, None, Some(a), || false).unwrap(), None);
-        assert_eq!(Profile::load(&path).unwrap().owner, second.unwrap());
-        let third = Profile::write(&path, None, None, || true).unwrap();
-        Profile::write(&path, third, Some(a), || true).unwrap();
-        Profile::write(&path, second, Some(b), || true).unwrap();
-        Profile::write(&path, first, Some(b), || true).unwrap();
-        assert_eq!(Profile::load(&path).unwrap().record, Some(a));
+    fn x11_a_frame_that_is_no_longer_current_cannot_replace_the_normal_size() {
+        let mut state = X11Size::default();
+        let expected = settle(&mut state, [900, 620], false, false);
+        let sample = Sample::X11 { xid: 1, size: [1100., 700.], scale: 1., cached_special: false };
+        assert_eq!(state.settle(sample, Some(x11::Frame { device_size: [1200, 800], special: false })), expected);
+        let cached = Sample::X11 { xid: 1, size: [1100., 700.], scale: 1., cached_special: true };
+        assert_eq!(state.settle(cached, None), expected);
+    }
+
+    #[test]
+    fn x11_without_a_server_reading_falls_back_to_the_cached_flags() {
+        let mut state = X11Size::default();
+        let sample = |size: [f32; 2], cached_special| Sample::X11 { xid: 1, size, scale: 1.5, cached_special };
+        assert_eq!(state.settle(sample([600., 400.], false), None), Some(Record::normal([600., 400.])));
+        assert_eq!(state.settle(sample([900., 700.], true), None), Some(Record::normal([600., 400.])));
+    }
+
+    #[test]
+    fn x11_restored_geometry_wins_in_both_exit_orders() {
+        for cached_special in [false, true] {
+            let mut state = X11Size::default();
+            settle(&mut state, [900, 620], false, false);
+            settle(&mut state, [1540, 940], true, true);
+            assert_eq!(settle(&mut state, [1540, 940], false, false), Some(Record::normal([900., 620.])));
+            assert_eq!(settle(&mut state, [930, 650], cached_special, false), Some(Record::normal([930., 650.])));
+        }
     }
 }

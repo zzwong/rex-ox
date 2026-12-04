@@ -125,6 +125,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- On X11, reopen a workspace at its last normal size after maximizing or using full screen, fitted to the monitor where it opens. Resizes are also remembered if Settings takes focus or another process briefly delays saving (#1284).
 - rex-gui and rex-tui refuse web addresses with a user name or password, and web or SSH addresses with a query, fragment or percent-encoded host, before any lookup. Refused saved hosts stay visible so you can fix them.
 - rex-gui and rex-tui refuse web server addresses that contain a user name, password or query string before any lookup. Saved hosts with these addresses stay visible so you can fix them (#1358).
 - When you use Undo Close in a shared tab, the reopened terminal fits your window instead of the other window (#1365).
