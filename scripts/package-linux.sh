@@ -85,10 +85,13 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 readme="$stage/share/doc/rex-ox/README.md"
 install -d "$(dirname "$readme")"
-# The packaged README sits beside CHANGELOG.md but not docs/, so its doc links
-# go to this version's tag on GitHub and its licence link to the installed copy.
+# Docs outside the package link to this version's tag on GitHub.
+# The changelog and licence link to the installed copies.
+source_url="https://github.com/zzwong/rex-ox/blob/v$version"
 sed -e 's|src="packaging/linux/\(icons/hicolor/256x256/apps/io\.github\.zzwong\.RexOx\.png\)"|src="../../\1"|' \
-    -e "s|](docs/|](https://github.com/zzwong/rex-ox/blob/v$version/docs/|g" \
+    -e "s|](docs/|]($source_url/docs/|g" \
+    -e "s|](CONTRIBUTING\.md)|]($source_url/CONTRIBUTING.md)|g" \
+    -e "s|](SECURITY\.md)|]($source_url/SECURITY.md)|g" \
     -e 's|](LICENSE)|](../../licenses/rex-ox/LICENSE)|g' \
     README.md > "$readme"
 chmod 644 "$readme"

@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible problem with a Rex Linux client.
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data and provide a minimal reproduction. Share only evidence you have permission to share, and scrub it first. Never post private sessions, live terminal content, hostnames or host lists, home paths, credentials or keys, or raw logs. For security issues, use the private reporting route in [SECURITY.md](https://github.com/zzwong/rex-ox/blob/main/SECURITY.md), not a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Client and version
+      description: Which client (rex-gui or rex-tui) and version are affected?
+      placeholder: rex-gui 1.2.3
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (if relevant)
+      description: Include your Linux distribution, display backend (Wayland or X11), and negotiated Rex API revision as relevant.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include expected and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Give steps using synthetic data. Do not include sensitive values or raw logs.
+      placeholder: |
+        1. Start ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Scrubbed evidence (optional)
+      description: Attach a scrubbed screenshot or clip only if you have permission to share it.

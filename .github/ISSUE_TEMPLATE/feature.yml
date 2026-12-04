@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a general improvement to the Rex Linux clients.
+title: "Feature: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe a general client capability and how it improves core interaction. See [design and scope](https://github.com/zzwong/rex-ox/blob/main/docs/design.md). Share only evidence you have permission to share, and scrub it first. Never post private sessions, live terminal content, hostnames or host lists, home paths, credentials or keys, or raw logs. For security issues, use the private reporting route in [SECURITY.md](https://github.com/zzwong/rex-ox/blob/main/SECURITY.md), not a public issue.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (if relevant)
+      description: Include the client and version, display backend (Wayland or X11), and negotiated Rex API revision as relevant.
+  - type: textarea
+    id: need
+    attributes:
+      label: What problem would this solve?
+      description: Describe the user need and current limitation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Explain the smallest useful change and why existing actions or Lua scripts do not meet the need.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal synthetic example (if relevant)
+      description: Use synthetic data only; do not include private sessions or raw logs.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Scrubbed evidence (optional)
+      description: Attach a scrubbed screenshot or clip only if you have permission to share it.
