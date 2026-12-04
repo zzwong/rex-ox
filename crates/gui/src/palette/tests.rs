@@ -129,7 +129,7 @@ fn a_stale_transfer_row_cannot_accept_another_action() {
         |workspace, cx| {
             workspace
                 .update(cx, |_ws, window, cx| {
-                    let mode = Mode::Transfer(Page::Running(Direction::Upload));
+                    let mode = Mode::Transfer(Page::Running { id: 1, direction: Direction::Upload, finishing: false });
                     let abandon = Item::new("Abandon", Action::Transfer(Choice::AbandonChooser));
                     let mut p =
                         Palette::new(mode, vec![abandon], usize::MAX, "".into(), size(px(900.), px(700.)), window, cx);

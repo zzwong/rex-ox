@@ -98,11 +98,18 @@ fn a_mixed_upload_selection_shares_one_content_limit() {
 
 #[::core::prelude::v1::test]
 fn a_second_job_is_offered_the_running_one_instead() {
-    let page = Page::Running(Direction::Upload);
+    let page = Page::Running { id: 1, direction: Direction::Upload, finishing: false };
     assert_eq!(titles(&page), ["Keep Going", "Cancel Upload"]);
     assert_eq!(page.rows().1, "An upload is running");
     assert_eq!(page.rows().0[1].action, Action::Transfer(Choice::Stop));
-    assert_eq!(Page::Running(Direction::Download).rows().1, "A download is running");
+    let finishing = Page::Running { id: 1, direction: Direction::Upload, finishing: true };
+    assert_eq!(titles(&finishing), ["Keep Waiting"]);
+    assert_eq!(finishing.rows().1, "Finishing upload on the server…");
+    assert_eq!(finishing.rows().0[0].action, Action::Back);
+    assert_eq!(
+        Page::Running { id: 1, direction: Direction::Download, finishing: false }.rows().1,
+        "A download is running"
+    );
 }
 
 #[::core::prelude::v1::test]

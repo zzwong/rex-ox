@@ -63,9 +63,11 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let job = self.file_transfer.job.as_ref()?;
         let direction = job.label.direction;
+        let finishing_upload = job.finishing_upload();
         let (lead, text, detail, tone, shown, running): (AnyElement, String, Option<String>, u32, f32, bool) =
             match &job.state {
                 State::Running { seen, .. } => {
+                    let seen = if finishing_upload { Progress { phase: Phase::Finishing, ..*seen } } else { *seen };
                     let fraction = match seen.phase {
                         Phase::Preparing => 0.0,
                         Phase::Copying if seen.total > 0 => seen.done as f32 / seen.total as f32,
@@ -75,7 +77,7 @@ impl Workspace {
                     (
                         crate::chrome::progress_pie(fraction, color(theme.accent)),
                         job.label.running(),
-                        Some(phase_label(direction, *seen)),
+                        Some(phase_label(direction, seen)),
                         theme.accent,
                         1.0,
                         true,
@@ -140,8 +142,8 @@ impl Workspace {
                 .on_click(cx.listener(move |ws, _, _, cx| ws.copy_download_path(id, cx)));
             crate::bounds::watching(button, key)
         });
-        let button = if running {
-            div()
+        let button = if running && !finishing_upload && !job.settling() {
+            let button = div()
                 .id("transfer-cancel")
                 .flex_shrink_0()
                 .h(px(22.0))
@@ -153,10 +155,11 @@ impl Workspace {
                 .cursor_pointer()
                 .bg(alpha(theme.faint, 0.2))
                 .hover(|d| d.bg(alpha(theme.faint, 0.34)))
-                .on_click(cx.listener(|ws, _, _, cx| ws.stop_transfer(false, cx)))
-                .child("Cancel")
-        } else {
-            div()
+                .on_click(cx.listener(move |ws, _, _, cx| ws.cancel_transfer(id, cx)))
+                .child("Cancel");
+            Some(crate::bounds::watching(button, "transfer-cancel"))
+        } else if !running {
+            let button = div()
                 .id("transfer-close")
                 .flex_shrink_0()
                 .flex()
@@ -170,10 +173,11 @@ impl Workspace {
                     ws.file_transfer.job = None;
                     cx.notify();
                 }))
-                .child(compact(IconName::X).text_color(alpha(theme.muted, shown)))
+                .child(compact(IconName::X).text_color(alpha(theme.muted, shown)));
+            Some(crate::bounds::watching(button, "transfer-close"))
+        } else {
+            None
         };
-        let button = (!job.settling())
-            .then(|| crate::bounds::watching(button, if running { "transfer-cancel" } else { "transfer-close" }));
         Some(
             div()
                 .id("transfer")

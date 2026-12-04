@@ -122,13 +122,25 @@ impl Workspace {
             let Some(outcome) = result.await else { return };
             // The action that stopped the job may have replaced the workspace
             // after the result arrived on the worker, but before this callback.
-            let _ = cx.update(|cx| window.update(cx, |ws, _, cx| ws.transfer_ended(id, outcome, cx)));
+            let _ = cx.update(|cx| {
+                window.update(cx, |ws, window, cx| {
+                    ws.transfer_ended(id, outcome, cx);
+                    ws.sync_upload_palette(window, cx);
+                })
+            });
         })
         .detach();
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if !this.update(cx, |ws, cx| ws.transfer_tick(id, cx)).unwrap_or(false) {
+                let running = cx.update(|cx| {
+                    window.update(cx, |ws, window, cx| {
+                        let running = ws.transfer_tick(id, cx);
+                        ws.sync_upload_palette(window, cx);
+                        running
+                    })
+                });
+                if !matches!(running, Ok(true)) {
                     break;
                 }
             }
@@ -223,11 +235,41 @@ impl Workspace {
         Self::finish_transfer_card(job, outcome, false, cx);
     }
 
+    fn sync_upload_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.palette.as_mut() else { return };
+        let Mode::Transfer(page @ Page::Running { id, direction: Direction::Upload, .. }) = &palette.mode else {
+            return;
+        };
+        match self.file_transfer.running_page() {
+            Some(current @ Page::Running { id: current_id, .. }) if current_id == *id => {
+                if current != *page {
+                    let (rows, placeholder) = current.rows();
+                    palette.mode = Mode::Transfer(current);
+                    palette.set_placeholder(placeholder.into(), window, cx);
+                    palette.input.update(cx, |input, cx| input.set_value("", window, cx));
+                    palette.replace_items(rows, cx);
+                    cx.notify();
+                }
+            }
+            _ => self.close_palette(window, cx),
+        }
+    }
+
+    pub(super) fn cancel_transfer(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.file_transfer.job.as_ref().is_some_and(|job| job.id == id) {
+            self.stop_transfer_job(StopReason::Cancel, cx);
+        }
+    }
+
     /// Stops the running job unless the worker still owns a result we need.
     pub(crate) fn stop_transfer(&mut self, disconnected: bool, cx: &mut Context<Self>) {
+        self.stop_transfer_job(if disconnected { StopReason::Disconnect } else { StopReason::Leave }, cx);
+    }
+
+    fn stop_transfer_job(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(job) = self.file_transfer.job.as_mut() else { return };
-        let Some(outcome) = job.stop_outcome(disconnected) else {
-            if matches!(job.state, State::Running { settling: true, .. }) {
+        let Some(outcome) = job.stop_outcome(reason) else {
+            if matches!(job.state, State::Running { settling: true, .. }) || job.finishing_upload() {
                 cx.notify();
             }
             return;

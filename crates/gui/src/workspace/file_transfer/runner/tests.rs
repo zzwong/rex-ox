@@ -66,6 +66,136 @@ fn download_sends_literal_patterns_for_all_selected_names() {
 }
 
 #[::core::prelude::v1::test]
+fn queued_upload_cancel_preserves_the_receipt_result() {
+    use crate::workspace::{
+        creation_tests::{answer, drive_until, request},
+        tests::{connect_test_peer, install_test_terminal_control, with_test_clipboard_workspace},
+    };
+    use futures::{SinkExt, StreamExt};
+    use tokio::{net::TcpListener, time::timeout};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "queued_upload_cancel_preserves_the_receipt_result",
+        |workspace, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let notes = dir.path().join("notes.txt");
+            std::fs::write(&notes, "fixture").unwrap();
+            let wait = Duration::from_secs(4);
+            for acknowledged in [true, false] {
+                let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+                let (ctl, _events, mut peer) = rt.block_on(connect_test_peer(&listener));
+                let page = app.update(|app| {
+                    workspace
+                        .update(app, |ws, window, cx| {
+                            ws.server = format!("http://{}", listener.local_addr().unwrap());
+                            install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
+                            let binding = Binding {
+                                connection: ctl.connection(),
+                                client: ctl.client_id.clone(),
+                                server: ws.server.clone(),
+                                session: ws.session_id.clone(),
+                                block: ws.focused_block().unwrap(),
+                                host: "Fixture".into(),
+                                home: String::new(),
+                            };
+                            let what = What::upload(std::slice::from_ref(&notes)).unwrap();
+                            ws.run_transfer(Offer { id: 0, binding, dir: "/srv/fixture".into(), what }, cx);
+                            let page = ws.file_transfer.running_page().unwrap();
+                            ws.open_palette(Mode::Transfer(page.clone()), window, cx);
+                            page
+                        })
+                        .unwrap()
+                });
+                let upload_until_end = async {
+                    for (method, payload) in [
+                        ("block_creator.list", json!({"creators":[{"flavors":[{"flavor":fs_transfer::FLAVOR}]}]})),
+                        ("session.new_block", json!({"block_id":"transfer-block","revision":1})),
+                        (
+                            "com.superlogical.fs.upload_begin",
+                            json!({"ticket":"BwcHBwcHBwcHBwcHBwcHBw","path":"/srv/fixture"}),
+                        ),
+                    ] {
+                        let rpc = loop {
+                            let rpc = request(&mut peer).await;
+                            if rpc["method"] != "session.list" {
+                                break rpc;
+                            }
+                            answer(&mut peer, &rpc, json!({"payload":{"sessions":[]}})).await;
+                        };
+                        assert_eq!(rpc["method"], method);
+                        answer(&mut peer, &rpc, json!({"payload":payload})).await;
+                    }
+                    let (stream, _) = listener.accept().await.unwrap();
+                    #[allow(clippy::result_large_err)]
+                    let handshake = |req: &Request, mut resp: Response| {
+                        let protocol = &req.headers()["Sec-WebSocket-Protocol"];
+                        assert_eq!(protocol, "rex.data.bytes.v1");
+                        resp.headers_mut().insert("Sec-WebSocket-Protocol", protocol.clone());
+                        Ok(resp)
+                    };
+                    let mut data = tokio_tungstenite::accept_hdr_async(stream, handshake).await.unwrap();
+                    let mut hello = vec![0x01];
+                    hello.extend([7; 16]);
+                    assert_eq!(data.next().await.unwrap().unwrap(), Message::binary(hello));
+                    let mut welcome = vec![0x81];
+                    welcome.extend([9; 16]);
+                    welcome.extend([0; 7]);
+                    welcome.extend(1u64.to_le_bytes());
+                    data.send(Message::binary(welcome)).await.unwrap();
+                    loop {
+                        if matches!(data.next().await.unwrap().unwrap(), Message::Binary(bytes) if bytes.is_empty()) {
+                            break data;
+                        }
+                    }
+                };
+                let mut data = rt.block_on(async { timeout(wait, upload_until_end).await.unwrap() });
+                app.update(|app| {
+                    workspace
+                        .update(app, |ws, window, cx| {
+                            assert_eq!(ws.palette.as_ref().unwrap().mode, Mode::Transfer(page.clone()));
+                            ws.sync_upload_palette(window, cx);
+                            assert!(matches!(
+                                ws.palette.as_ref().unwrap().mode,
+                                Mode::Transfer(Page::Running { finishing: true, .. })
+                            ));
+                            ws.transfer_choice(page, Choice::Stop, window, cx);
+                            assert!(ws.file_transfer.job.as_ref().unwrap().finishing_upload());
+                        })
+                        .unwrap()
+                });
+                if acknowledged {
+                    rt.block_on(
+                        data.send(Message::Close(Some(CloseFrame { code: CloseCode::Normal, reason: "".into() }))),
+                    )
+                    .unwrap();
+                    rt.block_on(async { timeout(wait, data.next()).await.unwrap() });
+                }
+                drop(data);
+                let ended = drive_until(app, &rt, |app| {
+                    app.update(|app| match &workspace.read(app).unwrap().file_transfer.job.as_ref().unwrap().state {
+                        State::Ended { ended, .. } => Some(ended.clone()),
+                        _ => None,
+                    })
+                });
+                if acknowledged {
+                    assert_eq!(ended.text, "Uploaded notes.txt to Fixture");
+                } else {
+                    assert_eq!(ended.text, "Upload sent, but its outcome is unknown");
+                }
+                ctl.close();
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn transfer_disconnect_keeps_the_unconfirmed_block_result() {
     use crate::workspace::{
         creation_tests::{answer, drive_until, request},

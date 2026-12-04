@@ -153,6 +153,7 @@ launch is source only; older entries describe development before that launch.
 - Preserve the final upload result across a Rex disconnect and show when to check the destination before trying again (#1144).
 - Use the arrow keys in Settings dropdowns to highlight a choice, Enter or Space to save it, or Escape to leave it unchanged (#1135).
 - Download from Pane in rex-gui saves only the selected files, even when a file or parent directory name contains `*`, `?`, or brackets (#1142).
+- Uploads in rex-gui show when Rex is finishing the upload and keep waiting for the receipt after cancellation is no longer possible (#1150).
 - Tab and Shift+Tab move out of Startup command in Settings without changing the draft. Press Enter on Apply to save it (#1140).
 - Tab reaches more Settings actions, including Refresh, Stop Server, and shortcut keycaps. Use the arrow keys to choose a remote host icon (#1138).
 - Connect to bracketed IPv6 SSH addresses in both clients, including addresses with a custom port (#1143).

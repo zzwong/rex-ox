@@ -99,7 +99,11 @@ pub(crate) enum Page {
     },
     Confirm(Box<Offer>),
     /// A job is running, and the window runs one at a time.
-    Running(Direction),
+    Running {
+        id: u64,
+        direction: Direction,
+        finishing: bool,
+    },
     Leave {
         direction: Direction,
         change: HostChange,
@@ -128,7 +132,9 @@ impl Page {
         match self {
             Self::Source { .. } => Direction::Upload,
             Self::Confirm(offer) => offer.direction(),
-            Self::Running(direction) | Self::Leave { direction, .. } | Self::Chooser { direction, .. } => *direction,
+            Self::Running { direction, .. } | Self::Leave { direction, .. } | Self::Chooser { direction, .. } => {
+                *direction
+            }
         }
     }
 
@@ -157,7 +163,10 @@ impl Page {
                 };
                 (rows, offer.question())
             }
-            Self::Running(direction) => (
+            Self::Running { finishing: true, .. } => {
+                (vec![Item::new("Keep Waiting", Action::Back)], "Finishing upload on the server…".to_owned())
+            }
+            Self::Running { direction, .. } => (
                 vec![
                     Item::new("Keep Going", Action::Back),
                     row(&format!("Cancel {}", direction.title()), Choice::Stop),

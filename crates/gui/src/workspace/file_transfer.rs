@@ -384,13 +384,25 @@ struct Job {
     state: State,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopReason {
+    Cancel,
+    Leave,
+    Disconnect,
+}
+
 impl Job {
-    fn stop_outcome(&mut self, disconnected: bool) -> Option<Outcome> {
+    fn stop_outcome(&mut self, reason: StopReason) -> Option<Outcome> {
         let State::Running { commit, progress, seen, settling, stopping, .. } = &mut self.state else { return None };
         if stopping.is_some() {
             return None;
         }
+        let disconnected = reason == StopReason::Disconnect;
         let committed = !commit.cancel_before_commit();
+        if committed && reason == StopReason::Cancel && self.label.direction == Direction::Upload {
+            // A click from before the end marker must leave the receipt reader alive.
+            return None;
+        }
         if commit.awaiting_block_result() {
             // Aborting now would discard whether Rex confirmed the detached block.
             *stopping = Some(Outcome::stopped(false, disconnected));
@@ -423,6 +435,11 @@ impl Job {
 
     fn settling(&self) -> bool {
         self.label.direction == Direction::Download
+            && matches!(&self.state, State::Running { commit, .. } if commit.started())
+    }
+
+    fn finishing_upload(&self) -> bool {
+        self.label.direction == Direction::Upload
             && matches!(&self.state, State::Running { commit, .. } if commit.started())
     }
 
@@ -493,6 +510,12 @@ impl Transfers {
 
     fn running(&self) -> Option<Direction> {
         self.job.as_ref().filter(|j| matches!(j.state, State::Running { .. })).map(|j| j.label.direction)
+    }
+
+    fn running_page(&self) -> Option<Page> {
+        let direction = self.running()?;
+        let job = self.job.as_ref()?;
+        Some(Page::Running { id: job.id, direction, finishing: job.finishing_upload() })
     }
 
     fn download_path(&self, id: u64, now: Instant) -> Option<&Path> {
@@ -600,9 +623,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(running) = self.file_transfer.running() {
+        if let Some(page) = self.file_transfer.running_page() {
             if !self.file_transfer.job.as_ref().is_some_and(Job::settling) {
-                self.open_palette(Mode::Transfer(Page::Running(running)), window, cx);
+                self.open_palette(Mode::Transfer(page), window, cx);
             }
             return;
         }
@@ -748,7 +771,7 @@ impl Workspace {
             (Page::Source { binding, dir }, Choice::Folders) => self.choose_upload(binding, dir, true, window, cx),
             (Page::Confirm(offer), Choice::Start) => self.run_transfer(*offer, cx),
             (Page::Confirm(offer), Choice::OtherFolder) => self.choose_download_folder(*offer, window, cx),
-            (Page::Running(_), Choice::Stop) => self.stop_transfer(false, cx),
+            (Page::Running { id, .. }, Choice::Stop) => self.cancel_transfer(id, cx),
             (Page::Leave { change, .. }, Choice::Leave) => match change {
                 HostChange::CloseWindow => self.close_after_transfer(window, cx),
                 HostChange::Quit => self.quit_after_transfers(cx),
@@ -979,7 +1002,7 @@ mod tests {
             assert_eq!(page.rows().0[1].action, Action::Transfer(Choice::Leave));
 
             let job = old.job.as_mut().unwrap();
-            assert_eq!(job.stop_outcome(false), Some(Outcome::Cancelled));
+            assert_eq!(job.stop_outcome(StopReason::Leave), Some(Outcome::Cancelled));
             let State::Running { task, .. } = &job.state else { panic!("expected running job") };
             let result = task.result.clone();
             assert!(!job.end(Outcome::stopped(true, false), true, Instant::now()));
