@@ -45,7 +45,7 @@ class TuiTransfer(TuiLab):
                 error.add_note(result.read_text())
             grid = self.lab_dir / f"{name}.last-grid.json"
             if grid.exists():
-                error.add_note(grid.read_text()[-5000:])
+                error.add_note("\n".join(grid_text(json.loads(grid.read_text()))))
             raise
         with log.open() as stream:
             stream.seek(offset)
@@ -214,11 +214,11 @@ class TuiTransfer(TuiLab):
             self.lab("relay", "rate", "256", "--only", "data")
             steps(script, f"wait-target:{left_target}", *self.offer("u", src / "cancel upload.bin", ""),
                   "text:y", "wait-grid:Upload copying", r"text:printf 'LIVE-%s\n' INPUT", "key:enter",
-                  f"wait-capture:{left_target}=LIVE-INPUT", "bytes:1d74", "wait-grid:x cancel transfer", "text:x",
+                  f"wait-capture:{left_target}=LIVE-INPUT", "bytes:1d74", "wait-grid:x cancel", "text:x",
                   "wait-grid:Stopped before the final write", "key:esc", "wait-grid:Upload cancelled · ^] t")
             clean()
             steps(script, *self.offer("D", dst, "cancel download.bin"), "text:y", "wait-grid:Download copying",
-                  "bytes:1d74", "wait-grid:x cancel transfer", "text:x", "wait-grid:Stopped before the final write",
+                  "bytes:1d74", "wait-grid:x cancel", "text:x", "wait-grid:Stopped before the final write",
                   "key:esc", "wait-grid:Download cancelled · ^] t")
             clean()
             self.assertFalse((left / "cancel upload.bin").exists())
@@ -333,6 +333,24 @@ class TuiTransfer(TuiLab):
 
     def test_r20(self):
         self.transfer("snapshot.2683", 20)
+
+    def test_short_status(self):
+        self.lab("server", "start", "--rex", Path(SNAPSHOT or Path(SERVERS) / "0.1.0-snapshot.2742/rex").resolve())
+        self.lab("session", "transfer")
+        self.lab("relay", "start", "--audit-resume")
+        self.lab("relay", "rate", "256", "--only", "data")
+        source = self.lab_dir / "home" / "download.bin"
+        source.write_bytes(b"d" * (8 * 1024 * 1024))
+        destination = self.root / "saved"
+        destination.mkdir()
+        self.run_steps(27, *self.offer("D", destination, source), "text:y", "wait-grid:Download copying",
+                       "bytes:1d74", "wait-grid:x cancel  ·  Esc return", "key:esc", "wait-grid:Download copying",
+                       "resize:32x10", "bytes:1d74", "wait-grid:↓ more", "wait-grid:x cancel  ·  Esc return",
+                       "key:esc", "wait-grid-absent:File transfer", "bytes:1d74", "wait-grid:x cancel", "text:x",
+                       "key:esc", "resize:120x28", "wait-grid:Download cancelled", "bytes:1d74",
+                       "wait-grid:Stopped before the final write", "key:esc", "wait-grid-absent:File transfer",
+                       "wait-grid:Download cancelled")
+        self.assertFalse((destination / source.name).exists())
 
     def test_r24(self):
         self.transfer("preview.25", 24)

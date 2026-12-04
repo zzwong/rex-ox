@@ -8,6 +8,54 @@ use crate::{
     input::{Input, KeyInfo, Received},
 };
 
+#[tokio::test]
+async fn details_keep_actions_visible_while_scrolling() {
+    let (stop, _rx) = oneshot::channel();
+    let (_progress, progress) = watch::channel(Progress { phase: Phase::Copying, done: 1, total: 100 });
+    let mut transfer = Transfer {
+        job: Some(Job {
+            direction: Direction::Download,
+            destination: format!("/{}", "destination/".repeat(100)),
+            commit: Arc::default(),
+            progress,
+            last: Progress { phase: Phase::Copying, done: 1, total: 100 },
+            stop: Some(stop),
+            task: tokio::spawn(pending()),
+        }),
+        report: None,
+        cleanups: Vec::new(),
+    };
+    for (cols, rows) in [(32, 10), (120, 28)] {
+        let mut panel = Panel::Details(Review::default());
+        let render = |panel: &mut Panel, transfer: &Transfer| {
+            let mut frame = Frame::new(cols, rows);
+            panel.draw(&mut frame, Rect { x: 0, y: 0, w: cols, h: rows }, transfer, "fixture");
+            (0..rows)
+                .map(|y| (0..cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let grid = render(&mut panel, &transfer);
+        assert!(grid.iter().any(|row| row.contains("x cancel  ·  Esc return")), "{grid:?}");
+        assert!(grid.iter().any(|row| row.contains("↓ more")), "{grid:?}");
+        if let Panel::Details(review) = &mut panel {
+            review.scroll(KeyCode::End);
+        }
+        let grid = render(&mut panel, &transfer);
+        assert!(grid.iter().any(|row| row.contains("↑ previous")), "{grid:?}");
+        assert!(grid.iter().any(|row| row.contains("x cancel  ·  Esc return")), "{grid:?}");
+    }
+    transfer.job.as_mut().unwrap().request_stop(Stop::Cancel);
+    let mut frame = Frame::new(32, 10);
+    Panel::Details(Review::default()).draw(&mut frame, Rect { x: 0, y: 0, w: 32, h: 10 }, &transfer, "fixture");
+    let grid: String = (0..10)
+        .flat_map(|y| (0..32).map(move |x| (x, y)))
+        .map(|(x, y)| frame.get(x, y).unwrap().text.as_str())
+        .collect();
+    assert!(grid.contains("Esc return"));
+    assert!(!grid.contains("x cancel"));
+    transfer.job.take().unwrap().task.abort();
+}
+
 #[test]
 fn paths_keep_spaces_and_reject_traversal() {
     assert_eq!(local_path(Direction::Upload, "/local/a b ").unwrap(), PathBuf::from("/local/a b "));

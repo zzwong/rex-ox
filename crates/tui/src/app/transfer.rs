@@ -249,6 +249,7 @@ impl Panel {
         let mut cursor_x = None;
         let mut rest = Review::default();
         let scrollable = matches!(self, Self::Confirm(..) | Self::Details(_));
+        let details = matches!(self, Self::Details(_));
         let (title, rows, footer, review) = match self {
             Self::Paths(draft) => {
                 let note = match (draft.direction, draft.local.is_some()) {
@@ -275,7 +276,7 @@ impl Panel {
             }
             Self::Details(review) => {
                 let footer = if transfer.job.as_ref().is_some_and(Job::can_cancel) {
-                    "x cancel transfer  ·  Esc return"
+                    "x cancel  ·  Esc return"
                 } else {
                     "Esc return"
                 };
@@ -293,7 +294,9 @@ impl Panel {
         ui::draw_box(f, rect, title, &border);
         f.cursor = None;
 
-        let visible = usize::from(h - 4);
+        let capacity = usize::from(h - 4);
+        let details_scroll = details && rows.len() > capacity;
+        let visible = capacity - usize::from(details_scroll);
         let last = rows.len().saturating_sub(visible);
         review.offset = review.offset.min(last);
         review.at_end = review.offset == last;
@@ -301,9 +304,19 @@ impl Panel {
             f.put_clipped(rect.x + 2, rect.y + 2 + i as u16, w - 4, row, &style);
         }
         let controls = Cell { fg: Color::Cyan, ..style };
-        let footer = if scrollable && !review.at_end {
+        if details_scroll {
+            let hint = if review.offset == 0 {
+                "↓ more"
+            } else if review.at_end {
+                "↑ previous"
+            } else {
+                "↑↓ scroll"
+            };
+            f.put_clipped(rect.x + 2, rect.y + h - 3, w - 4, hint, &controls);
+        }
+        let footer = if !details && scrollable && !review.at_end {
             format!("↓ more  ·  {}", if footer.contains("cancel") { "Esc cancel" } else { "Esc return" })
-        } else if scrollable && last != 0 {
+        } else if !details && scrollable && last != 0 {
             format!("↑ previous  ·  {footer}")
         } else {
             footer.into()
