@@ -2737,6 +2737,19 @@ impl App {
         self.streams.insert(block.to_owned(), TerminalStream { id: stream, _cancel: cancel });
     }
 
+    fn view_has_no_windows(&self) -> bool {
+        let view = self.attachment.view();
+        match view.raw().get("windows") {
+            Some(windows) => windows.as_array().is_some_and(Vec::is_empty),
+            // Rex omits the empty list. A partial view without a list is not enough.
+            None => {
+                view.session_id() == Some(self.attachment.session())
+                    && view.raw()["revision"].is_u64()
+                    && view.raw()["active_window_id"].is_null()
+            }
+        }
+    }
+
     fn render(&mut self, rich_output: bool, synchronized: bool) -> Result<()> {
         self.render_frame(&mut stdout(), rich_output, synchronized)
     }
@@ -2781,7 +2794,7 @@ impl App {
         } else if self.current_input_view().is_some()
             && !self.navigation.pending()
             && !self.attachment.shown_has_newer_announcement()
-            && self.attachment.raw_view()["windows"].as_array().is_some_and(Vec::is_empty)
+            && self.view_has_no_windows()
         {
             ui::placeholder(
                 &mut f,
@@ -4294,7 +4307,8 @@ mod tests {
 
     #[tokio::test]
     async fn empty_live_session_shows_recovery_shortcuts() {
-        let (mut app, _msgs, peer, listener, mut events) = recovery_fixture().await;
+        let empty = json!({"session_id":"s", "revision":4, "label":"main"});
+        let (mut app, _msgs, peer, listener, mut events) = recovery_fixture_with_view(empty.clone()).await;
         let paint = |app: &mut App| {
             app.render_to(&mut Vec::new()).unwrap();
             let frame = app.prev.as_ref().unwrap();
@@ -4320,20 +4334,31 @@ mod tests {
             panic!("expected Lost");
         };
         app.on_lost(why);
-        assert!(app.attachment.raw_view()["windows"].as_array().is_some_and(Vec::is_empty));
+        assert_eq!(app.attachment.raw_view(), &empty);
         assert!(!paint(&mut app).contains(hint), "retained offline view");
         let _resumed = tokio::time::timeout(Duration::from_secs(5), Peer::accept(&listener, 27, true)).await.unwrap();
         assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
         app.on_back(2, true);
         assert!(!paint(&mut app).contains(hint), "unconfirmed view");
 
-        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture_with_view(json!({"session_id":"s"})).await;
+        assert!(!paint(&mut app).contains(hint), "missing revision on attach");
+        app.on_view(1, json!({"revision":4, "windows":[]}));
+        assert!(paint(&mut app).contains(hint), "explicit empty window list");
         app.attachment.note_change(1, "s", 5);
         assert!(!paint(&mut app).contains(hint), "newer view announced");
-        app.on_view(1, json!({"revision":5}));
-        assert!(!paint(&mut app).contains(hint), "missing windows list");
+        for incomplete in [
+            json!({"revision":5}),
+            json!({"session_id":"s", "revision":5, "active_window_id":"w"}),
+            json!({"session_id":"s", "revision":5, "windows":null}),
+        ] {
+            app.on_view(1, incomplete);
+            assert!(!paint(&mut app).contains(hint), "incomplete window list");
+        }
         app.on_view(1, json!({"revision":6, "windows":[{"window_id":"w", "layers":[]}]}));
         assert!(!paint(&mut app).contains(hint), "window exists without an active ID");
+        app.on_view(1, json!({"session_id":"s", "revision":7, "label":"main"}));
+        assert!(paint(&mut app).contains(hint), "server view after the last window exits");
         app.show_closed_session();
         let painted = paint(&mut app);
         assert!(painted.contains("Session closed"));

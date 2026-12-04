@@ -143,7 +143,7 @@ launch is source only; older entries describe development before that launch.
 - Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
 - If a server sends an unknown icon name with a script question, rex-tui and rex-gui name the item and icon when the question opens. rex-gui also logs the warning. No qualified Rex server sends unknown icon names, including Rex Server 1.0.1 (#1241).
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.
-- Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
+- When the last shell exits, rex-tui shows your shortcuts for opening a new window or choosing another session (#1232).
 - Port forwards from another client keep working when you open, switch, or reconnect to a session in rex-gui or rex-tui.
 - Diagnostics keeps device pairing details out of API Console replies and directs you to the Rex command line to manage devices (#1315).
 - Without IBM Plex Sans, rex-gui uses a sans-serif font with real bold for headings when one is available, even if the system lists a semibold-only option first.
