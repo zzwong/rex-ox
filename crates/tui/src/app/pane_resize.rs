@@ -31,7 +31,7 @@ impl App {
         let Some((border, ratio)) = placement.resize_border(&block, direction) else { return };
 
         self.resize_pending = Some(epoch);
-        let reply = self.ctl.request_on_connection(
+        let reply = self.attachment.control().request_on_connection(
             connection,
             "session.resize_pane",
             border.resize_payload(&self.session_id, ratio),

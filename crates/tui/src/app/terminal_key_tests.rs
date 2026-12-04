@@ -145,9 +145,13 @@ async fn an_unanswered_kitty_press_does_not_cross_a_reconnect() {
         no_request(&mut next).await;
         let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
         app.on_lost(why);
-        assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, .. })));
-        app.connection = 2;
-        app.offline = None;
+        let Some(back @ control::Event::Back { connection: 2, resumed: true }) = events.recv().await else {
+            panic!("expected resumed Back");
+        };
+        assert!(app.on_control(back).is_none());
+        let read = next.next().await;
+        assert_eq!(read["method"], "session.view");
+        next.answer(&read, app.view.clone()).await;
         publish(&mut app, 2);
         type_bytes(&mut app, b"\x1b[9;1:2u\x1b[9;1:3u\x1b[9u\x1b[9;1:3u");
         let press = expect_key(&mut next, Some("a"), "tab", "press", "", "\t").await;

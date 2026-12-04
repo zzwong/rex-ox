@@ -145,6 +145,11 @@ impl HostPicker {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_fixture_hosts(hosts: Vec<Host>, retired: RetiredControls) -> Self {
+        Self { hosts, retired, selected: 0, page: Page::Hosts, painted: false, work: None }
+    }
+
     pub fn pending_address(&self) -> Option<&str> {
         matches!(self.page, Page::Loading | Page::Sessions { .. } | Page::Opening)
             .then(|| self.hosts[self.selected].address.as_str())
@@ -426,15 +431,9 @@ mod tests {
             Host { id: "launch".into(), name: "Launch".into(), address: current.into() },
             Host { id: "remote".into(), name: "Remote".into(), address },
         ];
-        let mut picker = Some(HostPicker {
-            hosts,
-            retired: RetiredControls::default(),
-            selected: 0,
-            page: Page::Hosts,
-            painted: true,
-            work: None,
-        });
+        let mut picker = Some(HostPicker::with_fixture_hosts(hosts, RetiredControls::default()));
         let active = picker.as_mut().unwrap();
+        active.mark_painted(true);
         active.key(key(KeyCode::Down), current);
         active.key(key(KeyCode::Enter), current);
         let (reply, mut peer) = tokio::join!(HostPicker::next(&mut picker), async {

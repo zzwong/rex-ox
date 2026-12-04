@@ -563,7 +563,8 @@ impl App {
             // Closing the control connection can interrupt a queued cancellation.
             let payload = prompt::reply(&question.prompt.call_id, &Answer::Cancelled);
             let _ = self
-                .ctl
+                .attachment
+                .control()
                 .call_seq_on_connection_within(question.connection, "client.reply", payload, Duration::from_millis(250))
                 .await;
         }
@@ -571,7 +572,7 @@ impl App {
 
     fn reply_to_script_question(&self, connection: u64, payload: Value, report: bool) {
         // The action can be waiting on this very reply. Never send it through the pane input lane.
-        let reply = self.ctl.request_on_connection(connection, "client.reply", payload);
+        let reply = self.attachment.control().request_on_connection(connection, "client.reply", payload);
         let tx = self.msg_tx.clone();
         tokio::spawn(async move {
             if reply.await.is_err() && report {

@@ -556,7 +556,7 @@ impl App {
             self.status = Some("Wait for the session switch before starting a transfer.".into());
             return;
         }
-        if self.ctl.connection_info().is_some_and(|info| info.revision < MIN_REVISION) {
+        if self.attachment.control().connection_info().is_some_and(|info| info.revision < MIN_REVISION) {
             self.status = Some(format!("File transfers need Rex API r{MIN_REVISION} or newer."));
             return;
         }
@@ -612,7 +612,7 @@ impl App {
                                 match validate_path(&draft.text) {
                                     Ok(()) => {
                                         let direction = draft.direction;
-                                        let task = tokio::spawn(resolve(self.ctl.clone(), draft));
+                                        let task = tokio::spawn(resolve(self.attachment.control().clone(), draft));
                                         self.overlay = Some(Overlay::Transfer(Panel::Resolving(direction, task)));
                                         return;
                                     }
@@ -649,7 +649,11 @@ impl App {
                     && self.painted_input.get() == InputTarget::Pane(received)
                 {
                     if self.binding_current(&offer.binding) {
-                        self.transfer.job = Some(start_job(self.ctl.clone(), self.server.clone(), offer));
+                        self.transfer.job = Some(start_job(
+                            self.attachment.control().clone(),
+                            self.attachment.endpoint().to_owned(),
+                            offer,
+                        ));
                         self.transfer.report = None;
                     } else {
                         self.status = Some("Transfer target changed. Open the transfer again.".into());

@@ -215,12 +215,12 @@ impl App {
     fn write_pointer(&mut self, block: &str, bytes: &[u8]) {
         if !bytes.is_empty()
             && !self.navigation.holds_input()
-            && self.accepts(self.connection)
+            && self.accepts(self.attachment.generation())
             && self.is_terminal(block)
             && !self.pointer.mode_checks.contains_key(block)
             && self.order_after_pastes(block)
         {
-            self.input.write_on_connection(self.connection, &self.session_id, block, bytes);
+            self.input.write_on_connection(self.attachment.generation(), &self.session_id, block, bytes);
         }
     }
 
@@ -241,7 +241,7 @@ impl App {
     }
 
     fn press_mouse_report(&mut self, block: String, cell: (u16, u16), button: MouseButton, mods: Mods) {
-        let connection = self.connection;
+        let connection = self.attachment.generation();
         self.pointer.releases.retain(|release| release.report.pending());
         if self.navigation.holds_input()
             || !self.accepts(connection)
@@ -383,7 +383,7 @@ impl App {
                 self.pointer.capture.take().unwrap().cancel();
             }
         }
-        let live = self.accepts(self.connection).then_some(self.connection);
+        let live = self.accepts(self.attachment.generation()).then_some(self.attachment.generation());
         self.pointer.releases.retain_mut(|release| {
             if release.block == block && Some(release.mode) != mode {
                 if live != Some(release.connection) || !mode.is_some_and(|mode| release.mode.same_encoding(mode)) {
@@ -403,7 +403,7 @@ impl App {
     }
 
     pub(super) fn check_recovered_mouse_modes(&mut self) {
-        let connection = self.connection;
+        let connection = self.attachment.generation();
         if !self.accepts(connection)
             || self.view_connection != Some(connection)
             || self.announced.newer_than(&self.session_id, self.revision)
@@ -430,7 +430,7 @@ impl App {
             }
             let id = self.pointer.next_id();
             self.pointer.mode_checks.insert(block.clone(), id);
-            let request = self.ctl.request_on_connection(
+            let request = self.attachment.control().request_on_connection(
                 connection,
                 "block.method",
                 json!({"session_id": self.session_id, "block_id": block, "method": "modes", "args": {}}),
@@ -504,7 +504,7 @@ impl App {
     }
 
     fn request_pointer_focus(&mut self, block: String, method: &'static str, payload: Value) {
-        let connection = self.connection;
+        let connection = self.attachment.generation();
         if !self.accepts(connection) {
             return;
         }
@@ -517,8 +517,8 @@ impl App {
         let id = self.pointer.next_id();
         self.pointer.focus_id = id;
         self.pointer.focus.insert(id, Focus { block, pastes: Vec::new() });
-        let request = self.ctl.request_on_connection(connection, method, payload);
-        let (ctl, tx, session) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+        let request = self.attachment.control().request_on_connection(connection, method, payload);
+        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
         self.tasks.spawn(async move {
             let result = match request.await {
                 Ok(_) => Ok(read_view(&ctl, connection, &session).await.ok()),
@@ -552,7 +552,7 @@ impl App {
         if self.navigation.holds_input() {
             return;
         }
-        if !self.accepts(self.connection) {
+        if !self.accepts(self.attachment.generation()) {
             self.status = Some("Paste was dropped while the Rex server was disconnected".into());
             self.dirty = true;
             return;
@@ -574,13 +574,15 @@ impl App {
             return;
         }
         let Some(mut slot) =
-            self.input.reserve_paste_on_connection(self.connection, &self.session_id, &block, bracketed)
+            self.input.reserve_paste_on_connection(self.attachment.generation(), &self.session_id, &block, bracketed)
         else {
             return;
         };
         let done = slot.completion();
         let id = self.pointer.next_id();
-        self.pointer.pastes.insert(id, PasteOrder { block, connection: self.connection, other_panes: HashMap::new() });
+        self.pointer
+            .pastes
+            .insert(id, PasteOrder { block, connection: self.attachment.generation(), other_panes: HashMap::new() });
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {
             let _ = done.await;
@@ -601,10 +603,14 @@ impl App {
         // The destination already has the paste in its input lane. A report
         // to a different pane needs a slot in that lane until the paste ends.
         for paste in self.pointer.pastes.values_mut() {
-            if paste.connection != self.connection || paste.block == block || paste.other_panes.contains_key(block) {
+            if paste.connection != self.attachment.generation()
+                || paste.block == block
+                || paste.other_panes.contains_key(block)
+            {
                 continue;
             }
-            let Some(slot) = self.input.reserve_paste_on_connection(self.connection, &self.session_id, block, false)
+            let Some(slot) =
+                self.input.reserve_paste_on_connection(self.attachment.generation(), &self.session_id, block, false)
             else {
                 return false;
             };

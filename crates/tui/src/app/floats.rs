@@ -75,7 +75,7 @@ impl App {
         self.supersede_pointer_focus();
         self.reset_navigation();
         let session = self.session_id.clone();
-        let ctl = self.ctl.clone();
+        let ctl = self.attachment.control().clone();
         let raise = raise.then(|| {
             ctl.request_on_connection(
                 connection,
@@ -149,7 +149,7 @@ impl App {
             self.status = Some("Float has reached the limit on this axis".into());
             return;
         };
-        let request = self.ctl.request_on_connection(
+        let request = self.attachment.control().request_on_connection(
             connection,
             "session.resize_layer",
             json!({"session_id": self.session_id, "layer_id": adjust.layer, "bounds": bounds}),
@@ -164,7 +164,7 @@ impl App {
         request: impl Future<Output = Result<Value>> + Send + 'static,
     ) {
         self.float_pending = true;
-        let (ctl, tx, session) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
         self.tasks.spawn(async move {
             let status = request
                 .await

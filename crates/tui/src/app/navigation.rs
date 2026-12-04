@@ -86,7 +86,7 @@ impl App {
     pub(super) fn reset_navigation(&mut self) {
         if let Some(pending) = self.navigation.active.take() {
             self.switches.finish(pending.seq);
-            self.refresh_deferred_navigation_view(self.connection);
+            self.refresh_deferred_navigation_view(self.attachment.generation());
         }
         self.navigation.walk = FocusWalk::default();
         self.navigation.painted_target = None;
@@ -133,8 +133,11 @@ impl App {
             self.navigation.active = Some(Pending { seq, direction, origin, skips, waiting_for_detach: None });
             match step {
                 Step::Reverse(older) => {
-                    let response =
-                        self.ctl.request_on_connection(connection, "focus_history.reverse", reverse_payload(older));
+                    let response = self.attachment.control().request_on_connection(
+                        connection,
+                        "focus_history.reverse",
+                        reverse_payload(older),
+                    );
                     let tx = self.msg_tx.clone();
                     self.tasks.spawn(async move {
                         let result = response.await.and_then(|reply| reverse_reply(reply, older));
@@ -177,7 +180,11 @@ impl App {
         }
         self.extra_attachments.remove(session_id);
         self.opening.insert(seq, Opening { connection, session_id: session_id.clone(), destroyed: false });
-        let response = self.ctl.request_on_connection(connection, "session.attach", json!({"session_id": session_id}));
+        let response = self.attachment.control().request_on_connection(
+            connection,
+            "session.attach",
+            json!({"session_id": session_id}),
+        );
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {
             let result = response.await.map(|value| value["view"].clone());
@@ -196,13 +203,13 @@ impl App {
         };
         let seq = pending.seq;
         let target = pending.waiting_for_detach.take().unwrap();
-        if self.accepts(self.connection) {
-            self.open_navigation_target(self.connection, seq, target);
+        if self.accepts(self.attachment.generation()) {
+            self.open_navigation_target(self.attachment.generation(), seq, target);
         }
     }
 
     fn read_navigation_view(&mut self, connection: u64, seq: u64, target: Target, phase: Phase) {
-        let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
             let result = read_view(&ctl, connection, &target.location.session).await;
             let _ =
@@ -322,12 +329,12 @@ impl App {
     }
 
     fn replay_navigation_target(&mut self, connection: u64, seq: u64, target: Target) {
-        let response = self.ctl.request_on_connection(
+        let response = self.attachment.control().request_on_connection(
             connection,
             "session.focus_block",
             json!({"session_id": target.location.session, "block_id": target.location.pane}),
         );
-        let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
             let result = match response.await {
                 Ok(_) => read_view(&ctl, connection, &target.location.session).await,
@@ -353,7 +360,7 @@ impl App {
         } else {
             self.opening.remove(&seq);
             let session_id = target.location.session;
-            let ownership = self.ctl.request_on_connection(
+            let ownership = self.attachment.control().request_on_connection(
                 connection,
                 "session.own_block",
                 json!({"session_id": session_id, "mode": "take"}),

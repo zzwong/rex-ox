@@ -133,7 +133,7 @@ impl App {
     fn submit_close_action(&mut self, connection: u64, method: &str, payload: Value, action: Action) {
         self.reset_navigation();
         self.closing.pending = true;
-        let reply = self.ctl.request_on_connection(connection, method, payload);
+        let reply = self.attachment.control().request_on_connection(connection, method, payload);
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {
             let _ = tx.send(AppMsg::CloseFinished { connection, action, reply: reply.await });
@@ -155,7 +155,7 @@ impl App {
                     Ok(_) if whole_session => "Session closed".into(),
                     Ok(_) => format!("Closed · {} to undo", self.bindings.shortcut(Command::UndoClose)),
                     Err(_) if unknown => CLOSE_UNCONFIRMED.into(),
-                    Err(_) => connection_status(&self.ctl, connection, "Rex refused the close."),
+                    Err(_) => connection_status(self.attachment.control(), connection, "Rex refused the close."),
                 });
                 if session == self.session_id && !self.closing.closed && self.accepts(connection) {
                     self.refresh_view(connection);
@@ -205,7 +205,11 @@ impl App {
                     }
                 }
                 Err(_) => {
-                    self.status = Some(connection_status(&self.ctl, connection, "Could not reopen the closed item."));
+                    self.status = Some(connection_status(
+                        self.attachment.control(),
+                        connection,
+                        "Could not reopen the closed item.",
+                    ));
                 }
             },
         }
@@ -217,7 +221,7 @@ impl App {
         }
         let local = self.closing.ending.as_ref().is_some_and(|(sent, session)| {
             session == &self.session_id
-                && (*sent == connection || self.ctl.same_client_on_connection(*sent, connection))
+                && (*sent == connection || self.attachment.control().same_client_on_connection(*sent, connection))
         });
         if local {
             self.closing.ending = None;

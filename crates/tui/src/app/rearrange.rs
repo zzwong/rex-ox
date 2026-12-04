@@ -454,7 +454,7 @@ impl App {
     fn start_rearrangement(&mut self, connection: u64, plan: Plan) {
         self.rearrangement_serial = self.rearrangement_serial.wrapping_add(1);
         let id = self.rearrangement_serial;
-        let (ctl, tx, session) = (self.ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
         let task = self.tasks.spawn(async move {
             let (view, status) = run(&ctl, connection, &session, plan).await;
             let _ = tx.send(AppMsg::Rearranged(Completion { id, connection, session, view, status }));

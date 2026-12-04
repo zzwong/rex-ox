@@ -82,7 +82,7 @@ async fn back_adopts_the_server_destination_and_forward_replays_the_exact_pane()
         deliver(&mut app, &mut msgs).await;
         assert_eq!(app.session_id, "s");
         assert_eq!(app.focused_block().as_deref(), Some("start-pane"));
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -146,7 +146,7 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
         assert_eq!(paste["payload"]["method"], "write");
         assert_eq!(paste["payload"]["session_id"], "s");
         assert_eq!(paste["payload"]["block_id"], "old-pane");
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -170,7 +170,7 @@ async fn empty_history_and_missing_targets_do_not_create_panes() {
         assert_eq!(app.status.as_deref(), Some("Nowhere to go back to"));
         assert_eq!(app.focused_block().as_deref(), Some("start-pane"));
         no_request(&mut peer).await;
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -223,7 +223,7 @@ async fn delayed_back_cannot_override_a_newer_session_choice() {
             assert_eq!(app.focused_block().as_deref(), Some("chosen-pane"));
             assert!(!app.navigation.walk.can_forward());
             no_request(&mut peer).await;
-            app.ctl.close();
+            app.attachment.control().close();
         }
     })
     .await

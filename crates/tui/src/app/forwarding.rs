@@ -121,7 +121,7 @@ impl App {
             message: None,
         }));
         if let Some(block) = block {
-            let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+            let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
             self.tasks.spawn(async move {
                 let result = read_listeners(&ctl, connection, &session, &block).await;
                 let _ = tx.send(AppMsg::Ports(Reply::Inventory { picker: id, result }));
@@ -188,7 +188,7 @@ impl App {
         }
         let (id, connection, session) = (picker.id, picker.connection, picker.session.clone());
         picker.message = Some("Checking the selected listener…".into());
-        let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         let task = self.tasks.spawn(async move {
             let result = prepare(&ctl, connection, &session, &block, row).await;
             let _ = tx.send(AppMsg::Ports(Reply::Prepared { picker: id, result }));
@@ -215,7 +215,7 @@ impl App {
                 }
                 self.update_ports(picker, |app, view| match result {
                     Ok((prepared, row, revision)) if !app.announced.newer_than(&view.session, revision) => {
-                        let (ctl, server) = (app.ctl.clone(), app.server.clone());
+                        let (ctl, server) = (app.attachment.control().clone(), app.attachment.endpoint().to_owned());
                         let (connection, session) = (view.connection, view.session.clone());
                         let task = tokio::spawn(async move {
                             tunnel::start_pinned(&ctl, connection, &server, &session, (row.host(), row.port), prepared)
@@ -322,7 +322,7 @@ impl App {
         let connection = picker.connection;
         let local = forward.local;
         picker.message = Some(format!("Stopped {local}"));
-        let reply = forward.close_on_connection(&self.ctl, connection);
+        let reply = forward.close_on_connection(self.attachment.control(), connection);
         let tx = self.msg_tx.clone();
         self.forwarding.cleaning.spawn(async move {
             let _ = tx.send(AppMsg::Ports(Reply::Stopped { connection, local, result: reply.await }));
@@ -352,7 +352,7 @@ impl App {
     pub(super) fn retire_active_forwards(&mut self) {
         self.cancel_forward_preparation();
         for forward in std::mem::take(&mut self.forwarding.active) {
-            self.retire_forward(self.connection, forward.tunnel);
+            self.retire_forward(self.attachment.generation(), forward.tunnel);
         }
     }
 
@@ -363,15 +363,15 @@ impl App {
     }
 
     pub(super) fn clean_retired_forwards(&mut self) {
-        if !self.ctl.is_up() {
+        if !self.attachment.control().is_up() {
             return;
         }
-        let connection = self.ctl.connection();
+        let connection = self.attachment.control().connection();
         for (original, forward) in std::mem::take(&mut self.forwarding.retired) {
             // The address might now name a different Rex server. A continuous
             // client resume is required before sending the old block ID.
-            if self.ctl.same_client_on_connection(original, connection) {
-                let reply = forward.close_on_connection(&self.ctl, connection);
+            if self.attachment.control().same_client_on_connection(original, connection) {
+                let reply = forward.close_on_connection(self.attachment.control(), connection);
                 self.forwarding.cleaning.spawn(async move {
                     let _ = reply.await;
                 });

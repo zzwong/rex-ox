@@ -121,7 +121,7 @@ impl App {
     }
 
     fn request_clipboard_chunk(&mut self, source: Source, read: Read) {
-        let reply = self.ctl.request_on_connection(
+        let reply = self.attachment.control().request_on_connection(
             source.connection,
             "block.method",
             read.request(&source.session, &source.block),

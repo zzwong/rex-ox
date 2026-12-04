@@ -39,10 +39,10 @@ fn grid(question: &Question, (cols, rows): (u16, u16)) -> Vec<String> {
 
 fn approve(app: &mut App) {
     app.script_questions.permission = Permission::for_server(
-        &app.server,
+        app.attachment.endpoint(),
         "/local.sock",
         &json!({
-            "allowed_hosts": [app.server]
+            "allowed_hosts": [app.attachment.endpoint()]
         }),
     );
 }
@@ -194,7 +194,7 @@ async fn input_stays_masked_and_has_one_reply_even_if_duplicated() {
         request(&mut app, &mut peer, &mut events, "1", input.clone()).await;
         let frame = open(&mut app);
         assert!(frame.contains("Sample ]52;"));
-        assert!(frame.contains(&format!("From {}", app.server)));
+        assert!(frame.contains(&format!("From {}", app.attachment.endpoint())));
         assert!(!frame.contains("pre-"));
         let (cols, rows) = app.size;
         let mut host = Terminal::new(Options { cols, rows, max_scrollback: 0 }).unwrap();

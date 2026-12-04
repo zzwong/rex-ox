@@ -75,7 +75,7 @@ async fn resize_targets_the_exact_nested_split_and_keeps_the_server_view() {
             assert!(app.status.is_none());
             assert_eq!(app.view, view());
         }
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -103,7 +103,7 @@ async fn refused_resize_reports_and_reads_the_layout_without_retrying() {
         app.on_msg(inbox.messages.recv().await.unwrap());
         assert_eq!(app.view, view());
         no_request(&mut peer).await;
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -141,7 +141,7 @@ async fn resize_rejects_announced_changes_and_keys_from_an_older_paint() {
     key(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
     assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
     no_request(&mut peer).await;
-    app.ctl.close();
+    app.attachment.control().close();
 }
 
 #[tokio::test]
@@ -160,7 +160,7 @@ async fn resize_sends_nothing_at_the_cell_limit_or_when_zoomed() {
     prefix(&mut app);
     key(&mut app, KeyCode::Char('L'), KeyModifiers::NONE);
     no_request(&mut peer).await;
-    app.ctl.close();
+    app.attachment.control().close();
 }
 
 #[tokio::test]
@@ -188,5 +188,5 @@ async fn terminal_resize_between_keys_cannot_select_a_newly_visible_divider() {
     assert_eq!(request["method"], "session.resize_pane");
     assert_eq!(request["payload"]["before_block_id"], "b");
     assert_eq!(request["payload"]["after_block_id"], "c");
-    app.ctl.close();
+    app.attachment.control().close();
 }

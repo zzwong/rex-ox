@@ -276,14 +276,14 @@ impl App {
         if deadline.check().is_err() {
             return Err(OPEN_EXPIRED);
         }
-        let revision = self.ctl.connection_info().map_or(0, |info| info.revision);
+        let revision = self.attachment.control().connection_info().map_or(0, |info| info.revision);
         if revision < open_request::MIN_REVISION {
             return Err(Decline::unsupported("Open requests require Rex API r25 or newer."));
         }
         let request = open_request::decode(payload, revision)
             .ok_or(Decline::refused("Open requests must come from rex open on the server."))?;
         // SAFETY: getuid reads the process credential and takes no arguments.
-        if server::is_local(&self.server) && request.peer_uid != u64::from(unsafe { libc::getuid() }) {
+        if server::is_local(self.attachment.endpoint()) && request.peer_uid != u64::from(unsafe { libc::getuid() }) {
             return Err(Decline::refused("Run rex open as the user running rex-tui."));
         }
         if !self.open_context_current(connection, request.session.unwrap_or(&self.session_id), request.block) {
@@ -328,7 +328,7 @@ impl App {
     fn reply_open_decline(&mut self, connection: u64, call_id: &str, decline: Decline) {
         let payload = json!({"call_id": call_id, "error": {"code": decline.code, "message": decline.message}});
         // Queue the reply ahead of a possible detach. A refusal needs no acknowledgment.
-        drop(self.ctl.request_on_connection(connection, "client.reply", payload));
+        drop(self.attachment.control().request_on_connection(connection, "client.reply", payload));
         self.status = Some(decline.message.into());
         self.dirty = true;
     }
@@ -508,7 +508,7 @@ impl App {
     }
 
     fn prepare_open_forward(&mut self, offer: Offer) {
-        let (ctl, tx) = (self.ctl.clone(), self.msg_tx.clone());
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         let (id, connection) = (offer.id, offer.connection);
         let task = self.tasks.spawn(async move {
             let result = tunnel::prepare_open(&ctl, connection).await;
@@ -528,7 +528,8 @@ impl App {
         };
         let Target::Forward(target) = &offer.target else { unreachable!() };
         let (host, port) = (target.host.to_string(), target.port);
-        let (ctl, server, session) = (self.ctl.clone(), self.server.clone(), offer.session.clone());
+        let (ctl, server, session) =
+            (self.attachment.control().clone(), self.attachment.endpoint().to_owned(), offer.session.clone());
         let (connection, deadline) = (offer.connection, offer.deadline);
         let task = tokio::spawn(async move {
             deadline.check()?;
@@ -601,7 +602,8 @@ impl App {
         let Target::File(file) = &offer.target else { unreachable!() };
         let (path, dir, name) = (file.path.clone(), file.dir.clone(), file.name.clone());
         let block = offer.block.clone().expect("file requests have a terminal pane");
-        let (ctl, server, tx) = (self.ctl.clone(), self.server.clone(), self.msg_tx.clone());
+        let (ctl, server, tx) =
+            (self.attachment.control().clone(), self.attachment.endpoint().to_owned(), self.msg_tx.clone());
         let session = offer.session.clone();
         let (id, connection, deadline) = (offer.id, offer.connection, offer.deadline);
         let task = self.tasks.spawn(async move {
@@ -631,7 +633,7 @@ impl App {
     fn reply_open_success(&mut self, offer: Offer, ready: Ready) {
         let (id, deadline) = (offer.id, offer.deadline);
         let payload = json!({"call_id": offer.call_id, "result": null});
-        let reply = self.ctl.request_on_connection(offer.connection, "client.reply", payload);
+        let reply = self.attachment.control().request_on_connection(offer.connection, "client.reply", payload);
         let tx = self.msg_tx.clone();
         let task = self.tasks.spawn(async move {
             let accepted =

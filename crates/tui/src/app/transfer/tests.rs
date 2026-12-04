@@ -197,7 +197,7 @@ async fn short_details_hide_cancel_after_the_upload_end_marker() {
             tokio::task::yield_now().await;
         }
         assert_eq!(app.transfer.report.as_ref().unwrap().text(), "Upload complete. Saved to /fixture/fixture.txt.");
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .expect("synthetic upload and its cleanup must finish");
@@ -308,7 +308,7 @@ async fn a_transfer_needs_confirmation_on_the_painted_panel() {
             tokio::task::yield_now().await;
         }
         assert!(app.transfer.report.as_ref().unwrap().text().contains("doesn't offer file copying"));
-        app.ctl.close();
+        app.attachment.control().close();
     })
     .await
     .unwrap();
@@ -328,7 +328,7 @@ async fn cancelling_or_losing_connection_before_confirmation_sends_no_mutation()
             assert!(app.overlay.is_none());
             assert!(!app.transfer.running());
             assert!(tokio::time::timeout(Duration::from_millis(75), peer.next()).await.is_err());
-            app.ctl.close();
+            app.attachment.control().close();
         }
     })
     .await

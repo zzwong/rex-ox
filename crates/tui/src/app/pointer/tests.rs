@@ -299,7 +299,7 @@ async fn reconnect(case: Recovery) {
         let press = write(&mut first, "left", "\x1b[<1;4;1M").await;
         first.answer(&press, json!({})).await;
         // A read request orders its response after the middle press response.
-        let sent = app.ctl.request_on_connection(1, "session.view", json!({"session_id":"s"}));
+        let sent = app.attachment.control().request_on_connection(1, "session.view", json!({"session_id":"s"}));
         let call = first.next().await;
         first.answer(&call, app.view.clone()).await;
         sent.await.unwrap();
