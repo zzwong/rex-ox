@@ -624,7 +624,7 @@ fn chrome_release_samples_the_endpoint_and_only_the_matching_revision_hands_back
                         assert!(ws.geometry_previews()[&next.target].submission.as_ref().unwrap().read_requested);
                         ws.on_drag_view_result(CONTROL_ID, next, result, cx);
                         assert!(ws.geometry_previews().is_empty(), "an unconfirmed read must not leave a mask");
-                        assert_eq!(ws.revision, 4);
+                        assert_eq!(ws.view_floor(), 4);
                         assert!(ws.toast.as_ref().unwrap().text.contains("Couldn't confirm"));
                     }
                 })
@@ -672,7 +672,7 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
                     ws.note_stage_frame(window);
                     ws.on_view(view(1, "w", "w", 0.1));
                     let begin_split = |ws: &mut crate::workspace::Workspace| {
-                        let w = rex_core::session::active_window(&ws.view).unwrap();
+                        let w = ws.snapshot().active_window().unwrap().raw();
                         let mut placed = crate::split::place_window(w, ws.stage_area, ws.gap());
                         let divider = placed.dividers.pop().unwrap();
                         let capture = ws.geometry_capture(divider.target(), divider.bounds.center(), cx).unwrap();
@@ -1052,7 +1052,7 @@ fn confirmation_view_marks_the_new_front_tab_seen() {
             let mut view = split_view(2, 0.5);
             view["active_window_id"] = json!("other");
             ws.on_msg(Msg::DragViewResult { control_id: CONTROL_ID, update, result: Ok(view) }, cx);
-            assert_eq!(ws.view["active_window_id"], "other");
+            assert_eq!(ws.snapshot().active_window_id(), Some("other"));
             assert!(ws.unread_hold.clears("w"), "the old front tab no longer holds its unread mark");
             assert!(!ws.tab_flags("other").unread, "the new front tab has been seen");
         })
@@ -1083,7 +1083,7 @@ fn a_confirmation_updates_the_view_under_a_newer_drag_preview() {
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
         assert!(state.geometry_previews().is_empty());
-        assert_eq!(state.revision, 2);
+        assert_eq!(state.view_floor(), 2);
         assert_eq!(state.placement.dividers[0].bounds.center(), grab, "cancellation reveals the confirmed edge");
     });
 }

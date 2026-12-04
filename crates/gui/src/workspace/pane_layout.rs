@@ -1,5 +1,5 @@
 use gpui_kit::{Context, Window};
-use rex_core::{session, view::SessionView};
+use rex_core::session;
 use serde_json::json;
 
 use super::Workspace;
@@ -40,7 +40,7 @@ impl Workspace {
         let Some(block) = self.target_block() else { return true };
         let Some(metrics) = &self.metrics else { return true };
         let unzoomed;
-        let placement = match SessionView::of(&self.view).active_window() {
+        let placement = match self.snapshot().active_window() {
             Some(w) if w.tiled_zoomed_block_id().is_some() || w.fullscreen_zoomed_block_id().is_some() => {
                 unzoomed = crate::split::place_window_unzoomed(w.raw(), self.stage_area, self.gap());
                 &unzoomed
@@ -57,7 +57,7 @@ impl Workspace {
 
     // Fullscreen zoom hides the layer geometry without changing membership.
     pub fn floating_layer_id(&self, block: &str) -> Option<&str> {
-        let layers = session::active_window(&self.view)?["layers"].as_array()?;
+        let layers = self.snapshot().active_window()?.raw()["layers"].as_array()?;
         layers
             .iter()
             .filter(|layer| layer["kind"] != "tiled")
@@ -69,7 +69,7 @@ impl Workspace {
     }
 
     pub fn tiled_anchor(&self) -> Option<String> {
-        let window = SessionView::of(&self.view).active_window()?;
+        let window = self.snapshot().active_window()?;
         window.tiled_zoomed_block_id().map(str::to_owned).or_else(|| session::tab_anchor(window.raw()))
     }
 
@@ -80,7 +80,7 @@ impl Workspace {
         self.call_ordered(
             "session.move_block",
             json!({
-                "session_id": self.session_id,
+                "session_id": self.shown_id(),
                 "block_id": block,
                 "anchor_block_id": anchor,
                 "direction": "horizontal",
@@ -94,15 +94,14 @@ impl Workspace {
     /// Moves `block` into the tab `window_id`, to the right of that tab's
     /// focused pane, and focuses it there. False when the tab has no tiled pane.
     pub fn move_block_to_tab(&mut self, block: &str, window_id: &str) -> bool {
-        let Some(anchor) = SessionView::of(&self.view).window(window_id).and_then(|w| session::tab_anchor(w.raw()))
-        else {
+        let Some(anchor) = self.snapshot().window(window_id).and_then(|w| session::tab_anchor(w.raw())) else {
             return false;
         };
         self.selecting_focus();
         self.call_ordered(
             "session.move_block",
             json!({
-                "session_id": self.session_id,
+                "session_id": self.shown_id(),
                 "block_id": block,
                 "anchor_block_id": anchor,
                 "direction": "horizontal",
@@ -110,7 +109,7 @@ impl Workspace {
                 "ratio": 0.5,
             }),
         );
-        self.call_ordered("session.focus_block", json!({"session_id": self.session_id, "block_id": block}));
+        self.call_ordered("session.focus_block", json!({"session_id": self.shown_id(), "block_id": block}));
         true
     }
 }

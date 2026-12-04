@@ -288,7 +288,7 @@ impl Workspace {
         let PaneDropStripHit::Tab(id) = self.pane_drop_strip_hit(capture.active_pointer()?)? else { return None };
         (self.pane_drop_capabilities().focus_window
             && (id == capture.window || self.cross_tab_tile_drop_supported())
-            && SessionView::of(&self.view).windows().any(|w| w.id() == Some(&id) && !zoomed(w)))
+            && self.snapshot().windows().any(|w| w.id() == Some(&id) && !zoomed(w)))
         .then_some(id)
     }
 
@@ -362,7 +362,7 @@ impl Workspace {
         };
         // Freeze the submission before deciding if an undo is necessary.
         capture.hover.stop();
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         let restore = self.tiled_capture_current(capture)
             && view.active_window_id().is_some_and(|active| {
                 capture.hover.can_restore(&capture.window, active, self.navigation == capture.navigation)
@@ -376,8 +376,8 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn on_tiled_hover(&mut self, request: Focus, result: anyhow::Result<bool>) {
-        if request.incarnation != self.control_incarnation
-            || request.session != self.session_id
+        if request.incarnation != self.incarnation()
+            || request.session != self.shown_id()
             || !self.current_control(request.connection)
             || !self.tiled_focus_gate.as_ref().is_some_and(|g| g.same(&request.gate))
         {

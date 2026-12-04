@@ -237,11 +237,11 @@ impl PaneDrop {
 
     fn matches_workspace(&self, ws: &Workspace) -> bool {
         ws.current_control(self.connection)
-            && ws.attachment_connection == self.connection
-            && ws.session_id == self.session
-            && !ws.shown_destroyed
+            && ws.last_direct_epoch() == self.connection
+            && ws.shown_id() == self.session
+            && !ws.was_destroyed()
             && !ws.closed.contains(&self.source)
-            && self.matches_view(SessionView::of(&ws.view))
+            && self.matches_view(ws.snapshot())
     }
 
     fn supported(&self, ws: &Workspace, cross: Option<&CrossPlan>) -> bool {
@@ -395,7 +395,7 @@ impl Workspace {
     fn pane_drop_method_cache(&self) -> Option<&MethodCache> {
         self.pane_drop_methods
             .as_ref()
-            .filter(|cache| cache.matches(self.control_incarnation, self.control_connection))
+            .filter(|cache| cache.matches(self.incarnation(), self.accepted_epoch()))
             .filter(|cache| self.current_control(cache.connection))
     }
 
@@ -408,7 +408,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn tab_drop_supported(&self, window: &str) -> bool {
-        Placement::on_tab(SessionView::of(&self.view), window).is_some_and(|placement| {
+        Placement::on_tab(self.snapshot(), window).is_some_and(|placement| {
             placement.anchor_block().is_none_or(|block| !self.closed.contains(block))
                 && self.pane_drop_method_cache().is_some_and(|cache| cache.supports(&placement))
         })
@@ -419,10 +419,11 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn enqueue_pane_drop(&mut self, capture: &Capture, target: Target, at: Point<Pixels>) {
-        if capture.incarnation != self.control_incarnation {
+        let control_id = self.incarnation();
+        if capture.incarnation != control_id {
             return;
         }
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         let Some(active) = view.active_window_id() else { return };
         let route = match target {
             Target::Tile { window, block, zone } => {
@@ -449,7 +450,7 @@ impl Workspace {
             && let Some(tx) = &self.ordered_tx
         {
             if job.is_cross_tab() {
-                job.pending = Some(self.pane_drop_pending.begin(self.control_incarnation, &job));
+                job.pending = Some(self.pane_drop_pending.begin(control_id, &job));
                 job.focus_order = Some(Arc::new(self.focus_order.track(job.connection)));
             }
             let pending = job.pending;
@@ -462,8 +463,8 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn fetch_pane_drop_methods(&mut self) {
-        let (control_id, connection) = (self.control_incarnation, self.control_connection);
-        let Some(ctl) = self.ctl.clone().filter(|_| self.current_control(connection)) else { return };
+        let (control_id, connection) = (self.incarnation(), self.accepted_epoch());
+        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
         if self.pane_drop_methods.as_ref().is_some_and(|cache| cache.matches(control_id, connection)) {
             return;
         }
@@ -480,31 +481,31 @@ impl Workspace {
     pub(in crate::workspace) fn on_pane_drop_update(&mut self, update: Update) {
         match update {
             Update::Methods(cache)
-                if cache.matches(self.control_incarnation, self.control_connection)
+                if cache.matches(self.incarnation(), self.accepted_epoch())
                     && self.current_control(cache.connection) =>
             {
                 self.pane_drop_methods = Some(cache);
             }
             Update::Ready { control_id, job, preflight, ready }
-                if control_id == self.control_incarnation
+                if control_id == self.incarnation()
                     && !ready.is_closed()
                     && job.matches_workspace(self)
-                    && !self
-                        .view_revisions
-                        .newer_than(&job.session, SessionView::of(&preflight).revision().max(self.revision)) =>
+                    && !self.announced_after(
+                        &job.session,
+                        SessionView::of(&preflight).revision().max(self.view_floor()),
+                    ) =>
             {
                 let preflight = SessionView::of(&preflight);
-                let baseline =
-                    if preflight.revision() > self.revision { preflight } else { SessionView::of(&self.view) };
+                let use_preflight = preflight.revision() > self.view_floor();
+                let baseline = if use_preflight { preflight } else { self.snapshot() };
+                let revision = baseline.revision();
                 let cross = CrossPlan::new(&job, baseline);
                 let shows_destination = cross.as_ref().is_some_and(|plan| plan.shows_destination(&job));
-                if let Some(ctl) = &self.ctl
-                    && job.supported(self, cross.as_ref())
-                {
+                if let Some(ctl) = self.installed_control().filter(|_| job.supported(self, cross.as_ref())).cloned() {
                     if let Some(id) = job.pending {
                         self.pane_drop_pending.authorize(id);
                     }
-                    if ready.send(job.submit(ctl, cross)).is_err() {
+                    if ready.send(job.submit(&ctl, cross)).is_err() {
                         return;
                     }
                     let now = std::time::Instant::now();
@@ -515,14 +516,17 @@ impl Workspace {
                             job.origin,
                             destination,
                             job.release_at.filter(|_| shows_destination),
-                            baseline.revision(),
+                            revision,
                             now,
                         );
                     } else if let Route::Tile { window, block, action } = job.route
                         && window == job.origin
                         && self.stage_window.as_deref() == Some(&window)
                     {
-                        self.tiled_drop_presentation.submitted(job.source, block, action, baseline, now);
+                        let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
+                        let baseline = if use_preflight { preflight } else { self.snapshot() };
+                        presentation.submitted(job.source, block, action, baseline, now);
+                        self.tiled_drop_presentation = presentation;
                     }
                 }
             }
@@ -533,11 +537,11 @@ impl Workspace {
                 self.finish_cross_tab_drop(control_id, &job, view, error);
             }
             Update::Failed { control_id, connection, session, rejected_source, message }
-                if control_id == self.control_incarnation
-                    && connection == self.control_connection
-                    && self.ctl.as_ref().is_some_and(|ctl| ctl.connection() == connection)
-                    && session == self.session_id
-                    && !self.shown_destroyed =>
+                if control_id == self.incarnation()
+                    && connection == self.accepted_epoch()
+                    && self.installed_control().is_some_and(|ctl| ctl.connection() == connection)
+                    && session == self.shown_id()
+                    && !self.was_destroyed() =>
             {
                 if let Some(block) = rejected_source {
                     self.tiled_drop_presentation.rejected(&block);
@@ -700,7 +704,11 @@ mod tests {
             "workspace_authorizes_only_a_drop_that_still_matches_the_shown_view",
             |ws, app| {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                for still_tiled in [true, false] {
+                // The announcement stays in the workspace, so exercise the epoch mismatch first.
+                for (still_tiled, announced, advance_direct_epoch) in
+                    [(true, false, false), (false, false, false), (true, false, true), (true, true, false)]
+                {
+                    let authorized = still_tiled && !announced && !advance_direct_epoch;
                     let (ctl, mut peer, mut results, worker) = rt.block_on(async {
                         let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
                         let (tx, results, worker) = start(&ctl);
@@ -739,9 +747,16 @@ mod tests {
                             ws.revision = SessionView::of(&shown).revision();
                             ws.stage_window = Some("tab".into());
                             ws.view = shown;
+                            if announced {
+                                // The held preflight and the painted layout both precede an announcement.
+                                ws.view_revisions.note(SESSION, 5);
+                            }
+                            if advance_direct_epoch {
+                                ws.attachment_connection = connection + 1;
+                            }
                             ws.on_msg(msg, cx);
-                            if still_tiled {
-                                let mut landed = ws.view.clone();
+                            if authorized {
+                                let mut landed = ws.snapshot().raw().clone();
                                 landed["revision"] = 5.into();
                                 ws.tiled_drop_presentation.observe(SessionView::of(&landed), std::time::Instant::now());
                                 assert_eq!(ws.tiled_drop_presentation.raised(), Some("source"));
@@ -750,7 +765,7 @@ mod tests {
                         .unwrap();
                     });
                     rt.block_on(async {
-                        if still_tiled {
+                        if authorized {
                             let id = request(
                                 &mut peer,
                                 "session.swap_blocks",

@@ -6,6 +6,7 @@ use gpui_kit::{
     App, AppContext, Keystroke, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TestApp, TouchPhase,
     WindowHandle, point, size,
 };
+use rex_core::view::SessionView;
 use serde_json::json;
 use tokio::runtime::Runtime;
 
@@ -155,7 +156,7 @@ fn with_drag_app(
 }
 
 fn with_other_tab(state: &Workspace, active: &str) -> serde_json::Value {
-    let mut view = state.view.clone();
+    let mut view = state.snapshot().raw().clone();
     if SessionView::of(&view).window("other").is_none() {
         view["windows"].as_array_mut().unwrap().push(json!({
             "window_id":"other", "focused_block_id":"destination", "layers":[{
@@ -164,7 +165,7 @@ fn with_other_tab(state: &Workspace, active: &str) -> serde_json::Value {
             }]
         }));
     }
-    view["revision"] = (state.revision + 1).into();
+    view["revision"] = (state.view_floor() + 1).into();
     view["active_window_id"] = active.into();
     view
 }
@@ -219,7 +220,7 @@ fn back_after_a_submitted_hover_reads_the_new_origin_before_the_view_arrives() {
             input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
             ws.update(cx, |state, _, _| {
                 state.test_queue_hover("other");
-                assert_eq!(SessionView::of(&state.view).active_window_id(), Some("w"));
+                assert_eq!(state.snapshot().active_window_id(), Some("w"));
                 state.navigate(crate::history::Direction::Back);
             })
             .unwrap();
@@ -352,7 +353,7 @@ fn switched_tabs_offer_tile_targets_only_after_paint_and_navigation_cancels_the_
             })
             .unwrap();
             ws.update(cx, |state, window, _| {
-                let mut arriving = state.view.clone();
+                let mut arriving = state.snapshot().raw().clone();
                 arriving["windows"].as_array_mut().unwrap().push(json!({
                     "window_id": "other", "focused_block_id": "destination", "layers": [{
                         "layer_id":"destination-layer", "kind":"tiled", "blocks":[{"block_id":"destination"}],
@@ -437,7 +438,7 @@ fn ask(ws: WindowHandle<Workspace>, cx: &mut App, call_id: &str, timeout_ms: Opt
     let payload = json!({"call_id": call_id, "prompt": {"kind": "input"}, "timeout_ms": timeout_ms});
     ws.update(cx, |ws, window, cx| {
         let received_at = Instant::now();
-        ws.prompt_requested(ws.control_connection, &payload, received_at, window, cx);
+        ws.prompt_requested(ws.accepted_epoch(), &payload, received_at, window, cx);
         assert!(ws.has_waiting_question());
         received_at
     })
@@ -445,7 +446,7 @@ fn ask(ws: WindowHandle<Workspace>, cx: &mut App, call_id: &str, timeout_ms: Opt
 }
 
 fn end_question(ws: WindowHandle<Workspace>, cx: &mut App, call_id: &str) {
-    ws.update(cx, |ws, _, cx| ws.prompt_ended(ws.control_connection, &json!({"call_id": call_id}), cx)).unwrap();
+    ws.update(cx, |ws, _, cx| ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id": call_id}), cx)).unwrap();
 }
 
 fn assert_question_waiting(ws: WindowHandle<Workspace>, cx: &App) {
@@ -507,7 +508,7 @@ fn the_closed_sidebar_question_chip_does_not_cover_a_drop_target_during_capture(
         |ws, cx, rx, _, _| {
             ws.update(cx, |ws, _, _| {
                 ws.sidebar_open = false;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(2);
                 view["windows"][0]["layers"][0]["layout"]["split"]["direction"] = json!("vertical");
                 ws.on_view(view);
@@ -673,7 +674,7 @@ fn escape_cancels_the_drag_without_answering_the_question() {
                 assert_open_question(ws, cx, "before-escape");
 
                 // Replies are queued synchronously on this same connection, before the marker.
-                ws.read(cx).unwrap().ctl.as_ref().unwrap().send(MARKER, json!(null));
+                ws.read(cx).unwrap().installed_control().unwrap().send(MARKER, json!(null));
             });
             rt.block_on(async {
                 tokio::time::timeout(Duration::from_secs(5), async {
@@ -752,13 +753,15 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
         let away = gutter + at(12., 0.);
         ws.update(cx, |ws, _, _| {
             ws.motion = crate::motion::Style::Snappy;
-            ws.tiled_drop_presentation.submitted(
+            let mut presentation = std::mem::take(&mut ws.tiled_drop_presentation);
+            presentation.submitted(
                 "source".into(),
                 "target".into(),
                 protocol::Action::Swap,
-                SessionView::of(&ws.view),
+                ws.snapshot(),
                 Instant::now(),
             );
+            ws.tiled_drop_presentation = presentation;
             ws.tiled_drop_presentation.release_at = Some(gutter);
             assert!(ws.divider_hover_blocked_for_drop(gutter, true));
             assert!(!ws.divider_hover_blocked_for_drop(gutter, false));
@@ -766,7 +769,7 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
         })
         .unwrap();
         ws.update(cx, |ws, _, _| {
-            let mut resized = ws.view.clone();
+            let mut resized = ws.snapshot().raw().clone();
             resized["revision"] = json!(2);
             resized["windows"][0]["layers"][0]["layout"]["split"]["ratio"] = json!(0.6);
             ws.on_view(resized);
@@ -933,7 +936,7 @@ fn source_close_and_session_switch_cancel_and_keep_the_captured_release() {
                 ws.on_shown_session_event(
                     1,
                     &json!({"type":"block_closed", "payload":{"block_id":"source"}}),
-                    (ws.control_connection, Instant::now(), window),
+                    (ws.accepted_epoch(), Instant::now(), window),
                     cx,
                 );
             })
@@ -1117,7 +1120,7 @@ fn a_zoom_cancels_the_drag_even_before_the_stage_repaints() {
         let mid = target.center();
         input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
         ws.update(cx, |ws, _, _| {
-            let mut view = ws.view.clone();
+            let mut view = ws.snapshot().raw().clone();
             view["revision"] = 2.into();
             view["windows"][0]["tiled_zoomed_block_id"] = "source".into();
             ws.on_view(view);
@@ -1170,8 +1173,8 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
                 reply(&mut peer, id, json!({"session_id":"s", "revision":1, "windows":[]})).await;
             });
             app.update(|cx| {
-                ws.update(cx, |ws, _, _| {
-                    ws.ctl = None;
+                ws.update(cx, |ws, window, cx| {
+                    ws.drop_connection(window, cx);
                     ws.toast = None;
                     ws.on_pane_drop_update(protocol::Update::Failed {
                         control_id: 3,
@@ -1192,7 +1195,7 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
 fn a_drawn_float_covers_the_tile_behind_it() {
     with_drag_stage("a_drawn_float_covers_the_tile_behind_it", |ws, cx, rx, press, target| {
         ws.update(cx, |ws, _, _| {
-            let mut view = ws.view.clone();
+            let mut view = ws.snapshot().raw().clone();
             view["revision"] = 2.into();
             view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
                 "layer_id":"float", "kind":"floating", "bounds":[0.20,0.25,0.3,0.5],

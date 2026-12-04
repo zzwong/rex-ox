@@ -3,7 +3,6 @@
 use rex_core::{
     block_view::{self, View},
     session,
-    view::SessionView,
 };
 
 use crate::{
@@ -85,13 +84,14 @@ fn title_directory(cwd: &str, home: Option<&str>) -> String {
 
 impl Workspace {
     pub fn is_terminal_block(&self, block: &str) -> bool {
-        SessionView::of(&self.view).block(block).is_some_and(|b| session::is_terminal(b.raw()))
+        self.snapshot().block(block).is_some_and(|b| session::is_terminal(b.raw()))
     }
 
     pub fn block_presentation(&self, block: &str) -> Presentation {
-        if let Some(b) = SessionView::of(&self.view).block(block) {
+        let snapshot = self.snapshot();
+        if let Some(b) = snapshot.block(block) {
             let raw = b.raw();
-            let label = session::custom_block_label(&self.view, block);
+            let label = session::custom_block_label(snapshot.raw(), block);
             let title = if session::is_terminal(raw) {
                 self.resolved_terminal_title(block, label, raw["title"].as_str())
             } else {

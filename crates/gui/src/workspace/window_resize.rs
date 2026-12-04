@@ -57,8 +57,8 @@ mod tests {
     use futures::StreamExt;
     use ghostty_vt::{Terminal, terminal::Options};
     use gpui_kit::{App, AppContext, WindowHandle, px, size};
-    use rex_core::pane::Pane;
-    use serde_json::json;
+    use rex_core::{control::Control, pane::Pane};
+    use serde_json::{Value, json};
     use tokio_tungstenite::tungstenite::Message;
 
     use super::{WindowSample, Workspace};
@@ -134,6 +134,33 @@ mod tests {
         term
     }
 
+    enum ResizeFixture {
+        ConfirmedLayout(Value),
+        ShownLayout(Value),
+        TransportOnly,
+    }
+
+    impl ResizeFixture {
+        fn install(self, ws: &mut Workspace, ctl: &Control) {
+            ws.session_id = "fixture".into();
+            let layout = match self {
+                Self::ConfirmedLayout(view) => {
+                    ws.control_connection = ctl.connection();
+                    ws.attachment_connection = ctl.connection();
+                    Some(view)
+                }
+                Self::ShownLayout(view) => Some(view),
+                Self::TransportOnly => None,
+            };
+            // Seed the layout before opening the fixture handle so size requests are the only traffic.
+            if let Some(view) = layout {
+                ws.link = Link::Up;
+                ws.on_view(view);
+            }
+            ws.ctl = Some(ctl.clone());
+        }
+    }
+
     async fn expect_control_closed(peer: &mut TestPeer) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -192,12 +219,7 @@ mod tests {
                         .update(cx, |ws, _, _| {
                             ws.settings.toolbar_layout = ToolbarLayout::Above;
                             ws.settings.smooth_terminal_resizing = false;
-                            ws.link = Link::Up;
-                            ws.session_id = "fixture".into();
-                            ws.control_connection = ctl.connection();
-                            ws.attachment_connection = ctl.connection();
-                            ws.on_view(view.clone());
-                            ws.ctl = Some(ctl.clone());
+                            ResizeFixture::ConfirmedLayout(view.clone()).install(ws, &ctl);
                             ws.ordered_tx = Some(ordered);
                             for block in blocks {
                                 ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
@@ -347,12 +369,7 @@ mod tests {
                         .update(cx, |ws, _, _| {
                             ws.settings.toolbar_layout = ToolbarLayout::Above;
                             ws.settings.smooth_terminal_resizing = false;
-                            ws.link = Link::Up;
-                            ws.session_id = "fixture".into();
-                            ws.control_connection = ctl.connection();
-                            ws.attachment_connection = ctl.connection();
-                            ws.on_view(view);
-                            ws.ctl = Some(ctl.clone());
+                            ResizeFixture::ConfirmedLayout(view).install(ws, &ctl);
                             for block in blocks {
                                 ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
                             }
@@ -461,10 +478,7 @@ mod tests {
                         .update(cx, |ws, _, _| {
                             ws.settings.toolbar_layout = ToolbarLayout::Above;
                             ws.settings.smooth_terminal_resizing = false;
-                            ws.link = Link::Up;
-                            ws.session_id = "fixture".into();
-                            ws.on_view(view);
-                            ws.ctl = Some(ctl.clone());
+                            ResizeFixture::ShownLayout(view).install(ws, &ctl);
                             ws.streams.insert("pane".into(), tokio::sync::watch::channel(()).0.into());
                         })
                         .unwrap();
@@ -552,10 +566,7 @@ mod tests {
                         .update(cx, |ws, _, _| {
                             ws.settings.toolbar_layout = ToolbarLayout::Left;
                             ws.settings.smooth_terminal_resizing = false;
-                            ws.link = Link::Up;
-                            ws.session_id = "fixture".into();
-                            ws.on_view(view);
-                            ws.ctl = Some(ctl.clone());
+                            ResizeFixture::ShownLayout(view).install(ws, &ctl);
                             ws.streams.insert("pane".into(), tokio::sync::watch::channel(()).0.into());
                         })
                         .unwrap();
@@ -629,8 +640,7 @@ mod tests {
             let cell = (8, 20);
             workspace
                 .update(cx, |ws, _, cx| {
-                    ws.ctl = Some(ctl.clone());
-                    ws.session_id = "fixture".into();
+                    ResizeFixture::TransportOnly.install(ws, &ctl);
                     for (block, old, _) in changed {
                         ws.terms.insert(block.into(), terminal(old, true));
                         ws.want_size(block, old.0 - 1, old.1, cell, false, cx);

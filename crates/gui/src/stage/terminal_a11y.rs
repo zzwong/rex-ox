@@ -34,7 +34,7 @@ fn journal() -> Option<&'static Mutex<File>> {
 
 pub(super) fn observe_stage(ws: &Workspace, hits: &StageHits, window: &mut Window) {
     let Some(mut log) = journal().and_then(|log| log.lock().ok()) else { return };
-    let Some(ctl) = &ws.ctl else { return };
+    let Some(ctl) = ws.installed_control() else { return };
     let Some(info) = ctl.connection_info() else { return };
     let focused = ws.focused_block();
     let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{App, Bounds, Pixels, Point, Size, Window};
-use rex_core::{control, view::SessionView};
+use rex_core::control;
 use serde_json::Value;
 
 use super::{Drag, Ordered, Workspace};
@@ -41,10 +41,10 @@ pub(super) struct Previews {
 impl Workspace {
     fn geometry_tab(&self) -> Option<(u64, &str)> {
         let tab = self.shelf_tab()?;
-        if self.shown_destroyed || self.attachment_connection != tab.connection {
+        if self.was_destroyed() || self.last_direct_epoch() != tab.connection {
             return None;
         }
-        Some((tab.connection, SessionView::of(&self.view).active_window_id()?))
+        Some((tab.connection, self.snapshot().active_window_id()?))
     }
 
     pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
@@ -65,7 +65,7 @@ impl Workspace {
             return None;
         }
         let (generation, window) = self.geometry_tab()?;
-        let authoritative = SessionView::of(&self.view).window(window)?;
+        let authoritative = self.snapshot().window(window)?;
         if self.stage_window.as_deref() != Some(window)
             || !place_window(authoritative.raw(), self.stage_area, self.gap()).target_visible(&target)
         {
@@ -137,7 +137,7 @@ impl Workspace {
             let sample = preview.submission.as_ref().map_or(1, |last| last.sample + 1);
             let update = DragUpdate {
                 generation: capture.generation,
-                session: self.session_id.clone(),
+                session: self.shown_id().to_owned(),
                 window: capture.window.clone(),
                 target: capture.target.clone(),
                 gesture: capture.gesture.clone(),
@@ -145,7 +145,7 @@ impl Workspace {
                 geometry,
             };
             if tx.send(Ordered::DragResize(update)).is_ok() {
-                preview.submitted(sample, tx.serial());
+                self.drag_previews.targets.get_mut(&capture.target).unwrap().submitted(sample, tx.serial());
                 return true;
             }
             // A worker failure racing this sample will clear the gesture via its tagged result.
@@ -193,13 +193,15 @@ impl Workspace {
         let old_window = self.drag_previews.window.as_deref().or(capture.map(|capture| capture.window.as_str()));
         let Some(old_window) = old_window else { return };
         let current_tab = self.geometry_tab().is_some_and(|(_, window)| window == old_window);
-        let canonical = SessionView::of(&self.view)
+        let canonical = self
+            .snapshot()
             .window(old_window)
             .map(|window| place_window(window.raw(), self.stage_area, self.gap()))
             .unwrap_or_default();
         if capture.is_some_and(|capture| !current_tab || !canonical.target_visible(&capture.target)) {
             self.cancel_geometry_capture();
         }
+        let floor = self.view_floor();
         let previews = &mut self.drag_previews;
         previews.targets.retain(|target, preview| {
             if !canonical.target_visible(target) {
@@ -212,7 +214,7 @@ impl Workspace {
                 // The final resize was ordered before the user left the tab. Keep the job, not the projection.
                 return false;
             }
-            if preview.ready(self.revision) {
+            if preview.ready(floor) {
                 previews.snap_once.insert(target.clone());
                 return false;
             }
@@ -226,13 +228,13 @@ impl Workspace {
 
     fn discard_invalid_queued_drags(&self) {
         let Some(tx) = &self.ordered_tx else { return };
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         let gap = self.gap();
         let mut placements = HashMap::new();
         // A resize RPC doesn't carry the original window/layer for a split. Keep
         // validating queued finals even after navigation has hidden their previews.
         tx.retain_drags(|update| {
-            if update.session != self.session_id || update.generation != self.control_connection {
+            if update.session != self.shown_id() || update.generation != self.accepted_epoch() {
                 return false;
             }
             placements
@@ -245,7 +247,7 @@ impl Workspace {
     }
 
     pub(crate) fn current_divider(&self, divider: &Divider, target: &Target) -> Option<Divider> {
-        let window = SessionView::of(&self.view).active_window()?;
+        let window = self.snapshot().active_window()?;
         place_window_with_previews(window.raw(), self.stage_area, self.gap(), self.geometry_previews())
             .dividers
             .into_iter()
@@ -265,29 +267,31 @@ impl Workspace {
     }
 
     fn advance_geometry_preview(&mut self, target: &Target) {
+        let floor = self.view_floor();
         let Some(preview) = self.drag_previews.targets.get_mut(target) else { return };
-        if preview.ready(self.revision) {
+        if preview.ready(floor) {
             self.drag_previews.targets.remove(target);
             self.drag_previews.snap_once.insert(target.clone());
             self.validate_divider_parent();
-        } else if let Some((sample, _)) = preview.request_read(self.revision) {
+        } else if let Some((sample, _)) = preview.request_read(floor) {
+            let (gesture, geometry) = (preview.gesture.clone(), preview.geometry);
             let Some(window) = self.drag_previews.window.clone() else { return };
             let update = DragUpdate {
-                generation: self.control_connection,
-                session: self.session_id.clone(),
+                generation: self.accepted_epoch(),
+                session: self.shown_id().to_owned(),
                 window,
                 target: target.clone(),
-                gesture: preview.gesture.clone(),
+                gesture,
                 sample,
-                geometry: preview.geometry,
+                geometry,
             };
             self.read_shown_view(Some(update));
         }
     }
 
     fn drag_result_is_current(&self, control_id: u64, update: &DragUpdate) -> bool {
-        control_id == self.control_incarnation
-            && update.session == self.session_id
+        control_id == self.incarnation()
+            && update.session == self.shown_id()
             && self.geometry_tab() == Some((update.generation, update.window.as_str()))
     }
 
@@ -347,7 +351,7 @@ impl Workspace {
                     .get(&update.target)
                     .is_some_and(|preview| preview.released && preview.matches(&update.gesture, update.sample))
         };
-        if control_id != self.control_incarnation || !self.current_control(update.generation) {
+        if control_id != self.incarnation() || !self.current_control(update.generation) {
             return;
         }
         let failure = match result {

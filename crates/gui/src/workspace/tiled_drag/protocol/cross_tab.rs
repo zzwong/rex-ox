@@ -337,20 +337,20 @@ impl PendingDrops {
 impl Workspace {
     fn shown_pane_drops(&self) -> impl Iterator<Item = &Pending> {
         self.pane_drop_pending.entries.iter().filter(|p| {
-            p.in_scope(self.control_incarnation, self.attachment_connection, &self.session_id)
+            p.in_scope(self.incarnation(), self.last_direct_epoch(), self.shown_id())
                 && self.current_control(p.connection)
-                && !self.shown_destroyed
+                && !self.was_destroyed()
         })
     }
 
     pub(crate) fn pane_drop_blocks_balance(&self, window: &str) -> bool {
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         self.shown_pane_drops()
             .any(|p| !matches!(p.view, DropView::Queued) && (p.origin == window || p.destination(view) == Some(window)))
     }
 
     pub(crate) fn new_tab_drop_pending(&self) -> bool {
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         self.shown_pane_drops().any(|p| {
             matches!(p.view, DropView::Queued | DropView::Working)
                 && p.destination.is_none()
@@ -370,11 +370,12 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn observe_pane_drop_view(&mut self) {
-        let (control_id, connection) = (self.control_incarnation, self.attachment_connection);
-        let (session, revision) = (&self.session_id, SessionView::of(&self.view).revision());
+        let mut entries = std::mem::take(&mut self.pane_drop_pending.entries);
+        let (control_id, connection) = (self.incarnation(), self.last_direct_epoch());
+        let (session, revision) = (self.shown_id(), self.snapshot().revision());
         let mut reads = Vec::new();
         // Autobalance has now recorded this layout without resizing it.
-        self.pane_drop_pending.entries.retain_mut(|p| {
+        entries.retain_mut(|p| {
             if !p.in_scope(control_id, connection, session) {
                 return false;
             }
@@ -385,6 +386,7 @@ impl Workspace {
             }
             !matches!(p.view, DropView::Through(through) if revision >= through)
         });
+        self.pane_drop_pending.entries = entries;
         for job in reads {
             self.read_pane_drop_recovery(control_id, job);
         }
@@ -398,7 +400,9 @@ impl Workspace {
     }
 
     fn read_pane_drop_recovery(&self, control_id: u64, job: PaneDrop) {
-        let Some(ctl) = self.ctl.clone().filter(|_| self.current_control(job.connection)) else { return };
+        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(job.connection)) else {
+            return;
+        };
         let tx = self.msg_tx.clone();
         self.rt.spawn(async move {
             let recovered =
@@ -414,17 +418,18 @@ impl Workspace {
         view: CrossView,
         error: Option<String>,
     ) {
-        let in_scope = control_id == self.control_incarnation
-            && job.connection == self.attachment_connection
-            && job.connection == self.control_connection
-            && job.session == self.session_id
-            && !self.shown_destroyed
-            && self.ctl.as_ref().is_some_and(|ctl| ctl.connection() == job.connection);
+        let in_scope = control_id == self.incarnation()
+            && job.connection == self.last_direct_epoch()
+            && job.connection == self.accepted_epoch()
+            && job.session == self.shown_id()
+            && !self.was_destroyed()
+            && self.installed_control().is_some_and(|ctl| ctl.connection() == job.connection);
         let current = in_scope && self.current_control(job.connection);
         let refresh = error.is_some() && current && matches!(view, CrossView::Skipped | CrossView::NeedsRecovery);
         if let Some(error) = error.filter(|_| in_scope) {
             self.toast(error, true);
         }
+        let floor = self.view_floor();
         let mut pending = job.pending.and_then(|id| {
             self.pane_drop_pending.get_mut(id).filter(|p| p.in_scope(control_id, job.connection, &job.session))
         });
@@ -442,7 +447,7 @@ impl Workspace {
                     // A subsequent event can still describe an intermediate
                     // layout. Use it to trigger one new read, not to lift the
                     // guard or to repeat any mutation.
-                    pending.view = DropView::AwaitNewer { revision: self.revision, job: Box::new(job.clone()) };
+                    pending.view = DropView::AwaitNewer { revision: floor, job: Box::new(job.clone()) };
                 }
                 return;
             }
@@ -453,7 +458,7 @@ impl Workspace {
         };
         let view = view.filter(|v| {
             let view = SessionView::of(v);
-            current && view.supersedes(&job.session, self.revision) && view.revision() > self.revision
+            current && view.supersedes(&job.session, floor) && view.revision() > floor
         });
         if let Some(pending) = pending {
             if let Some(ref view) = view {

@@ -123,10 +123,21 @@ fn a_local_scroll_invalidates_link_activation_but_not_aligned_selection() {
     assert!(history.link_hit_cell(&term, at).is_none());
 }
 
-/// A workspace whose one terminal pane, `b1`, shows `output` in a
-/// 20x3 mirror, with test metrics.
+pub(super) fn preview_view() -> serde_json::Value {
+    crate::workspace::tests::focused_pane_view("com.superlogical.terminal.shell")
+}
+
 pub(super) fn preview_workspace(ws: &mut crate::workspace::Workspace, output: &[u8]) -> Metrics {
-    ws.view = crate::workspace::tests::focused_pane_view("com.superlogical.terminal.shell");
+    preview_workspace_with_view(ws, output, preview_view())
+}
+
+/// Prime the painted-pane fixture without starting followers or ownership RPCs on its test peer.
+pub(super) fn preview_workspace_with_view(
+    ws: &mut crate::workspace::Workspace,
+    output: &[u8],
+    view: serde_json::Value,
+) -> Metrics {
+    ws.view = view;
     let mut term = mouse_term(output);
     term.refresh();
     ws.terms.insert("b1".into(), term);

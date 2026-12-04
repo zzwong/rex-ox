@@ -64,15 +64,15 @@ fn advance_shelf(ws: &mut Workspace, time: Instant) {
         ws.settings.minimized_float_corner,
         crate::header::HEADER,
         false,
-        &ws.view["windows"][0],
+        &ws.snapshot().raw()["windows"][0],
     );
     frame.bounds("shelved", Some(f.bounds));
     ws.float_shelf.layout(Some(frame), Vec::new(), Style::Snappy, time);
 }
 
 fn restore_shelf(ws: &mut Workspace, bounds: [f64; 4]) {
-    let mut view = ws.view.clone();
-    view["revision"] = json!(ws.revision + 1);
+    let mut view = ws.snapshot().raw().clone();
+    view["revision"] = json!(ws.view_floor() + 1);
     let layer = view["windows"][0]["layers"].as_array_mut().unwrap().last_mut().unwrap();
     assert_eq!(layer["layer_id"], "shelved");
     layer["state"] = json!("normal");
@@ -197,7 +197,7 @@ fn a_float_edge_covers_the_hidden_sidebar_toggle() {
                 ws.settings.toolbar_layout = ToolbarLayout::Left;
                 ws.settings.pane_headers = HeaderMode::Always;
                 ws.sidebar_open = false;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 view["windows"][0]["layers"]
                     .as_array_mut()
@@ -219,7 +219,7 @@ fn a_float_edge_covers_the_hidden_sidebar_toggle() {
                 assert_eq!(ws.sidebar_toggle_at(p, window).as_deref(), Some("tile"));
                 let area = ws.stage_area;
                 let x = (p.x - area.left() - px(2.0)) / area.size.width;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(4);
                 view["windows"][0]["layers"][2]["bounds"] = json!([x, 0.0, 0.5, 0.65]);
                 ws.on_view(view);
@@ -244,7 +244,7 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
             .update(cx, |ws, _, _| {
                 let front = ws.placement.floats[1].bounds;
                 let covered = front.origin + point(px(2.0), px(55.0));
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 view["windows"][0]["layers"][2]["state"] = json!("normal");
                 view["windows"][0]["layers"][2]["bounds"][2] = json!(0.48);
@@ -267,7 +267,7 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
                         ws.settings.minimized_float_corner,
                         crate::header::HEADER,
                         false,
-                        &ws.view["windows"][0],
+                        &ws.snapshot().raw()["windows"][0],
                     );
                     frame.bounds("shelved", Some(placement.bounds));
                     frame
@@ -324,8 +324,8 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
 fn set_front_bounds(workspace: WindowHandle<Workspace>, cx: &mut App, bounds: [f64; 4]) {
     workspace
         .update(cx, |ws, _, _| {
-            let mut view = ws.view.clone();
-            view["revision"] = json!(ws.revision + 1);
+            let mut view = ws.snapshot().raw().clone();
+            view["revision"] = json!(ws.view_floor() + 1);
             view["windows"][0]["layers"][1]["bounds"] = json!(bounds);
             ws.on_view(view);
         })
@@ -444,7 +444,7 @@ fn a_restoring_float_blocks_an_underlying_header_button_hover_and_release() {
         workspace
             .update(cx, |ws, _, _| {
                 ws.settings.pane_headers = HeaderMode::Always;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 view["windows"][0]["layers"].as_array_mut().unwrap().insert(
                     0,
@@ -639,7 +639,7 @@ fn a_moving_float_has_no_resize_region_until_it_settles() {
         workspace
             .update(cx, |ws, _, _| {
                 ws.motion = crate::motion::Style::Natural;
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 view["windows"][0]["layers"][1]["bounds"][0] = json!(0.42);
                 ws.on_view(view);
@@ -684,7 +684,7 @@ fn a_shelf_chip_over_a_resize_band_keeps_the_press() {
         workspace
             .update(cx, |ws, _, _| {
                 let chip = ws.float_shelf.slots()[0].bounds.center();
-                let mut view = ws.view.clone();
+                let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 let x = (chip.x - ws.stage_area.left() - px(2.0)) / ws.stage_area.size.width;
                 view["windows"][0]["layers"][1]["bounds"] = json!([x, 0.25, 0.5, 0.75]);

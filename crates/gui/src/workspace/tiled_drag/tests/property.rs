@@ -307,7 +307,7 @@ fn property_tiled_drops() {
                     let start = src.origin + at(17., crate::header::HEADER / 2.0);
                     let (x, y) = spot.relative();
                     let end = dst.origin + at(dst.size.width.as_f32() * x, dst.size.height.as_f32() * y);
-                    let ctl = state.ctl.clone().unwrap();
+                    let ctl = state.installed_control().unwrap().clone();
                     window
                         .update(cx, |ws, w, cx| {
                             check(SUITE, seed, ("arm", &trace, src), true, ws.arm_tiled_drag(source.clone(), start));
@@ -346,7 +346,7 @@ fn property_tiled_drops() {
                             check(SUITE, seed, ("release", &trace), true, ws.release_tiled_drag(&event, true, w, cx));
                         })
                         .unwrap();
-                    check(SUITE, seed, &trace, layout(&before), layout(&window.read(cx).unwrap().view));
+                    check(SUITE, seed, &trace, layout(&before), layout(window.read(cx).unwrap().snapshot().raw()));
                     ctl
                 });
                 let job = match rx.try_recv() {
@@ -404,7 +404,7 @@ fn property_tiled_drops() {
                         json!({"method": req["method"], "payload": req["payload"]}),
                     );
                     app.update(|cx| {
-                        check(SUITE, seed, &trace, layout(&before), layout(&window.read(cx).unwrap().view))
+                        check(SUITE, seed, &trace, layout(&before), layout(window.read(cx).unwrap().snapshot().raw()))
                     });
                     let mut old_splits = BTreeMap::new();
                     tree.splits(&mut old_splits);
@@ -433,7 +433,7 @@ fn property_tiled_drops() {
                         window.update(cx, |ws, _, _| ws.on_view(landed.clone())).unwrap();
                         draw(window, cx);
                         let ws = window.read(cx).unwrap();
-                        check(SUITE, seed, &trace, layout(&landed), layout(&ws.view));
+                        check(SUITE, seed, &trace, layout(&landed), layout(ws.snapshot().raw()));
                         let painted: Vec<_> = ws.painted.iter().map(|(id, _)| id.clone()).collect();
                         check(SUITE, seed, &trace, leaves, painted);
                         let mut dividers = Vec::new();

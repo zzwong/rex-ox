@@ -66,6 +66,17 @@ fn split(active: &str, wrapped: bool) -> Value {
     raw
 }
 
+fn owned(mut view: Value) -> Value {
+    for tab in view["windows"].as_array_mut().unwrap() {
+        for layer in tab["layers"].as_array_mut().unwrap() {
+            for block in layer["blocks"].as_array_mut().unwrap() {
+                block["owner"] = json!("fixture-client");
+            }
+        }
+    }
+    view
+}
+
 fn landed(mut raw: Value, active: &str, destination: &str, focus: &str) -> Value {
     raw["active_window_id"] = json!(active);
     raw["revision"] = json!(8);
@@ -402,14 +413,7 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             for recovers in [true, false] {
                 let (ctl, _events, mut peer) = rt.block_on(bounded(test_control_peer()));
-                let mut raw = split("tab", false);
-                for window in raw["windows"].as_array_mut().unwrap() {
-                    for layer in window["layers"].as_array_mut().unwrap() {
-                        for block in layer["blocks"].as_array_mut().unwrap() {
-                            block["owner"] = json!("fixture-client");
-                        }
-                    }
-                }
+                let raw = owned(split("tab", false));
                 let (msgs, mut updates) = mpsc::unbounded_channel();
                 let (ordered_tx, mut ordered_rx) = ordered_queue::channel();
                 let mut drop_job = job(&ctl, "tab", tab_route());
@@ -515,7 +519,7 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                         check_suppression(ws);
                         let final_view = updates.try_recv().unwrap();
                         ws.on_msg(final_view, cx);
-                        assert_eq!(ws.revision, 9);
+                        assert_eq!(ws.view_floor(), 9);
                         assert!(!ws.pane_drop_blocks_balance("tab"));
                         assert!(!ws.pane_drop_blocks_balance("destination"));
                         while let Ok(ordered) = ordered_rx.try_recv() {
@@ -549,7 +553,7 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     ws.session_id = SESSION.into();
                     ws.link = Link::Up;
                     ws.ctl = Some(ctl.clone());
-                    ws.view = split("tab", false);
+                    ws.view = owned(split("tab", false));
                     ws.revision = 4;
                     ws.pane_drop_methods = Some(MethodCache::test_methods(ID, connection));
                     let (ordered, mut calls) = ordered_queue::channel();
@@ -559,15 +563,18 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     let mut job = job(&ctl, "tab", tab_route());
                     job.pending = Some(ws.pane_drop_pending.begin(ID, &job));
                     assert!(!ws.pane_drop_blocks_balance("destination"));
-                    let source = &mut ws.view["windows"][0]["layers"][0];
-                    source["blocks"].as_array_mut().unwrap().push(json!({"block_id": "added"}));
+                    let mut split_with_added = ws.snapshot().raw().clone();
+                    let source = &mut split_with_added["windows"][0]["layers"][0];
+                    source["blocks"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"block_id": "added", "owner": "fixture-client"}));
                     source["layout"]["split"]["after"] = json!({"split": {
                         "direction": "horizontal", "ratio": 0.5,
                         "before": {"block_id": "target"}, "after": {"block_id": "added"},
                     }});
-                    ws.view["revision"] = json!(5);
-                    ws.revision = 5;
-                    ws.autobalance_view();
+                    split_with_added["revision"] = json!(5);
+                    ws.on_view(split_with_added);
                     let Ok(Ordered::Call(method, payload)) = calls.try_recv() else {
                         panic!("an earlier split must still auto-balance before drop authorization");
                     };
@@ -579,20 +586,18 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     ws.on_pane_drop_update(Update::Ready {
                         control_id: ID,
                         job: job.clone(),
-                        preflight: ws.view.clone(),
+                        preflight: ws.snapshot().raw().clone(),
                         ready,
                     });
                     assert!(submitted.try_recv().is_ok());
                     assert!(ws.pane_drop_blocks_balance("tab"));
                     assert!(ws.pane_drop_blocks_balance("destination"));
                     assert!(!ws.pane_drop_blocks_balance("unrelated"));
-                    let final_view = landed(ws.view.clone(), "tab", "destination", "anchor");
+                    let final_view = landed(ws.snapshot().raw().clone(), "tab", "destination", "anchor");
                     ws.finish_cross_tab_drop(ID, &job, CrossView::Final(final_view.clone()), None);
-                    ws.view = final_view;
-                    ws.revision = 8;
                     assert!(ws.pane_drop_blocks_balance("tab"));
                     assert!(ws.pane_drop_blocks_balance("destination"));
-                    ws.observe_pane_drop_view();
+                    ws.on_view(final_view);
                     assert!(!ws.pane_drop_blocks_balance("tab"));
                     assert!(!ws.pane_drop_blocks_balance("destination"));
                     let mut new = job;
@@ -606,18 +611,22 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     ws.note_pane_drop_holder(ID, id, "holder".into(), Some("new-tab".into()));
                     assert!(ws.new_tab_drop_pending());
                     assert!(!ws.pane_drop_blocks_balance("destination"));
-                    ws.view = split("tab", false);
-                    ws.view["windows"].as_array_mut().unwrap().push(tab(
+                    let mut holder = split("tab", false);
+                    holder["revision"] = json!(9);
+                    holder["windows"].as_array_mut().unwrap().push(tab(
                         "new-tab",
                         json!({"block_id": "holder"}),
                         &["holder"],
                     ));
+                    ws.on_view(owned(holder));
                     assert!(ws.new_tab_drop_pending(), "the placeholder stays until the shell is replaced");
-                    assert!(ws.is_pane_drop_holder_tab(SessionView::of(&ws.view).window("new-tab").unwrap()));
+                    assert!(ws.is_pane_drop_holder_tab(ws.snapshot().window("new-tab").unwrap()));
                     assert!(ws.pane_drop_blocks_balance("new-tab"));
-                    ws.view = landed(split("tab", false), "new-tab", "new-tab", "source");
+                    let mut replaced = landed(split("tab", false), "new-tab", "new-tab", "source");
+                    replaced["revision"] = json!(10);
+                    ws.on_view(owned(replaced));
                     assert!(!ws.new_tab_drop_pending());
-                    assert!(!ws.is_pane_drop_holder_tab(SessionView::of(&ws.view).window("new-tab").unwrap()));
+                    assert!(!ws.is_pane_drop_holder_tab(ws.snapshot().window("new-tab").unwrap()));
                     ws.control_incarnation += 1;
                     ws.observe_pane_drop_view();
                     assert!(!ws.pane_drop_blocks_balance("tab"));

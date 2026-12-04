@@ -205,8 +205,8 @@ impl Workspace {
         };
         let mut balance = std::mem::take(&mut self.autobalance);
         let resizes = balance.observe_where(
-            &self.session_id,
-            &self.view,
+            self.shown_id(),
+            self.snapshot().raw(),
             |window| self.settings.autobalance_splits && !self.pane_drop_blocks_balance(window),
             held,
         );
@@ -215,7 +215,7 @@ impl Workspace {
             self.call_ordered(
                 "session.resize_pane",
                 json!({
-                    "session_id": self.session_id,
+                    "session_id": self.shown_id(),
                     "direction": direction,
                     "before_block_id": before,
                     "after_block_id": after,

@@ -12,11 +12,7 @@ use ghostty_vt::{
     terminal::PointSpace,
 };
 use gpui_kit::{assets::IconName, prelude::*, *};
-use rex_core::{
-    pane::{MouseHit, PanePoint, Wheel},
-    session,
-    view::SessionView,
-};
+use rex_core::pane::{MouseHit, PanePoint, Wheel};
 
 use crate::{
     contextmenu::Entry,
@@ -306,11 +302,11 @@ impl Workspace {
             && self.palette.is_none()
             && self.menu.is_none()
             && self.settings.minimized_float_corner == press.original()
-            && session::active_window(&self.view).is_some_and(|w| {
-                rex_core::view::Window::of(w).fullscreen_zoomed_block_id().is_none()
+            && self.snapshot().active_window().is_some_and(|w| {
+                w.fullscreen_zoomed_block_id().is_none()
                     && match &press.target {
-                        ShelfTarget::Layer(id) => float_shelf::minimized_layers(w).any(|l| l.id == id),
-                        ShelfTarget::Overflow => float_shelf::minimized_layers(w).next().is_some(),
+                        ShelfTarget::Layer(id) => float_shelf::minimized_layers(w.raw()).any(|l| l.id == id),
+                        ShelfTarget::Overflow => float_shelf::minimized_layers(w.raw()).next().is_some(),
                     }
             })
     }
@@ -642,7 +638,7 @@ impl Workspace {
         {
             return None;
         }
-        let tab = SessionView::of(&self.view).active_window()?;
+        let tab = self.snapshot().active_window()?;
         tab.blocks().any(|b| b.id() == Some(block)).then_some((block, tab))
     }
 

@@ -8,11 +8,7 @@ use std::{
 };
 
 use gpui_kit::*;
-use rex_core::{
-    pane::{MouseHit, PanePoint},
-    session,
-    view::SessionView,
-};
+use rex_core::pane::{MouseHit, PanePoint};
 
 use crate::{
     float_resize,
@@ -639,7 +635,11 @@ impl Workspace {
         if matches!(&self.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press) || area_moved) {
             self.cancel_shelf_press();
         }
-        let active = session::active_window(&self.view);
+        let snapshot = self.snapshot();
+        let active =
+            snapshot.active_window_id().and_then(|id| snapshot.windows().enumerate().find(|(_, w)| w.id() == Some(id)));
+        let active_index = active.map(|(index, _)| index);
+        let active = active.map(|(_, w)| w.raw());
         let gap = self.gap();
         let previews = self.geometry_previews();
         let placement = active.map(|w| place_window_with_previews(w, area, gap, previews)).unwrap_or_default();
@@ -656,17 +656,16 @@ impl Workspace {
             _ if placement.panes.iter().any(|(b, _)| !self.pane_motion.contains_key(b)) => crate::motion::PANE_SPLIT,
             _ => crate::motion::PANE_CLOSE,
         };
+        let window_id = active.and_then(|w| w["window_id"].as_str()).map(str::to_owned);
         if zoom_changed {
             self.stage_zoom = zoom.map(str::to_owned);
         }
-        let window_id = active.and_then(|w| w["window_id"].as_str()).map(str::to_owned);
         let tab_changed = window_id != self.stage_window;
         if tab_changed {
             // A new tab slides in from the side it sits on in the sidebar.
-            let index = |id: &Option<String>| {
-                id.as_deref().and_then(|id| session::windows(&self.view).position(|w| w["window_id"] == id))
-            };
-            let dir = match (index(&self.stage_window), index(&window_id)) {
+            let old_index =
+                self.stage_window.as_deref().and_then(|id| self.snapshot().windows().position(|w| w.id() == Some(id)));
+            let dir = match (old_index, active_index) {
                 (Some(a), Some(b)) if b < a => -1.0,
                 _ => 1.0,
             };
@@ -693,6 +692,8 @@ impl Workspace {
             Some(Drag::MinimizedFloat(press)) => press.preview,
             _ => None,
         };
+        // Borrow the same tab again without carrying the snapshot through the tab animation updates.
+        let active = active_index.and_then(|i| self.snapshot().raw()["windows"].get(i));
         // Pane chrome lives in the stage in every toolbar layout.
         let top_lane = header::HEADER;
         let minimized: Vec<_> = active.into_iter().flat_map(float_shelf::minimized_layers).collect();
@@ -718,8 +719,8 @@ impl Workspace {
             endpoints
         });
         let now = Instant::now();
-        let restored = self.float_shelf.layout(endpoints, slots, self.motion, now);
         let minimized_blocks: Vec<_> = minimized.into_iter().flat_map(|l| l.blocks).map(str::to_owned).collect();
+        let restored = self.float_shelf.layout(endpoints, slots, self.motion, now);
         self.sync_find_restore(window, cx);
         if tab_changed {
             self.reset_scrolling();
@@ -734,7 +735,9 @@ impl Workspace {
         self.tiled_drop_presentation.retire(|block| {
             !zoom_changed && placement.bounds_of(block).is_some() && placement.float_of(block).is_none()
         });
-        self.tiled_drop_presentation.observe(SessionView::of(&self.view), now);
+        let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
+        presentation.observe(self.snapshot(), now);
+        self.tiled_drop_presentation = presentation;
         let header_mode = self.settings.pane_headers;
         let grid_for = |placement: &Placement, block: &str, rect| {
             metrics.grid_for(rect, header::pane_inset(placement, block, rect, header_mode))
@@ -827,13 +830,13 @@ impl Workspace {
             self.reset_pane_scroll(&block);
             let Some(motion) = self.pane_motion.remove(&block) else { continue };
             relaid = true;
-            if minimized_blocks.contains(&block)
-                || self.tiled_drop_presentation.suppress_exit(
-                    SessionView::of(&self.view),
-                    &block,
-                    self.stage_window.as_deref(),
-                )
-            {
+            if minimized_blocks.contains(&block) {
+                continue;
+            }
+            let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
+            let suppressed = presentation.suppress_exit(self.snapshot(), &block, self.stage_window.as_deref());
+            self.tiled_drop_presentation = presentation;
+            if suppressed {
                 continue;
             }
             let bg = self.terms.get(&block).map_or(self.theme.bg, |t| t.frame.bg);

@@ -132,15 +132,20 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
         |workspace, cx| {
             workspace
                 .update(cx, |ws, _, _| {
-                    let m = preview_workspace(ws, b"one two three four five six seven eight nine ten\r\n$ ");
                     let blocks: Vec<_> = (2..=10).chain([1]).map(|n| format!("b{n}")).collect();
-                    ws.view["windows"][0]["layers"][0]["blocks"] = serde_json::json!(
+                    let mut view = crate::stage::tests::preview_view();
+                    view["windows"][0]["layers"][0]["blocks"] = serde_json::json!(
                         blocks
                             .iter()
                             .map(|block| serde_json::json!({
                                 "block_id": block, "flavor": "com.superlogical.terminal.shell"
                             }))
                             .collect::<Vec<_>>()
+                    );
+                    let m = crate::stage::tests::preview_workspace_with_view(
+                        ws,
+                        b"one two three four five six seven eight nine ten\r\n$ ",
+                        view,
                     );
                     for block in &blocks {
                         ws.terms.insert(block.clone(), mouse_term(b"one two three four five six\r\n$ "));

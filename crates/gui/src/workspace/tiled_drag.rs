@@ -5,7 +5,6 @@ use gpui_kit::{
     MouseUpEvent, ParentElement, Pixels, Point, SharedString, Size, Styled, Window, canvas, div,
     prelude::FluentBuilder, px, quad,
 };
-use rex_core::view::SessionView;
 
 use super::{Drag, Workspace};
 use crate::{
@@ -214,7 +213,7 @@ impl Workspace {
         if !(caps.move_block || caps.swap_blocks) || self.closed.contains(block) {
             return false;
         }
-        let Some(window) = SessionView::of(&self.view).active_window().filter(|w| !zoomed(*w)) else { return false };
+        let Some(window) = self.snapshot().active_window().filter(|w| !zoomed(*w)) else { return false };
         if self.stage_window.as_deref() != window.id() || self.placement.float_of(block).is_some() {
             return false;
         }
@@ -224,13 +223,13 @@ impl Workspace {
     pub(crate) fn arm_tiled_drag(&mut self, source: String, at: Point<Pixels>) -> bool {
         if self.stage_frame.is_none()
             || !self.can_drag_tiled(&source)
-            || self.shown_destroyed
+            || self.was_destroyed()
             || self.tiled_drag_obscured()
-            || self.attachment_connection != self.control_connection
+            || self.last_direct_epoch() != self.accepted_epoch()
         {
             return false;
         }
-        let Some(active) = SessionView::of(&self.view).active_window() else { return false };
+        let Some(active) = self.snapshot().active_window() else { return false };
         let Some(window) = active.id().map(str::to_owned) else { return false };
         self.hover_focus.cancel();
         self.header_press = None;
@@ -238,9 +237,9 @@ impl Workspace {
         self.title_press = false;
         let title = self.block_presentation(&source).title.into();
         self.drag = Some(Drag::Tiled(Box::new(Capture {
-            connection: self.control_connection,
-            incarnation: self.control_incarnation,
-            session: self.session_id.clone(),
+            connection: self.accepted_epoch(),
+            incarnation: self.incarnation(),
+            session: self.shown_id().to_owned(),
             hover: hover::Hover::new(window.clone()),
             painted_tab: true,
             window,
@@ -258,33 +257,32 @@ impl Workspace {
     }
 
     fn tiled_capture_current(&self, capture: &Capture) -> bool {
-        !self.shown_destroyed
+        !self.was_destroyed()
             && !self.tiled_drag_obscured()
             && !capture.hover.failed_switch()
-            && capture.incarnation == self.control_incarnation
-            && capture.connection == self.attachment_connection
+            && capture.incarnation == self.incarnation()
+            && capture.connection == self.last_direct_epoch()
             && self.current_control(capture.connection)
-            && capture.session == self.session_id
+            && capture.session == self.shown_id()
             && capture.area == self.stage_area
             && capture.navigation == self.navigation
             && !self.closed.contains(&capture.source)
-            && SessionView::of(&self.view)
-                .window(&capture.window)
-                .is_some_and(|w| !zoomed(w) && tiled_contains(w, &capture.source))
+            && self.snapshot().window(&capture.window).is_some_and(|w| !zoomed(w) && tiled_contains(w, &capture.source))
     }
 
     pub(super) fn validate_tiled_drag(&mut self) {
         let Some(Drag::Tiled(capture)) = &self.drag else { return };
         let valid = self.tiled_capture_current(capture);
-        let active = SessionView::of(&self.view).active_window().filter(|w| !zoomed(*w)).and_then(|w| w.id());
-        let Some(Drag::Tiled(capture)) = &mut self.drag else { unreachable!() };
-        if let Some(id) = active.filter(|_| valid) {
+        let Some(Drag::Tiled(mut capture)) = self.drag.take() else { unreachable!() };
+        let active = self.snapshot().active_window().filter(|w| !zoomed(*w)).and_then(|w| w.id());
+        let keep = active.filter(|_| valid).is_some_and(|id| {
             capture.painted_tab &= id == capture.hover.shown;
-            if capture.hover.observe(id) {
-                return;
-            }
+            capture.hover.observe(id)
+        });
+        self.drag = Some(Drag::Tiled(capture));
+        if !keep {
+            self.cancel_tiled_drag();
         }
-        self.cancel_tiled_drag();
     }
 
     pub(crate) fn note_tiled_drag_stage_painted(&mut self) {

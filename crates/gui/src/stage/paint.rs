@@ -4,7 +4,6 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
 
 use super::{
     GridView, Metrics, RADIUS, StageFrame, cursor_blink_state, cursor_shape, float_drawn_bounds,
@@ -812,7 +811,7 @@ impl Workspace {
     fn paint_float_shelf(&self, window: &mut Window, cx: &mut App) -> bool {
         let shelf = &self.float_shelf;
         let Some(tab) = self.shelf_tab() else { return false };
-        let Some(w) = session::active_window(&self.view) else { return false };
+        let Some(w) = self.snapshot().active_window().map(|w| w.raw()) else { return false };
         let block = |id| float_shelf::layers(w).find(|l| l.id == id).map(|l| shelf.representative(tab, &l));
         let hovered = self.palette.is_none() && self.menu.is_none();
         let mouse = window.mouse_position();

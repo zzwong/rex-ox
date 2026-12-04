@@ -19,7 +19,6 @@ use rex_core::{
     copy_mode::{match_start, match_starts},
     copy_motion::{Pos, next_match},
     pane::Pane,
-    view::SessionView,
 };
 
 use crate::{
@@ -274,7 +273,7 @@ impl Workspace {
     pub(crate) fn active_find(&self) -> Option<&Find> {
         let find = self.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
-        let focused = SessionView::of(&self.view).active_window()?.focused_block_id()?;
+        let focused = self.snapshot().active_window()?.focused_block_id()?;
         (find.block == focused && self.terms.contains_key(focused)).then_some(find)
     }
 
@@ -348,7 +347,7 @@ impl Workspace {
 
     pub(crate) fn sync_find_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut restore) = self.find.as_mut().and_then(|f| f.float_restore.take()) else { return };
-        match restore.observe(self.shelf_tab(), rex_core::session::active_window(&self.view)) {
+        match restore.observe(self.shelf_tab(), self.snapshot().active_window().map(|w| w.raw())) {
             RestoreStatus::Focused => {
                 let had_focus =
                     self.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
@@ -616,11 +615,12 @@ mod tests {
                 workspace
                     .update(cx, |ws, window, cx| {
                         let flavor = "com.superlogical.terminal.shell";
-                        ws.view = focused_pane_view(flavor);
-                        ws.view["windows"][0]["layers"][0]["blocks"]
+                        let mut view = focused_pane_view(flavor);
+                        view["windows"][0]["layers"][0]["blocks"]
                             .as_array_mut()
                             .unwrap()
                             .push(serde_json::json!({"block_id": "b2", "flavor": flavor}));
+                        ws.on_view(view.clone());
                         for (block, text) in [("b1", b"needle needle".as_slice()), ("b2", b"other".as_slice())] {
                             let mut term = Terminal::new(Options { cols: 40, rows: 3, max_scrollback: 0 }).unwrap();
                             term.vt_write(text);
@@ -632,7 +632,8 @@ mod tests {
                         assert_eq!((find.total, find.selected), (2, Some(0)));
                         assert!(find.input.read(cx).focus_handle(cx).is_focused(window));
 
-                        ws.view["windows"][0]["focused_block_id"] = "b2".into();
+                        view["windows"][0]["focused_block_id"] = "b2".into();
+                        ws.on_view(view);
                         ws.find_step(super::FindDirection::Next, cx);
                         assert_eq!(ws.find.as_ref().unwrap().selected, Some(0));
                         let input = ws.find.as_ref().unwrap().input.clone();
@@ -658,7 +659,7 @@ mod tests {
             |workspace, cx| {
                 workspace
                     .update(cx, |ws, window, cx| {
-                        ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                        ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
                         let mut term = Terminal::new(Options { cols: 40, rows: 3, max_scrollback: 0 }).unwrap();
                         term.vt_write(b"needle needle needle needle");
                         let snapshot = ghostty_vt::snapshot::encode(&term).unwrap();
@@ -706,7 +707,7 @@ mod tests {
         with_test_workspace(module_path!(), "accept_when_ready_hands_the_match_back_after_layout", |workspace, cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                    ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
                     let mut t = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 1000 }).unwrap();
                     t.vt_write(b"start\r\nneedle\r\nend\x1b[H");
                     let mut pane = Pane::for_terminal(t).unwrap();

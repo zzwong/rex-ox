@@ -10,7 +10,10 @@ use crate::{
     settings::ToolbarLayout,
     stage::{
         GridView,
-        tests::{box_at, drag_narrower, mouse_term, painted_view, preview_workspace},
+        tests::{
+            box_at, drag_narrower, mouse_term, painted_view, preview_view, preview_workspace,
+            preview_workspace_with_view,
+        },
     },
 };
 
@@ -25,10 +28,11 @@ fn wheel_notches_match_vertical_rows_and_horizontal_detents() {
         |workspace, cx| {
             workspace
                 .update(cx, |ws, _, _| {
-                    preview_workspace(ws, b"\x1b[?1000h\x1b[?1006h");
-                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    let mut view = preview_view();
+                    let layer = &mut view["windows"][0]["layers"][0];
                     layer["kind"] = json!("tiled");
                     layer["layout"] = json!({"block_id": "b1"});
+                    preview_workspace_with_view(ws, b"\x1b[?1000h\x1b[?1006h", view);
                 })
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
@@ -185,12 +189,13 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
             workspace
                 .update(cx, |ws, _, cx| {
                     let track = b"\x1b[?1000h\x1b[?1006h";
-                    let m = preview_workspace(ws, track);
-                    ws.settings.smooth_scrolling = false;
-                    let blocks = ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
+                    let mut view = preview_view();
+                    let blocks = view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
                     let mut second = blocks[0].clone();
                     second["block_id"] = serde_json::json!("b2");
                     blocks.push(second);
+                    let m = preview_workspace_with_view(ws, track, view);
+                    ws.settings.smooth_scrolling = false;
                     ws.terms.insert("b2".into(), mouse_term(track));
                     ws.painted = vec![
                         ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
@@ -558,10 +563,11 @@ fn workspace_dispatches_pixel_press_and_release_at_the_pointer() {
         |workspace, cx| {
             workspace
                 .update(cx, |ws, _, _| {
-                    preview_workspace(ws, b"\x1b[?1000h\x1b[?1016h");
-                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    let mut view = preview_view();
+                    let layer = &mut view["windows"][0]["layers"][0];
                     layer["kind"] = serde_json::json!("tiled");
                     layer["layout"] = serde_json::json!({"block_id": "b1"});
+                    preview_workspace_with_view(ws, b"\x1b[?1000h\x1b[?1016h", view);
                 })
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
@@ -714,8 +720,8 @@ mod report_dispatch {
     }
 
     fn tracking_panes(ws: &mut Workspace, mode: &[u8], split: bool) {
-        preview_workspace(ws, mode);
-        let layer = &mut ws.view["windows"][0]["layers"][0];
+        let mut view = preview_view();
+        let layer = &mut view["windows"][0]["layers"][0];
         layer["kind"] = json!("tiled");
         layer["layout"] = if split {
             json!({"split": {"direction": "horizontal", "ratio": 0.5,
@@ -728,6 +734,9 @@ mod report_dispatch {
             let mut second = blocks[0].clone();
             second["block_id"] = json!("b2");
             blocks.push(second);
+        }
+        preview_workspace_with_view(ws, mode, view);
+        if split {
             ws.terms.insert("b2".into(), mouse_term(mode));
         }
     }
@@ -1064,13 +1073,15 @@ mod report_dispatch {
                 .update(cx, |ws, _, _| {
                     let area = ws.stage_area;
                     let x = ((at(grid, 18.0).x - area.left()) / area.size.width).clamp(0.0, 1.0);
-                    ws.view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
+                    let mut view = ws.snapshot().raw().clone();
+                    view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
                         "layer_id": "float", "kind": "floating", "bounds": [0.0, 0.0, x * 2.0, 0.5],
                         "layout": {"split": {"direction": "horizontal", "ratio": 0.5,
                             "before": {"block_id": "f1"}, "after": {"block_id": "f2"}}},
                         "blocks": [{"block_id": "f1", "flavor": "com.superlogical.terminal.shell"},
                                    {"block_id": "f2", "flavor": "com.superlogical.terminal.shell"}]
                     }));
+                    ws.on_view(view);
                 })
                 .unwrap();
             draw(workspace, cx);
@@ -1629,13 +1640,14 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                         ws.drag = None;
                         ws.settings.right_click_menu = true;
                         ws.settings.focus_follows_mouse = false;
-                        let metrics = preview_workspace(ws, output);
-                        let tab = &mut ws.view["windows"][0];
+                        let mut view = preview_view();
+                        let tab = &mut view["windows"][0];
                         tab["focused_block_id"] = serde_json::json!("b2");
                         let blocks = tab["layers"][0]["blocks"].as_array_mut().unwrap();
                         let mut second = blocks[0].clone();
                         second["block_id"] = serde_json::json!("b2");
                         blocks.push(second);
+                        let metrics = preview_workspace_with_view(ws, output, view);
                         let mut right = mouse_term(b"right selection");
                         assert!(right.pane.select_all());
                         let selection = right.pane.selection_text().unwrap();
