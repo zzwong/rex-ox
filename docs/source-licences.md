@@ -35,8 +35,9 @@ AccessKit source pin has no root `NOTICE` either. Preserve applicable source
 credits, including author names and addresses, as well as the licence texts.
 Changed files carry a modification notice. The [patch series and replay
 instructions](../patches/README.md) identify each change and the exact four
-baseline inputs. Replay takes the pinned inputs, omits the listed example
-files, applies the patches and compares all paths and bytes with `vendor/`.
+baseline inputs. Replay removes the listed example files, the borrowed
+wrapping sample and the old sRGB implementation from the pinned inputs
+before applying the patches. It then compares all paths and bytes with `vendor/`.
 
 The Terminal licence is `LICENSE` from `microsoft/terminal` at
 `1283c0f5b99a2961673249fa77c6b986efb5086c`, with LF line endings. The Slug
@@ -111,6 +112,7 @@ uses CC0-1.0, separately from the program's licence.
 | GPUI `examples/image/app-icon.png`, `black-cat-typing.gif`, `arrow_circle.svg`, `color.svg` | Omitted from the Linux client source distribution. The icon includes EXIF metadata, the GIF is animated artwork, and neither SVG has a recorded asset-specific source and notice in the published archive. `color.svg` contains a Lucide class, which does not establish the source of that variant. |
 | GPUI `examples/svg/dragon.svg` | Omitted. The file credits Wikimedia Commons' `Dragon_clip_art.svg` and identifies CC BY-SA 3.0, not the crate's Apache-2.0 licence. |
 | GPUI `examples/image/exif-orientation-rotate-180.jpg` | Retained from the published crate as a functional test vector. It is a 16 × 32 frame split into 256 white and 256 black pixels, with orientation 3 to test a 180° rotation. The orientation is the only EXIF entry. It contains no photograph or drawing. |
+| GPUI [`examples/text_wrapper.rs`](../vendor/gpui-pre/examples/text_wrapper.rs) | The replacement English prose is original rex-ox work under the root [MIT licence](../LICENSE). The retained GPUI example source uses [Apache-2.0](../vendor/gpui-pre/LICENSE-APACHE). Vendor replay drops the borrowed prose before applying the insertion-only patch. |
 | Remaining GPUI example source, resource scripts and tests | Retained from the same GPUI crate under its Apache-2.0 terms. The example sources that need omitted assets are excluded too. References to externally fetched assets are not copies of those assets. |
 | `mac-setting-args.json` | Records only the interface facts used by the tests: action identifiers, parameter names and types, enum values and minimum property counts. The previous fixture copied complete schemas and titles from the Mac action list. The current fixture omits captured descriptions and titles. rex-gui writes its own help for the same arguments. |
 | `mac-setting-enums.json` | Retains 22 action identifiers and ordered value lists observed on the Mac. Order is part of cycling behavior. No descriptions, screenshots, full action list or app resources are included. |

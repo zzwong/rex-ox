@@ -58,6 +58,16 @@ unpack_crate "$4" "$core_release" "$core_sha256" "$core"
     rmdir svg
 )
 
+# Drop the borrowed sample without carrying it in a patch.
+example=$scratch/$core/examples/text_wrapper.rs
+awk '
+    /^        let text = "/ { skipping = 1; starts++ }
+    skipping && /";$/ { skipping = 0; ends++; next }
+    !skipping { print }
+    END { if (starts != 1 || ends != 1) exit 1 }
+' "$example" >"$scratch/text_wrapper.rs" || fail 'cannot locate the old text-wrapping sample'
+mv "$scratch/text_wrapper.rs" "$example"
+
 # Use the pinned objects, not the working tree or replacement refs. Deny all
 # transports so even a partial clone cannot fetch missing objects.
 GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \

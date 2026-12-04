@@ -50,6 +50,11 @@ its Corresponding Source.
 | Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
 
+The vendored [GPUI text-wrapping example](../vendor/gpui-pre/examples/text_wrapper.rs)
+ships in source archives, not in the Linux packages. The replacement English
+prose is original rex-ox work under the root [MIT licence](../LICENSE). The
+retained GPUI example source uses [Apache-2.0](../vendor/gpui-pre/LICENSE-APACHE).
+
 Current packages omit the KDE Blur fallback and its generated bindings.
 The normal Linux release graphs no longer include
 `wayland-protocols-plasma`. This does not change the terms for older binaries

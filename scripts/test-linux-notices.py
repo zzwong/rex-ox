@@ -28,6 +28,29 @@ class NoticeTests(unittest.TestCase):
     def test_reviewed_file_sets(self):
         GENERATOR["verify_file_sets"](self.groups, self.review["file_set_sha256"])
 
+    def test_text_wrapper_distribution_omits_borrowed_prose(self):
+        for relative in (
+            "vendor/gpui-pre/examples/text_wrapper.rs",
+            "patches/gpui-pre-0.3.14-original-text-example.patch",
+        ):
+            with self.subTest(file=relative):
+                text = (HERE.parent / relative).read_text()
+                self.assertFalse("refers to a lung disease" in text, "borrowed prose is present")
+                if relative.endswith(".patch"):
+                    self.assertFalse(
+                        any(line.startswith("-") and not line.startswith("--- ")
+                            for line in text.splitlines()),
+                        "the example patch must contain no deletion lines",
+                    )
+
+    def test_text_wrapper_uses_original_sample(self):
+        source = (HERE.parent / "vendor/gpui-pre/examples/text_wrapper.rs").read_text()
+        self.assertEqual(source.splitlines()[0], "// Modified by the rex-ox project; see patches/README.md.")
+        self.assertIn("pneumonoultramicroscopicsilicovolcanoconiosis", source)
+        self.assertIn("你好世界", source)
+        self.assertIn("こんにちは", source)
+        self.assertIn("plain-text URL https://example.com/", source)
+
     def test_release_graphs_do_not_include_kde_blur(self):
         for target in GENERATOR["TARGETS"]:
             with self.subTest(target=target):

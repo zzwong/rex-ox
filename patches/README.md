@@ -13,8 +13,9 @@ The inputs can come from Cargo's `registry/cache/` and `git/db/` directories
 if those caches already have them. The renderer input can also be a local
 clone; its checked-out branch and working files are not used. The verifier
 checks the archives' SHA-256 sums, exports the pinned renderer files, omits
-selected example files and the old sRGB implementation, and applies [`series`](series) in order with
-`patch -p3 --fuzz=0`. It works in a temporary
+selected example files, the borrowed text-wrapping sample and the old sRGB
+implementation, and applies [`series`](series) in order with `patch -p3 --fuzz=0`.
+It works in a temporary
 directory and prints a diff against the checkout's `vendor/` on drift,
 including uncommitted changes. It never fetches; Cargo and CI builds still
 use the vendored files directly. Add new patches to `series` in replay order
@@ -53,18 +54,29 @@ Its unit tests cover both tree items and buttons with all three property values.
 ## GPUI core
 
 `vendor/gpui-pre` starts from the published 0.3.14 crate without its standalone
-`Cargo.lock`. `gpui-pre-0.3.14-finger-scroll-dispatch.patch` consumes the native
-finger marker before opening the app update and scopes it to that window
-input dispatch, before GPUI flushes deferred effects. It does not change the
-scroll event type. `cargo test --locked -p rex-gui stage::pointer::tests::finger_provenance`
-runs real GPUI listeners, including nested dispatch and deferred redispatch.
-Remove the core patch and path override when the locked GPUI delivers equivalent
-provenance without leaking it into either case.
+`Cargo.lock`. The core patches are:
 
-`gpui-pre-0.3.14-window-close-capability.patch` adds an optional platform
-capability for a client-drawn Close button without changing `WindowControls`
-or the application's close action. Remove it with the corresponding Linux
-patch when the locked GPUI reports that capability.
+1. `gpui-pre-0.3.14-finger-scroll-dispatch.patch` consumes the native
+   finger marker before opening the app update and scopes it to that window
+   input dispatch, before GPUI flushes deferred effects. It does not change the
+   scroll event type. `cargo test --locked -p rex-gui stage::pointer::tests::finger_provenance`
+   runs real GPUI listeners, including nested dispatch and deferred redispatch.
+   Remove the core patch and path override when the locked GPUI delivers equivalent
+   provenance without leaking it into either case.
+2. `gpui-pre-0.3.14-window-close-capability.patch` adds an optional platform
+   capability for a client-drawn Close button without changing `WindowControls`
+   or the application's close action. Remove it with the corresponding Linux
+   patch when the locked GPUI reports that capability.
+3. `gpui-pre-0.3.14-source-notices.patch` adds modification notices and
+   licence texts, and removes the Cargo targets and README entries for the
+   omitted examples.
+4. `gpui-pre-0.3.14-original-text-example.patch` adds a modification notice
+   and a replacement wrapping sample. Replay removes the old literal from
+   the checksum-verified crate before applying the patch so the patch does
+   not redistribute the borrowed prose. The new English prose is original
+   rex-ox work under MIT; the surrounding example remains under Apache-2.0.
+   The sample still exercises a long word, Chinese and Japanese text, and a
+   plain-text URL. Apply after GPUI core entries 1–3, at the end of `series`.
 
 ## Linux platform
 
