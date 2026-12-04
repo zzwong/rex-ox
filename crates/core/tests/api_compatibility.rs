@@ -29,6 +29,55 @@ use tokio::{
 };
 
 #[tokio::test]
+#[ignore = "use only a fresh, isolated lab server with no open pairing window or paired devices"]
+async fn local_pairing_wire_contract() {
+    let socket = std::env::var("REX_API_TEST_SOCKET").expect("set the disposable lab Unix socket explicitly");
+    let expected: u64 = std::env::var("REX_API_TEST_REVISION").unwrap().parse().unwrap();
+    assert!(Path::new(&socket).is_absolute() && Path::new(&socket).ends_with("rex-run/server.sock"));
+    assert!(Path::new(&socket).components().any(|part| part.as_os_str() == "rex-lab"));
+    let (ctl, _events) = Control::connect_as(&format!("unix://{socket}"), "rex-pairing-api-probe").await.unwrap();
+    let info = ctl.connection_info().unwrap();
+    assert_eq!(info.revision, expected);
+    let bootstrap =
+        ctl.call("session.bootstrap", json!({"event_scope": "all", "attach_session_ids": []})).await.unwrap();
+    let status = ctl.call("server.status", json!({})).await.unwrap();
+    let version = session::server_version(&ctl).await.unwrap();
+    println!(
+        "Rex {}: selected r{}, advertised r{}–r{}, limit {} bytes",
+        version.rex_version, info.revision, info.server_min_revision, info.server_max_revision, info.max_message_bytes
+    );
+    assert!(matches!(
+        (version.rex_version.as_str(), info.server_max_revision, expected),
+        ("1.0.1", 31, 27 | 29 | 30) | ("0.1.0-snapshot.2742", 27, 27) | ("0.1.0-snapshot.2683", 25, 20)
+    ));
+    for snapshot in [&status, &bootstrap["server_status"]] {
+        assert!(snapshot["instance_id"].as_str().is_some());
+        if expected == 30 {
+            assert_eq!(snapshot["pairing"], json!({"state": "off"}));
+        } else {
+            assert!(snapshot.get("pairing").is_none());
+        }
+    }
+    let device_id = format!("nodekey:{}", "ab".repeat(32));
+    // Never open a window: these calls check only the closed, empty lab state.
+    for action in ["close", "confirm", "reject", "remove"] {
+        let args = if action == "close" { json!({}) } else { json!({"device_id": device_id}) };
+        let result = ctl.call(&format!("server.pairing.{action}"), args).await;
+        if expected == 30 && action == "close" {
+            assert_eq!(result.unwrap(), json!({"pairing": {"state": "off"}}));
+        } else {
+            let code = match (info.server_max_revision, expected) {
+                (_, 30) => "not_found",
+                (31, _) => "revision_too_low",
+                _ => "method_not_found",
+            };
+            assert_eq!(rex_core::control::rpc_error_code(&result.unwrap_err()), Some(code), "{action}");
+        }
+    }
+    ctl.close();
+}
+
+#[tokio::test]
 #[ignore = "start an isolated Rex server and provision the api-compat-fixture session first"]
 async fn live_control_terminal_and_reconnect() {
     let socket = std::env::var("REX_API_TEST_SOCKET").expect("set the disposable Unix socket explicitly");

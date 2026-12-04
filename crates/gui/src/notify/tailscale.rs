@@ -179,6 +179,25 @@ mod tests {
     }
 
     #[test]
+    fn pairing_status_and_paired_client_events_do_not_drive_tailnet_alerts() {
+        let status = ServerStatus::parse(&json!({
+            "instance_id": "fixture", "tailscale": {"state": "disabled"},
+            "pairing": {"state": "starting", "error": "fixture-only detail", "request": {"code": "123456"}}
+        }));
+        let mut transitions = Transitions::baseline(status, 0).unwrap();
+        assert_eq!(transitions.previous, Some(Attention::Clear));
+        for (seq, kind) in [(1, "client_joined"), (2, "client_changed"), (3, "client_performed")] {
+            let event =
+                json!({"type": kind, "payload": {"principal": {"kind": "paired_device", "transport": "pairing"}}});
+            assert_eq!(transitions.event(seq, &event), None);
+        }
+        let alert = transitions.event(4, &change(json!({"state": "needs_login"}))).unwrap();
+        let notice = alert.notification(Preferences::from(&Settings::default())).unwrap();
+        assert_eq!(notice.summary, "Tailscale sign-in required");
+        assert_eq!(notice.body, "Open Settings > Server in Rex to sign in.");
+    }
+
+    #[test]
     fn reconnect_and_restart_snapshots_do_not_alert() {
         let approval = json!({"state": "needs_machine_approval"});
         for id in ["same-instance", "new-instance"] {

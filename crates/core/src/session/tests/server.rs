@@ -21,6 +21,36 @@ fn server_version_reads_the_fields() {
 }
 
 #[test]
+fn local_device_pairing_is_not_projected_into_server_status() {
+    let baseline = json!({
+        "pid": 42, "instance_id": "fixture", "session_count": 1,
+        "tailscale": {"state": "disabled"}, "listeners": [{"addresses": ["127.0.0.1:4210"]}],
+    });
+    let status = ServerStatus::parse(&baseline);
+    for pairing in [
+        json!({"state": "off"}),
+        json!({"state": "starting", "error": "fixture-only detail"}),
+        json!({"state": "future-state", "request": {"device_id": "device-fixture", "code": "123456"},
+               "devices": [{"id": "device-other", "name": "Fixture Tablet", "connected": true}]}),
+    ] {
+        let mut extended = baseline.clone();
+        extended["pairing"] = pairing;
+        assert_eq!(ServerStatus::parse(&extended), status);
+    }
+}
+
+#[test]
+fn whoami_preserves_paired_identity_without_mapping_it_to_unix() {
+    let identity = ServerWhoami::parse(&json!({
+        "principal": {"kind": "paired_device", "transport": "pairing", "display": "Fixture Tablet"}
+    }));
+    assert_eq!(identity.principal_kind, "paired_device");
+    assert_eq!(identity.transport, "pairing");
+    assert_eq!(identity.display, "Fixture Tablet");
+    assert_eq!(identity.account, None);
+}
+
+#[test]
 fn parses_server_status_tailscale_states_and_whoami() {
     let status = ServerStatus::parse(&json!({
         "pid": 1234,

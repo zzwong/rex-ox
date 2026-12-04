@@ -851,11 +851,15 @@ mod tests {
     }
 
     fn request(app: &mut App, call_id: &str, url: &str, received_at: Instant) {
+        let principal = json!({"kind": "peer", "transport": "unix", "uid": 1001});
+        request_from(app, call_id, url, principal, received_at);
+    }
+
+    fn request_from(app: &mut App, call_id: &str, url: &str, principal: Value, received_at: Instant) {
         let event = json!({"type": "client_perform_requested", "payload": {
             "action": open_request::ACTION, "args": {"url": url},
             "call_id": call_id, "session_id": "s", "origin": "cli",
-            "requester": {"info": {"kind": "cli", "name": "rex"},
-                          "principal": {"kind": "peer", "transport": "unix", "uid": 1001}}
+            "requester": {"info": {"kind": "cli", "name": "rex"}, "principal": principal}
         }});
         app.on_control(Event::Server { connection: 1, seq: 1, event, received_at });
     }
@@ -919,6 +923,18 @@ mod tests {
             tokio::task::yield_now().await;
         }
         no_reply(peer).await;
+    }
+
+    #[tokio::test]
+    async fn paired_device_gets_one_refusal_and_no_open_offer() {
+        let (mut app, _, mut peer) = setup(30).await;
+        let principal = json!({"kind": "paired_device", "transport": "pairing", "uid": 1001});
+        request_from(&mut app, "paired", LOOPBACK, principal, Instant::now());
+        assert_eq!(wire_reply(&mut peer, "paired").await["payload"]["error"]["code"], "refused");
+        assert!(app.open_offer.is_none());
+        app.review_open_offer();
+        assert!(app.overlay.is_none());
+        no_reply(&mut peer).await;
     }
 
     #[tokio::test]

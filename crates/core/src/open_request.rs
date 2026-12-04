@@ -126,6 +126,18 @@ mod tests {
     }
 
     #[test]
+    fn paired_principal_never_satisfies_the_unix_cli_check() {
+        let event: Value = serde_json::from_str(include_str!("../tests/fixtures/rex_open/no_context.json")).unwrap();
+        let mut payload = event["payload"]["payload"].clone();
+        assert!(decode(&payload, 30).is_some());
+        for (kind, transport) in [("paired_device", "pairing"), ("paired_device", "unix"), ("peer", "pairing")] {
+            payload["requester"]["principal"]["kind"] = json!(kind);
+            payload["requester"]["principal"]["transport"] = json!(transport);
+            assert!(decode(&payload, 30).is_none());
+        }
+    }
+
+    #[test]
     fn a_claim_of_cli_origin_is_not_enough() {
         let events: Vec<Value> =
             serde_json::from_str(include_str!("../tests/fixtures/rex_open/requests.json")).unwrap();

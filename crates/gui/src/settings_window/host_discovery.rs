@@ -607,9 +607,10 @@ pub(super) mod tests {
                     let Some(method) = request["method"].as_str() else { continue };
                     let payload = match method {
                         "server.version" => json!({"rex_version": "fixture"}),
-                        "server.status" => {
-                            json!({"listeners": [{"endpoint": "http://127.0.0.1:0", "addresses": ["127.0.0.1:1234"]}]})
-                        }
+                        "server.status" => json!({
+                            "listeners": [{"endpoint": "http://127.0.0.1:0", "addresses": ["127.0.0.1:1234"]}],
+                            "pairing": {"state": "on", "request": {"code": "123456"}, "devices": [{"id": "fixture-device"}]}
+                        }),
                         _ => panic!("unexpected Test request: {method}"),
                     };
                     methods.push(method.to_owned());

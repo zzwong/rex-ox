@@ -96,6 +96,7 @@ enum MockCreation {
 #[derive(Default)]
 struct MockScript {
     bootstrap_sessions: Vec<(&'static str, &'static str)>,
+    bootstrap_pairing: Option<Value>,
     after_list_sessions: Option<Vec<(&'static str, &'static str)>>,
     windows: Vec<&'static str>,
     pane_window: Option<&'static str>,
@@ -219,13 +220,17 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                         }
                     }
                     let reply = match method.as_str() {
-                        "session.bootstrap" => json!({
-                            "type": "response",
-                            "id": id,
-                            "seq": 10,
-                            "payload": {"attach_all": {"sessions": sessions_json(&current_sessions)},
-                                        "server_status": {"instance_id": "fixture-run"}}
-                        }),
+                        "session.bootstrap" => {
+                            let mut status = json!({"instance_id": "fixture-run"});
+                            if let Some(pairing) = &script.bootstrap_pairing {
+                                status["pairing"] = pairing.clone();
+                            }
+                            json!({
+                                "type": "response", "id": id, "seq": 10,
+                                "payload": {"attach_all": {"sessions": sessions_json(&current_sessions)},
+                                            "server_status": status}
+                            })
+                        }
                         "session.list" if script.drop_list_reply => break,
                         "session.list" => {
                             let list = after_list.as_ref().unwrap_or(&current_sessions);
@@ -855,6 +860,33 @@ async fn attach_keeps_the_view_when_ownership_is_rejected_or_unanswered() {
         assert_eq!(SessionView::of(&view).active_window_id(), Some("w1"));
         ctl.close();
         srv.await.unwrap().assert_closed_after(&["session.attach", "session.own_block"]);
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_projects_inventory_without_pairing_reads_or_replies() {
+    for pairing in [
+        None,
+        Some(json!({"state": "starting", "error": "fixture-only detail"})),
+        Some(json!({"state": "future-state", "request": {"code": "123456"}, "devices": [{"id": "fixture-device"}]})),
+    ] {
+        let tmp = TempSockDir::new("pair");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript {
+                bootstrap_sessions: vec![("s1", "fixture")],
+                bootstrap_pairing: pairing,
+                ..Default::default()
+            },
+        );
+        let (ctl, _) = Control::connect(&sock).await.unwrap();
+        let (sessions, seq, instance) = bootstrap_inventory(&ctl, ctl.connection(), true).await.unwrap();
+        assert_eq!(sessions, [SessionEntry { id: "s1".into(), label: "fixture".into() }]);
+        assert_eq!(seq, 10);
+        assert_eq!(instance.as_deref(), Some("fixture-run"));
+        ctl.close();
+        srv.await.unwrap().assert_closed_after(&["session.bootstrap"]);
     }
 }
 

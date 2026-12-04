@@ -84,9 +84,9 @@ sessions named at creation. The attached window refreshes its view when Rex
 announces the change. One selection sends one request; the app does not retry
 if Rex does not confirm it.
 
-The reset is qualified on r20–r29. It was checked on preview.25 at r24,
+The reset is qualified on r20–r30. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
-1.0.1 at r28 and r29 with a private client build. The default offer stays
+1.0.1 at r28, r29 and r30 with private client builds. The default offer stays
 r20–r27. A reset chosen before the connection changes is discarded; reopen
 Rename Session on the current connection to choose it again.
 
@@ -160,14 +160,14 @@ of program status event or Tailscale sign-in and approval.
 
 ## Newer revisions not offered by rex-ox
 
-Narrow checks on stable 1.0.1 observed these additions. They do not qualify
-any of the revisions for client use.
+These checks on stable 1.0.1 cover specific candidate behavior. They do not
+change the default offer or qualify every operation at those revisions.
 
 | Revision | Addition observed on stable 1.0.1 |
 | --- | --- |
 | r28 | Tunnel info reports `requested_path` as supplied when the tunnel uses a Unix socket, alongside the resolved path. |
 | r29 | Tunnel info identifies the session's SSH agent tunnel with `ssh_agent`. |
-| r30 | Local server status reports `pairing`. The server documents methods to open, confirm, reject, close and remove pairings. No devices were paired in the lab. |
+| r30 | Eligible local status and bootstrap include `pairing`. There is no pairing event or background refresh to add. The clients ignore the member and keep the existing trust checks. See [candidate pairing compatibility](#candidate-revision-local-pairing-compatibility). |
 | r31 | A deliberate Program Resume lookup can include the environment retained by a trusted rule. These values may contain secrets. |
 
 ## Shared host edits
@@ -710,6 +710,49 @@ checks refusal, not a round trip. TCP still depends on the dial flavor,
 not r28. There is no Unix-path or SSH-agent forwarding UI. The default
 connection range remains r20–r27.
 
+## Candidate revision: local pairing compatibility
+
+On the same isolated Rex 1.0.1 server, peers offering r20–r29 and r20–r30
+selected r29 and r30, respectively. The server advertised r0–r31 and a
+1,048,576-byte control limit on both connections.
+
+| Check | Stable r29 | Stable r30 | snapshot.2742 r27 and snapshot.2683 r20 |
+| --- | --- | --- | --- |
+| `server.status` and `session.bootstrap.server_status` | No `pairing` | `pairing: {"state":"off"}` on local Unix | No `pairing` |
+| Close an already closed window | `revision_too_low` (400) | Returns `pairing.state: "off"` | `method_not_found` (404) |
+| Confirm, reject, or remove a valid but absent device ID | `revision_too_low` (400) | `not_found` (404) | `method_not_found` (404) |
+
+The two stable peers saw matching ordinary reply keys after excluding that
+member, matching catalogs, the same rename and view events, and fresh terminal
+output before and after data-stream resume. The catalogs list the pairing
+methods even at r29; a listed method does not grant local authority.
+
+The server's description says `server.pairing.open` accepts an optional
+`name` and returns a one-time `link` and the current `pairing` status. Each
+call replaces the previous link and drops a waiting request. The link stops
+working after five minutes. The description limits management to the local
+Unix socket or Windows named pipe; other transports get 403, and servers that
+cannot pair return `not_supported`. A fake peer exercised those input, reply,
+replacement, expiry and error shapes. No live invitation, relay, approval,
+paired principal or Windows connection took part.
+
+Pairing has no change event and imposes no reply obligation. A client that
+implements pairing would read status again only during an explicit pairing
+flow. Neither Linux client implements that flow. Bootstrap, Server Details,
+host Test and the Tailscale alert reader project their existing fields even
+when a synthetic reply contains a pending request or known or unknown pairing
+state. The API Console blocks pairing management and strips the pairing
+member from manual status and bootstrap replies. The current **Pair Device**
+QR still encodes the tailnet HTTPS address once its certificate is ready.
+
+A synthetic `paired_device` principal with transport `pairing` does not pass
+the `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
+GUI Remote Control still uses the configured grant for the server connection;
+requester identity does not widen the grant. These are focused candidate
+checks, not a claim that a live paired device or an external relay works.
+The default connection range stays r20–r27. Program Resume environment values
+belong to r31, not r30.
+
 ## Byte streams the reference leaves out
 
 `rex.data.bytes.v1` carries a file or a TCP connection's bytes, and the client
@@ -810,7 +853,7 @@ REX_API_TEST_SOCKET="$d/rex-run/server.sock" REX_API_TEST_RELAY="$d/probe-relay.
 The probe binds a relay of its own at `REX_API_TEST_RELAY`, separate from the
 kit's `relay.sock`.
 
-The same file holds four more opt-in probes, run the same way by name:
+The same file holds more opt-in probes, run the same way by name:
 
 - `a_stalled_data_connection_recovers` stalls only data connections;
   `every_connection_stalled_recovers` stalls both control and data. They
@@ -830,6 +873,10 @@ The same file holds four more opt-in probes, run the same way by name:
   `REX_API_TEST_FS_DIR`, an empty directory under which it creates separate
   local and server-side subdirectories, since the lab server runs here. It
   takes no relay. Below r23 it checks only that the transfer is refused.
+- `local_pairing_wire_contract` checks status, bootstrap and the four
+  non-opening calls in the pairing table. It needs a fresh lab Unix socket
+  and no relay. Use a private candidate build to select r29 or r30. Never
+  run it on a server with a pairing window or paired devices.
 
 The relay path must be unused before each run. Finish with `lab down`, then
 remove the lab's directory. The probe never uses the default socket.

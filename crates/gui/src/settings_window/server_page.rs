@@ -1301,6 +1301,33 @@ mod listener_render_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn pair_device_address_depends_on_tailnet_and_certificate_not_local_pairing() {
+        for (tailscale, expected) in [
+            (json!({"state": "disabled"}), Err("Turn on Tailscale to pair another device.")),
+            (
+                json!({"state": "running", "https": {"state": "pending"}}),
+                Err("Waiting for the tailnet HTTPS certificate."),
+            ),
+            (
+                json!({"state": "running", "https": {"state": "available", "url": "https://fixture.tail.test"}}),
+                Ok("https://fixture.tail.test"),
+            ),
+        ] {
+            let status = checked_status(&json!({
+                "pid": 42, "instance_id": "fixture", "session_count": 0, "tailscale": tailscale,
+                "pairing": {"state": "on", "request": {"code": "123456"}, "devices": [{"id": "fixture-device"}]}
+            }))
+            .unwrap();
+            let mut local = ServerSnapshot::detect(Some("/fixture/server.sock"));
+            sync_tailscale_snapshot(&mut local, status.tailscale.as_ref());
+            assert_eq!(local.pairing.as_deref().map_err(|why| *why), expected);
+            let mut remote = ServerSnapshot::detect(Some("https://fixture.test"));
+            sync_tailscale_snapshot(&mut remote, status.tailscale.as_ref());
+            assert_eq!(remote.pairing, Err(super::super::model::NOT_HERE));
+        }
+    }
+
+    #[::core::prelude::v1::test]
     fn details_render_and_toggle_never_connect_and_switch_discards_old_rows() {
         with_test_workspace_then(
             module_path!(),

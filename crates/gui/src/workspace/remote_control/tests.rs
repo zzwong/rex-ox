@@ -51,6 +51,9 @@ fn the_notice_uses_local_and_sanitized_text() {
         notice("Build host", &Value::Null, "Split Pane"),
         "Build host · Unknown requester (Unknown identity) · Split Pane"
     );
+    let paired = json!({"info": {"kind": "cli"},
+        "principal": {"kind": "paired_device", "transport": "pairing", "display": "Private fixture name"}});
+    assert_eq!(notice("Build host", &paired, "Split Pane"), "Build host · CLI (Unknown identity) · Split Pane");
 }
 
 fn two_panes() -> Value {
@@ -163,6 +166,7 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
                 ("anonymous", json!({"kind":"anonymous"})),
                 ("unknown", json!({"kind":"new-kind"})),
                 ("missing", Value::Null),
+                ("pairing", json!({"kind":"paired_device","transport":"pairing"})),
             ] {
                 let (window, peer) = if id == "peer" { (first, &mut a) } else { (second, &mut b) };
                 app.update(|cx| {
@@ -185,7 +189,10 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
                 second
                     .update(cx, |ws, _, cx| {
                         assert_eq!(ws.remote_control.notices.len(), 4);
-                        assert_eq!(ws.remote_control.notices[0].1.as_ref(), "Build host · CLI (Tailscale) · Zoom Pane");
+                        assert_eq!(
+                            ws.remote_control.notices[3].1.as_ref(),
+                            "Build host · CLI (Unknown identity) · Zoom Pane"
+                        );
                         for (id, action, args) in [
                             ("explicit", "client.host.switch", json!({"host":"This Computer"})),
                             ("cross-new", "session.new.on_host", json!({"host":LOCAL})),
@@ -194,7 +201,9 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
                             ("schema", "pane.split", json!({"direction":"invalid"})),
                             ("local-only", "pane.upload", Value::Null),
                         ] {
-                            run(ws, id, action, args, Value::Null, cx);
+                            let paired = json!({"info": {"kind": "cli"},
+                                "principal": {"kind": "paired_device", "transport": "pairing"}});
+                            run(ws, id, action, args, paired, cx);
                         }
                         ws.view["windows"][0]["focused_block_id"] = json!("b2");
                         run(ws, "not-focused", "pane.send_key", json!({"key":"a"}), Value::Null, cx);

@@ -1390,7 +1390,10 @@ mod tests {
         let facts = server_facts(None, Ok(status.clone()), Ok(version.clone()), Ok(clients.clone()));
         let mut with_pairing = status;
         with_pairing["pairing"] = json!({"state": "on", "request": {"code": "987654"}});
-        assert_eq!(server_facts(None, Ok(with_pairing), Ok(version), Ok(clients)), facts);
+        let mut paired_clients = clients;
+        paired_clients["clients"][0]["principal"] =
+            json!({"kind": "paired_device", "transport": "pairing", "display": "Fixture Tablet"});
+        assert_eq!(server_facts(None, Ok(with_pairing), Ok(version), Ok(paired_clients)), facts);
         assert_eq!(facts.version_label(), "fixture");
         assert_eq!(facts.offered(), "r0–r31");
         assert_eq!(facts.sessions, Some(2));

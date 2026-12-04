@@ -60,16 +60,16 @@ fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) 
 }
 
 fn request(ws: &mut Workspace, cx: &mut Context<Workspace>, url: &str, timeout_ms: u64) {
-    ws.perform_requested(
-        ws.control_connection,
-        &json!({
-            "call_id": "open-fixture", "action": open_request::ACTION, "origin": "cli", "args": {"url": url},
-            "session_id": "fixture", "block_id": "b1", "timeout_ms": timeout_ms,
-            "requester": {"info": {"kind": "cli", "name": "rex"},
-                          "principal": {"kind": "peer", "transport": "unix", "uid": 1001}},
-        }),
-        cx,
-    );
+    let principal = json!({"kind": "peer", "transport": "unix", "uid": 1001});
+    ws.perform_requested(ws.control_connection, &open_payload(url, timeout_ms, principal), cx);
+}
+
+fn open_payload(url: &str, timeout_ms: u64, principal: Value) -> Value {
+    json!({
+        "call_id": "open-fixture", "action": open_request::ACTION, "origin": "cli", "args": {"url": url},
+        "session_id": "fixture", "block_id": "b1", "timeout_ms": timeout_ms,
+        "requester": {"info": {"kind": "cli", "name": "rex"}, "principal": principal},
+    })
 }
 
 struct Fixture<'a> {
@@ -236,6 +236,20 @@ impl Fixture<'_> {
         self.answer(&reply, Value::Null);
         self.quiet(0, 0);
     }
+}
+
+#[::core::prelude::v1::test]
+fn a_paired_device_is_refused_even_with_a_remote_control_grant() {
+    fixture("a_paired_device_is_refused_even_with_a_remote_control_grant", GRANTED, |f| {
+        let principal = json!({"kind": "paired_device", "transport": "pairing", "uid": 1001});
+        f.update(|ws, _, cx| {
+            ws.perform_requested(ws.control_connection, &open_payload(LOOPBACK, 10_000, principal), cx);
+        });
+        assert!(!f.prompted());
+        let reply = f.reply(false);
+        f.answer(&reply, Value::Null);
+        f.quiet(0, 0);
+    });
 }
 
 #[::core::prelude::v1::test]
