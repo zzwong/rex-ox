@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 #[cfg(test)]
 #[path = "pane_clipboard_tests.rs"]
 mod tests;

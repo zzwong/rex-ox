@@ -8,6 +8,7 @@ launch is source only; older entries describe development before that launch.
 ### Added
 
 - Document what to keep private in public contributions and how to share synthetic lab screenshots and clips (#1272).
+- Find third-party source licences and credits in the checkout and source archive.
 - Relaunch Rex to raise the last focused workspace on the same desktop and profile without attaching a second client (#1220).
 - Stage the hardware test kit locally by default. To copy it, choose an SSH target with its own lab server (#1262).
 - Show the Rex icon for workspace, Settings, About, and Diagnostics windows in X11 task switchers (#1224).

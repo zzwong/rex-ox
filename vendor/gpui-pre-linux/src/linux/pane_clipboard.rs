@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use std::rc::Weak;
 
 #[cfg(feature = "wayland")]

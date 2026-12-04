@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]

@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 #[cfg(all(feature = "atlas-stats", any(feature = "x11", feature = "wayland")))]
 pub(crate) mod atlas_stats;
 mod dispatcher;

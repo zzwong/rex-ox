@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{

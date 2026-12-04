@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 #![cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux;
 

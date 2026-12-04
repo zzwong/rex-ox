@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use super::PipelineKind::{self, *};
 
 #[derive(Clone, Copy)]

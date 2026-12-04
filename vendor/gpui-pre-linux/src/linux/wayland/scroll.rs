@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use gpui::{Point, ScrollDelta, TouchPhase, px};
 use smallvec::SmallVec;
 use wayland_backend::protocol::WEnum;

@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks

@@ -162,6 +162,6 @@ The desktop client runs on Wayland and X11. The terminal client does not need a 
 
 ## License
 
-rex-ox is MIT-licensed; see [LICENSE](LICENSE). The vendored GPUI crates include their Apache-2.0 licence files. The vendored AccessKit bridge has no root licence file; the Linux package notices include the Apache-2.0 text and its source attributions. See [Linux package notices](docs/package-notices.md) for third-party terms and remaining redistribution blockers.
+Original rex-ox code is MIT-licensed; see [LICENSE](LICENSE). The [source licence and credits](docs/source-licences.md) identify third-party material and the terms included in this checkout. See [Linux package notices](docs/package-notices.md) for binary distribution.
 
 rex-ox is an unofficial client, not affiliated with or endorsed by Superlogical, the makers of Rex.

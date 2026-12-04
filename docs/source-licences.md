@@ -1,0 +1,133 @@
+# Source licence and credits
+
+The root [MIT licence](../LICENSE) covers original rex-ox work. It does not
+relicense third-party code, data or artwork. The copyright holder approved
+keeping the notice in `LICENSE` as written under MIT for the public source
+distribution. Keep that notice intact in curated history. An author or
+committer name in Git is not a licence notice.
+
+A checkout or Git source archive includes the texts below. This does not
+require building either client or generating the Linux package notices. Check
+an unprefixed Git archive from the repository root:
+
+```sh
+git archive HEAD | python3 -I -B scripts/check-source-archive.py
+```
+
+## CI problem matcher
+
+[`.github/rust-matcher.json`](../.github/rust-matcher.json) is an unchanged
+copy of [`rust.json` from `actions-rust-lang/setup-rust-toolchain`](https://github.com/actions-rust-lang/setup-rust-toolchain/blob/a188e68d0fd2bd36ad51dccb2b07ba6e75105f30/rust.json).
+Keep the upstream [MIT copyright and permission notice](../.github/rust-matcher.LICENSE)
+from that same revision alongside the copy.
+
+## Vendored code
+
+| Source in this checkout | Pinned source and local changes | Terms and credits to retain |
+| --- | --- | --- |
+| [`gpui-pre`](../vendor/gpui-pre) | Published `gpui-pre` 0.3.14, a snapshot of Zed `f126950f9d3b62666f97437ae5d4ccac2272c4db` per `Cargo.toml.orig`; local finger-scroll dispatch, modification notices and the example omissions below. | Zed's [Apache-2.0 text](../vendor/gpui-pre/LICENSE-APACHE) and original manifest credits. `src/platform.rs` credits Microsoft Terminal; keep the [pinned MIT notice](../vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal). `src/style.rs` also carries Taffy declarations and documentation; keep the [Taffy MIT notice](../vendor/gpui-pre/LICENSE-MIT-Taffy). |
+| [`gpui-pre-linux`](../vendor/gpui-pre-linux) | Published `gpui-pre-linux` 0.3.14 and the Linux platform patches. | Zed's [Apache-2.0 text](../vendor/gpui-pre-linux/LICENSE-APACHE) and original manifest credits. Use the Apache-2.0 option of the Arboard-derived X11 clipboard code and retain its source notice. The X11 refresh-rate implementation credits winit 0.29.11; keep its [Apache-2.0 licence](../vendor/gpui-pre-linux/LICENSE-APACHE-winit). The cited GTK click defaults and Chromium cursor names are values and identifiers. |
+| [`gpui-pre-wgpu`](../vendor/gpui-pre-wgpu) | Published 0.3.14 imported at `1ce881f` in the [renderer fork](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5), followed by Vulkan priority, variable font weights and instance buffer changes through `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`. Replay uses the manifest, licence, source and benches from that pin, with the sRGB omission below and the local patches. | Zed's [Apache-2.0 text](../vendor/gpui-pre-wgpu/LICENSE-APACHE) and the credits in `src/shaders.wgsl`. Keep the [Microsoft Terminal MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal) and the [Slug MIT notice](../vendor/gpui-pre-wgpu/LICENSE-MIT-Slug). |
+| [`accesskit_atspi_common`](../vendor/accesskit_atspi_common) | Published `accesskit_atspi_common` 0.19.1, from `platforms/atspi-common` at AccessKit `c88605b96d04431f9c3c792464a0f2f253480e94`. The backport changes `src/node.rs`. | Use the [Apache-2.0 option](../vendor/accesskit_atspi_common/LICENSE-APACHE) of upstream's `MIT OR Apache-2.0`. `src/adapter.rs` and `src/node.rs` also carry Chromium credits. Keep the [BSD-3-Clause notice](../vendor/accesskit_atspi_common/LICENSE.chromium) alongside them. Both texts are copied from the AccessKit source pin. |
+
+The pinned crate archives and renderer tree contain no `NOTICE` file; the
+AccessKit source pin has no root `NOTICE` either. Preserve applicable source
+credits, including author names and addresses, as well as the licence texts.
+Changed files carry a modification notice. The [patch series and replay
+instructions](../patches/README.md) identify each change and the exact four
+baseline inputs. Replay takes the pinned inputs, omits the listed example
+files, applies the patches and compares all paths and bytes with `vendor/`.
+
+The Terminal licence is `LICENSE` from `microsoft/terminal` at
+`1283c0f5b99a2961673249fa77c6b986efb5086c`, with LF line endings. The Slug
+MIT option is `LICENSE-MIT` from `EricLengyel/Slug` at
+`be3c13eb7d63f9e8aa5c583e42d92c374cb91d98`. Both pins match the upstream
+source comments. The winit text is `LICENSE` from its published 0.29.11 crate.
+
+The GPUI core marks seven declarations in `src/style.rs` as Taffy copies:
+`AlignItems`, `AlignContent`, `Display`, `FlexWrap`, `FlexDirection`, `Overflow`
+and `Position`. They retain upstream explanatory prose, not just layout
+identifiers. The declarations do not identify the original revision. Taffy
+0.9.2 (`8f30e394106af09dbf131d184e3cff25d20cc207`) matches six enum bodies
+verbatim and `Display` apart from feature gates, the default and one comment.
+The vendored notice is that revision's `LICENSE.md`, including its credit to
+the original contributors and Visly. The GPUI crate declares a dependency on
+Taffy 0.15.0 and the rex-ox lockfile resolves 0.15.1; those revisions have a
+[separate MIT notice](../packaging/linux/notices/taffy-0.15.1-LICENSE.txt).
+
+### Renderer color conversions
+
+- **sRGB:** The baseline's component-selection code followed Game Development Stack Exchange answers [148088](https://gamedev.stackexchange.com/a/148088) (CC BY-SA 3.0) and [194038](https://gamedev.stackexchange.com/a/194038) (CC BY-SA 4.0), not just their numeric constants. Replay removes that implementation before patching. This checkout implements the IEC 61966-2-1 transfer equations as scalar branches applied to each channel. It keeps the standard constants and the baseline's branch choice at the exact breakpoints. It does not carry the old code in the replacement patch. Exclude that old implementation from every public history state; this disposition does not decide whether share-alike applied to the prior code.
+- **Oklab:** The existing WGSL follows the [published reference implementation](https://bottosson.github.io/posts/oklab/#converting-from-linear-srgb-to-oklab), including the two matrix products and cubing in the inverse. The author offers public-domain or MIT terms. Use the [author's MIT text](../vendor/gpui-pre-wgpu/LICENSE-MIT-Oklab) and keep the credit beside the conversions. The conversion code is unchanged.
+
+### Renderer shadows
+
+`erf7` in `src/shaders.wgsl` adapts `compute_erf7` from Raph Levien's
+[blurred rounded rectangles article](https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html):
+the WGSL clamps the input and uses the sample's polynomial and normalization.
+The author licenses [blog code snippets](https://raphlinus.github.io/about/)
+under Apache-2.0, separately from the article prose (CC BY 4.0).
+
+`prepare_blurred_rounded_rect` and `blurred_rounded_rect` implement the
+approximation using adjusted radii, an eccentricity correction, a rounded
+rectangle distance and a difference of error functions. The sequence and
+constants follow `gen_distfield` in the separate
+[`blurrr` reference implementation](https://github.com/raphlinus/blurrr/blob/3daa6066a87cd71a8057e95cadc7f1bdad30fb78/src/distfield.rs).
+The WGSL splits that calculation across stages and supports four corner radii.
+That revision offers MIT or Apache-2.0. Use the [Apache-2.0 text](../vendor/gpui-pre-wgpu/LICENSE-APACHE)
+for both code sources and keep the shader's credit to Raph Levien. The
+`blurrr` manifest credits Raph Levien <raph.levien@gmail.com>; the revision
+has no `NOTICE`. These terms cover the code adaptations, not the equations.
+
+### Fetched GPUI Base dependency
+
+`gpui-base` is a fetched dependency, not part of the source clone or archive.
+The lock pins `87468a82a8df7794561b8f82e13e8b24c8711bfe`. Its parent,
+`2b3f127a93255ca579d476e7846ee244ef443b5d`, imports the published 0.11.0
+snapshot (`e97fe438129c5e4ccab504f2e6fafd9a4e396bba`, `crates/base`). The fork
+changes only `src/input/base/state.rs` to stop blinking the input caret in
+inactive windows. The fork retains the Apache-2.0 licence and Longbridge
+credit and has no `NOTICE` file at the pinned revision. This distribution
+records the modification without changing the fork. The changed file in the
+external pin has no modification notice. Before redistributing the fork, obtain
+an authorized pin with an in-file notice or review a local copy that adds one,
+then requalify the source and its notice digest. This limit does not describe a
+file in the current source archive.
+
+The remaining Cargo dependencies and native Ghostty build inputs are fetched,
+not carried in this source distribution. Their versions are locked separately;
+see the [Linux package notices](package-notices.md) for the inputs carried
+forward into a binary release.
+
+The X.Org colour data in `crates/gui/src/themes/x11-rgb.txt` comes from
+Ghostty v1.2.0. The [permission texts](../packaging/linux/notices/x11-rgb.txt)
+are in the checkout as well as the package notices. The AppStream metadata
+uses CC0-1.0, separately from the program's licence.
+
+## Source-only examples and tests
+
+| Input | Disposition |
+| --- | --- |
+| GPUI `examples/image/app-icon.png`, `black-cat-typing.gif`, `arrow_circle.svg`, `color.svg` | Omitted from the Linux client source distribution. The icon includes EXIF metadata, the GIF is animated artwork, and neither SVG has a recorded asset-specific source and notice in the published archive. `color.svg` contains a Lucide class, which does not establish the source of that variant. |
+| GPUI `examples/svg/dragon.svg` | Omitted. The file credits Wikimedia Commons' `Dragon_clip_art.svg` and identifies CC BY-SA 3.0, not the crate's Apache-2.0 licence. |
+| GPUI `examples/image/exif-orientation-rotate-180.jpg` | Retained from the published crate as a functional test vector. It is a 16 × 32 frame split into 256 white and 256 black pixels, with orientation 3 to test a 180° rotation. The orientation is the only EXIF entry. It contains no photograph or drawing. |
+| Remaining GPUI example source, resource scripts and tests | Retained from the same GPUI crate under its Apache-2.0 terms. The example sources that need omitted assets are excluded too. References to externally fetched assets are not copies of those assets. |
+| `mac-setting-args.json` | Records only the interface facts used by the tests: action identifiers, parameter names and types, enum values and minimum property counts. The previous fixture copied complete schemas and titles from the Mac action list. The current fixture omits captured descriptions and titles. rex-gui writes its own help for the same arguments. |
+| `mac-setting-enums.json` | Retains 22 action identifiers and ordered value lists observed on the Mac. Order is part of cycling behavior. No descriptions, screenshots, full action list or app resources are included. |
+| `weight-test.ttf` | Original test fixture; the [generator](../crates/gui/tests/fixtures/build_weight_font.py) uses no external font data. |
+| [`scripts/fixtures/legacy-rex-ox.svg`](../scripts/fixtures/legacy-rex-ox.svg) | Introduced as original project artwork. The installer tests retain the former launcher byte for byte. Retained only to test recognition of a previously installed icon; it is not one of the current launcher PNGs and is not installed. Original project work uses the root MIT terms. No separate asset-level grant was found for this drawing. |
+
+Core protocol fixtures document which interface shapes were captured and how
+private values were replaced: [file transfer](../crates/core/tests/fixtures/fs_transfer/README.md),
+[Program Resume](../crates/core/tests/fixtures/program_resume/README.md), and
+[`rex open`](../crates/core/tests/fixtures/rex_open/README.md). The file transfer
+archive contains synthetic input. The [TLS fixture](../crates/core/tests/fixtures/tls/README.md)
+is independently generated for loopback tests.
+
+These dispositions do not change the launcher, program marks, Settings glyphs
+or Kit icons. See the [program mark credits](../crates/gui/assets/marks/SOURCES.md),
+[Settings glyph credits](../crates/gui/assets/glyphs/SOURCES.md) and
+[package artwork review](package-notices.md) for
+those inputs. A record of use is not an artwork or trademark grant. A curated
+history must not reintroduce the omitted media or Mac prose through earlier
+commits or patches.

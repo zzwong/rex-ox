@@ -1,3 +1,5 @@
+# Modified by the rex-ox project; see patches/README.md.
+
 [package]
 name = "gpui-pre"
 version = "0.3.14"
@@ -191,10 +193,6 @@ name = "move_entity_between_windows"
 path = "examples/move_entity_between_windows.rs"
 
 [[example]]
-name = "image"
-path = "examples/image/image.rs"
-
-[[example]]
 name = "input"
 path = "examples/input.rs"
 
@@ -205,10 +203,6 @@ path = "examples/on_window_close_quit.rs"
 [[example]]
 name = "window_movable"
 path = "examples/window_movable.rs"
-
-[[example]]
-name = "opacity"
-path = "examples/opacity.rs"
 
 [[example]]
 name = "pattern"
@@ -225,10 +219,6 @@ path = "examples/system_notifications.rs"
 [[example]]
 name = "shadow"
 path = "examples/shadow.rs"
-
-[[example]]
-name = "svg"
-path = "examples/svg/svg.rs"
 
 [[example]]
 name = "tab_stop"

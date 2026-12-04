@@ -1,0 +1,244 @@
+diff --git a/vendor/gpui-pre/Cargo.toml b/vendor/gpui-pre/Cargo.toml
+index b37d3f92..8194044b 100644
+--- a/vendor/gpui-pre/Cargo.toml
++++ b/vendor/gpui-pre/Cargo.toml
+@@ -9,6 +9,8 @@
+ # will likely look very different (and much more reasonable).
+ # See Cargo.toml.orig for the original contents.
+
++# Modified by the rex-ox project; see patches/README.md.
++
+ [package]
+ edition = "2024"
+ name = "gpui-pre"
+@@ -107,10 +109,6 @@ path = "examples/active_state_bug.rs"
+ name = "anchor"
+ path = "examples/anchor.rs"
+
+-[[example]]
+-name = "animation"
+-path = "examples/animation.rs"
+-
+ [[example]]
+ name = "data_table"
+ path = "examples/data_table.rs"
+@@ -123,10 +121,6 @@ path = "examples/drag_drop.rs"
+ name = "focus_visible"
+ path = "examples/focus_visible.rs"
+
+-[[example]]
+-name = "gif_viewer"
+-path = "examples/gif_viewer.rs"
+-
+ [[example]]
+ name = "gradient"
+ path = "examples/gradient.rs"
+@@ -139,18 +133,10 @@ path = "examples/grid_layout.rs"
+ name = "hello_world"
+ path = "examples/hello_world.rs"
+
+-[[example]]
+-name = "image"
+-path = "examples/image/image.rs"
+-
+ [[example]]
+ name = "image_gallery"
+ path = "examples/image_gallery.rs"
+
+-[[example]]
+-name = "image_loading"
+-path = "examples/image_loading.rs"
+-
+ [[example]]
+ name = "input"
+ path = "examples/input.rs"
+@@ -183,10 +169,6 @@ path = "examples/native_view_appkit_field.rs"
+ name = "on_window_close_quit"
+ path = "examples/on_window_close_quit.rs"
+
+-[[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+ [[example]]
+ name = "ownership_post"
+ path = "examples/ownership_post.rs"
+@@ -219,14 +201,6 @@ path = "examples/set_menus.rs"
+ name = "shadow"
+ path = "examples/shadow.rs"
+
+-[[example]]
+-name = "svg"
+-path = "examples/svg/svg.rs"
+-
+-[[example]]
+-name = "svg_animation"
+-path = "examples/svg_animation.rs"
+-
+ [[example]]
+ name = "system_notifications"
+ path = "examples/system_notifications.rs"
+diff --git a/vendor/gpui-pre/Cargo.toml.orig b/vendor/gpui-pre/Cargo.toml.orig
+index e45d75f2..4ffe9ce1 100644
+--- a/vendor/gpui-pre/Cargo.toml.orig
++++ b/vendor/gpui-pre/Cargo.toml.orig
+@@ -1,3 +1,5 @@
++# Modified by the rex-ox project; see patches/README.md.
++
+ [package]
+ name = "gpui-pre"
+ version = "0.3.14"
+@@ -190,10 +192,6 @@ path = "examples/hello_world.rs"
+ name = "move_entity_between_windows"
+ path = "examples/move_entity_between_windows.rs"
+
+-[[example]]
+-name = "image"
+-path = "examples/image/image.rs"
+-
+ [[example]]
+ name = "input"
+ path = "examples/input.rs"
+@@ -206,10 +204,6 @@ path = "examples/on_window_close_quit.rs"
+ name = "window_movable"
+ path = "examples/window_movable.rs"
+
+-[[example]]
+-name = "opacity"
+-path = "examples/opacity.rs"
+-
+ [[example]]
+ name = "pattern"
+ path = "examples/pattern.rs"
+@@ -226,10 +220,6 @@ path = "examples/system_notifications.rs"
+ name = "shadow"
+ path = "examples/shadow.rs"
+
+-[[example]]
+-name = "svg"
+-path = "examples/svg/svg.rs"
+-
+ [[example]]
+ name = "tab_stop"
+ path = "examples/tab_stop.rs"
+diff --git a/vendor/gpui-pre/examples/README.md b/vendor/gpui-pre/examples/README.md
+index 395bf5e9..7721b818 100644
+--- a/vendor/gpui-pre/examples/README.md
++++ b/vendor/gpui-pre/examples/README.md
+@@ -1,3 +1,5 @@
++<!-- Modified by the rex-ox project; see patches/README.md. -->
++
+ # GPUI Examples
+
+ Examples can be run from the Zed repository root:
+@@ -97,7 +99,6 @@ clipboard.
+ ## Layout and styling
+
+ - `grid_layout` demonstrates CSS-grid-style layout.
+-- `opacity` demonstrates opacity styling.
+ - `pattern` shows patterned backgrounds.
+ - `shadow` demonstrates box shadows.
+ - `text` shows styled text rendering.
+@@ -118,14 +119,9 @@ clipboard.
+
+ ## Images, drawing, and animation
+
+-- `animation` demonstrates GPUI animations and animated SVG transforms.
+-- `gif_viewer` shows GIF rendering.
+ - `gradient` demonstrates linear gradients and color spaces.
+-- `image` shows local and remote image loading, image sizing, and asset setup.
+ - `image_gallery` demonstrates image caching and loading remote images.
+-- `image_loading` shows image loading states and asset loading.
+ - `painting` demonstrates custom drawing with paths and canvas.
+-- `svg` shows SVG rendering.
+
+ ## Windows and application behavior
+
+diff --git a/vendor/gpui-pre/src/gpui.rs b/vendor/gpui-pre/src/gpui.rs
+index 506236b1..8a17c408 100644
+--- a/vendor/gpui-pre/src/gpui.rs
++++ b/vendor/gpui-pre/src/gpui.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ #![doc = include_str!("../README.md")]
+ #![warn(missing_docs)]
+ #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
+diff --git a/vendor/gpui-pre/src/pointer_scroll.rs b/vendor/gpui-pre/src/pointer_scroll.rs
+index c5040ff5..c8377eb5 100644
+--- a/vendor/gpui-pre/src/pointer_scroll.rs
++++ b/vendor/gpui-pre/src/pointer_scroll.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use std::{cell::Cell, thread::LocalKey};
+
+ use crate::{PlatformInput, ScrollEvent, ScrollSource};
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 055e27b2..62cf3643 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ #[cfg(feature = "profiler")]
+ use crate::DebugFrameOverlayMode;
+ #[cfg(any(feature = "inspector", debug_assertions))]
+diff --git a/vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal b/vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal
+new file mode 100644
+index 00000000..017b9885
+--- /dev/null
++++ b/vendor/gpui-pre/LICENSE-MIT-Microsoft-terminal
+@@ -0,0 +1,21 @@
++Copyright (c) Microsoft Corporation. All rights reserved.
++
++MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/vendor/gpui-pre/LICENSE-MIT-Taffy b/vendor/gpui-pre/LICENSE-MIT-Taffy
+new file mode 100644
+index 00000000..d45edd34
+--- /dev/null
++++ b/vendor/gpui-pre/LICENSE-MIT-Taffy
+@@ -0,0 +1,25 @@
++# License
++
++The copyright of all contributions to this open source software library remains with the original authors, who by contributing grant others a license to freely use, share and modify their work under the MIT license below.
++
++This library was forked from the [`stretch`](https://github.com/vislyhq/stretch) crate under the MIT License, which was copyright 2018 Visly Inc.
++
++## MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.

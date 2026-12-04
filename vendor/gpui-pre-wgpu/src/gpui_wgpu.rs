@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 mod cosmic_text_system;
 #[cfg(feature = "glyph-paint-cache")]
 mod glyph_paint_cache;

@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use std::{cell::Cell, thread::LocalKey};
 
 use crate::{PlatformInput, ScrollEvent, ScrollSource};

@@ -28,9 +28,8 @@ These crates use Apache-2.0. Their upstream licence files appear in the Rust
 notices below.
 * vendor/accesskit_atspi_common 0.19.1: published crate with disabled-state and
   expanded-state accessibility backports. It offers MIT or Apache-2.0; this
-  package uses Apache-2.0. The crate archive has no root licence text, so the
-  Rust notices below include the standard Apache-2.0 text and the upstream
-  copyright lines from the source.
+  package uses Apache-2.0. The Rust notices below include the upstream
+  Apache-2.0 and Chromium BSD-3-Clause texts and the source attributions.
 
 No font files are shipped. The clients load fonts from the system. The RPM
 requires DejaVu Sans and DejaVu Sans Mono, which Fedora packages separately

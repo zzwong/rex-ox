@@ -47,7 +47,7 @@ its Corresponding Source.
 | Chrome and Settings | GPUI Kit Assets 0.11.0's embedded Lucide 1.43.0 artwork and six retained Lucide variants carry `LICENSE-LUCIDE` (ISC and Feather MIT). Microsoft Fluent's MIT attribution ships for the 16 derived glyphs. The six original glyphs and two masks use the app's `LICENSE`. The six other Kit fallback drawings are retained as recorded below. |
 | `packaging/linux/icons/hicolor/` | Retained by project decision: the introducing change did not record a grant for the launcher illustration. The eight PNGs are sizes of the same illustration. The GUI also embeds the 256 px image. |
 | Modified GPUI | `gpui-pre` and `gpui-pre-linux` use the published 0.3.14 sources plus the patches listed in `patches/README.md`. `gpui-pre-wgpu` 0.3.14 uses `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5` plus local patches; `gpui-base` 0.11.0 uses `87468a82a8df7794561b8f82e13e8b24c8711bfe`. The modification summary and Apache-2.0 terms ship. |
-| Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. For `MIT OR Apache-2.0`, the package uses the standard Apache-2.0 text and preserves source attributions; the published crate does not include a root licence file. |
+| Modified `vendor/accesskit_atspi_common` | Published 0.19.1 with disabled- and expanded-state backports. The package and source ship the Apache-2.0 option and the Chromium BSD-3-Clause notice from the pinned AccessKit source. |
 | uucode 0.2.0 | `LICENSE.md` points to two files that Zig's dependency archive omits. Both exact texts ship: `licenses/LICENSE_Bjoern_Hoehrmann` (MIT; attributed by `src/utf8.zig`) and `licenses/LICENSE_unicode` (Unicode-3.0; for the embedded tables from UCD 18.0.0). The notice retains the decoder attribution and the Unicode data's 2026 attribution. |
 
 Current packages omit the KDE Blur fallback and its generated bindings.
@@ -65,6 +65,9 @@ as FreeType do not ship in the RPM. A static FreeType build would need
 another licence review. The tag does not assign a licence to undocumented
 artwork. The Arch recipe still repacks v0.1.11; do not carry its app-only tag
 forward without review.
+
+For the terms carried directly in a clone or Git archive, including
+source-only files, see [Source licence and credits](source-licences.md).
 
 ## Cargo license policy
 

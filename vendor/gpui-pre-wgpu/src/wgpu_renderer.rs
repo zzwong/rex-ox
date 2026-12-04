@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 // Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
@@ -2551,6 +2553,8 @@ impl RenderingParameters {
 mod tests {
     #[cfg(target_os = "linux")]
     pub(super) mod lazy_pipelines;
+    #[cfg(target_os = "linux")]
+    mod srgb_transfer;
 
     use super::*;
     use gpui::{

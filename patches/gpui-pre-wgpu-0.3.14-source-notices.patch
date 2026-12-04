@@ -1,0 +1,147 @@
+diff --git a/vendor/gpui-pre-wgpu/Cargo.toml b/vendor/gpui-pre-wgpu/Cargo.toml
+index f7810057..05d81af6 100644
+--- a/vendor/gpui-pre-wgpu/Cargo.toml
++++ b/vendor/gpui-pre-wgpu/Cargo.toml
+@@ -9,6 +9,8 @@
+ # will likely look very different (and much more reasonable).
+ # See Cargo.toml.orig for the original contents.
+
++# Modified by the rex-ox project; see patches/README.md.
++
+ [package]
+ edition = "2024"
+ name = "gpui-pre-wgpu"
+diff --git a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+index 72934bdd..e1780d0f 100644
+--- a/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui-pre-wgpu/src/cosmic_text_system.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use anyhow::{Context as _, Ok, Result};
+ use collections::HashMap;
+ use cosmic_text::{
+diff --git a/vendor/gpui-pre-wgpu/src/glyph_paint_cache.rs b/vendor/gpui-pre-wgpu/src/glyph_paint_cache.rs
+index 0cd997bf..fa6fd0ce 100644
+--- a/vendor/gpui-pre-wgpu/src/glyph_paint_cache.rs
++++ b/vendor/gpui-pre-wgpu/src/glyph_paint_cache.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use std::{
+     cell::RefCell,
+     marker::PhantomData,
+diff --git a/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs b/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
+index d1701a57..7357ad98 100644
+--- a/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
++++ b/vendor/gpui-pre-wgpu/src/gpui_wgpu.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ mod cosmic_text_system;
+ #[cfg(feature = "glyph-paint-cache")]
+ mod glyph_paint_cache;
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_atlas.rs b/vendor/gpui-pre-wgpu/src/wgpu_atlas.rs
+index 293e1a62..5373f3d4 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_atlas.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_atlas.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ // Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+ use anyhow::{Context as _, Result};
+ use etagere::{BucketedAtlasAllocator, size2};
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_context.rs b/vendor/gpui-pre-wgpu/src/wgpu_context.rs
+index b6c3aee8..94ac7900 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_context.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_context.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ // Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+ #[cfg(not(target_family = "wasm"))]
+ use crate::{WgpuRenderer, WgpuSurfaceConfig};
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+index bfef4b59..e26be309 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_renderer.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ // Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+ use anyhow::{Context as _, Result};
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_renderer/startup_pipelines.rs b/vendor/gpui-pre-wgpu/src/wgpu_renderer/startup_pipelines.rs
+index d9e954a7..0858d594 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_renderer/startup_pipelines.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_renderer/startup_pipelines.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use super::PipelineKind::{self, *};
+
+ #[derive(Clone, Copy)]
+diff --git a/vendor/gpui-pre-wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs b/vendor/gpui-pre-wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs
+index f6de5b1a..d4d9592c 100644
+--- a/vendor/gpui-pre-wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs
++++ b/vendor/gpui-pre-wgpu/src/wgpu_renderer/tests/lazy_pipelines.rs
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ use super::*;
+ use gpui::{
+     AtlasKey, AtlasTextureKind, AtlasTile, FontId, GlyphId, PathBuilder, PlatformAtlas,
+diff --git a/vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal b/vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal
+new file mode 100644
+index 00000000..017b9885
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/LICENSE-MIT-Microsoft-terminal
+@@ -0,0 +1,21 @@
++Copyright (c) Microsoft Corporation. All rights reserved.
++
++MIT License
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/vendor/gpui-pre-wgpu/LICENSE-MIT-Slug b/vendor/gpui-pre-wgpu/LICENSE-MIT-Slug
+new file mode 100644
+index 00000000..8f977f82
+--- /dev/null
++++ b/vendor/gpui-pre-wgpu/LICENSE-MIT-Slug
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2017 Eric Lengyel
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.

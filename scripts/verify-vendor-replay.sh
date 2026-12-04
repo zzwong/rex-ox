@@ -48,6 +48,16 @@ unpack_crate "$1" "$linux_release" "$linux_sha256" "$linux"
 unpack_crate "$3" "$atspi_release" "$atspi_sha256" "$atspi"
 unpack_crate "$4" "$core_release" "$core_sha256" "$core"
 
+# Omit source-only media without a retained grant and the demos that need it.
+# Do not embed the omitted files as deleted lines or binary blobs in a patch.
+(
+    cd "$scratch/$core/examples"
+    rm image/app-icon.png image/arrow_circle.svg image/black-cat-typing.gif \
+        image/color.svg svg/dragon.svg animation.rs gif_viewer.rs image/image.rs \
+        image_loading.rs opacity.rs svg/svg.rs svg_animation.rs
+    rmdir svg
+)
+
 # Use the pinned objects, not the working tree or replacement refs. Deny all
 # transports so even a partial clone cannot fetch missing objects.
 GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
@@ -55,6 +65,16 @@ GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 \
     >"$scratch/renderer.tar" || fail "cannot export $renderer revision $renderer_rev from $2; supply a complete local copy of that revision"
 mkdir "$scratch/$renderer"
 tar -xf "$scratch/renderer.tar" -C "$scratch/$renderer"
+
+# Drop the attributed sRGB implementation without carrying it in a patch.
+shader=$scratch/$renderer/src/shaders.wgsl
+awk '
+    /^\/\/ https:\/\/gamedev\.stackexchange\.com\/questions\/92015\// { skipping = 1; starts++ }
+    /^\/\/\/ Convert a linear color to sRGBA space\.$/ { if (skipping) ends++; skipping = 0 }
+    !skipping { print }
+    END { if (starts != 1 || ends != 1) exit 1 }
+' "$shader" >"$scratch/shader.wgsl" || fail 'cannot locate the old sRGB shader functions'
+mv "$scratch/shader.wgsl" "$shader"
 
 for file in "$patches/"*.patch; do
     grep -Fxq -- "${file##*/}" "$patches/series" || fail "patches/${file##*/} is not listed in patches/series"

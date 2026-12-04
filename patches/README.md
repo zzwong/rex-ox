@@ -12,8 +12,9 @@ scripts/verify-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gp
 The inputs can come from Cargo's `registry/cache/` and `git/db/` directories
 if those caches already have them. The renderer input can also be a local
 clone; its checked-out branch and working files are not used. The verifier
-checks the archives' SHA-256 sums, exports the pinned renderer files, and applies
-[`series`](series) in order with `patch -p3 --fuzz=0`. It works in a temporary
+checks the archives' SHA-256 sums, exports the pinned renderer files, omits
+selected example files and the old sRGB implementation, and applies [`series`](series) in order with
+`patch -p3 --fuzz=0`. It works in a temporary
 directory and prints a diff against the checkout's `vendor/` on drift,
 including uncommitted changes. It never fetches; Cargo and CI builds still
 use the vendored files directly. Add new patches to `series` in replay order
@@ -24,6 +25,16 @@ To exercise the verifier's success and failure paths with the same inputs:
 ```sh
 sh scripts/test-vendor-replay.sh /path/to/gpui-pre-linux-0.3.14.crate /path/to/gpui-pre-wgpu /path/to/accesskit_atspi_common-0.19.1.crate /path/to/gpui-pre-0.3.14.crate
 ```
+
+## Source licences and modifications
+
+See [Source licence and credits](../docs/source-licences.md) for the terms,
+additional licences, and example and test dispositions. The GPUI core
+replay omits five media files and their seven dependent examples. The
+`*-source-notices.patch` entries add source notices and licence texts. The
+core patch also removes the corresponding Cargo targets and README entries.
+When changing another upstream file, add the modification notice in the file
+and record it in the patch that first changes it.
 
 ## AT-SPI bridge
 
@@ -106,8 +117,9 @@ standalone `Cargo.lock`. The patch series is:
 ## Renderer
 
 Cargo also builds `vendor/gpui-pre-wgpu` through `[patch.crates-io]`. Its
-baseline is the previously pinned renderer revision
-`6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`, including Vulkan-first adapter
+baseline is [renderer revision `6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5`](https://github.com/zzwong/gpui-pre-wgpu/tree/6484ffb059a0dc81ff3e2d83bd48a0a09abae9f5).
+Use a local clone of that repository for argument 2 of the replay command.
+This revision includes Vulkan-first adapter
 selection, variable font weight, and a 1 MiB initial instance buffer (#213).
 Only `Cargo.toml`, `LICENSE-APACHE`, `src/`, and `benches/` from that revision
 are vendored. The patch series is:
@@ -145,6 +157,12 @@ are vendored. The patch series is:
    on `PATH`. The tests swap the alias order and skip both
    regular-only and thin-and-bold families. Remove the patch when GPUI
    preserves UI weights without Plex and passes the same checks.
+6. `gpui-pre-wgpu-0.3.14-srgb-transfer.patch`: replace the omitted shader
+   implementation with the IEC 61966-2-1 transfer equations; retain the Oklab
+   reference implementation under MIT with its notice. Run the `srgb_transfer`
+   renderer test in a scratch workspace as above. It dispatches the real
+   shader on a headless GPU and compares scalar and RGB results with the
+   baseline equations, including at and around both breakpoints.
 
 The `gpui-base` fork stops caret timers in inactive windows; rex-gui sets the
 idle timeout through the published theme API. It remains pinned by revision in

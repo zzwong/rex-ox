@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 

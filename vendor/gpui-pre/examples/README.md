@@ -1,3 +1,5 @@
+<!-- Modified by the rex-ox project; see patches/README.md. -->
+
 # GPUI Examples
 
 Examples can be run from the Zed repository root:
@@ -97,7 +99,6 @@ clipboard.
 ## Layout and styling
 
 - `grid_layout` demonstrates CSS-grid-style layout.
-- `opacity` demonstrates opacity styling.
 - `pattern` shows patterned backgrounds.
 - `shadow` demonstrates box shadows.
 - `text` shows styled text rendering.
@@ -118,14 +119,9 @@ clipboard.
 
 ## Images, drawing, and animation
 
-- `animation` demonstrates GPUI animations and animated SVG transforms.
-- `gif_viewer` shows GIF rendering.
 - `gradient` demonstrates linear gradients and color spaces.
-- `image` shows local and remote image loading, image sizing, and asset setup.
 - `image_gallery` demonstrates image caching and loading remote images.
-- `image_loading` shows image loading states and asset loading.
 - `painting` demonstrates custom drawing with paths and canvas.
-- `svg` shows SVG rendering.
 
 ## Windows and application behavior
 

@@ -43,3 +43,8 @@ gpui-pre-wgpu-0.3.14-ui-font-fallback.patch
 
 accesskit_atspi_common-0.19.1-disabled.patch
 accesskit_atspi_common-0.19.1-expanded.patch
+accesskit_atspi_common-0.19.1-source-notices.patch
+gpui-pre-0.3.14-source-notices.patch
+gpui-pre-linux-0.3.14-source-notices.patch
+gpui-pre-wgpu-0.3.14-source-notices.patch
+gpui-pre-wgpu-0.3.14-srgb-transfer.patch

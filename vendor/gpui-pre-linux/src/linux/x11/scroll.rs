@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

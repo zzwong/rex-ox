@@ -1,0 +1,292 @@
+{
+  "client.setting.interface.active_panes.active_border_opacity": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.interface.pane_padding.horizontal": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.interface.pane_padding.vertical": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.interface.tabs.count": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.interface.window.sidebar_text_size": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.notifications.activity.sound_volume": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.notifications.activity.status_blocked": {
+    "properties": {
+      "dock_badge": {
+        "type": "boolean"
+      },
+      "notifications": {
+        "type": "boolean"
+      },
+      "sound": {
+        "type": "boolean"
+      },
+      "sound_name": {
+        "enum": [
+          "attention",
+          "warning",
+          "error",
+          "success",
+          "ready",
+          "loading",
+          "tap"
+        ],
+        "type": "string"
+      },
+      "tabs": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.notifications.activity.status_done": {
+    "properties": {
+      "dock_badge": {
+        "type": "boolean"
+      },
+      "notifications": {
+        "type": "boolean"
+      },
+      "sound": {
+        "type": "boolean"
+      },
+      "sound_name": {
+        "enum": [
+          "attention",
+          "warning",
+          "error",
+          "success",
+          "ready",
+          "loading",
+          "tap"
+        ],
+        "type": "string"
+      },
+      "tabs": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.notifications.activity.status_error": {
+    "properties": {
+      "dock_badge": {
+        "type": "boolean"
+      },
+      "notifications": {
+        "type": "boolean"
+      },
+      "sound": {
+        "type": "boolean"
+      },
+      "sound_name": {
+        "enum": [
+          "attention",
+          "warning",
+          "error",
+          "success",
+          "ready",
+          "loading",
+          "tap"
+        ],
+        "type": "string"
+      },
+      "tabs": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.notifications.activity.status_working": {
+    "properties": {
+      "dock_badge": {
+        "type": "boolean"
+      },
+      "notifications": {
+        "type": "boolean"
+      },
+      "sound": {
+        "type": "boolean"
+      },
+      "sound_name": {
+        "enum": [
+          "attention",
+          "warning",
+          "error",
+          "success",
+          "ready",
+          "loading",
+          "tap"
+        ],
+        "type": "string"
+      },
+      "tabs": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.terminal.cursor.interval": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.terminal.typography.line_height": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "client.setting.terminal.typography.size": {
+    "minProperties": 1,
+    "properties": {
+      "decrease": {
+        "type": "integer"
+      },
+      "increase": {
+        "type": "integer"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "value": {
+        "type": "number"
+      }
+    },
+    "type": "object"
+  }
+}

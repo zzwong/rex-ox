@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 use super::*;
 use Axis::{HorizontalScroll as H, VerticalScroll as V};
 use TouchPhase::{Ended, Moved, Started};

@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
