@@ -264,6 +264,52 @@ async fn plain_listing_escapes_controls_and_bounds_the_label_column() {
 }
 
 #[tokio::test]
+async fn plain_listing_distinguishes_literal_escapes_from_controls() {
+    let ids = [r"session:A\u{a}", "session:B"];
+    let sessions = json!([
+        {"session_id": ids[0], "label": r"name\u{a}"},
+        {"session_id": ids[1], "label": "name\n"},
+    ]);
+    let output = exchange(&["ls"], 27, async |peer| {
+        let attach = peer.next().await;
+        assert_eq!(attach["method"], "session.attach_all");
+        peer.answer(&attach, json!({})).await;
+        let list = peer.next().await;
+        assert_eq!(list["method"], "session.list");
+        peer.answer(&list, json!({"sessions": sessions})).await;
+        for id in ids {
+            let view = peer.next().await;
+            assert_eq!(view["payload"]["session_id"], id);
+            peer.answer(&view, json!({"revision": 1, "session_id": id})).await;
+        }
+    })
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    let text = std::str::from_utf8(&output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    assert!(lines[0].starts_with(r"name\\u{a}"), "{text:?}");
+    assert!(lines[0].ends_with(r"session:A\\u{a}"), "{text:?}");
+    assert!(lines[1].starts_with(r"name\u{a}"), "{text:?}");
+
+    let output = exchange(&["ls", "--json"], 27, async |peer| {
+        let list = peer.next().await;
+        peer.answer(&list, json!({"sessions": sessions})).await;
+    })
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        json!([
+            {"id": ids[0], "label": r"name\u{a}"},
+            {"id": ids[1], "label": "name\n"},
+        ])
+    );
+}
+
+#[tokio::test]
 async fn json_listing_errors_leave_stdout_empty_and_hide_server_details() {
     let output = exchange(&["ls", "--json"], 27, async |peer| {
         let list = peer.next().await;

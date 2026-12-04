@@ -3410,7 +3410,9 @@ const LIST_LABEL_COLUMNS: usize = 40;
 fn listing_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if display_text::safe_character(c) {
+        if c == '\\' {
+            out.push_str("\\\\");
+        } else if display_text::safe_character(c) {
             out.push(c);
         } else {
             out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));

@@ -68,6 +68,7 @@ ID. A label or ID that contains a control character, a bidi formatting
 character or a line or paragraph separator is written with it escaped,
 as in `\u{a}` for a newline, `\u{1b}` for an escape or `\u{202e}` for a
 right-to-left override, so one session stays on one line and in order.
+A backslash is written as `\\`, distinguishing literal text from escapes.
 The label column is padded up to 40 columns; a longer label prints in
 full without widening the other rows.
 

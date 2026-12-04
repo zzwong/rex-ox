@@ -126,6 +126,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- `rex-tui ls` writes a backslash in a session label or ID as `\\`, so a label containing the text `\u{a}` no longer looks like one holding a newline (#1392).
 - The vendor verifier reports a text-wrapping example mismatch without printing the example. Check the example and its patch, then rerun the verifier. (#1336)
 - rex-tui keeps keyboard focus in the current pane when a split will not fit and prompts you to enlarge the terminal.
 - On X11, reopen a workspace at its last normal size after maximizing or using full screen, fitted to the monitor where it opens. Resizes are also remembered if Settings takes focus or another process briefly delays saving (#1284).
