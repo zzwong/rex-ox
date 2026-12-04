@@ -81,7 +81,7 @@ fn attach(ws: &mut Workspace, rt: &Handle, ctl: Control, settings: &Settings, ad
 
 fn run(ws: &mut Workspace, id: &str, action: &str, args: Value, requester: Value, cx: &mut Context<Workspace>) {
     ws.perform_requested(
-        ws.control_connection,
+        ws.accepted_epoch(),
         &json!({
             "call_id": id, "action": action, "args": args, "session_id": "s1", "block_id": "b1", "requester": requester,
         }),
@@ -376,8 +376,8 @@ fn a_tab_lookup_cannot_apply_after_navigating_away_and_back() {
                     assert_eq!(ws.remote_plan(&payload, &settings, true, None).unwrap().1.as_deref(), Some("s2"));
                     let pending = Pending {
                         call: Call {
-                            ctl: ws.ctl.clone().unwrap(),
-                            connection: ws.control_connection,
+                            ctl: ws.installed_control().cloned().unwrap(),
+                            connection: ws.accepted_epoch(),
                             rt: rt.handle().clone(),
                             id: "lookup".into(),
                         },
@@ -399,7 +399,7 @@ fn a_tab_lookup_cannot_apply_after_navigating_away_and_back() {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, _| {
-                    assert_eq!(ws.session_id, "s1");
+                    assert_eq!(ws.shown_id(), "s1");
                     assert!(!ws.is_switching());
                     assert!(ws.remote_control.notices.is_empty());
                 })
@@ -429,7 +429,7 @@ fn ambiguous_ssh_picker_row_is_refused() {
                     ws.server = BUILD.into();
                     ws.settings = settings.clone();
                     ws.remote_control = State::new(&settings, LOCAL, BUILD);
-                    let settings = ws.perform_permissions(ws.control_connection).unwrap();
+                    let settings = ws.perform_permissions(ws.accepted_epoch()).unwrap();
                     let picker = ws.listed_hosts();
                     assert_eq!(crate::host_picker::find(&picker, BUILD).unwrap().remote_id.as_deref(), Some("upper"));
                     let payload = json!({"action":"client.host.disconnect", "args":{"host": BUILD}});
@@ -493,8 +493,8 @@ fn host_replaced_during_dial_does_not_take_over_at_handoff() {
             window
                 .update(cx, |ws, _, cx| {
                     assert_eq!(cx.entity_id(), original, "the stale candidate must not replace the window");
-                    assert_eq!(ws.server, LOCAL);
-                    assert!(ws.current_control(ws.control_connection));
+                    assert_eq!(ws.endpoint(), LOCAL);
+                    assert!(ws.current_control(ws.accepted_epoch()));
                 })
                 .unwrap()
         });
@@ -575,10 +575,10 @@ fn restored_link_does_not_authorize_against_the_old_view() {
                 .update(cx, |ws, _, cx| {
                     ws.control_connection = original;
                     ws.control_state.install_bootstrap(original);
-                    ws.attachments = Some(Attachments::new(ctl.clone(), original, ws.session_id.clone()));
+                    ws.attachments = Some(Attachments::new(ctl.clone(), original, ws.shown_id().to_owned()));
                     ws.ctl = Some(ctl);
                     ws.on_back(connection, true, cx);
-                    assert!(matches!(ws.link, Link::Restored(_)));
+                    assert!(matches!(ws.status(), Link::Restored(_)));
                     assert!(ws.current_control(connection));
                     assert_eq!(ws.focused_block().as_deref(), Some("b1"));
                     let payload = json!({"action":"pane.focus_next", "session_id":"s1", "block_id":"b1"});
@@ -588,7 +588,7 @@ fn restored_link_does_not_authorize_against_the_old_view() {
                     assert!(check(ws).is_err(), "don't authorize from the pre-reconnect view");
                     ws.on_msg(
                         Msg::RecoveredView {
-                            control_id: ws.control_incarnation,
+                            control_id: ws.incarnation(),
                             attach_outcome: None,
                             connection,
                             session: "s1".into(),
@@ -603,7 +603,7 @@ fn restored_link_does_not_authorize_against_the_old_view() {
                     view["windows"][0]["focused_block_id"] = json!("b2");
                     ws.on_msg(
                         Msg::RecoveredView {
-                            control_id: ws.control_incarnation,
+                            control_id: ws.incarnation(),
                             attach_outcome: None,
                             connection,
                             session: "s1".into(),
@@ -639,11 +639,11 @@ fn announced_view_blocks_relative_focus_until_it_arrives() {
                         &json!({"type":"session_event", "payload":{"session_id":"s1", "event":{
                             "type":"session_view_changed", "payload":{"revision":8}
                         }}}),
-                        (ws.control_connection, std::time::Instant::now(), window),
+                        (ws.accepted_epoch(), std::time::Instant::now(), window),
                         cx,
                     );
-                    assert_eq!(ws.revision, 7);
-                    assert!(ws.view_revisions.newer_than("s1", ws.revision));
+                    assert_eq!(ws.view_floor(), 7);
+                    assert!(ws.announced_after("s1", ws.view_floor()));
                 })
                 .unwrap()
         });

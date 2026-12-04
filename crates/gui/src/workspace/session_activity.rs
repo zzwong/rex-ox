@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::Context;
-use rex_core::{control::Control, pane::Pane, session, view::SessionView};
+use rex_core::{control::Control, pane::Pane, session};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -144,16 +144,16 @@ pub(super) async fn read_terminal_sample(
 
 impl Workspace {
     pub(super) fn tab_title_by_id(&self, window_id: &str) -> String {
-        session::windows(&self.view)
+        session::windows(self.snapshot().raw())
             .position(|x| x["window_id"] == window_id)
-            .and_then(|i| session::windows(&self.view).nth(i).map(|w| self.window_name(w, i)))
+            .and_then(|i| session::windows(self.snapshot().raw()).nth(i).map(|w| self.window_name(w, i)))
             .unwrap_or_default()
     }
 
     /// `None` means we haven't loaded this session's tabs, not that the terminal is gone.
     pub(crate) fn terminal_presence(&self, session: &str, block: &str) -> Option<bool> {
-        if session == self.session_id {
-            return Some(!self.shown_destroyed && !self.closed.contains(block) && self.is_terminal_block(block));
+        if session == self.shown_id() {
+            return Some(!self.was_destroyed() && !self.closed.contains(block) && self.is_terminal_block(block));
         }
         let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(session)? else {
             return None;
@@ -172,9 +172,9 @@ impl Workspace {
     }
 
     pub(super) fn load_activity(&self, block: &str) {
-        let Some(ctl) = self.ctl.clone() else { return };
-        let (tx, session, block) = (self.msg_tx.clone(), self.session_id.clone(), block.to_owned());
-        let connection = self.control_connection;
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let (tx, session, block) = (self.msg_tx.clone(), self.shown_id().to_owned(), block.to_owned());
+        let connection = self.accepted_epoch();
         self.rt.spawn(async move {
             tokio::join!(
                 async {
@@ -202,14 +202,14 @@ impl Workspace {
         w["focused_block_id"]
             .as_str()
             .and_then(|block| {
-                let entry = SessionView::of(&self.view).block(block)?;
+                let entry = self.snapshot().block(block)?;
                 let raw = entry.raw();
                 if !session::is_terminal(raw) {
                     return None;
                 }
                 self.resolved_terminal_title(
                     block,
-                    session::custom_block_label(&self.view, block),
+                    session::custom_block_label(self.snapshot().raw(), block),
                     raw["title"].as_str(),
                 )
             })
@@ -236,10 +236,10 @@ impl Workspace {
         current_revision: u64,
         mut terminals: Vec<(String, Option<StatusSample>)>,
     ) {
-        let authoritative = current_revision == revision && !self.view_revisions.newer_than(&session, revision);
+        let authoritative = current_revision == revision && !self.announced_after(&session, revision);
         terminals.retain(|(block, _)| self.has_terminal(&session, block));
         self.activity.replace_session(&session, &terminals, authoritative);
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.take_unseen();
         } else {
             self.take_session_unseen(&session);
@@ -248,7 +248,7 @@ impl Workspace {
 
     pub(super) fn apply_block_activity(&mut self, session: String, block: String, sample: StatusSample) {
         self.activity.load_sequenced(&session, &block, &sample);
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.take_unseen();
         }
     }
@@ -326,12 +326,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(block) = ev["block_id"].as_str() else { return };
-        let (raw, alert) =
-            self.activity.apply_sequenced_with_alert_filter(&self.session_id, block, name, fields, seq, |r| {
-                crate::notify::activity_state_enabled(&self.settings, r.state)
-            });
-        let window = SessionView::of(&self.view).window_of(block).and_then(|w| w.id());
-        if let Some(w) = window {
+        let session = self.shown_id().to_owned();
+        let (raw, alert) = self.activity.apply_sequenced_with_alert_filter(&session, block, name, fields, seq, |r| {
+            crate::notify::activity_state_enabled(&self.settings, r.state)
+        });
+        let window = self.snapshot().window_of(block).and_then(|w| w.id()).map(str::to_owned);
+        if let Some(w) = window.as_deref() {
             if let Some(a) = raw.filter(|a| a.record.is_outcome()) {
                 self.outcomes.entry(w.to_owned()).or_default().note(a);
             }
@@ -340,8 +340,7 @@ impl Workspace {
             }
         }
         if let Some(a) = alert {
-            let place = window.map(|w| self.tab_title_by_id(w)).unwrap_or_default();
-            let session = self.session_id.clone();
+            let place = window.as_deref().map(|w| self.tab_title_by_id(w)).unwrap_or_default();
             let id = fields["id"].as_str().unwrap_or_default();
             self.notify_activity(&session, block, id, &a.record, &place, cx);
         }

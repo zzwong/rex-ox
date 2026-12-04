@@ -120,7 +120,7 @@ fn reopen_requests(name: &'static str, sessions: Value, views: Value, created: V
         handle
             .update(app, |ws, _, _| {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
-                let ctl = ws.ctl.clone().unwrap();
+                let ctl = ws.installed_control().cloned().unwrap();
                 ws.session_id = "main".into();
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "main".into()));
                 ws.sessions.entries = sessions["sessions"]

@@ -79,12 +79,12 @@ impl Workspace {
     /// opened from is where finishing returns to.
     pub fn start_onboarding(&mut self) {
         self.onboarding_themes.reset();
-        if self.ctl.is_none() || self.is_switching() {
+        if self.installed_control().is_none() || self.is_switching() {
             return;
         }
         self.choose_switch_target();
-        let current = self.session_id.clone();
-        let here = session::blocks(&self.view).any(is_onboarding)
+        let current = self.shown_id().to_owned();
+        let here = session::blocks(self.snapshot().raw()).any(is_onboarding)
             || self.sessions.entries.iter().any(|s| s.id == current && s.label == SESSION_LABEL);
         if !here {
             self.onboarding_return = Some(current.clone());

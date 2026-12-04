@@ -79,7 +79,7 @@ fn same_host_session_switch_keeps_the_shown_question_and_focus() {
                         let (shown, _) = oneshot::channel();
                         ws.on_msg(
                             Msg::Switched {
-                                control_id: ws.control_incarnation,
+                                control_id: ws.incarnation(),
                                 attach_outcome: None,
                                 connection: ctl.connection(),
                                 seq: 1,
@@ -194,8 +194,8 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
                 assert_ne!(workspace.root(cx).unwrap(), old_root, "the window must have switched hosts");
                 workspace
                     .update(cx, |ws, _, cx| {
-                        assert_eq!(ws.server, b_addr);
-                        assert_eq!(ws.control_incarnation, 1, "the two controls reuse the incarnation as well");
+                        assert_eq!(ws.endpoint(), b_addr);
+                        assert_eq!(ws.incarnation(), 1, "the two controls reuse the incarnation as well");
                         ws.on_msg(Msg::Status("The action got unsupported".into()), cx);
                         assert!(ws.question_notices.toast.as_ref().is_some_and(|toast| toast.question_grant.is_some()));
                     })

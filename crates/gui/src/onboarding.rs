@@ -677,16 +677,16 @@ impl Workspace {
         self.save_settings(window, cx);
         // A terminal opened beside the walkthrough may be running the agent
         // doing the migration, so only the walkthrough's own pane goes.
-        let walkthrough: Vec<String> = session::blocks(&self.view)
+        let walkthrough: Vec<String> = session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str().map(str::to_owned))
             .collect();
-        let others = session::blocks(&self.view).any(|b| !is_onboarding(b));
+        let others = session::blocks(self.snapshot().raw()).any(|b| !is_onboarding(b));
         // A confirmed split can outlive a failed view refresh. Do not destroy its session from a stale view.
         let split_without_view =
             walkthrough.iter().any(|id| self.onboarding_migration.get(id).is_some_and(|m| m.split_without_view));
         if (others || split_without_view) && !walkthrough.is_empty() {
-            let s = self.session_id.clone();
+            let s = self.shown_id().to_owned();
             for block in walkthrough {
                 self.call("block.close", json!({"session_id": s, "block_id": block}));
             }
@@ -695,7 +695,7 @@ impl Workspace {
             return;
         }
         // The walkthrough is the only pane here, so this session goes, whatever it is called.
-        let onboarding = (!walkthrough.is_empty()).then(|| self.session_id.clone());
+        let onboarding = (!walkthrough.is_empty()).then(|| self.shown_id().to_owned());
         let target = self
             .onboarding_return
             .take()
@@ -715,7 +715,7 @@ impl Workspace {
     /// server to say it changed.
     fn set_onboarding_step(&mut self, block: &str, step: &str, cx: &mut Context<Self>) {
         self.onboarding_steps.insert(block.to_owned(), step.to_owned());
-        let session = self.session_id.clone();
+        let session = self.shown_id().to_owned();
         self.call(
             "com.superlogical.onboarding.set_step",
             json!({"session_id": session, "block_id": block, "args": {"step": step}}),
@@ -726,15 +726,15 @@ impl Workspace {
     /// Asks the walkthrough for the step of any of its blocks seen for the
     /// first time, which is where a reopened window picks it up.
     pub fn read_onboarding_steps(&mut self) {
-        let Some(ctl) = self.ctl.clone() else { return };
-        let blocks: Vec<String> = session::blocks(&self.view)
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let blocks: Vec<String> = session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
             .filter(|b| !self.onboarding_steps.contains_key(*b))
             .map(str::to_owned)
             .collect();
         for block in blocks {
-            let (ctl, tx, session) = (ctl.clone(), self.msg_tx.clone(), self.session_id.clone());
+            let (ctl, tx, session) = (ctl.clone(), self.msg_tx.clone(), self.shown_id().to_owned());
             self.rt.spawn(async move {
                 let payload = json!({"session_id": session, "block_id": block, "args": {}});
                 let Ok(step) = ctl.call("com.superlogical.onboarding.state", payload).await else { return };
@@ -759,7 +759,7 @@ impl Workspace {
         frame_origin: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Some((block, pane)) = session::blocks(&self.view)
+        let Some((block, pane)) = session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
             .find_map(|b| self.painted_bounds(b).map(|r| (b.to_owned(), r)))
@@ -853,11 +853,12 @@ impl Workspace {
 
     fn current_footer_focus(&self) -> Option<&OnboardingFooterFocus> {
         let focus = self.onboarding_footer_focus.as_ref()?;
-        (focus.session == self.session_id
+        (focus.session == self.shown_id()
             && self.chosen_pane() == Some(focus.block.as_str())
             && self.footer_page(&focus.block) == Some(focus.page)
             && self.painted_bounds(&focus.block).is_some()
-            && session::blocks(&self.view).any(|block| block["block_id"] == focus.block && is_onboarding(block)))
+            && session::blocks(self.snapshot().raw())
+                .any(|block| block["block_id"] == focus.block && is_onboarding(block)))
         .then_some(focus)
     }
 
@@ -894,10 +895,10 @@ impl Workspace {
         if self
             .onboarding_footer_focus
             .as_ref()
-            .is_none_or(|focus| focus.session != self.session_id || focus.block != block || focus.page != page)
+            .is_none_or(|focus| focus.session != self.shown_id() || focus.block != block || focus.page != page)
         {
             self.onboarding_footer_focus = Some(OnboardingFooterFocus {
-                session: self.session_id.clone(),
+                session: self.shown_id().to_owned(),
                 block: block.into(),
                 page,
                 first: cx.focus_handle().tab_stop(true),
@@ -1097,7 +1098,7 @@ impl Workspace {
     }
 
     fn migration_page_state(&self) -> MigrationPage<'_> {
-        MigrationPage::new(&self.server, &self.local_server, self.onboarding_agents.as_ref(), self.onboarding_agy)
+        MigrationPage::new(self.endpoint(), &self.local_server, self.onboarding_agents.as_ref(), self.onboarding_agy)
     }
 
     fn migration_choice_click(&self, block: &str, choice: MigrationChoice, cx: &Context<Self>) -> Click {
@@ -1255,8 +1256,8 @@ impl Workspace {
             Some(MigrationChoice::Agent(agent)) => agent,
             None => return,
         };
-        let Some(split) = self.migration_page_state().split(&self.session_id, block, agent) else { return };
-        let (Some(ctl), Some(connection)) = (self.ctl.clone(), self.close_connection()) else {
+        let Some(split) = self.migration_page_state().split(self.shown_id(), block, agent) else { return };
+        let (Some(ctl), Some(connection)) = (self.installed_control().cloned(), self.close_connection()) else {
             self.toast("Not connected to this computer's server", true);
             cx.notify();
             return;
@@ -1276,8 +1277,8 @@ impl Workspace {
         let settled = self.navigation_after_focus();
         self.onboarding_migration.entry(block.to_owned()).or_default().launching = true;
         cx.notify();
-        let (block, server, session) = (block.to_owned(), self.server.clone(), self.session_id.clone());
-        let control_id = self.control_incarnation;
+        let (block, server, session) = (block.to_owned(), self.endpoint().to_owned(), self.shown_id().to_owned());
+        let control_id = self.incarnation();
         let create = ctl.prepare_creation(connection).map(|action| action.with(split));
         let view_request = json!({"session_id": session});
         let launch = self.rt.spawn(async move {
@@ -1297,8 +1298,8 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = launch.await.context("Launching migration terminal").and_then(|result| result);
             let _ = this.update(cx, |ws, cx| {
-                let active = ws.server == server
-                    && ws.session_id == session
+                let active = ws.endpoint() == server
+                    && ws.shown_id() == session
                     && ws.onboarding_steps.get(&block).is_some_and(|step| step == "migrate");
                 let current = active && ws.current_navigation(navigation, connection);
                 let migration = ws.onboarding_migration.entry(block.clone()).or_default();
@@ -1464,7 +1465,7 @@ impl Workspace {
 
     /// The walkthrough's block, for pages that move the step themselves.
     fn here_onboarding_block(&self) -> String {
-        session::blocks(&self.view)
+        session::blocks(self.snapshot().raw())
             .filter(|b| is_onboarding(b))
             .filter_map(|b| b["block_id"].as_str())
             .map(str::to_owned)

@@ -20,7 +20,7 @@ pub(crate) fn setup_pane(
     workspace
         .update(cx, |ws, window, cx| {
             let peer = install_test_terminal_peer(ws);
-            ws.local_server = ws.server.clone();
+            ws.local_server = ws.endpoint().to_owned();
             ws.take_keymap(&keymap);
             ws.focus.focus(window, cx);
             peer
@@ -29,13 +29,7 @@ pub(crate) fn setup_pane(
 }
 
 pub(crate) fn request_question(ws: &mut Workspace, prompt: Value, window: &mut Window, cx: &mut Context<Workspace>) {
-    ws.prompt_requested(
-        ws.control_connection,
-        &json!({"call_id": "ask", "prompt": prompt}),
-        Instant::now(),
-        window,
-        cx,
-    );
+    ws.prompt_requested(ws.accepted_epoch(), &json!({"call_id": "ask", "prompt": prompt}), Instant::now(), window, cx);
     ws.settle_prompts(window, cx);
 }
 

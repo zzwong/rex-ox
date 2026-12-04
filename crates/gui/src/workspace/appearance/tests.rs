@@ -238,7 +238,7 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                 ws.control_connection = connection;
                 ws.session_id = "shown".into();
                 ws.settings.color_scheme = ColorScheme::Dark;
-                ws.view = json!({"session_id": "shown", "revision": ws.revision, "windows":[{"layers":[{"blocks":[
+                ws.view = json!({"session_id": "shown", "revision": ws.view_floor(), "windows":[{"layers":[{"blocks":[
                     {"block_id":"left", "flavor":"com.superlogical.terminal.shell"},
                     {"block_id":"right", "flavor":"com.superlogical.terminal.shell"},
                     {"block_id":"closed", "flavor":"com.superlogical.terminal.shell"},
@@ -300,7 +300,7 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                     let result = Msg::ThemeAttachmentChecked {
                         connection: generation,
                         session: session.into(),
-                        view: Some(ws.view.clone()),
+                        view: Some(ws.snapshot().raw().clone()),
                     };
                     ws.on_msg(result, cx);
                     assert!(matches!(ws.theme_delivery, ThemeDelivery::Checking { .. }));

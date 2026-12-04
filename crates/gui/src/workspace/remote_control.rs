@@ -114,10 +114,10 @@ impl Destination {
     fn capture(ws: &Workspace, workspace: EntityId) -> Self {
         Self {
             workspace,
-            incarnation: ws.control_incarnation,
+            incarnation: ws.incarnation(),
             navigation: ws.navigation,
-            session: ws.session_id.clone(),
-            tab: SessionView::of(&ws.view).active_window_id().map(str::to_owned),
+            session: ws.shown_id().to_owned(),
+            tab: ws.snapshot().active_window_id().map(str::to_owned),
             pane: ws.location(),
         }
     }
@@ -269,10 +269,10 @@ impl Workspace {
         if target.is_some_and(|target| target != block) {
             return;
         }
-        if self.focus_order.pane_input_pending(self.control_connection) {
+        if self.focus_order.pane_input_pending(self.accepted_epoch()) {
             if let Some(block) = target {
                 let deferred = self.input.as_ref().and_then(|input| {
-                    input.addressed_key_after_focus(self.control_connection, &self.session_id, block, key.to_json())
+                    input.addressed_key_after_focus(self.accepted_epoch(), self.shown_id(), block, key.to_json())
                 });
                 self.queue_ordered_key(deferred);
             } else {
@@ -284,9 +284,9 @@ impl Workspace {
         self.prepare_terminal_input(&block, cx);
         if let Some(input) = &self.input {
             if target.is_some() {
-                input.key_to_block_on_connection(self.control_connection, &self.session_id, &block, key.to_json(), &[]);
+                input.key_to_block_on_connection(self.accepted_epoch(), self.shown_id(), &block, key.to_json(), &[]);
             } else {
-                input.key(&self.session_id, Some(&block), key.to_json(), &[]);
+                input.key(self.shown_id(), Some(&block), key.to_json(), &[]);
             }
             self.note_pane_key();
             self.ends.typed(&block, Instant::now());
@@ -302,7 +302,7 @@ impl Workspace {
             self.open_requested(connection, payload, cx);
             return;
         }
-        let (Some(id), Some(ctl)) = (payload["call_id"].as_str(), self.ctl.clone()) else { return };
+        let (Some(id), Some(ctl)) = (payload["call_id"].as_str(), self.installed_control().cloned()) else { return };
         let call = Call { ctl, connection, rt: self.rt.clone(), id: id.to_owned() };
         let settings = match self.perform_permissions(connection) {
             Ok(settings) => settings,
@@ -333,10 +333,10 @@ impl Workspace {
     }
 
     fn perform_permissions(&self, connection: u64) -> Result<Settings, Refusal> {
-        if !self.current_control(connection) || !matches!(self.link, Link::Up | Link::Restored(_)) {
+        if !self.current_control(connection) || !matches!(self.status(), Link::Up | Link::Restored(_)) {
             return Err(refused(MOVED));
         }
-        let settings = fresh_permissions(self.remote_control.host(), &self.local_server, &self.server)?;
+        let settings = fresh_permissions(self.remote_control.host(), &self.local_server, self.endpoint())?;
         if self.remote_control.awaiting_view {
             return Err(refused("The window is still recovering its session view."));
         }
@@ -350,7 +350,7 @@ impl Workspace {
         read_missing: bool,
         fetched: Option<(&str, &Value)>,
     ) -> Result<(Plan, Option<String>), Refusal> {
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         let block_tabs: HashMap<_, _> = view
             .windows()
             .filter_map(|w| Some((w.id()?, w)))
@@ -371,7 +371,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        tabs.insert(self.session_id.clone(), view.windows().filter_map(|w| Some(w.id()?.to_owned())).collect());
+        tabs.insert(self.shown_id().to_owned(), view.windows().filter_map(|w| Some(w.id()?.to_owned())).collect());
         if let Some((id, view)) = fetched {
             tabs.insert(
                 id.to_owned(),
@@ -379,7 +379,7 @@ impl Workspace {
             );
         }
         let mut shown = remote::Shown {
-            session_id: &self.session_id,
+            session_id: self.shown_id(),
             blocks: &blocks,
             block_tabs: &block_tabs,
             focused: focused.as_deref(),
@@ -408,13 +408,13 @@ impl Workspace {
         let scope = self.actions.entry(payload["action"].as_str().unwrap_or_default()).map(|e| e.scope);
         let implicit_pane = scope == Some(Scope::Pane) && payload["block_id"].as_str().is_none_or(str::is_empty);
         let focus_relative = implicit_pane || scope == Some(Scope::Focused);
-        if focus_relative && self.view_revisions.newer_than(&self.session_id, self.revision) {
+        if focus_relative && self.announced_after(self.shown_id(), self.view_floor()) {
             return Err(refused("The window is waiting for an updated session view."));
         }
         if focus_relative
             && (self.is_switching()
                 || self.pending_pane_focus().is_some()
-                || self.focus_order.pending(self.control_connection)
+                || self.focus_order.pending(self.accepted_epoch())
                 || self.remote_control.undo_pending())
         {
             return Err(refused("The window is changing its focused pane."));
@@ -501,7 +501,7 @@ impl Pending {
         }
         if self.destination != Destination::capture(ws, cx.entity_id())
             || ws.has_chosen_host_switch()
-            || ws.shown_destroyed
+            || ws.was_destroyed()
         {
             return Err(refused(MOVED));
         }
@@ -540,7 +540,7 @@ impl Pending {
             _ => {}
         }
         let entry = ws.actions.entry(self.payload["action"].as_str().unwrap_or_default()).unwrap();
-        let host_name = settings.script_question_host(&ws.server).map(|h| h.name.as_str()).unwrap_or("Remote Host");
+        let host_name = settings.script_question_host(ws.endpoint()).map(|h| h.name.as_str()).unwrap_or("Remote Host");
         let host_name = match ws.remote_control.host {
             Some(HostIdentity::Local(_)) => "This Computer",
             _ if !attach_failure::safe_host_name(host_name) => "Remote Host",

@@ -195,13 +195,13 @@ impl Workspace {
     fn question_attachment(&self) -> Source {
         Source {
             workspace: self.script_questions.workspace,
-            incarnation: self.control_incarnation,
-            connection: self.control_connection,
+            incarnation: self.incarnation(),
+            connection: self.accepted_epoch(),
         }
     }
 
     fn question_source(&self) -> Option<Source> {
-        (matches!(self.link, Link::Up | Link::Restored(_)) && self.current_control(self.control_connection))
+        (matches!(self.status(), Link::Up | Link::Restored(_)) && self.current_control(self.accepted_epoch()))
             .then(|| self.question_attachment())
     }
 
@@ -224,14 +224,14 @@ impl Workspace {
                 return (false, None);
             }
         };
-        let Some(endpoint) = permission_endpoint(&self.server) else {
+        let Some(endpoint) = permission_endpoint(self.endpoint()) else {
             self.script_questions.attachment_grant = None;
             return (false, None);
         };
         if permission_endpoint(&self.local_server).as_ref() == Some(&endpoint) {
             return (settings.local_allow_script_questions, Some(GrantTarget::Local));
         }
-        if let Some(host) = settings.script_question_host(&self.server) {
+        if let Some(host) = settings.script_question_host(self.endpoint()) {
             self.script_questions.attachment_grant = None;
             return (host.allow_script_questions, Some(GrantTarget::Saved(host.clone())));
         }
@@ -249,22 +249,22 @@ impl Workspace {
     fn question_host_name(&self) -> String {
         use crate::{host_picker::redacted_endpoint_label, settings::same_question_address};
 
-        let endpoint = permission_endpoint(&self.server);
+        let endpoint = permission_endpoint(self.endpoint());
         if endpoint.is_some() && permission_endpoint(&self.local_server) == endpoint {
             return "This Computer".into();
         }
-        let saved = self.settings.script_question_host(&self.server);
-        let redacted = redacted_endpoint_label(&self.server);
+        let saved = self.settings.script_question_host(self.endpoint());
+        let redacted = redacted_endpoint_label(self.endpoint());
         if saved.is_some() || redacted.is_some() {
             let row =
-                crate::sidebar_hosts::ordered_hosts(&self.local_server, &self.server, &self.settings.remote_hosts)
+                crate::sidebar_hosts::ordered_hosts(&self.local_server, self.endpoint(), &self.settings.remote_hosts)
                     .into_iter()
-                    .find(|h| (saved.is_some() || h.is_current) && same_question_address(&h.address, &self.server));
+                    .find(|h| (saved.is_some() || h.is_current) && same_question_address(&h.address, self.endpoint()));
             if let Some(row) = row {
                 return row.name;
             }
         }
-        redacted.or_else(|| saved.map(|host| host.name.clone())).unwrap_or_else(|| self.server.trim().to_owned())
+        redacted.or_else(|| saved.map(|host| host.name.clone())).unwrap_or_else(|| self.endpoint().trim().to_owned())
     }
 
     fn question_overlays(&self, window: &Window, cx: &Context<Self>) -> bool {
@@ -325,7 +325,7 @@ impl Workspace {
             self.apply_question_permission(Some(&source), false, now);
             self.decline_question(call, REFUSED);
             if let Some(target) = target
-                && let Some(endpoint) = permission_endpoint(&self.server)
+                && let Some(endpoint) = permission_endpoint(self.endpoint())
                 && self.question_notices.first_refusal(endpoint, &target, &source)
             {
                 let name = self.question_host_name();
@@ -360,7 +360,7 @@ impl Workspace {
 
     pub(super) fn refresh_question_permission(&mut self, cx: &mut Context<Self>) {
         if self.script_questions.attachment_grant.is_some()
-            && let Some(endpoint) = permission_endpoint(&self.server)
+            && let Some(endpoint) = permission_endpoint(self.endpoint())
             && self.settings.remote_hosts.iter().any(|h| permission_endpoint(&h.address).as_ref() == Some(&endpoint))
         {
             self.script_questions.attachment_grant = None;
@@ -497,7 +497,7 @@ impl Workspace {
 
     fn send_question_reply(&self, call: Call, payload: Value) {
         if call.live(Some(&self.question_attachment()), Instant::now())
-            && let Some(ctl) = &self.ctl
+            && let Some(ctl) = self.installed_control()
         {
             // The reader may reconnect before GPUI gets Back. Pin the write even if the attachment still matches.
             // Bypass the ordered lane: its head may be the script waiting for this answer.
@@ -691,11 +691,11 @@ mod tests {
                                 };
                             let ask = |ws: &mut Workspace, id, window: &Window, cx: &mut Context<Workspace>| {
                                 let payload = json!({"call_id": id, "prompt": {"kind": "input", "title": "Fixture"}});
-                                ws.prompt_requested(ws.control_connection, &payload, Instant::now(), window, cx);
+                                ws.prompt_requested(ws.accepted_epoch(), &payload, Instant::now(), window, cx);
                             };
 
                             attach(ws, &socket, ctl);
-                            let row = ordered_hosts(&ws.local_server, &ws.server, &ws.settings.remote_hosts)
+                            let row = ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts)
                                 .into_iter()
                                 .find(|row| row.is_current)
                                 .unwrap();

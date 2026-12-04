@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{session, view::SessionView};
+use rex_core::session;
 use serde_json::{Value, json};
 
 use super::{
@@ -113,16 +113,16 @@ impl Workspace {
     /// background get the one they're drawn on.
     pub(super) fn send_theme(&mut self) {
         let Some(tx) = &self.ordered_tx else { return };
-        let connection = self.control_connection;
-        if self.shown_destroyed
+        let connection = self.accepted_epoch();
+        if self.was_destroyed()
             || !self.current_control(connection)
-            || !SessionView::of(&self.view).supersedes(&self.session_id, self.revision)
+            || !self.snapshot().supersedes(self.shown_id(), self.view_floor())
         {
             return;
         }
         if self.theme_delivery.needs_check() {
             let Some(gate) = self.attachments.clone() else { return };
-            let (session, tx) = (self.session_id.clone(), self.msg_tx.clone());
+            let (session, tx) = (self.shown_id().to_owned(), self.msg_tx.clone());
             self.rt.spawn(async move {
                 let view = match gate.begin(connection).await {
                     Ok(mut attach) => attach.confirm_shown(&session).await,
@@ -132,11 +132,21 @@ impl Workspace {
             });
             return;
         }
-        let blocks = session::blocks(&self.view)
+        // Owned copies: the snapshot borrows the whole root, and delivery mutates its own queue.
+        let shown = self.shown_id().to_owned();
+        let blocks: Vec<String> = session::blocks(self.snapshot().raw())
             .filter(|b| session::is_terminal(b))
             .filter_map(|b| b["block_id"].as_str())
-            .filter(|b| !self.closed.contains(*b));
-        self.theme_delivery.enqueue(tx, connection, &self.session_id, blocks, &self.saved_defaults.args);
+            .filter(|b| !self.closed.contains(*b))
+            .map(str::to_owned)
+            .collect();
+        self.theme_delivery.enqueue(
+            tx,
+            connection,
+            &shown,
+            blocks.iter().map(String::as_str),
+            &self.saved_defaults.args,
+        );
     }
 
     pub(crate) fn system_appearance_changed(&mut self, dark: bool, cx: &mut Context<Self>) {

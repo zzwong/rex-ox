@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Context, SharedString, Window};
-use rex_core::{session, view::SessionView};
+use rex_core::session;
 use serde_json::Value;
 
 use super::{NotificationRaise, Workspace, script_questions, workspace_windows};
@@ -55,10 +55,10 @@ pub(crate) fn activate_notification(activation: crate::notify::NotificationActiv
         .copied()
         .filter_map(|handle| {
             let ws = handle.read(cx).ok()?;
-            (rex_core::server::canonical_address(&ws.server) == target.host
-                && !ws.settings.is_host_paused(&ws.server)
-                && ws.current_control(ws.attachment_connection))
-            .then_some(((ws.session_id == target.session, handle.window_id() == target.source), handle))
+            (rex_core::server::canonical_address(ws.endpoint()) == target.host
+                && !ws.settings.is_host_paused(ws.endpoint())
+                && ws.current_control(ws.last_direct_epoch()))
+            .then_some(((ws.shown_id() == target.session, handle.window_id() == target.source), handle))
         })
         .max_by_key(|(priority, _)| *priority);
     let selected = on_host
@@ -71,7 +71,7 @@ pub(crate) fn activate_notification(activation: crate::notify::NotificationActiv
             if on_host.is_some() {
                 if let Some(block) = target.block {
                     ws.switch_to_exact_pane(target.session, block);
-                } else if target.session != ws.session_id {
+                } else if target.session != ws.shown_id() {
                     ws.switch_to(target.session);
                 }
             } else if ws.switch_to_notification_host(target, token, window, cx) {
@@ -99,10 +99,10 @@ impl Workspace {
         let block = ev["block_id"].as_str().map(str::to_owned);
         let place = block
             .as_deref()
-            .and_then(|b| SessionView::of(&self.view).window_of(b).and_then(|w| w.id()))
+            .and_then(|b| self.snapshot().window_of(b).and_then(|w| w.id()))
             .map(|w| self.tab_title_by_id(w))
             .unwrap_or_default();
-        let session = self.session_id.clone();
+        let session = self.shown_id().to_owned();
         self.notify_terminal(&session, block, title, body, &place, cx);
     }
 
@@ -111,9 +111,8 @@ impl Workspace {
     /// while the window is active.
     fn in_view(&self, session: &str, block: Option<&str>) -> bool {
         let Some(block) = block else { return false };
-        session == self.session_id
-            && SessionView::of(&self.view).window_of(block).and_then(|w| w.id())
-                == SessionView::of(&self.view).active_window_id()
+        session == self.shown_id()
+            && self.snapshot().window_of(block).and_then(|w| w.id()) == self.snapshot().active_window_id()
     }
 
     pub(super) fn notify_activity(
@@ -142,7 +141,7 @@ impl Workspace {
         let Some((summary, body)) = crate::notify::format_notification(&record.summary(), "", place) else { return };
         if decision.desktop {
             decision.desktop = crate::notify::claim_activity_delivery(
-                &self.server,
+                self.endpoint(),
                 session,
                 block,
                 id,
@@ -171,12 +170,12 @@ impl Workspace {
             let ws = if id == source { self } else { handle.read(cx).ok()? };
             Some(crate::notify::TerminalWorkspace {
                 window: id,
-                server: &ws.server,
-                shown_session: (!ws.shown_destroyed).then_some(ws.session_id.as_str()),
-                control_current: ws.current_control(ws.control_connection),
+                server: ws.endpoint(),
+                shown_session: (!ws.was_destroyed()).then_some(ws.shown_id()),
+                control_current: ws.current_control(ws.accepted_epoch()),
             })
         });
-        crate::notify::terminal_desktop_owner(&self.server, session, workspaces) == Some(source)
+        crate::notify::terminal_desktop_owner(self.endpoint(), session, workspaces) == Some(source)
     }
 
     pub(super) fn notify_terminal(
@@ -212,7 +211,7 @@ impl Workspace {
     ) {
         if decision.in_app_toast {
             let text = if body.is_empty() { summary } else { format!("{summary} · {body}") };
-            let session = (session != self.session_id).then(|| session.to_owned());
+            let session = (session != self.shown_id()).then(|| session.to_owned());
             self.toast = Some(Toast {
                 activity_state,
                 block,
@@ -226,7 +225,7 @@ impl Workspace {
                 urgency: decision.urgency,
                 target: Some(crate::notify::NotificationTarget {
                     source: self.window_handle.window_id(),
-                    host: rex_core::server::canonical_address(&self.server),
+                    host: rex_core::server::canonical_address(self.endpoint()),
                     session: session.to_owned(),
                     block,
                 }),
@@ -250,7 +249,7 @@ impl Workspace {
     ) -> bool {
         use rex_core::server::canonical_address;
         // Only a host choice made inside the app should offer to stop a transfer.
-        if canonical_address(&self.server) == target.host || self.file_transfer.needs_host_change_confirmation() {
+        if canonical_address(self.endpoint()) == target.host || self.file_transfer.needs_host_change_confirmation() {
             return false;
         }
         let (server, name) = if canonical_address(&self.local_server) == target.host {

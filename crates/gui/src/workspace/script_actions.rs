@@ -39,7 +39,7 @@ impl Workspace {
                 ActionOrigin::Key(_) => "key",
                 ActionOrigin::Palette => "palette",
             };
-            let mut payload = json!({"action": action, "origin": origin, "session_id": self.session_id});
+            let mut payload = json!({"action": action, "origin": origin, "session_id": self.shown_id()});
             if let Some(block) = self.target_block() {
                 payload["block_id"] = json!(block);
             }
