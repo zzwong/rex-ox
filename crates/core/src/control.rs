@@ -569,6 +569,37 @@ impl Control {
         Self::connect_with_role(server, name, None, Role::Observer, true).await
     }
 
+    /// Reads metadata over a short-lived passive connection. Explicitly
+    /// addressed interactive requests get an immediate refusal.
+    pub async fn with_passive_probe<T>(
+        server: &str,
+        name: &str,
+        read: impl AsyncFnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let (ctl, mut events) = Self::connect_with_role(server, name, None, Role::Observer, false).await?;
+        let result = {
+            let read = read(&ctl);
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    result = &mut read => break result,
+                    Some(Event::Server { event, .. }) = events.recv() => {
+                        if let Some(reply) = crate::prompt::decline_interactive_request(
+                            &event,
+                            "This connection only checks the Rex host",
+                        ) {
+                            ctl.send("client.reply", reply);
+                        }
+                    }
+                }
+            }
+        };
+        ctl.close();
+        // Give the close frame time to reach the server before the caller's runtime can exit.
+        let _ = tokio::time::timeout(Duration::from_millis(200), ctl.wait_closed()).await;
+        result
+    }
+
     /// The activity picker reads status on a passive connection for as long
     /// as it is open. It has no use for Program Resume observations.
     pub async fn connect_activity_observer(server: &str) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
@@ -1744,6 +1775,46 @@ pub(crate) mod tests {
         peer.await.unwrap();
         assert!(matches!(events.recv().await, Some(Event::Lost(_))));
         assert!(tokio::time::timeout(Duration::from_secs(1), events.recv()).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn passive_probe_declines_directed_actions_while_reading_metadata() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await.unwrap();
+            let hello = next_request(&mut ws).await;
+            assert_eq!(hello["client"]["kind"], "other");
+            assert!(hello.get("reconnect_token").is_none());
+            ws.send(Message::text(welcome(20, 0, 20, "fixture", false).to_string())).await.unwrap();
+
+            let request = next_request(&mut ws).await;
+            assert_eq!(request["method"], "server.version");
+            ws.send(Message::text(
+                json!({"type": "event", "seq": 1, "payload": {
+                    "type": "client_perform_requested", "payload": {"call_id": "directed"}
+                }})
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+            let reply = next_request(&mut ws).await;
+            assert_eq!(reply["method"], "client.reply");
+            assert_eq!(reply["payload"]["call_id"], "directed");
+            assert_eq!(reply["payload"]["error"]["code"], "not_supported");
+
+            answer(&mut ws, &request, json!({"rex_version": "fixture"})).await;
+            assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let version =
+                Control::with_passive_probe(&endpoint, "fixture", crate::session::server_version).await.unwrap();
+            assert_eq!(version.rex_version, "fixture");
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

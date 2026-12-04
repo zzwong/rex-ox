@@ -679,12 +679,13 @@ impl SettingsWindow {
         let _worker = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
             let res = match rt {
-                Ok(rt) => rt.block_on(async {
-                    let (ctl, _events) = rex_core::control::Control::connect_as(&tested, "rex-gui").await?;
-                    let result = async {
-                        let v = rex_core::session::server_version(&ctl).await?;
+                Ok(rt) => rt.block_on(rex_core::control::Control::with_passive_probe(
+                    &tested,
+                    "rex-gui-host-test",
+                    async |ctl| {
+                        let v = rex_core::session::server_version(ctl).await?;
                         if read_status {
-                            let status = rex_core::session::server_status(&ctl).await?;
+                            let status = rex_core::session::server_status(ctl).await?;
                             Ok(HostTest::Running {
                                 listeners: status.listeners,
                                 https: status.tailscale.and_then(|ts| ts.https).and_then(|https| https.url),
@@ -692,15 +693,8 @@ impl SettingsWindow {
                         } else {
                             Ok(HostTest::Ok(format!("Connected to Rex {}", v.rex_version)))
                         }
-                    }
-                    .await;
-                    ctl.close();
-                    // The close goes out on a task of this runtime, which
-                    // ends when this block returns; without the pause the
-                    // server sees a drop and holds the client for a reconnect.
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    result
-                }),
+                    },
+                )),
                 Err(e) => Err(e.into()),
             };
             let res = res.map_err(|e: anyhow::Error| {

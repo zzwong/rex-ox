@@ -751,13 +751,7 @@ impl TerminalFields {
 
 fn decline_request(event: &Value) -> Option<Value> {
     // A request directed at this connection must not hold up its caller.
-    match event["type"].as_str()? {
-        "client_prompt_requested" | "client_perform_requested" | "client_call_requested" => {
-            let id = event["payload"]["call_id"].as_str().filter(|id| !id.is_empty())?;
-            Some(prompt::decline(id, "The sidebar observer does not handle interactive requests"))
-        }
-        _ => None,
-    }
+    prompt::decline_interactive_request(event, "The sidebar observer does not handle interactive requests")
 }
 
 fn handle_event(ctl: &Control, event: Option<Event>, pending: &mut Refresh) -> Result<(), ProbeError> {

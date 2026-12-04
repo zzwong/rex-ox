@@ -139,6 +139,17 @@ pub fn decline(call_id: &str, why: &str) -> Value {
     json!({"call_id": call_id, "error": {"code": "not_supported", "message": why}})
 }
 
+/// The refusal a passive client can send if addressed directly.
+pub fn decline_interactive_request(event: &Value, why: &str) -> Option<Value> {
+    match event["type"].as_str()? {
+        "client_prompt_requested" | "client_perform_requested" | "client_call_requested" => {
+            let id = event["payload"]["call_id"].as_str().filter(|id| !id.is_empty())?;
+            Some(decline(id, why))
+        }
+        _ => None,
+    }
+}
+
 /// The `call_id` of a `client_prompt_ended` payload: the prompt to close
 /// without answering.
 pub fn ended(payload: &Value) -> Option<&str> {
