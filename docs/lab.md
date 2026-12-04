@@ -629,15 +629,21 @@ do not use the installed Rex binary.
 To request a copy, set `SSH_TARGET` to your SSH alias or `user@host` and
 `REMOTE_LAB_REX` to the absolute path of your dedicated fixture on that
 machine. Set up the known host key and an existing, non-symlinked
-`~/.local/share/` before copying:
+`~/.local/share/` that no other user can write to before copying:
 
 ```sh
 tools/lab/hardware/stage.sh --copy-to "$SSH_TARGET" --remote-rex "$REMOTE_LAB_REX"
 ```
 
 Only that target is checked. One SSH command checks the fixture path without
-running it, creates a new private directory under `~/.local/share/`, and
-unpacks and verifies the kit there. The destination needs `tar` and `sha256sum`.
+running it and checks that `~/.local/share/` and the directories above it are
+owned by you or root and are not writable by other users. A directory with the
+sticky bit set (such as a 1777 `/tmp`-style directory) is accepted, as the lab
+runner does. If the destination's `find` cannot run the check, staging refuses.
+It then creates a new private directory under `~/.local/share/`, and unpacks
+and verifies the kit there. The kit is sent only after those checks pass, so a
+refused copy transfers nothing. The destination needs `tar`, `sha256sum` and a
+`find` with `-maxdepth` and `-user`.
 Staging does not fall back to another transport, open a Rex session, or
 install into `.local/bin` or `.config`. If the copy cannot
 be confirmed, inspect the named directory on the destination for a partial

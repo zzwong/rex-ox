@@ -1,4 +1,6 @@
 import json
+import shutil
+import signal
 import os
 import stat
 import subprocess
@@ -12,9 +14,21 @@ TARGET = "tester@fixture.invalid"
 
 
 class HardwareStageTests(unittest.TestCase):
+    @staticmethod
+    def remove_tree(root):
+        for path, dirs, _ in os.walk(root):
+            for d in dirs:
+                try:
+                    os.chmod(os.path.join(path, d), 0o700)
+                except OSError:
+                    pass
+        shutil.rmtree(root, ignore_errors=True)
+
     def stage(self, *args, ssh_status=0, noisy=False, interrupted=False, fixture="dedicated",
-              symlink_share=False, collision=False, clients=True, long_tmpdir=False):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp")))
+              symlink_share=False, collision=False, clients=True, long_tmpdir=False, share_mode=None,
+              local_mode=None, root_mode=None, broken_find=False, share_foreign=False):
+        root = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or "/var/tmp"))
+        self.addCleanup(self.remove_tree, root)
         release = root / "target/release"
         release.mkdir(parents=True)
         if clients:
@@ -36,6 +50,12 @@ class HardwareStageTests(unittest.TestCase):
             (remote / ".local/share").symlink_to(release, target_is_directory=True)
         else:
             (remote / ".local/share").mkdir()
+            if share_mode is not None:
+                (remote / ".local/share").chmod(share_mode)
+        if local_mode is not None:
+            (remote / ".local").chmod(local_mode)
+        if root_mode is not None:
+            remote.chmod(root_mode)
         rex = remote / "fixture's rex"
         if fixture == "dedicated":
             rex.write_text(fake_rex)
@@ -61,8 +81,12 @@ with open(os.environ["CALLS"], "a") as log:
 if name == "ssh":
     if status := int(os.environ["SSH_STATUS"]):
         sys.exit(status)
-    payload = sys.stdin.buffer.read()
-    kit = payload.split(b"\n", 2)[1].decode()
+    # Stream like ssh does: forward the two header lines, wait for the receiver's first reply
+    # line, and only then pass on the rest of the sender's input. Anything the sender writes
+    # after a refusal (or before a reply) is counted in SENT.
+    stdin = sys.stdin.buffer
+    header = stdin.readline() + stdin.readline()
+    kit = header.split(b"\n")[1].decode()
     other = Path(os.environ["SFTP_START"])
     (other / kit).mkdir()
     if os.environ["COLLISION"] == "1":
@@ -71,11 +95,29 @@ if name == "ssh":
         (existing / "prior").write_text("leave this alone")
     interrupted = os.environ["INTERRUPTED"] == "1"
     home = os.environ["REMOTE"]
-    result = subprocess.run(["sh", "-c", args[-1]], input=payload[:2048] if interrupted else payload,
-                            env=os.environ | {"HOME": home, "CDPATH": str(other)}, cwd=home)
+    child = subprocess.Popen(["sh", "-c", args[-1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env=os.environ | {"HOME": home, "CDPATH": str(other)}, cwd=home)
+    child.stdin.write(header)
+    child.stdin.flush()
+    first = child.stdout.readline()
+    sys.stdout.buffer.write(first)
+    sys.stdout.flush()
+    if first.strip() == b"ready":
+        rest = stdin.read()
+        child.stdin.write(rest[:2048] if interrupted else rest)
+    else:
+        leaked = len(stdin.read())
+        with open(os.environ["SENT"], "w") as sent:
+            sent.write(str(leaked))
+    try:
+        child.stdin.close()
+    except BrokenPipeError:
+        pass
+    sys.stdout.buffer.write(child.stdout.read())
+    result = child.wait()
     if os.environ["NOISY"] == "1":
         print("extra output")
-    sys.exit(124 if interrupted else result.returncode)
+    sys.exit(124 if interrupted else result)
 if name == "scp":
     source = Path(args[-2])
     destination = Path(os.environ["SFTP_START"]) / args[-1].split(":", 1)[1]
@@ -86,16 +128,39 @@ sys.exit(97)
         dispatcher.chmod(0o700)
         for name in ("ssh", "scp", "timeout", "cc", "rex", "cargo", "curl", "wget", "getent"):
             (stubs / name).symlink_to(dispatcher)
+        if broken_find:
+            (stubs / "find").write_text("#!/bin/sh\necho 'find: unknown predicate' >&2\nexit 1\n")
+            (stubs / "find").chmod(0o700)
+        if share_foreign:
+            # An owner other than the user and root: the stub reports that the path fails -user.
+            (stubs / "find").write_text(
+                '#!/bin/sh\ncase "$*" in *"! -user 0"*) echo "$1";; *) exec /usr/bin/find "$@";; esac\n')
+            (stubs / "find").chmod(0o700)
         log = root / "calls"
-        result = subprocess.run([str(HARDWARE / "stage.sh"), *(str(rex) if a is None else a for a in args)],
-                                capture_output=True, text=True, timeout=10,
+        # Own session so a timeout can kill the stub ssh, receiver and tars along with stage.sh.
+        proc = subprocess.Popen([str(HARDWARE / "stage.sh"), *(str(rex) if a is None else a for a in args)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True,
                                 env=os.environ | {"HOME": str(root), "TMPDIR": str(tmp), "CALLS": str(log),
                                                   "PATH": f"{stubs}:{os.environ['PATH']}", "REMOTE": str(remote),
-                                                  "SFTP_START": str(sftp_start),
+                                                  "SFTP_START": str(sftp_start), "SENT": str(root / "sent"),
                                                   "SSH_STATUS": str(ssh_status), "NOISY": str(int(noisy)),
                                                   "INTERRUPTED": str(int(interrupted)), "COLLISION": str(int(collision)),
                                                   "CARGO_TARGET_DIR": str(release.parent)})
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        self.sent_after_refusal = int((root / "sent").read_text()) if (root / "sent").exists() else None
         return result, calls, list((tmp / "rex-hw").glob("rex-ox-kit-*"))
 
     def test_default_stages_without_contacting_any_target(self):
@@ -162,18 +227,55 @@ sys.exit(97)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("No dedicated lab server", result.stderr)
                 self.assertEqual([call[0] for call in calls], ["ssh"])
+                self.assertEqual(self.sent_after_refusal, 0, "the kit was streamed before the fixture check answered")
 
     def test_symlinked_destination_refuses_copy(self):
         result, calls, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, symlink_share=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("No fresh kit directory", result.stderr)
         self.assertEqual([call[0] for call in calls], ["ssh"])
+        self.assertEqual(self.sent_after_refusal, 0)
+
+    def test_group_or_other_writable_destination_parent_refuses_copy(self):
+        for mode in (0o770, 0o707, 0o777):
+            with self.subTest(mode=oct(mode)):
+                result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, share_mode=mode)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("writable by other users", result.stderr)
+                self.assertEqual([call[0] for call in calls], ["ssh"])
+                self.assertEqual(self.sent_after_refusal, 0)
+                self.assertEqual(list((kits[0].parent.parent / "remote/.local/share").iterdir()), [])
+
+    def test_writable_ancestor_above_the_destination_parent_refuses_copy(self):
+        for fault in ({"local_mode": 0o777}, {"root_mode": 0o770}):
+            with self.subTest(fault=fault):
+                result, calls, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, **fault)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("writable by other users", result.stderr)
+                self.assertEqual(self.sent_after_refusal, 0)
+
+    def test_destination_owned_by_another_user_refuses_copy_with_its_own_message(self):
+        result, _, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, share_foreign=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("owned by a user other than you or root", result.stderr)
+        self.assertEqual(self.sent_after_refusal, 0)
+
+    def test_destination_find_that_errors_refuses_copy(self):
+        result, _, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, broken_find=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not check", result.stderr)
+        self.assertEqual(self.sent_after_refusal, 0)
+
+    def test_sticky_shared_destination_parent_is_accepted(self):
+        result, _, _ = self.stage("--copy-to", TARGET, "--remote-rex", None, share_mode=0o1777)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_existing_destination_is_never_merged_with_or_removed(self):
         result, calls, kits = self.stage("--copy-to", TARGET, "--remote-rex", None, collision=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("No fresh kit directory", result.stderr)
         self.assertEqual([call[0] for call in calls], ["ssh"])
+        self.assertEqual(self.sent_after_refusal, 0)
         destination = kits[0].parent.parent / "remote/.local/share" / kits[0].name
         self.assertEqual([entry.name for entry in destination.iterdir()], ["prior"])
         self.assertEqual((destination / "prior").read_text(), "leave this alone")

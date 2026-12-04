@@ -55,6 +55,7 @@ except (OSError, ValueError):
 print(root)' "$repo/tools/lab" "$here" "$kit_template")
 
 bundle=
+ctl=
 verified=false
 stop_code=0
 copy_pending=false
@@ -64,6 +65,9 @@ cleanup() {
     if "$copy_pending"; then
         echo 'Copy not confirmed. Check the SSH target and its known host key.' >&2
         printf 'Check for a partial %s under ~/.local/share/ on the destination before staging again.\n' "$kit" >&2
+    fi
+    if [ -n "$ctl" ]; then
+        rm -rf -- "$ctl"
     fi
     if ! "$verified" && [ -n "$bundle" ]; then
         rm -rf -- "$bundle"
@@ -115,11 +119,16 @@ if [ -z "$ssh_target" ]; then
 fi
 
 # Reserve and unpack in the same SSH operation so the copy lands where we checked.
+# The receiver answers "ready" only after the fixture and destination checks pass, and the
+# sender streams the kit only after reading that line.
 # The two input lines are data, not shell code, and the fixture is never run.
 # shellcheck disable=SC2016
 receiver='IFS= read -r fixture && IFS= read -r kit || exit 2
     reject_fixture() { echo "fixture unavailable"; exit 3; }
     reject_directory() { echo "directory unavailable"; exit 4; }
+    reject_shared() { echo "directory shared"; exit 5; }
+    reject_owner() { echo "directory foreign"; exit 6; }
+    reject_unchecked() { echo "directory unchecked"; exit 7; }
     test -f "$fixture" && test -x "$fixture" || reject_fixture
     for installed in /usr/bin/rex /usr/local/bin/rex "$HOME/.local/bin/rex" "$(command -v rex)"; do
         if test -n "$installed" && test "$fixture" -ef "$installed"; then reject_fixture; fi
@@ -127,18 +136,51 @@ receiver='IFS= read -r fixture && IFS= read -r kit || exit 2
     umask 077
     unset TAR_OPTIONS
     test ! -L "$HOME/.local" && test ! -L "$HOME/.local/share" &&
-        cd -P -- "$HOME/.local/share" && mkdir -- "$kit" || reject_directory
+        cd -P -- "$HOME/.local/share" || reject_directory
+    me=$(id -u)
+    walk=$(pwd -P)
+    while :; do
+        # A find that errors (no -maxdepth, no find at all) must refuse, never pass.
+        foreign=$(find "$walk" -maxdepth 0 ! -user 0 ! -user "$me" -print) || reject_unchecked
+        test -z "$foreign" || reject_owner
+        open=$(find "$walk" -maxdepth 0 \( -perm -020 -o -perm -002 \) ! -perm -1000 -print) || reject_unchecked
+        test -z "$open" || reject_shared
+        test "$walk" = / && break
+        walk=$(dirname -- "$walk")
+    done
+    mkdir -- "$kit" || reject_directory
+    echo ready
+    # Stay silent until the tar is consumed: the sender does not read this output while writing.
     cd -P -- "./$kit" && tar -xf - && sha256sum --status -c SHA256SUMS || exit 1
     echo "kit received"'
 set -- -o BatchMode=yes -o ConnectTimeout=3 -o ConnectionAttempts=1 -o ClearAllForwardings=yes \
     -o ControlPath=none -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
     -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no -o RequestTTY=no -o RemoteCommand=none
+# Two FIFOs carry the conversation so the kit is written only after the receiver's first line.
+ctl=$(mktemp -d "$scratch/ctl-XXXXXX")
+mkfifo "$ctl/in" "$ctl/out"
+trap '' PIPE
 copy_pending=true
 status=0
-reply=$({ unset TAR_OPTIONS; printf '%s\n' "$remote_rex" "$kit" && tar -cf - -C "$bundle" .; } 2>/dev/null |
-    timeout 600 ssh "$@" -- "$ssh_target" "sh -c '$receiver'" 2>/dev/null) || status=$?
+timeout 600 ssh "$@" -- "$ssh_target" "sh -c '$receiver'" <"$ctl/in" >"$ctl/out" 2>/dev/null &
+ssh_pid=$!
+exec 3>"$ctl/in" 4<"$ctl/out"
+first=
+{ printf '%s\n' "$remote_rex" "$kit" >&3; } 2>/dev/null || true
+IFS= read -r first <&4 || first=
+if [ "$first" = ready ]; then
+    { unset TAR_OPTIONS; tar -cf - -C "$bundle" . >&3; } 2>/dev/null || true
+fi
+exec 3>&-
+rest=$(cat <&4)
+exec 4<&-
+wait "$ssh_pid" || status=$?
+nl='
+'
+reply=$first
+[ -z "$rest" ] || reply=$first$nl$rest
 case $status:$reply in
-    '0:kit received') copy_pending=false ;;
+    "0:ready${nl}kit received") copy_pending=false ;;
     '3:fixture unavailable')
         copy_pending=false
         echo 'No dedicated lab server at that path. Set up a separate fixture on the destination, then stage again.' >&2
@@ -146,6 +188,18 @@ case $status:$reply in
     '4:directory unavailable')
         copy_pending=false
         echo 'No fresh kit directory under ~/.local/share on the destination. Check that directory before staging again.' >&2
+        exit 1 ;;
+    '5:directory shared')
+        copy_pending=false
+        echo 'The ~/.local/share directory on the destination, or a directory above it, is writable by other users. Remove that access, then stage again.' >&2
+        exit 1 ;;
+    '6:directory foreign')
+        copy_pending=false
+        echo 'The ~/.local/share directory on the destination, or a directory above it, is owned by a user other than you or root. Fix the owner, then stage again.' >&2
+        exit 1 ;;
+    '7:directory unchecked')
+        copy_pending=false
+        echo 'The destination could not check who owns or can write to ~/.local/share and the directories above it (its find lacks -maxdepth or -user). Stage from a destination with GNU or BSD find.' >&2
         exit 1 ;;
     *) exit 1 ;;
 esac

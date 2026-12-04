@@ -11,6 +11,7 @@ launch is source only; older entries describe development before that launch.
 - Find third-party source licences and credits in the checkout and source archive.
 - Relaunch Rex to raise the last focused workspace on the same desktop and profile without attaching a second client (#1220).
 - Stage the hardware test kit locally by default. To copy it, choose an SSH target with its own lab server (#1262).
+- Hardware staging checks the destination before sending the kit, so a missing lab server or a `~/.local/share` (or ancestor) owned by another user or writable by others without the sticky bit is refused without copying anything (#1295).
 - Show the Rex icon for workspace, Settings, About, and Diagnostics windows in X11 task switchers (#1224).
 - Find announces the current match or no matches to screen readers and exposes Find Previous, Find Next, and Done (#1139).
 - Clear the Change Session or Settings search in one click and keep typing in the same field (#1114).
