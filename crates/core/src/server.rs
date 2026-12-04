@@ -147,19 +147,7 @@ pub fn host_part(address: &str) -> Option<String> {
     match Target::parse(address.trim()).ok()? {
         Target::Unix(_) => None,
         Target::Net { host, .. } => Some(host),
-        Target::Ssh(target) => {
-            let host = target.host();
-            // The SSH destination retains brackets around literals with a port.
-            if let Some(bracketed) = host.strip_prefix('[') {
-                let (literal, suffix) = bracketed.split_once(']')?;
-                if !suffix.is_empty() {
-                    suffix.strip_prefix(':')?.parse::<u16>().ok()?;
-                }
-                literal.parse::<std::net::Ipv6Addr>().ok()?;
-                return Some(literal.to_owned());
-            }
-            Some(host.to_owned())
-        }
+        Target::Ssh(target) => Some(target.host().to_owned()),
     }
 }
 
@@ -180,7 +168,7 @@ pub fn permission_endpoint(raw: &str) -> Option<String> {
     match Target::parse(raw.trim()).ok()? {
         Target::Unix(path) => path.starts_with('/').then(|| format!("unix://{path}")),
         // OpenSSH can pass the original destination to a proxy command (%n).
-        Target::Ssh(t) => Some(ssh_address(&t.dest, t.port, t.socket.as_deref())),
+        Target::Ssh(t) => Some(ssh_address(&t, t.host())),
         target => Some(canonical_target(target)),
     }
 }
@@ -200,19 +188,29 @@ fn canonical_target(target: Target) -> String {
         }
         // The port stays as written: without one, ~/.ssh/config may pick a
         // port other than 22, so the two aren't known to be the same server.
-        Target::Ssh(t) => {
-            let dest = match t.dest.rsplit_once('@') {
-                Some((user, host)) => format!("{user}@{}", host.to_ascii_lowercase()),
-                None => t.dest.to_ascii_lowercase(),
-            };
-            ssh_address(&dest, t.port, t.socket.as_deref())
-        }
+        Target::Ssh(t) => ssh_address(&t, &t.host().to_ascii_lowercase()),
     }
 }
 
-fn ssh_address(dest: &str, port: Option<u16>, socket: Option<&str>) -> String {
-    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
-    format!("ssh://{dest}{port}{}", socket.unwrap_or_default())
+fn ssh_address(target: &crate::ssh::SshTarget, host: &str) -> String {
+    let mut address = String::from("ssh://");
+    if let Some((user, _)) = target.dest.rsplit_once('@') {
+        address.push_str(user);
+        address.push('@');
+    }
+    if target.bracketed {
+        address.push('[');
+    }
+    address.push_str(host);
+    if target.bracketed {
+        address.push(']');
+    }
+    if let Some(port) = target.port {
+        address.push(':');
+        address.push_str(&port.to_string());
+    }
+    address.push_str(target.socket.as_deref().unwrap_or_default());
+    address
 }
 
 /// Whether `a` and `b` refer to the same Rex server address.
@@ -456,6 +454,9 @@ mod tests {
             ("ws://BUILD:80/", "http://build"),
             ("https://[::1]:7297", "https://[::1]:7297"),
             ("ssh://User@BUILD:2222/lab/rex.sock", "ssh://User@BUILD:2222/lab/rex.sock"),
+            ("ssh://User@[FD7A::1]:2222/lab/rex.sock", "ssh://User@[FD7A::1]:2222/lab/rex.sock"),
+            ("ssh://User@[FD7A::1]/lab/rex.sock", "ssh://User@[FD7A::1]/lab/rex.sock"),
+            ("ssh://User@FD7A::1/lab/rex.sock", "ssh://User@FD7A::1/lab/rex.sock"),
             ("ssh://build", "ssh://build"),
             ("ssh://build:22", "ssh://build:22"),
         ];
@@ -480,6 +481,9 @@ mod tests {
         assert!(same_server("ssh://Studio", "ssh://studio/"));
         assert!(!same_server("ssh://studio:2222", "ssh://studio"));
         assert!(!same_server("ssh://Alice@studio", "ssh://alice@studio"));
+        assert_eq!(canonical_address("ssh://User@[FD7A::1]:2222/Lab.sock"), "ssh://User@[fd7a::1]:2222/Lab.sock");
+        assert_eq!(canonical_address("ssh://[FD7A::1]/"), "ssh://[fd7a::1]");
+        assert!(!same_server("ssh://[::1]:22", "ssh://[::1]"));
         assert_eq!(canonical_address("[::1]:7297"), "https://[::1]:7297");
         assert_eq!(canonical_address("ftp://x/"), "ftp://x");
     }

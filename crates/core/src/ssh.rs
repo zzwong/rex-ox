@@ -11,6 +11,7 @@
 use std::{
     collections::HashMap,
     fmt,
+    net::Ipv6Addr,
     path::PathBuf,
     process::Stdio,
     sync::{
@@ -30,6 +31,8 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 pub struct SshTarget {
     /// What `ssh` is given: a host or `~/.ssh/config` alias, with any user.
     pub dest: String,
+    // Preserve the address spelling when formatting an endpoint for saved permissions.
+    pub(crate) bracketed: bool,
     pub port: Option<u16>,
     /// The server's socket on the host. Without one, the default socket
     /// of the user ssh logs in as.
@@ -47,19 +50,30 @@ impl SshTarget {
             Some((user, host)) => (host, Some(user)),
             None => (authority, None),
         };
-        let (host, port) = match host_part.rsplit_once(':') {
-            Some((h, p)) if !h.contains(':') => {
-                (h, Some(p.parse::<u16>().with_context(|| format!("ssh://{rest}: bad port {p}"))?))
+        let expected = || anyhow!("ssh://{rest}: expected ssh://[user@]host[:port][/socket]");
+        let bracketed = host_part.strip_prefix('[');
+        let (host, port) = if let Some(bracketed) = bracketed {
+            let (literal, suffix) = bracketed.split_once(']').ok_or_else(expected)?;
+            literal.parse::<Ipv6Addr>().map_err(|_| expected())?;
+            let port = match suffix {
+                "" => None,
+                _ => Some(suffix.strip_prefix(':').ok_or_else(expected)?),
+            };
+            (literal, port)
+        } else {
+            match host_part.rsplit_once(':') {
+                Some((h, p)) if !h.contains(':') => (h, Some(p)),
+                _ => (host_part, None),
             }
-            _ => (host_part, None),
         };
+        let port = port.map(|p| p.parse::<u16>().with_context(|| format!("ssh://{rest}: bad port {p}"))).transpose()?;
         let bad = |c: char| c.is_whitespace() || c.is_control() || "'\"`$;&|<>\\".contains(c);
         if host.is_empty()
             || host.starts_with('-')
             || host.contains(bad)
             || user.is_some_and(|u| u.is_empty() || u.contains(bad))
         {
-            bail!("ssh://{rest}: expected ssh://[user@]host[:port][/socket]");
+            return Err(expected());
         }
         if let Some(path) = socket
             && path.contains(|c: char| c.is_control() || c == '\'')
@@ -70,7 +84,7 @@ impl SshTarget {
             Some(u) => format!("{u}@{host}"),
             None => host.to_owned(),
         };
-        Ok(Self { dest, port, socket: socket.map(str::to_owned) })
+        Ok(Self { dest, bracketed: bracketed.is_some(), port, socket: socket.map(str::to_owned) })
     }
 
     /// The host, for messages.
@@ -881,6 +895,40 @@ mod tests {
         assert_eq!(SshTarget::parse("studio/").unwrap().socket, None);
         for bad in ["", "-oProxyCommand=x", "a b", "me@", "h;rm", "h:notaport", "h/with'quote"] {
             assert!(SshTarget::parse(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn reads_bracketed_and_bare_ipv6_ssh_addresses() {
+        for (address, dest, port, socket) in [
+            ("[::1]", "::1", None, None),
+            ("[::1]:36441", "::1", Some(36441), None),
+            ("fixture@[::1]/lab.sock", "fixture@::1", None, Some("/lab.sock")),
+            ("fixture@[::1]:36441/lab.sock", "fixture@::1", Some(36441), Some("/lab.sock")),
+            ("fixture@::1/lab.sock", "fixture@::1", None, Some("/lab.sock")),
+        ] {
+            let t = SshTarget::parse(address).unwrap();
+            assert_eq!((t.dest.as_str(), t.port, t.socket.as_deref()), (dest, port, socket), "{address}");
+            assert_eq!(t.host(), "::1", "{address}");
+        }
+        for bad in ["[::1", "[not-ipv6]", "[::1]extra", "[::1]:", "[::1]:nope", "[::1]:65536"] {
+            assert!(SshTarget::parse(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn ipv6_forward_and_key_review_pass_the_port_separately() {
+        let t = SshTarget::parse("fixture@[::1]:36441/lab.sock").unwrap();
+        let forward = t.forward_args("/local.sock", t.socket.as_deref().unwrap());
+        assert!(forward.windows(2).any(|args| args == ["-L", "/local.sock:/lab.sock"]));
+        for args in [forward, review_args(&t), strict_probe_args(&t)] {
+            assert!(args.windows(2).any(|args| args == ["-p", "36441"]));
+            assert!(args.ends_with(&["--".into(), "fixture@::1".into()]));
+        }
+        let t = SshTarget::parse("fixture@[::1]").unwrap();
+        for args in [t.forward_args("/local.sock", "/lab.sock"), review_args(&t), runtime_lookup_args(&t)] {
+            assert!(!args.iter().any(|arg| arg == "-p"));
+            assert!(args.windows(2).any(|args| args == ["--", "fixture@::1"]));
         }
     }
 
