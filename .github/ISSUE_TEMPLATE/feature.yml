@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose a general improvement to the Rex Linux clients.
+description: Propose a general improvement to rex-gui or rex-tui.
 title: "Feature: "
 labels: [enhancement]
 body:

@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem with a Rex Linux client.
+description: Report a reproducible problem with rex-gui or rex-tui.
 title: "Bug: "
 labels: [bug]
 body:
@@ -11,15 +11,15 @@ body:
     id: version
     attributes:
       label: Client and version
-      description: Which client (rex-gui or rex-tui) and version are affected?
-      placeholder: rex-gui 1.2.3
+      description: Paste the output of `rex-gui --version` or `rex-tui --version`.
+      placeholder: rex-gui 0.1.11 (abc1234)
     validations:
       required: true
   - type: input
     id: environment
     attributes:
       label: Environment (if relevant)
-      description: Include your Linux distribution, display backend (Wayland or X11), and negotiated Rex API revision as relevant.
+      description: Your Linux distribution, display backend (Wayland or X11), Rex server version and negotiated Rex API revision, as relevant. In rex-gui, Copy Version Info in the command palette copies the versions and API revisions without host names.
   - type: textarea
     id: problem
     attributes:
