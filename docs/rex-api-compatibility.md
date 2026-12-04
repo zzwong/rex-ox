@@ -154,6 +154,21 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
+## Shared host edits
+
+On preview.25 at r24 and snapshot.2819 at r27, `hosts.put` replaces
+the whole entry. Rex sets `updated_at` and ignores a value sent by the
+client. The method accepts no expected timestamp, list hash, or other
+write precondition.
+
+Settings confirms the list again before submitting an edit, and keeps the
+draft open if either the confirmation or a newer list already seen by
+Settings makes the edit stale. The
+[delayed-list lab](lab.md#check-a-concurrent-shared-host-edit) checks that
+the second client's endpoints survive. An edit made between the last
+list check and the server applying `hosts.put` can still be overwritten.
+Closing that gap requires a server-side conditional write.
+
 ## Shared terminal ownership
 
 Two persistent control clients used one private Unix server and the same local

@@ -230,6 +230,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.home_sync = home_sync;
+        self.observe_host_edit_list();
         cx.notify();
     }
 
@@ -289,6 +290,7 @@ impl SettingsWindow {
                         return;
                     }
                 };
+                sw.observe_host_edit_list();
                 publish_home_list_read(&report, &sw.local_server, cx);
                 if removed.iter().any(|a| a.starts_with("ssh://")) {
                     Self::prune_ssh_tunnels_now(cx);

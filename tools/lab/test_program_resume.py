@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from relay import held_delay, note_request, pump
 from resume_audit import RECORDS, block_tag, summary
@@ -20,7 +20,7 @@ PRIVATE = "fixture-sensitive-value"
 class ResumeAuditTests(unittest.TestCase):
     def test_counts_requests_without_dumping_arguments_or_unrecognized_methods(self):
         request = {"type": "request", "payload": {"block_id": BLOCK, "args": [PRIVATE]}}
-        for method in ("client.key", RECORDS, "session.create", "com.superlogical.fs.download_begin",
+        for method in ("client.key", "hosts.put", RECORDS, "session.create", "com.superlogical.fs.download_begin",
                        "com.superlogical.fs.upload_begin"):
             self.assertEqual(summary({**request, "method": method}, True), f"request {method} block={TAG}")
         for method in ("write", "program_resume_records", "resize", PRIVATE):
@@ -93,12 +93,15 @@ class RelayPumpTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_eof()
         writer = Mock(drain=AsyncMock(), **{"can_write_eof.return_value": True, "is_closing.return_value": False})
         dropped = asyncio.Event()
-        with patch("relay.log", side_effect=lambda _: dropped.set()) as log:
+        with patch("relay.log", side_effect=lambda line: "dropped" in line and dropped.set()) as log:
             await pump("conn 1 control down", reader, writer, "control", 0, False, {"fixture-id": 20}, False, set())
             await asyncio.wait_for(dropped.wait(), timeout=1)
         writer.write.assert_called_once_with(head)
         writer.write_eof.assert_called_once_with()
-        log.assert_called_once_with("conn 1 control down dropped the held reply after disconnect")
+        self.assertEqual(log.call_args_list, [
+            call("conn 1 control down captured the held reply"),
+            call("conn 1 control down dropped the held reply after disconnect"),
+        ])
 
 
 class ResumeFixtureTests(unittest.TestCase):

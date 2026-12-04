@@ -5,7 +5,8 @@ from uuid import UUID
 
 RECORDS = "com.superlogical.terminal.program_resume_records"
 REQUESTS = frozenset({
-    "client.key", "client.keymap", "client.perform", "client.reply", "data.connect", "hosts.list", "server.version",
+    "client.key", "client.keymap", "client.perform", "client.reply", "data.connect", "hosts.list", "hosts.put",
+    "server.version",
     "session.attach", "session.attach_all", "session.bootstrap", "session.list", "session.view",
     "session.create", "session.new_window", "session.new_block", "session.new_tiled_block",
     "session.focus_block", "session.focus_window", "session.own_block", "session.disown_block", "block.close",

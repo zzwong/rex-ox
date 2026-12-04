@@ -1,11 +1,11 @@
 use gpui_kit::{App, Context, Window, WindowHandle};
-use rex_core::hosts::{HostsError, PutCheckedOutcome, ServerHost};
+use rex_core::hosts::{HOST_LIST_CHANGED, HostEditPreflight, HostPutResponse, HostsError, ServerHost};
 
 #[cfg(test)]
 use super::host_discovery;
 use super::{KeyReview, Modal, Page, Section, SettingsWindow, host_add, ssh_target};
 use crate::{
-    home_sync::{HOST_WRITES, SyncedHostMeta},
+    home_sync::{HOME_SYNC_TIMEOUT, HOST_WRITES, HomeSyncState, SyncedHostMeta},
     settings::{HostIcon, RemoteHost, Settings},
     workspace::workspace_windows,
 };
@@ -54,6 +54,22 @@ pub struct HostEditContext {
     pub is_local_server: bool,
     pub source: Option<String>,
     pub guard: rex_core::hosts::EditGuard,
+    conflict: Option<String>,
+}
+
+impl HostEditContext {
+    fn observe_list(&mut self, home: &HomeSyncState) {
+        let hash = if self.is_local_server { &home.local_hash } else { &home.home_hash };
+        let home_changed = !self.is_local_server
+            && home.home_canonical.as_ref().is_some_and(|origin| *origin != self.origin_canonical);
+        if home_changed || matches!((&self.guard.expected_list_hash, hash), (Some(old), Some(new)) if old != new) {
+            self.invalidate(HOST_LIST_CHANGED);
+        }
+    }
+
+    fn invalidate(&mut self, reason: &str) {
+        self.conflict.get_or_insert_with(|| format!("{reason} Your draft is still here. Reopen Edit to try again."));
+    }
 }
 
 fn publish_confirmed_edit(
@@ -125,11 +141,11 @@ fn finish_shared_edit(
     edit: &HostEditContext,
     address: String,
     icon: HostIcon,
-    result: Result<PutCheckedOutcome, HostsError>,
+    result: Result<HostPutResponse, HostsError>,
     cx: &mut App,
 ) {
     match result {
-        Ok(PutCheckedOutcome::Saved { response, .. }) => {
+        Ok(response) => {
             let saved = publish_confirmed_edit(edit, response.host, address, icon, cx);
             let _ = source.update(cx, |sw, _, cx| {
                 let active = sw.is_saving_host_form(form);
@@ -160,28 +176,14 @@ fn finish_shared_edit(
                 sw.sync_home_hosts(true, cx);
             });
         }
-        Ok(PutCheckedOutcome::ConcurrentConflict { reason, fresh_list }) => {
-            let _ = source.update(cx, |sw, window, cx| {
-                if !sw.is_saving_host_form(form) {
-                    return;
-                }
-                sw.host_saving = false;
-                // Only a name clash leaves the same baseline valid for another Save.
-                let changed = edit.guard.conflict(&fresh_list).is_some();
-                sw.refresh_edit_form_from_list(edit, &fresh_list, changed, window, cx);
-                sw.host_error = Some(if changed {
-                    format!("{reason} The form now shows the server's version; save again to replace it.")
-                } else {
-                    reason
-                });
-                cx.notify();
-            });
-        }
         Err(err) => {
             let _ = source.update(cx, |sw, _, cx| {
                 if sw.is_saving_host_form(form) {
                     sw.host_saving = false;
                     sw.host_error = Some(err.user_message());
+                    if matches!(err, HostsError::Conflict(_)) {
+                        sw.sync_home_hosts(true, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -331,7 +333,18 @@ impl SettingsWindow {
     /// Whether Save can go ahead: a synced host's form needs to know what the
     /// host looked like when it opened, to refuse overwriting a newer change.
     pub fn host_form_ready(&self) -> bool {
-        !self.host_guard_loading && self.host_edit_guard.as_ref().is_none_or(|c| c.guard.has_baseline())
+        !self.host_guard_loading
+            && self.host_edit_guard.as_ref().is_none_or(|c| c.guard.has_baseline() && c.conflict.is_none())
+    }
+
+    pub(super) fn host_edit_conflict(&self) -> Option<&str> {
+        self.host_edit_guard.as_ref()?.conflict.as_deref()
+    }
+
+    pub(super) fn observe_host_edit_list(&mut self) {
+        if let Some(edit) = &mut self.host_edit_guard {
+            edit.observe_list(&self.home_sync);
+        }
     }
 
     /// What saving needs to know about the synced host `h`, or `None` for a
@@ -343,7 +356,14 @@ impl SettingsWindow {
             .map(|m| m.origin_canonical.clone())
             .or_else(|| h.home_key.clone())
             .unwrap_or_else(|| self.home_sync.home_canonical.clone().unwrap_or_default());
-        let is_local_server = meta.is_some_and(|m| m.is_local_server);
+        // A paused home can leave cached local rows without in-memory metadata.
+        let is_local_server = meta.map_or_else(
+            || {
+                self.home_sync.home_canonical.as_deref() != Some(origin_canonical.as_str())
+                    && origin_canonical == rex_core::server::canonical_address(&self.local_server)
+            },
+            |m| m.is_local_server,
+        );
         let origin_address = meta.map(|m| m.origin_address.clone()).unwrap_or_else(|| {
             if self.home_sync.home_canonical.as_deref() == Some(origin_canonical.as_str()) {
                 self.home_sync.home_endpoint.clone().unwrap_or_else(|| self.local_server.clone())
@@ -359,6 +379,7 @@ impl SettingsWindow {
             origin_canonical,
             is_local_server,
             source: meta.and_then(|m| m.source.clone()),
+            conflict: None,
             guard: rex_core::hosts::EditGuard {
                 id: h.id.clone(),
                 expected_updated_at: meta.and_then(|m| m.updated_at.clone()),
@@ -396,9 +417,11 @@ impl SettingsWindow {
                     return;
                 }
                 sw.host_guard_loading = false;
-                match res {
-                    Ok(list) => sw.refresh_edit_form_from_list(&ctx, &list, true, window, cx),
-                    Err(err) => sw.host_error = Some(err.user_message()),
+                if sw.host_edit_conflict().is_none() {
+                    match res {
+                        Ok(list) => sw.refresh_edit_form_from_list(&ctx, &list, true, window, cx),
+                        Err(err) => sw.host_error = Some(err.user_message()),
+                    }
                 }
                 cx.notify();
             });
@@ -502,6 +525,7 @@ impl SettingsWindow {
             fresh_list,
             &self.data.remote_hosts,
         );
+        self.observe_host_edit_list();
         self.sync_home_state_to_workspaces(cx);
         true
     }
@@ -509,7 +533,9 @@ impl SettingsWindow {
     pub fn save_host(&mut self, editing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(test)]
         host_discovery::tests::NoHostOperations::assert_allowed(cx, "Settings Save");
+        self.observe_host_edit_list();
         if self.host_saving || !self.host_form_ready() {
+            cx.notify();
             return;
         }
         let name = self.host_name_input.read(cx).value().trim().to_owned();
@@ -553,9 +579,8 @@ impl SettingsWindow {
 
         let endpoint_issue = rex_core::hosts::check_home_endpoint(&address).err();
         let icon = self.host_icon;
-        let label = self.client_label();
 
-        // Editing a synced host pushes to the server it came from, after checking nobody changed it since.
+        // A shared host must be written back to its origin.
         if let Some(ctx) = edit_ctx {
             match endpoint_issue {
                 Some(
@@ -584,50 +609,7 @@ impl SettingsWindow {
                 return;
             }
 
-            let key = host_add::HostWrite::Edit { origin: ctx.origin_canonical.clone(), id };
-            if let Err(message) = cx.default_global::<host_add::PendingWrites>().begin(&key) {
-                self.host_error = Some(message);
-                cx.notify();
-                return;
-            }
-            self.host_saving = true;
-            self.host_error = None;
-            cx.notify();
-
-            let (rt, _) = Self::workspace_context(cx);
-            let close_ssh = rt.is_none() && ctx.origin_address.trim().starts_with("ssh://");
-            let guard = ctx.guard.clone();
-            let origin_address = ctx.origin_address.clone();
-            let addr_req = address.clone();
-            HOST_WRITES.note_write();
-            let rx = Self::spawn_bg(rt, close_ssh, async move {
-                rex_core::hosts::put_checked_endpoint(
-                    &origin_address,
-                    "rex-gui",
-                    label.as_deref(),
-                    Some(&guard),
-                    &name,
-                    &addr_req,
-                    Some(icon.key()),
-                    None,
-                    crate::home_sync::HOME_SYNC_TIMEOUT,
-                )
-                .await
-            });
-            let source = self.window_handle;
-            let form = self.host_discovery.form;
-            // A confirmed edit must reach the shared settings even if this window closes.
-            cx.spawn(async move |_, cx| {
-                let result = rx.await.unwrap_or(Err(HostsError::UnconfirmedWrite { fresh_list: None }));
-                cx.update(|cx| {
-                    HOST_WRITES.note_write();
-                    let unresolved = matches!(result, Err(HostsError::UnconfirmedWrite { fresh_list: None }));
-                    cx.global_mut::<host_add::PendingWrites>()
-                        .finish(key, unresolved.then(|| ctx.origin_canonical.clone()));
-                    finish_shared_edit(source, form, &ctx, address, icon, result, cx);
-                });
-            })
-            .detach();
+            self.save_shared_host(ctx, name, address, icon, cx);
             return;
         }
 
@@ -642,6 +624,133 @@ impl SettingsWindow {
             return;
         }
         self.save_host_locally(&id, name, address, cx);
+    }
+
+    fn save_shared_host(
+        &mut self,
+        ctx: HostEditContext,
+        name: String,
+        address: String,
+        icon: HostIcon,
+        cx: &mut Context<Self>,
+    ) {
+        let key = host_add::HostWrite::Edit { origin: ctx.origin_canonical.clone(), id: ctx.original.id.clone() };
+        if let Err(message) = cx.default_global::<host_add::PendingWrites>().begin(&key) {
+            self.host_error = Some(message);
+            cx.notify();
+            return;
+        }
+        self.host_saving = true;
+        self.host_error = None;
+        cx.notify();
+
+        let form = self.host_discovery.form;
+        let source = self.window_handle;
+        let label = self.client_label();
+        let (rt, _) = Self::workspace_context(cx);
+        let close_ssh = rt.is_none() && ctx.origin_address.trim().starts_with("ssh://");
+        let request = ctx.clone();
+        let preflight_address = address.clone();
+        let preflight_label = label.clone();
+        let preflight = Self::spawn_bg(rt.clone(), close_ssh, async move {
+            rex_core::hosts::prepare_host_edit(
+                &request.origin_address,
+                "rex-gui",
+                preflight_label.as_deref(),
+                &request.guard,
+                &name,
+                &preflight_address,
+                Some(icon.key()),
+                HOME_SYNC_TIMEOUT,
+            )
+            .await
+        });
+        // Dispatch requires the original form, but a confirmed write must reach the shared settings even if it closes.
+        cx.spawn(async move |_, cx| {
+            let ready = preflight.await.unwrap_or(Err(HostsError::Connect(rex_core::control::ProbeError::Unavailable)));
+            let write = cx.update(|cx| {
+                let payload = source
+                    .update(cx, |sw, window, cx| {
+                        if !sw.is_saving_host_form(form) {
+                            return None;
+                        }
+                        let payload = sw.checked_host_edit(&ctx, ready, window, cx);
+                        if payload.is_none() {
+                            sw.host_saving = false;
+                            cx.notify();
+                        }
+                        payload
+                    })
+                    .ok()
+                    .flatten();
+                let Some(payload) = payload else {
+                    cx.global_mut::<host_add::PendingWrites>().finish(key.clone(), None);
+                    SettingsWindow::prune_after_host_rpc(&ctx.origin_address, cx);
+                    return None;
+                };
+                let origin = ctx.origin_address.clone();
+                HOST_WRITES.note_write();
+                Some(Self::spawn_bg(rt, close_ssh, async move {
+                    rex_core::hosts::put_endpoint(&origin, "rex-gui", label.as_deref(), payload, HOME_SYNC_TIMEOUT)
+                        .await
+                }))
+            });
+            let Some(write) = write else { return };
+            let result = write.await.unwrap_or(Err(HostsError::UnconfirmedWrite { fresh_list: None }));
+            cx.update(|cx| {
+                HOST_WRITES.note_write();
+                let unresolved = matches!(result, Err(HostsError::UnconfirmedWrite { fresh_list: None }));
+                cx.global_mut::<host_add::PendingWrites>()
+                    .finish(key, unresolved.then(|| ctx.origin_canonical.clone()));
+                finish_shared_edit(source, form, &ctx, address, icon, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn checked_host_edit(
+        &mut self,
+        ctx: &HostEditContext,
+        ready: Result<HostEditPreflight, HostsError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<serde_json::Value> {
+        self.observe_host_edit_list();
+        let edit = self.host_edit_guard.as_mut()?;
+        if edit.conflict.is_some() {
+            return None;
+        }
+        // The settings and list metadata can arrive separately.
+        if !self
+            .data
+            .remote_hosts
+            .iter()
+            .any(|h| h.id == ctx.original.id && h.home_key.as_deref() == Some(&ctx.origin_canonical))
+        {
+            edit.invalidate(HOST_LIST_CHANGED);
+            return None;
+        }
+        if !ctx.is_local_server && self.data.is_host_paused(&ctx.origin_address) {
+            self.host_error = Some("The home server is paused; resume it before editing shared hosts.".to_owned());
+            return None;
+        }
+        match ready {
+            Ok(HostEditPreflight::Ready { payload }) => Some(payload),
+            Ok(HostEditPreflight::Conflict { list, reason, stale: true }) => {
+                edit.invalidate(reason);
+                self.reconcile_from_single_server_list(ctx, &list, cx);
+                None
+            }
+            Ok(HostEditPreflight::Conflict { list, reason, stale: false }) => {
+                self.refresh_edit_form_from_list(ctx, &list, false, window, cx);
+                self.host_error = Some(reason.to_owned());
+                None
+            }
+            Err(err) => {
+                self.host_error = Some(err.user_message());
+                None
+            }
+        }
     }
 
     pub(super) fn reset_host_probes(&mut self) {
@@ -742,7 +851,7 @@ mod startup_host_busy_tests;
 mod host_edit_tests {
     use super::super::host_edit_tests::with_saved_remote;
     use super::super::{HostTest, host_add::INVALID_HOST_ADDRESS};
-    use super::{HostIcon, PutCheckedOutcome, Settings, SyncedHostMeta, finish_shared_edit, workspace_windows};
+    use super::{HostEditPreflight, HostIcon, Settings, SyncedHostMeta, finish_shared_edit, workspace_windows};
     use rex_core::hosts::parse_host_put_response;
     use serde_json::json;
 
@@ -756,7 +865,7 @@ mod host_edit_tests {
                 "hash": label,
             }))
             .unwrap();
-            Ok(PutCheckedOutcome::Saved { response, fresh_list: None })
+            Ok(response)
         };
         with_saved_remote(
             module_path!(),
@@ -889,6 +998,81 @@ mod host_edit_tests {
                             assert_eq!(sw.host_name_input.read(cx).value(), "New name");
                             assert_eq!(Settings::load().remote_hosts[0].address, "new.example.test");
                         }
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn cached_local_edit_uses_the_local_list_while_home_is_paused() {
+        with_saved_remote(
+            module_path!(),
+            "cached_local_edit_uses_the_local_list_while_home_is_paused",
+            |settings, cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        let local = rex_core::server::canonical_address(&sw.local_server);
+                        sw.data.remote_hosts[0].home_key = Some(local);
+                        sw.home_sync.home_canonical = Some("https://home.example.test".to_owned());
+                        sw.home_sync.status = crate::home_sync::HomeSyncStatus::PausedHome;
+                        let ctx = sw.host_edit_context(&sw.data.remote_hosts[0]).unwrap();
+                        let list = rex_core::hosts::parse_host_list_response(&serde_json::json!({
+                            "hash": "local",
+                            "hosts": [{"id": "remote", "label": "Remote", "endpoints": ["remote.example.test"]}]
+                        }))
+                        .unwrap();
+                        sw.refresh_edit_form_from_list(&ctx, &list, true, window, cx);
+                        sw.observe_host_edit_list();
+                        assert!(sw.host_form_ready());
+                        assert_eq!(sw.home_sync.local_hash.as_deref(), Some("local"));
+                        assert!(sw.home_sync.home_hash.is_none());
+                    })
+                    .unwrap();
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_new_home_generation_blocks_a_prepared_edit_and_preserves_the_draft() {
+        with_saved_remote(
+            module_path!(),
+            "a_new_home_generation_blocks_a_prepared_edit_and_preserves_the_draft",
+            |settings, cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        let origin = "https://home.example.test";
+                        let addr = "remote.example.test";
+                        let list = rex_core::hosts::parse_host_list_response(&serde_json::json!({
+                            "hash": "before",
+                            "hosts": [{"id": "remote", "label": "Remote", "endpoints": [addr]}]
+                        }))
+                        .unwrap();
+                        sw.data.remote_hosts[0].home_key = Some(origin.to_owned());
+                        sw.home_sync.home_canonical = Some(origin.to_owned());
+                        sw.home_sync.home_hash = Some(list.hash.clone());
+                        sw.home_sync.meta.insert(
+                            "remote".into(),
+                            SyncedHostMeta::from_server_host(origin, origin, false, &list.hosts[0]),
+                        );
+                        sw.open_host_modal(Some("remote".into()), window, cx);
+                        sw.host_name_input.update(cx, |input, cx| input.set_value("Draft".to_owned(), window, cx));
+                        let edit = sw.host_edit_guard.clone().unwrap();
+                        let mut newer = sw.home_sync.clone();
+                        newer.local_hash = Some("unrelated".to_owned());
+                        sw.sync_home_state_from_workspace(newer.clone(), cx);
+                        assert!(sw.host_form_ready());
+
+                        newer.home_hash = Some("after".to_owned());
+                        sw.sync_home_state_from_workspace(newer, cx);
+                        let payload = serde_json::json!({"label": "Draft", "endpoints": [addr]});
+                        assert!(
+                            sw.checked_host_edit(&edit, Ok(HostEditPreflight::Ready { payload }), window, cx).is_none()
+                        );
+                        assert!(!sw.host_form_ready());
+                        assert!(sw.host_edit_conflict().is_some());
+                        assert_eq!(sw.host_name_input.read(cx).value().as_ref(), "Draft");
+                        assert_eq!(sw.host_address_input.read(cx).value().as_ref(), addr);
                     })
                     .unwrap();
             },

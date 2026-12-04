@@ -459,6 +459,7 @@ async def pump(name: str, reader, writer, kind: str, born: int, upward: bool, he
                     delivery.add_done_callback(deliveries.discard)
                     continue
                 elif held and (ms := held_delay(msg, held)) is not None:
+                    log(f"{name} captured the held reply")
                     asyncio.create_task(late(unit, ms))
                     continue
             writer.write(unit)

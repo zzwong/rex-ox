@@ -1821,8 +1821,9 @@ impl SettingsWindow {
             Some((list, None)) => (Some(list), None),
             None => (None, None),
         };
+        let more_id = SharedString::from(format!("rh-more-{}", host.id));
         let more = kit::more_button(
-            SharedString::from(format!("rh-more-{}", host.id)),
+            more_id.clone(),
             &host.name,
             button_menu.is_some(),
             theme,
@@ -1836,7 +1837,7 @@ impl SettingsWindow {
         // stop them spacing those lines out, so a row with Retry is as tall
         // as one without.
         let more = div().flex_shrink_0().my(px(-5.0)).child(kit::pull_down(
-            self.secondary_element(more, cx),
+            crate::bounds::watching(self.secondary_element(more, cx), more_id),
             26.0,
             button_menu,
         ));
@@ -2115,6 +2116,7 @@ impl SettingsWindow {
                 }
             }),
         );
+        let edit_conflict = self.host_edit_conflict();
         let status = match (&self.host_error, &self.host_test) {
             (Some(error), _) => Some((error.clone(), color(theme.danger))),
             (None, HostTest::Idle | HostTest::Running { .. }) => None,
@@ -2172,7 +2174,10 @@ impl SettingsWindow {
                     .track_scroll(&self.host_discovery.fields_scroll)
             })
             .child(labeled_field("Address", "host-address-box", 240.0, &self.host_address_input, theme))
-            .child(labeled_field("Name", "host-name-box", 240.0, &self.host_name_input, theme))
+            .child(crate::bounds::watching(
+                labeled_field("Name", "host-name-box", 240.0, &self.host_name_input, theme),
+                "host-name-box",
+            ))
             .when(adding, |d| {
                 d.child(self.render_tailnet(theme, cx).unwrap_or_else(|| div().into_any_element())).child(
                     div()
@@ -2206,6 +2211,12 @@ impl SettingsWindow {
             }))
             .children(verified)
             .children(review)
+            .children(edit_conflict.map(|text| {
+                crate::bounds::watching(
+                    div().text_size(px(11.5)).text_color(color(theme.danger)).child(text.to_owned()),
+                    "host-edit-conflict",
+                )
+            }))
             .into_any_element();
 
         let testing = matches!(self.host_test, HostTest::Testing);

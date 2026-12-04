@@ -662,74 +662,53 @@ impl EditGuard {
         let Some(current) = fresh.hosts.iter().find(|h| h.id == self.id) else {
             return Some("This host was removed on the server while you were editing it.");
         };
-        let modified = if self.expected_updated_at.is_some() {
-            current.updated_at != self.expected_updated_at
-        } else {
-            current.updated_at.is_some()
-                || (self.expected_list_hash.as_deref() != Some(fresh.hash.as_str())
-                    && self.expected_raw.as_ref() != Some(&current.raw))
-        };
+        let modified = !self.has_baseline()
+            || current.updated_at != self.expected_updated_at
+            || self.expected_raw.as_ref().is_some_and(|raw| raw != &current.raw);
         modified.then_some("This host was modified on the server while you were editing it.")
     }
 }
 
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PutCheckedOutcome {
-    Saved { response: HostPutResponse, fresh_list: Option<HostListResponse> },
-    ConcurrentConflict { reason: String, fresh_list: HostListResponse },
+pub const HOST_LIST_CHANGED: &str = "The shared host list changed while you were editing.";
+
+pub enum HostEditPreflight {
+    Ready { payload: Value },
+    Conflict { list: HostListResponse, reason: &'static str, stale: bool },
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn put_checked_endpoint(
+pub async fn prepare_host_edit(
     server: &str,
     name: &str,
     label: Option<&str>,
-    guard: Option<&EditGuard>,
+    guard: &EditGuard,
     desired_label: &str,
     primary_endpoint: &str,
     icon: Option<&str>,
-    added_from: Option<&str>,
     timeout: Duration,
-) -> std::result::Result<PutCheckedOutcome, HostsError> {
-    let fresh_list = list_endpoint(server, name, label, timeout).await?;
-    let trimmed_label = desired_label.trim();
-
-    let (id, existing_raw) = if let Some(g) = guard {
-        let current = fresh_list.hosts.iter().find(|h| h.id == g.id);
-        let (Some(current), None) = (current, g.conflict(&fresh_list)) else {
-            let reason = g.conflict(&fresh_list).unwrap_or_default().to_owned();
-            return Ok(PutCheckedOutcome::ConcurrentConflict { reason, fresh_list });
-        };
-        let label_clash =
-            fresh_list.hosts.iter().any(|h| h.id != g.id && h.label.trim().eq_ignore_ascii_case(trimmed_label));
-        if label_clash {
-            return Ok(PutCheckedOutcome::ConcurrentConflict {
-                reason: "Another host on the server already uses that name.".to_owned(),
-                fresh_list,
-            });
-        }
-        (Some(g.id.as_str()), Some(&current.raw))
-    } else {
-        let label_clash = fresh_list.hosts.iter().any(|h| h.label.trim().eq_ignore_ascii_case(trimmed_label));
-        if label_clash {
-            return Ok(PutCheckedOutcome::ConcurrentConflict {
-                reason: "Another host on the server already uses that name.".to_owned(),
-                fresh_list,
-            });
-        }
-        (None, None)
-    };
-
-    let payload = build_put_payload(existing_raw, id, trimmed_label, primary_endpoint, icon, added_from);
-    match put_endpoint(server, name, label, payload, timeout).await {
-        Ok(response) => Ok(PutCheckedOutcome::Saved { response, fresh_list: Some(fresh_list) }),
-        Err(HostsError::Conflict(reason)) => {
-            let refreshed = list_endpoint(server, name, label, timeout).await.unwrap_or(fresh_list);
-            Ok(PutCheckedOutcome::ConcurrentConflict { reason, fresh_list: refreshed })
-        }
-        Err(err) => Err(err),
+) -> Result<HostEditPreflight, HostsError> {
+    let list = list_endpoint(server, name, label, timeout).await?;
+    if let Some(reason) = guard.conflict(&list) {
+        return Ok(HostEditPreflight::Conflict { list, reason, stale: true });
     }
+    let trimmed_label = desired_label.trim();
+    if list.hosts.iter().any(|h| h.id != guard.id && h.label.trim().eq_ignore_ascii_case(trimmed_label)) {
+        return Ok(HostEditPreflight::Conflict {
+            list,
+            reason: "Another host on the server already uses that name.",
+            stale: false,
+        });
+    }
+    // A delayed reply can carry a snapshot from before another client wrote.
+    // Check again before handing the replacement to the caller for dispatch.
+    let confirmed = list_endpoint(server, name, label, timeout).await?;
+    let reason = guard.conflict(&confirmed).or_else(|| (confirmed.hash != list.hash).then_some(HOST_LIST_CHANGED));
+    if let Some(reason) = reason {
+        return Ok(HostEditPreflight::Conflict { list: confirmed, reason, stale: true });
+    }
+    let current = confirmed.hosts.iter().find(|h| h.id == guard.id).expect("guard checked the host ID");
+    let payload = build_put_payload(Some(&current.raw), Some(&guard.id), trimmed_label, primary_endpoint, icon, None);
+    Ok(HostEditPreflight::Ready { payload })
 }
 
 #[cfg(test)]
@@ -1321,17 +1300,16 @@ mod tests {
             "hash": "hash-2"
         });
         let srv = serve_hosts(listener, server_list.clone(), Arc::clone(&puts));
-        let put = |guard: EditGuard| {
+        let prepare = |guard: EditGuard| {
             let sock = sock.clone();
             async move {
-                put_checked_endpoint(
+                prepare_host_edit(
                     &sock,
                     "rex-gui",
                     None,
-                    Some(&guard),
+                    &guard,
                     "Studio Local Edit",
                     "https://studio.ts.net",
-                    None,
                     None,
                     Duration::from_secs(2),
                 )
@@ -1346,22 +1324,23 @@ mod tests {
             expected_list_hash: Some("hash-1".into()),
             expected_raw: None,
         };
-        match put(stale).await {
-            PutCheckedOutcome::ConcurrentConflict { reason, fresh_list } => {
+        match prepare(stale).await {
+            HostEditPreflight::Conflict { reason, list, stale: true } => {
                 assert!(reason.contains("modified on the server"));
-                assert_eq!(fresh_list.hosts[0].label, "Studio External");
+                assert_eq!(list.hosts[0].label, "Studio External");
             }
-            PutCheckedOutcome::Saved { .. } => panic!("expected ConcurrentConflict"),
+            _ => panic!("expected a stale preflight"),
         }
         assert_eq!(puts.load(Ordering::SeqCst), 0);
 
         // The same server takes a put once the guard is rebuilt from its list.
         let fresh = parse_host_list_response(&server_list).unwrap();
         let rebuilt = EditGuard::from_list("host:1", &fresh).unwrap();
-        match put(rebuilt).await {
-            PutCheckedOutcome::Saved { response, .. } => assert_eq!(response.host.label, "Studio Local Edit"),
-            PutCheckedOutcome::ConcurrentConflict { reason, .. } => panic!("unexpected conflict: {reason}"),
-        }
+        let HostEditPreflight::Ready { payload } = prepare(rebuilt).await else {
+            panic!("expected preflight to accept the refreshed host");
+        };
+        let response = put_endpoint(&sock, "rex-gui", None, payload, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(response.host.label, "Studio Local Edit");
         assert_eq!(puts.load(Ordering::SeqCst), 1);
         srv.abort();
     }
