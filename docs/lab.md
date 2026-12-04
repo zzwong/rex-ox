@@ -2079,6 +2079,15 @@ launch's private XDG, shader and font cache. This does not empty the Linux
 page cache or restart the display or server. Use `--host` and `--grid-size`
 to choose the outer terminal's replies and dimensions.
 
+For a local GUI comparison, `--windows 3 --panes 1` opens two more native
+workspaces with **New Window** in the original process. Each workspace gets
+its own session and seeded pane. The lab checks native window ownership,
+focus, unique painted content, and a fresh input response on a distinct live
+attachment at the requested revision. It samples process memory once, with
+all three windows still open. The report also times opening the second and
+third windows to content and verified input. This workload does not combine
+with session switches, reconnects, remote links, profiling, or the TUI.
+
 The report measures four intervals from just before spawn or fork:
 
 | Interval | GUI (Xvfb, lavapipe, motion off) | TUI (owned PTY) |
@@ -2112,9 +2121,11 @@ client checks a certificate for the loopback address, signed by a CA
 created just for this lab. System trust does not change. Run `--link tls
 --tui PATH --grid-bin PATH --untrusted` separately to require an
 unknown-CA alert at the private listener. This Computer cannot reach the
-fixture. The relay matches the launched client's socket to its direct
-workspace attachment and negotiated revision. Its live data stream must
-carry the reply from the seeded pane before perf records the sample.
+fixture except in the three-window workload, where it uses the same audited
+relay so New Window can run the seed command. The relay matches the launched
+client's socket to its direct workspace attachment and negotiated revision.
+Its live data stream must carry the reply from the seeded pane before perf
+records the sample.
 
 `--switch` times selecting another session through the GUI sidebar or
 TUI picker until its distinct content appears. `--fault reconnect` cuts
@@ -2150,7 +2161,9 @@ strictly below the baseline's inclusive Q1. Identical binaries always
 produce `discard`. Missing pairs, unverified launches, or incomparable
 reports also produce `discard` and exit nonzero. The gate needs at least
 two pairs per pin; use 20 pairs per pin for qualification. It cannot infer
-an omitted pin.
+an omitted pin. The verdict's `workload` records the compared settings,
+including `windows`; older reports without a window count use one. Do not
+compare a multi-window report with a single-window report.
 
 ## Terminal benchmark
 

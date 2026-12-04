@@ -99,12 +99,12 @@ class Link:
             stream.seek(offset)
             return stream.read()
 
-    def prove(self, offset, session, pid, binary, reply):
+    def prove(self, offset, session, pid, binary, reply, *, distinct=False):
         require(same_process(pid, binary), "The process was not the selected client. Check the executable path.")
         rows = json.loads(self.lab.rex("api", "call", "session.list_clients",
                                        json.dumps({"session_id": session.sid})))["clients"]
         peers = process_peers(pid, tcp=self.relay.tcp_port is not None)
-        proof = attachment_proof(self.tail(offset), rows, peers, self.args.api_revision, reply)
+        proof = attachment_proof(self.tail(offset), rows, peers, self.args.api_revision, reply, distinct=distinct)
         require(proof, "The selected client did not prove its workspace revision and live fixture data path.")
         return proof
 

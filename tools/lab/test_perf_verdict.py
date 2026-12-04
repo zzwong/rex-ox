@@ -56,6 +56,40 @@ class VerdictTests(unittest.TestCase):
         with self.assertRaises(PerfError):
             self.decide(rows, other)
 
+    def test_legacy_reports_default_to_one_window(self):
+        rows = report(24, [100, 100], [90, 90])
+        rows[0].pop('windows', None)
+        self.assertEqual(self.decide(rows)['workload']['windows'], 1)
+
+    def test_three_window_reports_require_all_window_proofs_on_each_launch(self):
+        def many(revision):
+            rows = report(revision, [100, 100], [90, 90])
+            run = rows[0]
+            run['windows'] = 3
+            run['client_sha256']['gui'] = run['client_sha256'].pop('tui')
+            for row in rows[1:-2]:
+                proofs = [dict(row['link_proof'], control_connection=i, data_connection=i + 3) for i in (1, 2, 3)]
+                row.update(client='gui', windows=3, verified_inputs=3, pane_markers=3,
+                           link_proof=proofs[0], window_proofs=proofs)
+            return rows
+
+        def decide(*rows):
+            return evaluate(rows, ('gui', 1, 'cold', 'idle_anonymous_kib'), Decimal('8'))
+
+        first, second = many(24), many(27)
+        self.assertEqual(decide(first, second)['workload']['windows'], 3)
+        a, b, c = second[1]['window_proofs']
+        for changes in ({'verified_inputs': 2}, {'windows': 2}, {'pane_markers': 2},
+                        {'window_proofs': [a, b]}, {'window_proofs': [a, b, b]},
+                        {'window_proofs': [a, b, {**c, 'api_revision': 24}]}):
+            with self.subTest(changes=changes), self.assertRaises(PerfError):
+                decide(first, [second[0], {**second[1], **changes}, *second[2:]])
+        second[0]['windows'] = 1
+        for row in second[1:-2]:
+            row.update(windows=1, verified_inputs=1)
+        with self.assertRaisesRegex(PerfError, 'different workloads'):
+            decide(first, second)
+
     def test_command_discards_unreadable_reports(self):
         lab = Path(__file__).with_name("lab.py")
         result = subprocess.run([sys.executable, "-I", "-B", str(lab), "gate", "perf-verdict", "--primary",

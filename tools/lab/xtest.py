@@ -182,6 +182,14 @@ class X11:
         return None
 
     def windows(self, *, pid: int | None = None) -> list[tuple[int, str]]:
+        if pid is None:
+            return [(wid, name) for wid, name, _ in self._named_windows(with_pid=False)]
+        return [(wid, name) for wid, name, owner in self.named_window_owners() if owner == pid]
+
+    def named_window_owners(self):
+        return self._named_windows(with_pid=True)
+
+    def _named_windows(self, *, with_pid):
         # With no window manager, top-level windows are direct root children.
         x, d = self.x, self.dpy
         root, parent, count, children = XID(), XID(), UINT(), PTR(XID)()
@@ -189,16 +197,15 @@ class X11:
             if not x.XQueryTree(d, x.XDefaultRootWindow(d), root, parent, children, count):
                 return []
             try:
-                atom = x.XInternAtom(d, b"_NET_WM_PID", True) if pid is not None else None
-                if atom == 0:
-                    return []
+                atom = x.XInternAtom(d, b"_NET_WM_PID", True) if with_pid else 0
                 result = []
                 for wid in children[:count.value]:
                     name = ctypes.c_char_p()
                     if x.XFetchName(d, wid, name):
                         try:
-                            if name.value and (pid is None or self._window_pid(wid, atom) == pid):
-                                result.append((wid, name.value.decode(errors="replace")))
+                            if name.value:
+                                owner = self._window_pid(wid, atom) if atom else None
+                                result.append((wid, name.value.decode(errors="replace"), owner))
                         finally:
                             x.XFree(name)
                 return result

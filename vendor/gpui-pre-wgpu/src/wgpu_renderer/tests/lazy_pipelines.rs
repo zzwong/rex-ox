@@ -38,10 +38,10 @@ pub(in crate::wgpu_renderer) fn record_bind(
             ("opaque_quads", Some(&pipelines.opaque_quads)),
             ("shadows", Some(&pipelines.shadows)),
             ("path_tiles", Some(&pipelines.path_tiles)),
-            ("underlines", pipelines.underlines.as_ref()),
+            ("underlines", pipelines.underlines.get()),
             ("mono_sprites", Some(&pipelines.mono_sprites)),
-            ("subpixel_sprites", pipelines.subpixel_sprites.as_ref()),
-            ("poly_sprites", pipelines.poly_sprites.as_ref()),
+            ("subpixel_sprites", pipelines.subpixel_sprites.get()),
+            ("poly_sprites", pipelines.poly_sprites.get()),
         ]
         .into_iter()
         .find(|(_, slot)| *slot == Some(pipeline))
@@ -368,10 +368,61 @@ fn prompt_and_paths_use_eager_pipelines_optional_kinds_draw_on_first_use() -> Re
     )
 }
 
+#[test]
+fn compatible_renderers_build_required_pipelines_only_once() -> Result<()> {
+    use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
+
+    for reverse in [false, true] {
+        let mut first = expect_work(EAGER, &[], WgpuHeadlessRenderer::new)?;
+        let mut second = expect_work(&[], &[], WgpuHeadlessRenderer::new)?;
+        let set = &first.core.resources.pipelines;
+        assert_eq!(first.context.device, second.context.device);
+        assert!(Arc::ptr_eq(set, &second.core.resources.pipelines));
+        assert_ne!(first.core.resources.globals_buffer, second.core.resources.globals_buffer);
+        assert!(!Arc::ptr_eq(&first.core.atlas, &second.core.atlas));
+        let weak = Arc::downgrade(set);
+        let layouts = Arc::downgrade(&set.layouts);
+        let format = set.inputs.format;
+        expect_fresh_target(&mut first, Opaque)?;
+        expect_target(&mut second, Opaque, false)?;
+
+        expect_work(EAGER, &[], || {
+            second.core.rebuild_pipelines(format, PreMultiplied);
+            Ok(())
+        })?;
+        let incompatible = &second.core.resources.pipelines;
+        assert!(!Arc::ptr_eq(&first.core.resources.pipelines, incompatible));
+        assert!(Weak::ptr_eq(&layouts, &Arc::downgrade(&incompatible.layouts)));
+        expect_fresh_target(&mut second, PreMultiplied)?;
+        expect_work(&[], &[], || {
+            second.core.rebuild_pipelines(format, Opaque);
+            Ok(())
+        })?;
+        assert!(Arc::ptr_eq(&first.core.resources.pipelines, &second.core.resources.pipelines));
+        let (drop_first, mut survivor) = if reverse { (second, first) } else { (first, second) };
+        drop(drop_first);
+        assert!(weak.upgrade().is_some());
+        expect_target(&mut survivor, Opaque, false)?;
+        drop(survivor);
+        assert!(weak.upgrade().is_none());
+        assert!(layouts.upgrade().is_none());
+    }
+    Ok(())
+}
+
 #[track_caller]
 fn expect_fresh_target(
     renderer: &mut WgpuHeadlessRenderer,
     alpha: wgpu::CompositeAlphaMode,
+) -> Result<()> {
+    expect_target(renderer, alpha, true)
+}
+
+#[track_caller]
+fn expect_target(
+    renderer: &mut WgpuHeadlessRenderer,
+    alpha: wgpu::CompositeAlphaMode,
+    first_use: bool,
 ) -> Result<()> {
     let transparent = alpha == wgpu::CompositeAlphaMode::PreMultiplied;
     let clear = if transparent {
@@ -395,8 +446,11 @@ fn expect_fresh_target(
     scene.insert_primitive(underline());
     scene.finish();
     let (subpixel_builds, subpixel_bind, subpixel_color) = subpixel_expected(renderer);
-    let mut builds = vec!["underlines", "poly_sprites"];
-    builds.extend_from_slice(subpixel_builds);
+    let mut builds = Vec::new();
+    if first_use {
+        builds.extend(["underlines", "poly_sprites"]);
+        builds.extend_from_slice(subpixel_builds);
+    }
     let clear_alpha = if transparent { 0 } else { 255 };
     let emoji_alpha = if transparent { 128 } else { 255 };
     expect_first_and_repeat(
@@ -486,15 +540,22 @@ fn replacement_device_rebuilds_pipelines_and_can_fall_back_to_mono() -> Result<(
         ))?;
         assert_ne!(renderer.context.device.as_ref(), &device);
         assert_eq!(device.features(), required_features);
-        // The cloned context's error observer is for the old device. Capture
-        // validation on this device across core construction and first draws.
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        renderer.context.device = Arc::new(device);
-        renderer.context.queue = Arc::new(queue);
+        let generation = &renderer.context;
+        renderer.context = WgpuContext::from_native_adapter_and_device(
+            generation.instance.clone(),
+            generation.adapter.clone(),
+            device,
+            queue,
+            required_features.contains(DUAL_SOURCE),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        renderer.observed_error_generation = 0;
         renderer.render_target = None;
         let atlas = renderer.core.atlas.clone();
         atlas.handle_device_lost(&renderer.context);
-        let format = renderer.core.resources.pipelines.inputs.format;
+        let old_set = renderer.core.resources.pipelines.clone();
+        let format = old_set.inputs.format;
         let outcome = (|| {
             renderer.core = expect_work(EAGER, &[], || {
                 Ok(WgpuRendererCore::new(
@@ -505,6 +566,7 @@ fn replacement_device_rebuilds_pipelines_and_can_fall_back_to_mono() -> Result<(
                     RendererCreation::Recovery,
                 ))
             })?;
+            assert!(!Arc::ptr_eq(&old_set, &renderer.core.resources.pipelines));
             expect_fresh_target(&mut renderer, PreMultiplied)
         })();
         let error = gpui::block_on(validation.pop());

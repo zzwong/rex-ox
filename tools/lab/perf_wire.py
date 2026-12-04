@@ -86,7 +86,7 @@ class WireAudit:
         return [f"perf data marker={tag} peer={self.peer}" for tag in sorted(tags)]
 
 
-def attachment_proof(trace, rows, peers, revision, token):
+def attachment_proof(trace, rows, peers, revision, token, *, distinct=False):
     closed = set(re.findall(r" conn (\d+) (?:control|data) closed$", trace, re.M))
     attached = {identity_tag(row["client_id"]) for row in rows if row["connection_state"] == "connected"}
     welcomes = re.findall(r" conn (\d+) control down perf welcome r(\d+) client=([a-f0-9]+) peer=(\S+)$", trace, re.M)
@@ -95,8 +95,14 @@ def attachment_proof(trace, rows, peers, revision, token):
     replies = re.findall(r" conn (\d+) data down perf data marker=([a-f0-9]+) peer=(\S+)$", trace, re.M)
     proof = {(conn, peer) for conn, tag, peer in replies if tag == marker_tag(marker(token)) and peer in peers
              and conn not in closed}
-    if len(workspace) == 1 and int(workspace[0][1]) == revision and proof.intersection(streams):
-        return {"api_revision": revision, "welcomes": 1, "data_streams": len(proof.intersection(streams))}
+    live = proof.intersection(streams)
+    if len(workspace) == 1 and int(workspace[0][1]) == revision and live:
+        result = {"api_revision": revision, "welcomes": 1, "data_streams": len(live)}
+        if distinct:
+            if len(live) != 1:
+                return None
+            result.update(control_connection=int(workspace[0][0]), data_connection=int(next(iter(live))[0]))
+        return result
     return None
 
 

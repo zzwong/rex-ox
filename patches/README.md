@@ -191,6 +191,15 @@ are vendored. The patch series is:
    entries 1–6. The `ui_font_fallback` tests cover lowercase spaced aliases and
    check that serif and monospace Bold do not displace a semibold-only sans-serif.
    Remove this patch when the locked renderer passes those tests without it.
+8. `gpui-pre-wgpu-0.3.14-shared-pipelines.patch`: reuse explicit layouts and
+   drawing pipelines across compatible targets on the same device generation.
+   Surfaces, texture and buffer bindings, and atlas contents stay with each
+   renderer. Weak cache entries let the last compatible renderer release the
+   set. Optional pipelines are built on first use, and first-window RADV
+   construction keeps its existing policy. Apply after renderer entries 1–7.
+   Run the renderer tests serially as above. Remove the patch when the renderer
+   shares compatible pipelines without extending their lifetime or reusing them
+   after device recovery.
 
 The `gpui-base` fork stops caret timers in inactive windows; rex-gui sets the
 idle timeout through the published theme API. It remains pinned by revision in

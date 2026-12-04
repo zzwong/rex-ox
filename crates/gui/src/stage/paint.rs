@@ -806,7 +806,7 @@ impl Workspace {
         drop(glyph_tiles);
         self.trim_after_initial_paint(window, drawn, !moving);
         #[cfg(feature = "terminal-bench")]
-        crate::terminal_bench::finish_frame();
+        crate::terminal_bench::finish_frame(window.window_handle().window_id());
     }
 
     fn paint_float_shelf(&self, window: &mut Window, cx: &mut App) -> bool {

@@ -10,6 +10,7 @@ use gpui::{
     get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
+use parking_lot::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
@@ -17,7 +18,7 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 mod startup_pipelines;
 use startup_pipelines::{PipelineBuild, RendererCreation, RequiredPipelines};
@@ -102,16 +103,63 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    format: wgpu::TextureFormat,
+    premultiplied_alpha: bool,
+    dual_source_blending: bool,
+    uses_webgl_instance_data: bool,
+}
+
+/// Each device generation has its own cache. Only renderers keep the shared
+/// resources alive, so the final renderer can drop them even if the device stays.
+#[derive(Default)]
+pub(crate) struct PipelineCache(Mutex<PipelineCacheEntries>);
+
+#[derive(Default)]
+struct PipelineCacheEntries {
+    sets: FxHashMap<PipelineKey, Weak<WgpuPipelines>>,
+    layouts: [Weak<WgpuBindGroupLayouts>; 2],
+}
+
+impl PipelineCache {
+    fn get(
+        &self,
+        device: &wgpu::Device,
+        key: PipelineKey,
+        build: impl FnOnce() -> PipelineBuild,
+    ) -> Arc<WgpuPipelines> {
+        let mut entries = self.0.lock();
+        if let Some(set) = entries.sets.get(&key).and_then(Weak::upgrade) {
+            return set;
+        }
+        entries.sets.retain(|_, set| set.strong_count() != 0);
+        let layout_slot = &mut entries.layouts[usize::from(key.uses_webgl_instance_data)];
+        let layouts = layout_slot.upgrade().unwrap_or_else(|| {
+            let layouts = Arc::new(WgpuRendererCore::create_bind_group_layouts(
+                device,
+                key.uses_webgl_instance_data,
+            ));
+            *layout_slot = Arc::downgrade(&layouts);
+            layouts
+        });
+        let set = Arc::new(WgpuPipelines::new(device, layouts, key, build()));
+        entries.sets.insert(key, Arc::downgrade(&set));
+        set
+    }
+}
+
 struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
     opaque_quads: wgpu::RenderPipeline,
     shadows: wgpu::RenderPipeline,
     path_tiles: wgpu::RenderPipeline,
-    underlines: Option<wgpu::RenderPipeline>,
+    underlines: OnceLock<wgpu::RenderPipeline>,
     mono_sprites: wgpu::RenderPipeline,
-    subpixel_sprites: Option<wgpu::RenderPipeline>,
-    poly_sprites: Option<wgpu::RenderPipeline>,
+    subpixel_sprites: OnceLock<wgpu::RenderPipeline>,
+    poly_sprites: OnceLock<wgpu::RenderPipeline>,
     inputs: PipelineInputs,
+    layouts: Arc<WgpuBindGroupLayouts>,
 }
 
 struct PipelineInputs {
@@ -194,8 +242,7 @@ enum InstanceData {
 struct WgpuResources {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    pipelines: WgpuPipelines,
-    bind_group_layouts: WgpuBindGroupLayouts,
+    pipelines: Arc<WgpuPipelines>,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
@@ -210,6 +257,7 @@ struct CachedTextureBindGroup {
 
 struct WgpuRendererCore {
     resources: WgpuResources,
+    pipeline_cache: Arc<PipelineCache>,
     atlas: Arc<WgpuAtlas>,
     gamma_offset: u64,
     instance_data_capacity: u64,
@@ -661,40 +709,42 @@ impl WgpuRendererCore {
     }
 }
 
-impl WgpuPipelines {
-    fn new(
-        device: &wgpu::Device,
-        layouts: &WgpuBindGroupLayouts,
-        format: wgpu::TextureFormat,
-        alpha_mode: wgpu::CompositeAlphaMode,
-        dual_source_blending: bool,
-        uses_webgl_instance_data: bool,
-        build: PipelineBuild,
-    ) -> Self {
-        // Diagnostic guard: verify the device actually has
-        // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
-        // feature mismatch caused a wgpu-hal abort, but we haven't
-        // identified the code path that produces the mismatch. This
-        // guard prevents the crash and logs more evidence.
-        // Remove this check once:
-        // a) We find and fix the root cause, or
-        // b) There are no reports of this warning appearing for some time.
-        let device_has_feature = device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
-        if dual_source_blending && !device_has_feature {
-            log::error!(
-                "BUG: dual_source_blending flag is true but device does not \
+fn effective_dual_source_blending(
+    device: &wgpu::Device,
+    dual_source_blending: bool,
+    uses_webgl_instance_data: bool,
+) -> bool {
+    // Diagnostic guard: verify the device actually has
+    // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
+    // feature mismatch caused a wgpu-hal abort, but we haven't
+    // identified the code path that produces the mismatch. This
+    // guard prevents the crash and logs more evidence.
+    // Remove this check once:
+    // a) We find and fix the root cause, or
+    // b) There are no reports of this warning appearing for some time.
+    let device_has_feature = device
+        .features()
+        .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+    if dual_source_blending && !device_has_feature {
+        log::error!(
+            "BUG: dual_source_blending flag is true but device does not \
                  have DUAL_SOURCE_BLENDING enabled (device features: {:?}). \
                  Falling back to mono text rendering. Please report this at \
                  https://github.com/zed-industries/zed/issues",
-                device.features(),
-            );
-        }
-        let dual_source_blending =
-            dual_source_blending && device_has_feature && !uses_webgl_instance_data;
+            device.features(),
+        );
+    }
+    dual_source_blending && device_has_feature && !uses_webgl_instance_data
+}
 
-        let shader_source = if uses_webgl_instance_data {
+impl WgpuPipelines {
+    fn new(
+        device: &wgpu::Device,
+        layouts: Arc<WgpuBindGroupLayouts>,
+        key: PipelineKey,
+        build: PipelineBuild,
+    ) -> Self {
+        let shader_source = if key.uses_webgl_instance_data {
             WEBGL_SHADERS
         } else {
             STORAGE_BUFFER_SHADERS
@@ -709,11 +759,11 @@ impl WgpuPipelines {
 
         let inputs = PipelineInputs {
             shader_module,
-            format,
-            premultiplied_alpha: alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
-            dual_source_blending,
+            format: key.format,
+            premultiplied_alpha: key.premultiplied_alpha,
+            dual_source_blending: key.dual_source_blending,
         };
-        let create = |kind| inputs.create(device, layouts, kind);
+        let create = |kind| inputs.create(device, &layouts, kind);
         let RequiredPipelines {
             quads,
             opaque_quads,
@@ -730,59 +780,52 @@ impl WgpuPipelines {
             opaque_quads,
             shadows,
             path_tiles,
-            underlines: None,
+            underlines: OnceLock::new(),
             mono_sprites,
-            subpixel_sprites: None,
-            poly_sprites: None,
+            subpixel_sprites: OnceLock::new(),
+            poly_sprites: OnceLock::new(),
             inputs,
+            layouts,
         }
     }
 
     fn prepare_optional(
-        &mut self,
+        &self,
         device: &wgpu::Device,
-        layouts: &WgpuBindGroupLayouts,
         textures: &FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
         scene: &Scene,
     ) {
-        if self.underlines.is_none() && !scene.underlines.is_empty() {
-            self.underlines = Some(
-                self.inputs
-                    .create(device, layouts, PipelineKind::Underlines),
-            );
+        let create = |kind| self.inputs.create(device, &self.layouts, kind);
+        if !scene.underlines.is_empty() {
+            self.underlines
+                .get_or_init(|| create(PipelineKind::Underlines));
         }
         // A retained scene can reference a tile whose atlas texture was released.
         // Only build for textures that passed the same check the draw uses.
         if self.inputs.dual_source_blending
-            && self.subpixel_sprites.is_none()
+            && self.subpixel_sprites.get().is_none()
             && scene
                 .subpixel_sprites
                 .iter()
                 .any(|sprite| textures.contains_key(&sprite.tile.texture_id))
         {
-            self.subpixel_sprites = Some(self.inputs.create(
-                device,
-                layouts,
-                PipelineKind::SubpixelSprites,
-            ));
+            self.subpixel_sprites
+                .get_or_init(|| create(PipelineKind::SubpixelSprites));
         }
-        if self.poly_sprites.is_none()
+        if self.poly_sprites.get().is_none()
             && scene
                 .polychrome_sprites
                 .iter()
                 .any(|sprite| textures.contains_key(&sprite.tile.texture_id))
         {
-            self.poly_sprites = Some(self.inputs.create(
-                device,
-                layouts,
-                PipelineKind::PolySprites,
-            ));
+            self.poly_sprites
+                .get_or_init(|| create(PipelineKind::PolySprites));
         }
     }
 
     fn subpixel_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
         if self.inputs.dual_source_blending {
-            self.subpixel_sprites.as_ref()
+            self.subpixel_sprites.get()
         } else {
             Some(&self.mono_sprites)
         }
@@ -1095,17 +1138,20 @@ impl WgpuRendererCore {
         let queue = Arc::clone(&context.queue);
         let rendering_params = RenderingParameters::new();
         let uses_webgl_instance_data = context.uses_webgl_instance_data();
-        let bind_group_layouts = Self::create_bind_group_layouts(&device, uses_webgl_instance_data);
         let adapter_info = context.adapter.get_info();
-        let pipelines = WgpuPipelines::new(
-            &device,
-            &bind_group_layouts,
-            target_format,
-            alpha_mode,
-            context.supports_dual_source_blending(),
+        let key = PipelineKey {
+            format: target_format,
+            premultiplied_alpha: alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
+            dual_source_blending: effective_dual_source_blending(
+                &device,
+                context.supports_dual_source_blending(),
+                uses_webgl_instance_data,
+            ),
             uses_webgl_instance_data,
-            PipelineBuild::for_renderer(creation, &adapter_info),
-        );
+        };
+        let pipelines = context.pipelines.get(&device, key, || {
+            PipelineBuild::for_renderer(creation, &adapter_info)
+        });
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1166,7 +1212,7 @@ impl WgpuRendererCore {
         };
         let globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals_bind_group"),
-            layout: &bind_group_layouts.globals,
+            layout: &pipelines.layouts.globals,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -1193,13 +1239,13 @@ impl WgpuRendererCore {
                 device,
                 queue,
                 pipelines,
-                bind_group_layouts,
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
                 globals_bind_group,
                 instance_data,
             },
+            pipeline_cache: Arc::clone(&context.pipelines),
             atlas,
             gamma_offset,
             instance_data_capacity,
@@ -1224,15 +1270,21 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        self.resources.pipelines = WgpuPipelines::new(
-            &self.resources.device,
-            &self.resources.bind_group_layouts,
-            surface_format,
-            alpha_mode,
-            self.resources.pipelines.inputs.dual_source_blending,
-            self.uses_webgl_instance_data,
-            PipelineBuild::for_renderer(RendererCreation::Rebuild, &self.adapter_info),
-        );
+        let key = PipelineKey {
+            format: surface_format,
+            premultiplied_alpha: alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
+            dual_source_blending: self.resources.pipelines.inputs.dual_source_blending,
+            uses_webgl_instance_data: self.uses_webgl_instance_data,
+        };
+        let replacement = self.pipeline_cache.get(&self.resources.device, key, || {
+            PipelineBuild::for_renderer(RendererCreation::Rebuild, &self.adapter_info)
+        });
+        // Per-window bind groups remain compatible when only the target changes.
+        debug_assert!(Arc::ptr_eq(
+            &self.resources.pipelines.layouts,
+            &replacement.layouts
+        ));
+        self.resources.pipelines = replacement;
     }
 
     fn resources_mut(&mut self) -> &mut WgpuResources {
@@ -1317,10 +1369,9 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
-        let resources = &mut self.resources;
+        let resources = &self.resources;
         resources.pipelines.prepare_optional(
             &resources.device,
-            &resources.bind_group_layouts,
             &resources.atlas_texture_bind_groups,
             scene,
         );
@@ -1429,7 +1480,7 @@ impl WgpuRendererCore {
                         self.resources()
                             .pipelines
                             .underlines
-                            .as_ref()
+                            .get()
                             .context("underline pipeline not prepared")?,
                         instance_range(range),
                         &mut pass,
@@ -1456,7 +1507,7 @@ impl WgpuRendererCore {
                         self.draw_sprites(
                             &instance_bindings.polychrome_sprites,
                             texture_id,
-                            self.resources().pipelines.poly_sprites.as_ref(),
+                            self.resources().pipelines.poly_sprites.get(),
                             instance_range(range),
                             &mut pass,
                         )?;
@@ -1562,7 +1613,7 @@ impl WgpuRendererCore {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &resources.bind_group_layouts.texture,
+                layout: &resources.pipelines.layouts.texture,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -1785,7 +1836,7 @@ impl WgpuRendererCore {
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &resources.bind_group_layouts.instances,
+                layout: &resources.pipelines.layouts.instances,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: self.instance_binding_resource(&allocation),
@@ -1826,7 +1877,7 @@ impl WgpuRendererCore {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("path_tiles_bind_group"),
-                    layout: &resources.bind_group_layouts.path_tiles,
+                    layout: &resources.pipelines.layouts.path_tiles,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: self.instance_binding_resource(&tiles),
@@ -1837,7 +1888,7 @@ impl WgpuRendererCore {
                 .device
                 .create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("path_tiles_bind_group"),
-                    layout: &resources.bind_group_layouts.path_tiles,
+                    layout: &resources.pipelines.layouts.path_tiles,
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,

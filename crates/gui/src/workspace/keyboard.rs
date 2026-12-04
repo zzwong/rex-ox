@@ -391,7 +391,7 @@ impl Workspace {
         }
         let composing = self.composition_owns_key(&ev.keystroke);
         #[cfg(feature = "terminal-bench")]
-        crate::terminal_bench::key(&ev.keystroke.key);
+        crate::terminal_bench::key(&ev.keystroke.key, window.window_handle().window_id());
         // A key takes a tab's card down, wherever the keys go.
         if self.dismiss_card() {
             cx.notify();

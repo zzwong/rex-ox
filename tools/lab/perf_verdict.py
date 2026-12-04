@@ -48,6 +48,24 @@ def order(run):
             yield pair, client, panes, role, cache
 
 
+def proof_matches(proof, revision):
+    return proof["api_revision"] == revision and proof["welcomes"] == 1 and proof["data_streams"] > 0
+
+
+def verified_launch(row, revision, windows):
+    if (row["kind"] != "launch" or row.get("windows", 1) != windows or row["verified_inputs"] != windows
+            or not proof_matches(row["link_proof"], revision)):
+        return False
+    if windows == 1:
+        return True
+    proofs = row.get("window_proofs", [])
+    return (row["client"] == "gui" and row["panes"] == 1 and row.get("pane_markers") == windows
+            and len(proofs) == windows and row["link_proof"] == proofs[0]
+            and all(proof_matches(p, revision) and p["data_streams"] == 1 for p in proofs)
+            and all(len({p.get(key) for p in proofs if type(p.get(key)) is int and p[key] > 0}) == windows
+                    for key in ("control_connection", "data_connection")))
+
+
 def evaluate(reports, endpoint, threshold):
     client, panes, cache, metric = endpoint
     matrix = []
@@ -64,15 +82,14 @@ def evaluate(reports, endpoint, threshold):
         expected = list(order(run))
         actual = [(r["pair"], r["client"], r["panes"], r["role"], r["cache"]) for r in launches]
         revision = run["api_revision"]
+        windows = run.get("windows", 1)
+        require(type(windows) is int and windows in (1, 3), "The report has an unsupported window count.")
         require(teardown["clean"] and teardown["samples"] == teardown["expected_samples"] == len(expected)
-                and actual == expected and all(r["kind"] == "launch" and r["verified_inputs"] == 1
-                                               and r["link_proof"]["api_revision"] == revision
-                                               and r["link_proof"]["welcomes"] == 1 and r["link_proof"]["data_streams"] > 0
-                                               for r in launches),
+                and actual == expected and all(verified_launch(r, revision, windows) for r in launches),
                 "A pin report is incomplete, out of order or unverified.")
         require(revision not in seen, "Provide one report per API revision for the comparison.")
         seen.add(revision)
-        settings = {key: run[key] for key in WORKLOAD}
+        settings = {key: run[key] for key in WORKLOAD} | {"windows": windows}
         require(workload is None or workload == settings, "The pin reports use different workloads or binaries.")
         workload = settings
         hashes = run["client_sha256"].get(client, {})
@@ -97,7 +114,7 @@ def evaluate(reports, endpoint, threshold):
     require(matrix, "Provide at least one pin report.")
     keep = not identical and all(pin["median_clears_threshold"] and pin["quartiles_separate"] for pin in matrix)
     return {"kind": "verdict", "verdict": "keep" if keep else "discard", "primary": endpoint,
-            "median_threshold_pct": float(threshold), "identical_binaries": identical, "pins": matrix}
+            "median_threshold_pct": float(threshold), "identical_binaries": identical, "workload": workload, "pins": matrix}
 
 
 def command(args):

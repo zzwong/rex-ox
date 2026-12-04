@@ -1,6 +1,7 @@
 // Modified by the rex-ox project; see patches/README.md.
 
 // Modified for gpui-pre (snapshot of zed@f126950): adapt device queues and sRGB detection to wgpu 30.0.1.
+use crate::wgpu_renderer::PipelineCache;
 #[cfg(not(target_family = "wasm"))]
 use crate::{WgpuRenderer, WgpuSurfaceConfig};
 #[cfg(not(target_family = "wasm"))]
@@ -22,6 +23,7 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    pub(crate) pipelines: Arc<PipelineCache>,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -296,7 +298,7 @@ impl WgpuContext {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn from_native_adapter_and_device(
+    pub(crate) fn from_native_adapter_and_device(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         device: wgpu::Device,
@@ -322,6 +324,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            pipelines: Arc::default(),
         }
     }
 
@@ -433,6 +436,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            pipelines: Arc::default(),
         };
         Ok(PreparedWebGraphics { context, surface })
     }

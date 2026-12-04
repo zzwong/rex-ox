@@ -75,6 +75,15 @@ class BenchX11:
     def focus_pid(self, pid, width, height):
         return self.request("focus-pid", pid, width, height)
 
+    def window_owners(self):
+        return self.request("window-owners")
+
+    def focus_window(self, wid, size):
+        return self.request("focus-window", wid, size)
+
+    def open_window(self):
+        return self.request("open-window")
+
     def watch_pixels(self, width, y):
         if not self.request("pixels", width, y):
             raise OSError("The private display was not blank before launch.")
@@ -121,11 +130,17 @@ def serve():
             raise OSError(f"cannot resize X11 window {matches[0]}")
         return at
 
+    def open_window():
+        display.run(["ctrl+shift+p", "text:New Window"])
+        return display.tap("Return")
+
     try:
         display.require_xtest()
         operations = {"focus": display.focus_fullscreen, "key": display.tap, "move": display.move,
                       "click": click, "resize": resize, "focus-pid": lambda *args: focus_pid(display, *args),
-                      "pixels": lambda *args: first_pixels(display, *args)}
+                      "pixels": lambda *args: first_pixels(display, *args),
+                      "window-owners": display.named_window_owners,
+                      "focus-window": lambda wid, size: display._focus(wid, size=size), "open-window": open_window}
         for line in sys.stdin:
             op, *args = json.loads(line)
             result = operations[op](*args)

@@ -9,6 +9,7 @@ import os
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ from terminal_bench import (BenchError, BenchLab, Events, cache_size, create_ses
                             gui_environment, interleaved, make_profile, positive_int, start_x11, startup_cache)
 from terminal_profile import profile_process
 from terminal_transitions import click_control, find_control, require_distinct_markers
+from terminal_workload import marker
 from tui import Mirror, Pty, TuiError, dimensions, grid_text
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +54,8 @@ def add_arguments(parser):
     parser.add_argument("--grid-size", type=dimensions, metavar="COLSxROWS", default="160x50")
     parser.add_argument("--repeat", type=positive_int, default=1, help="repeat each client and pane count")
     parser.add_argument("--panes", type=int, choices=(1, 5, 20), nargs="+", default=[1])
+    parser.add_argument("--windows", type=int, choices=(1, 3), default=1,
+                        help="native windows in one GUI process; 3 requires --panes 1 --link local")
     parser.add_argument("--cache", choices=("cold", "warm", "both"), default="both",
                         help="warm runs always have a private cold launch first")
     parser.add_argument("--link", choices=("local", "loopback", "tls", "delay"), default="local")
@@ -70,6 +74,10 @@ def options(args):
     require((not args.compare_gui or args.gui) and (not args.compare_tui or args.tui),
             "Pass the first client path along with its comparison path.")
     require(len(args.panes) == len(set(args.panes)), "List each pane count only once.")
+    if args.windows == 3:
+        require(args.gui and not args.tui and args.panes == [1] and args.link == "local"
+                and not (args.switch or args.fault != "none" or args.profile or args.untrusted),
+                "Three windows require a local, one-pane GUI timing run without switches or faults.")
     require(args.delay_ms <= 500, "Choose a delay from 1 to 500 ms each way.")
     require(API_MIN_REVISION <= args.api_revision <= API_MAX_REVISION,
             f"Choose a supported API revision from {API_MIN_REVISION} to {API_MAX_REVISION}.")
@@ -357,6 +365,103 @@ def reconnect(lab, link, view, session, binary):
                     "reconnect_link": link.prove(offset, session, view.pid, binary, reply)}
 
 
+def native_windows(display, pid):
+    windows = display.window_owners()
+    require(all(owner == pid for _, _, owner in windows), "Another process opened a window on the test display.")
+    return {wid for wid, _, _ in windows}
+
+
+def sessions(lab):
+    reply = json.loads(lab.rex("api", "call", "session.list", "{}"))
+    return {s["session_id"] for s in reply["sessions"]}
+
+
+def new_session(lab, existing, fixture):
+    added = sessions(lab) - existing
+    require(len(added) == 1, "New Window did not create exactly one new session.")
+    sid, = added
+    view = json.loads(lab.rex("api", "call", "session.view", json.dumps({"session_id": sid})))
+    view = view.get("view", view)
+    windows = view["windows"]
+    require(view["session_id"] == sid and len(windows) == 1 and windows[0]["window_id"] == view["active_window_id"],
+            "The new session did not show exactly one tab.")
+    window = windows[0]
+    blocks = [b["block_id"] for layer in window["layers"] for b in layer["blocks"]]
+    require(blocks == [window["focused_block_id"]] and (fixture.first_pane / "ready").is_file(),
+            "The new session did not show exactly one seeded pane.")
+    fixture.sid, fixture.window, fixture.blocks = sid, window["window_id"], blocks
+    return fixture
+
+
+def window_scene(events, window, token, at, *, sent=None):
+    require(events.workspace_frames.get(at) == window, "The test response painted in a different window.")
+    owners = {events.workspace_frames.get(t) for t in events.marker_history[marker(token)]}
+    require(owners == {window}, "Test pane content appeared in another window.")
+    if sent is not None:
+        keys = [owner for ts, owner in events.workspace_keys if sent <= ts <= at]
+        require(keys == [window], "The input went to a different window.")
+
+
+def prove_windows(view, link, offset, binary, first, folder, tokens):
+    lab, display = view.lab, view.display
+    known = sessions(lab)
+    natives = native_windows(display, view.pid)
+    require(first.sid in known and len(natives) == 1, "Expected one initial workspace window.")
+    native, = natives
+    windows, records = [], []
+    session, opened = first, view.start
+    for number in range(view.args.windows):
+        if number:
+            directory = folder / f"extra-{number}"
+            directory.mkdir()
+            session = Session("", "", [], [next(tokens)], [next(tokens)], directory, "")
+            seed_spec = [str(directory), *session.prompts, *session.replies]
+            (folder / "next").write_text(json.dumps(seed_spec))
+            opened = display.open_window()
+
+            def appeared():
+                current = native_windows(display, view.pid)
+                require(natives <= current and len(current) <= number + 1, "The native window count changed unexpectedly.")
+                return current - natives
+
+            native, = lab.wait(appeared, view.args.timeout, "one new native workspace", view.child)
+            natives.add(native)
+        require(display.focus_window(native, SIZE), "Could not focus the selected workspace window.")
+        content = view.wait(session.prompts, opened)
+        workspace = view.events.workspace_frames.get(content)
+        require(workspace is not None and workspace not in {r[0] for r in records},
+                "A new native window did not paint a distinct workspace.")
+        window_scene(view.events, workspace, session.prompts[0], content)
+        reply = session.next_reply()
+        require(view.absent([reply]), "The test response was visible before input.")
+        sent = view.send()
+        verified = view.wait([reply], sent)
+        input_proof(INPUT, reply, session.receipt(), sent, verified)
+        window_scene(view.events, workspace, reply, verified, sent=sent)
+        if number:
+            session = new_session(lab, known, session)
+            known.add(session.sid)
+        windows.append(session)
+        records.append((workspace, content, reply, verified, opened))
+
+    # Recheck every attachment and marker after the third input, not just when that window had focus.
+    proofs = []
+    view.events.read()
+    for session, (workspace, content, reply, verified, _) in zip(windows, records):
+        window_scene(view.events, workspace, session.prompts[0], content)
+        window_scene(view.events, workspace, reply, verified)
+        proofs.append(link.prove(offset, session, view.pid, binary, reply, distinct=True))
+    for connection in ("control_connection", "data_connection"):
+        require(len({p[connection] for p in proofs}) == view.args.windows, "Workspaces did not use distinct attachments.")
+    require(native_windows(display, view.pid) == natives, "The test windows did not stay open.")
+    _, content, _, verified, _ = records[0]
+    data = {"windows": len(natives), "window_proofs": proofs, "link_proof": proofs[0]}
+    for number, (_, paint, _, end, start) in enumerate(records[1:], 2):
+        data[f"window_{number}_to_content_ms"] = elapsed(start, paint)
+        data[f"window_{number}_to_verified_input_ms"] = elapsed(start, end)
+    return windows, natives, content, verified, data
+
+
 def run_sample(lab, display, link, args, binary, client, folder, cache, panes, tokens):
     make_profile(folder, args, sidebar=args.switch)
     session = seed(lab, folder, "first", panes, tokens)
@@ -371,9 +476,19 @@ def run_sample(lab, display, link, args, binary, client, folder, cache, panes, t
     env.pop("REX_GUI_OPEN_LOG", None)
     startup_cache(env, cache)
     link.environment(env, folder)
+    if args.windows > 1:
+        # This Computer must use precisely the audited socket too, so New Window
+        # can apply the private startup command without a second route to Rex.
+        env["REX_SOCKET"] = link.target
+        path = folder / "config" / "rex-gui" / "settings.json"
+        settings = json.loads(path.read_text())
+        settings["startup_command"] = shlex.join([sys.executable, "-I", "-B", str(HERE / "perf_pane.py"),
+                                                  "--next", str(folder)])
+        path.write_text(json.dumps(settings) + "\n")
     argv = [str(binary), "-S", link.target, session.sid]
     offset = link.mark()
     row = {"load_before": load(), "cache_before": cache_size(cache)}
+    windows, natives = [session], None
     with contextlib.ExitStack() as stack:
         if client == "gui":
             view = GuiView(lab, display, args, stack, argv, env)
@@ -385,9 +500,13 @@ def run_sample(lab, display, link, args, binary, client, folder, cache, panes, t
                     "The private TLS listener did not observe certificate rejection.")
             row.update(untrusted_certificate_rejected=True, link_proof={"welcomes": 0, "data_streams": 0})
         else:
-            content = view.wait(session.prompts, view.start)
-            verified, reply = verified_input(view, session)
-            row["link_proof"] = link.prove(offset, session, view.pid, binary, reply)
+            if args.windows > 1:
+                windows, natives, content, verified, proof = prove_windows(view, link, offset, binary, session, folder, tokens)
+                row.update(proof)
+            else:
+                content = view.wait(session.prompts, view.start)
+                verified, reply = verified_input(view, session)
+                row["link_proof"] = link.prove(offset, session, view.pid, binary, reply)
             if args.profile:
                 with profile_process(view.pid, args.out / f"{folder.parent.name}-{folder.name}.data", env=env):
                     view.settle(1)
@@ -396,10 +515,12 @@ def run_sample(lab, display, link, args, binary, client, folder, cache, panes, t
                 row.update(launch_to_stage_ms=elapsed(view.start, view.stage),
                            launch_to_presentation_ms=elapsed(view.start, view.presentation),
                            launch_to_content_ms=elapsed(view.start, content),
-                           launch_to_verified_input_ms=elapsed(view.start, verified), pane_markers=len(session.prompts),
-                           verified_inputs=1)
+                           launch_to_verified_input_ms=elapsed(view.start, verified),
+                           pane_markers=sum(len(s.prompts) for s in windows), verified_inputs=len(windows))
                 # No /proc sampling, cache walks or intentional settling inside the timed interval.
                 view.settle(.75)
+                if natives is not None:
+                    require(native_windows(display, view.pid) == natives, "The test windows did not stay open through settling.")
                 row["idle"] = residency(view.pid, binary)
                 if isinstance(view, TuiView):
                     row.update(input_bytes=view.pty.bytes_sent, output_bytes=view.pty.bytes_read)
@@ -417,7 +538,10 @@ def run_sample(lab, display, link, args, binary, client, folder, cache, panes, t
                            switch_link=link.prove(offset, other, view.pid, binary, reply))
             if client == "tui":
                 view.detach()
-    lab.rex("kill", session.sid)
+    for shown in windows:
+        lab.rex("kill", shown.sid)
+    if natives is not None:
+        lab.wait(lambda: not display.window_owners(), args.timeout, "all native workspaces to close")
     if other:
         lab.rex("kill", other.sid)
     return {**row, "cache_after": cache_size(cache), "load_after": load()}
@@ -428,10 +552,12 @@ def file_hash(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def guard_gui(binary):
+def guard_gui(binary, windows):
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as elf:
         require(elf[:4] == b"\x7fELF" and all(elf.find(var) >= 0 for var in (b"REX_RUNTIME_DIR", b"REX_TERM_BENCH_LOG")),
                 "Use a GUI build with lab-local server discovery and terminal-bench markers.")
+        if windows == 3:
+            require(elf.find(b"workspace-frame") >= 0, "Build rex-gui with per-window terminal-bench markers.")
 
 
 def freeze_binaries(directory, args):
@@ -450,7 +576,7 @@ def freeze_binaries(directory, args):
             copies[source] = binary
         frozen = copies[source]
         if option in ("gui", "compare_gui"):
-            guard_gui(frozen)
+            guard_gui(frozen, args.windows)
         setattr(args, option, frozen)
 
 
@@ -512,7 +638,8 @@ def run(lab, args, outside_net):
             emit({"kind": "run", "proof_version": 1, "api_revision": args.api_revision, "server_sha256": file_hash(args.rex),
                   "client_sha256": hashes, "grid_sha256": file_hash(args.grid_bin) if args.tui else None,
                   "link": args.link, "one_way_delay_ms": link.delay, "fault": args.fault, "switch": args.switch,
-                  "cache": args.cache, "repeat": args.repeat, "panes": args.panes, "profile": args.profile,
+                  "cache": args.cache, "repeat": args.repeat, "panes": args.panes, "windows": args.windows,
+                  "profile": args.profile,
                   "host": args.host if args.tui else None, "grid_size": args.grid_size if args.tui else None,
                   "display": SIZE if args.gui else None, "load_before": load()}, args.out)
             for rep, (client, variants), panes in itertools.product(range(1, args.repeat + 1), clients.items(), args.panes):

@@ -291,6 +291,8 @@ class Events:
         self.markers = {}
         self.marker_history = {}
         self.keys = []
+        self.workspace_frames = {}
+        self.workspace_keys = []
         self.saw_atlas = False
 
     def read(self):
@@ -319,6 +321,10 @@ class Events:
                 self.marker_history.setdefault(arg, []).append(ts)
             elif event == b"key" and arg == KEY.encode("ascii"):
                 self.keys.append(ts)
+            elif event == b"workspace-frame":
+                self.workspace_frames[ts] = int(arg)
+            elif event == b"workspace-key":
+                self.workspace_keys.append((ts, int(arg)))
             elif event == b"atlas":
                 self.saw_atlas = True
         return self

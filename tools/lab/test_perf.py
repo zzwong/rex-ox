@@ -1,5 +1,6 @@
 """Acceptance checks for the lab launch and residency command."""
 
+import json
 import os
 import socket
 import subprocess
@@ -13,8 +14,8 @@ from unittest.mock import Mock, patch
 
 from bench_x11 import focus_pid
 from lab import parser
-from perf import (PerfLab, TuiView, balanced_layout, file_hash, freeze_binaries, reconnect, scratch_identity,
-                  safe_paths, verified_input)
+from perf import (PerfLab, TuiView, balanced_layout, file_hash, freeze_binaries, native_windows, new_session, options,
+                  reconnect, scratch_identity, safe_paths, verified_input, window_scene)
 from perf_checks import PerfError, fresh_grid, input_proof, residency, scene_with_markers, validate_run
 from perf_link import Link, validate_peer
 from perf_wire import WireAudit, attachment_proof, marker_tag, rejected_certificate
@@ -30,8 +31,19 @@ class PerfCommandTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-I', '-B', str(Path(__file__).with_name('lab.py')),
                                  'perf-help-test', 'perf', '--help'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for flag in ('--gui', '--tui', '--compare-gui', '--compare-tui', '--repeat', '--panes', '--cache'):
+        for flag in ('--gui', '--tui', '--compare-gui', '--compare-tui', '--repeat', '--panes', '--cache', '--windows'):
             self.assertIn(flag, result.stdout)
+
+    def test_three_windows_requires_the_local_one_pane_gui_workload(self):
+        base = ['test', 'perf', '--gui', sys.executable, '--rex', sys.executable,
+                '--api-revision', '27', '--out', 'report']
+        self.assertEqual(parser().parse_args(base).windows, 1)
+        many = base + ['--windows', '3']
+        options(parser().parse_args(many))
+        for extra in (['--panes', '5'], ['--tui', sys.executable, '--grid-bin', sys.executable],
+                      ['--switch'], ['--link', 'delay'], ['--fault', 'reconnect'], ['--profile']):
+            with self.subTest(extra=extra), self.assertRaisesRegex(PerfError, 'Three windows'):
+                options(parser().parse_args(many + extra))
 
 
 class PerfProofTests(unittest.TestCase):
@@ -66,6 +78,44 @@ class PerfProofTests(unittest.TestCase):
         screen._focus.assert_not_called()
         self.assertTrue(focus_pid(screen, 10, 1400, 900))
         screen._focus.assert_called_once_with(8, size=(1400, 900))
+
+    def test_native_windows_reject_a_second_process(self):
+        display = Mock()
+        display.window_owners.return_value = [(1, 'Rex', 30), (2, 'Rex', 30), (3, 'Rex', 31)]
+        with self.assertRaisesRegex(PerfError, 'Another process'):
+            native_windows(display, 30)
+        display.window_owners.return_value[2] = (3, 'Rex', 30)
+        self.assertEqual(native_windows(display, 30), {1, 2, 3})
+
+    def test_window_proof_needs_the_key_and_all_paints_in_the_focused_workspace(self):
+        events = SimpleNamespace(workspace_frames={3: 10, 4: 11}, workspace_keys=[(2, 10)],
+                                 marker_history={marker(17): [3]})
+        window_scene(events, 10, 17, 3, sent=1)
+        with self.assertRaisesRegex(PerfError, 'painted in a different window'):
+            window_scene(events, 11, 17, 3, sent=1)
+        events.workspace_keys[0] = (2, 11)
+        with self.assertRaisesRegex(PerfError, 'input went to a different window'):
+            window_scene(events, 10, 17, 3, sent=1)
+        events.marker_history[marker(17)].append(4)
+        with self.assertRaisesRegex(PerfError, 'content appeared in another window'):
+            window_scene(events, 10, 17, 3, sent=1)
+
+    def test_a_new_workspace_needs_a_new_session_and_exactly_one_focused_pane(self):
+        tab = {"window_id": "tab", "focused_block_id": "pane", "layers": [{"blocks": [{"block_id": "pane"}]}]}
+        view = {"session_id": "new", "active_window_id": "tab", "windows": [tab]}
+        inventory = {"sessions": [{"session_id": "old"}, {"session_id": "new"}]}
+        lab, pane = Mock(), Mock()
+        pane.first_pane.__truediv__ = Mock(return_value=Mock(is_file=lambda: True))
+        lab.rex.side_effect = [json.dumps(inventory), json.dumps(view)]
+        self.assertIs(new_session(lab, {"old"}, pane), pane)
+        self.assertEqual((pane.sid, pane.window, pane.blocks), ("new", "tab", ["pane"]))
+        for tabs in ([tab, dict(tab, window_id="hidden")], [dict(tab, focused_block_id="other")]):
+            lab.rex.side_effect = [json.dumps(inventory), json.dumps(dict(view, windows=tabs))]
+            with self.assertRaisesRegex(PerfError, "exactly one"):
+                new_session(lab, {"old"}, pane)
+        lab.rex.side_effect = [json.dumps(inventory)]
+        with self.assertRaisesRegex(PerfError, "new session"):
+            new_session(lab, {"old", "new"}, pane)
 
     def test_stale_grid_cannot_supply_content(self):
         grid = {"cells": [list("RXBENCH00000017")], "alternate": True, "modes": []}
@@ -126,6 +176,8 @@ class PerfProofTests(unittest.TestCase):
         control, data = self.wire_proof()
         self.assertIsNone(attachment_proof(control + "00 conn 2 data opened\n", rows, {"pid:10"}, 24, 17))
         self.assertIsNone(attachment_proof(control + data + "00 conn 2 data closed\n", rows, {"pid:10"}, 24, 17))
+        inactive = [dict(rows[0], connection_state="disconnected")]
+        self.assertIsNone(attachment_proof(control + data, inactive, {"pid:10"}, 24, 17))
         self.assertEqual(attachment_proof(control + data, rows, {"pid:10"}, 24, 17)["data_streams"], 1)
 
     def test_only_successful_data_handshake_and_fresh_stream_bytes_count(self):
@@ -208,7 +260,8 @@ class PerfIsolationTests(unittest.TestCase):
         old = self.root / "old"
         old.write_bytes(b"\x7fELF\0REX_TERM_BENCH_LOG\0")
         for i, (gui, compare) in enumerate(((old, modern), (modern, old))):
-            args = SimpleNamespace(rex=None, gui=gui, compare_gui=compare, tui=None, compare_tui=None, grid_bin=None)
+            args = SimpleNamespace(rex=None, gui=gui, compare_gui=compare, tui=None, compare_tui=None, grid_bin=None,
+                                   windows=1)
             with self.assertRaisesRegex(PerfError, "lab-local server discovery"):
                 freeze_binaries(self.root / str(i), args)
 

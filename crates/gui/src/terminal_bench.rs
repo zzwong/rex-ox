@@ -7,7 +7,6 @@ use std::{
     io::{BufWriter, Write},
 };
 
-#[cfg(feature = "terminal-bench-atlas")]
 use gpui_kit::WindowId;
 #[cfg(feature = "terminal-bench-atlas")]
 use gpui_linux::AtlasFrameStats;
@@ -83,11 +82,12 @@ pub fn observe(text: &str) {
     }
 }
 
-pub fn finish_frame() {
+pub fn finish_frame(window: WindowId) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(t) = trace {
             let ns = now_ns();
             let [feed, refresh, paint] = std::mem::take(&mut t.phases);
+            writeln!(t.file, "{ns} workspace-frame {}", window.as_u64()).unwrap();
             writeln!(t.file, "{ns} frame {feed} {refresh} {paint}").unwrap();
             for digits in t.markers.drain(..) {
                 writeln!(t.file, "{ns} marker RXBENCH{}", str::from_utf8(&digits).unwrap()).unwrap();
@@ -217,14 +217,16 @@ fn atlas_frame(window: WindowId, presented: bool, stats: AtlasFrameStats) {
     });
 }
 
-pub fn key(key: &str) {
+pub fn key(key: &str, window: WindowId) {
     // Only timestamp the latency probe, never record the user's input.
     if key != "x" {
         return;
     }
     TRACE.with_borrow_mut(|trace| {
         if let Some(t) = trace {
-            writeln!(t.file, "{} key x", now_ns()).unwrap();
+            let ns = now_ns();
+            writeln!(t.file, "{ns} workspace-key {}", window.as_u64()).unwrap();
+            writeln!(t.file, "{ns} key x").unwrap();
             t.file.flush().unwrap();
         }
     });
