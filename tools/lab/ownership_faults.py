@@ -79,6 +79,19 @@ def appeared(path, panes, bounds_offset):
     return False
 
 
+def sized(line, block):
+    """Whether an audit line is this client's size request for one block."""
+    return f"control up request block.method/resize block={block} grid=" in line
+
+
+def taken(line, block):
+    """Whether an audit line takes ownership of one block."""
+    if "control up request session.own_block " not in line:
+        return False
+    _, _, claimed = line.rpartition(" blocks=")
+    return block in claimed.split(",")
+
+
 def layout(peer, session, tab):
     result = peer.call("session.view", session_id=session)
     view = result.get("view", result)
@@ -191,7 +204,7 @@ new GLib.MainLoop(null, false).run();"""
         require(not appeared(a.bounds.path, (self.blocks["P"], self.blocks["Q"]), offset)
                 and not any(a.paint.painted_after([token], released_at) for token in tokens),
                 "superseded session appeared on A")
-        require(not any(line.endswith("control up request session.own_block session=" + identity_tag(s))
+        require(not any("control up request session.own_block session=" + identity_tag(s) in line
                         for line in gate.lines()), "A claimed the superseded session")
         # Plain keys use the server's stable focus. Addressed paste checks follow.
         a.key("j")
@@ -224,9 +237,28 @@ new GLib.MainLoop(null, false).run();"""
         self.verify_input("wanted-A-pastes-to-P")
         require(not appeared(a.bounds.path, [self.blocks["Q"]], offset)
                 and not a.paint.painted_after([q_token], released_at), "A showed Q after the held attach reply")
+        self.restore_q("B-restores-Q")
+
+    def restore_q(self, phase):
+        a, b = self.a, self.b
+        # Rex keeps a restored pane with the client that ran Undo Close, so the
+        # peer showing the same tab must size the pane without taking it.
+        offset = a.audit.stat().st_size
         b.key("ctrl+alt+shift+t")
         self.live.add("Q")
-        self.checkpoint("B-restores-Q", "S", [a, b], {"P": a, "Q": b}, "Q", [a, b])
+        q = block_tag(self.blocks["Q"])
+
+        def since_undo():
+            with a.audit.open() as stream:
+                stream.seek(offset)
+                return stream.read().splitlines()
+
+        a.wait(lambda: any(sized(line, q) for line in since_undo()), phase + " peer size request")
+        require(not any(taken(line, q) for line in since_undo()), "A took the pane B restored")
+        grids = self.checkpoint(phase, "S", [a, b], {"P": a, "Q": b}, "Q", [a, b])
+        # The peer's fresh size request is now its last one for the restored pane.
+        other_grid = a.requested(self.blocks["Q"])
+        require(other_grid != grids["Q"], "the two workspaces must request different grids for the restored pane")
 
     def concurrent_paste(self, *, shared):
         a, b = self.a, self.b
@@ -274,9 +306,7 @@ new GLib.MainLoop(null, false).run();"""
         self.checkpoint("paste-peer-closes-Q", "S", [a, b], {"P": a}, "P", [a, b])
         gate.release()
         self.verify_input("closed-target-no-fallback")
-        b.key("ctrl+alt+shift+t")
-        self.live.add("Q")
-        self.checkpoint("restore-target-after-paste", "S", [a, b], {"P": a, "Q": b}, "Q", [a, b])
+        self.restore_q("restore-target-after-paste")
         # This focus request follows any pending pane paste. Keep its
         # clipboard in place until the queue has reached the focus change.
         self.attest_focus(a, "P", "Up")
@@ -392,7 +422,7 @@ new GLib.MainLoop(null, false).run();"""
         tag = identity_tag(s)
         requests = gate.lines()
         require(sum(line.endswith("control up request session.attach session=" + tag) for line in requests) == 1
-                and not any(line.endswith("control up request session.own_block session=" + tag) for line in requests),
+                and not any("control up request session.own_block session=" + tag in line for line in requests),
                 "A replayed or claimed the unanswered switch")
         self.checkpoint("B-survives-A-exit", "S", [b], {"P": b}, "P", [b])
         a.start(self.peer, u)

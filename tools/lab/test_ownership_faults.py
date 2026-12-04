@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ownership_faults import appeared, input_matches
+from ownership_faults import appeared, input_matches, sized, taken
 from ownership_fixture import Fixture
 from ownership_probe import ProbeFailure
 
@@ -31,6 +31,16 @@ class LateReplyOracleTests(unittest.TestCase):
         for invalid in ([0, 2], [0, 1, 4], "jKj", [0, 1, True]):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "order"):
                 fixture.read_ack([*header, invalid], 1)
+
+    def test_a_size_request_and_a_take_name_the_block_they_target(self):
+        q, other = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+        take = f"conn 4 control up request session.own_block session=abc blocks={q}"
+        self.assertTrue(taken(take, q))
+        self.assertFalse(taken(take, other))
+        self.assertFalse(taken(f"conn 4 control up request block.method/resize block={q} grid=1x2", q))
+        self.assertFalse(taken(f"conn 4 control up request session.own_block session=abc blocks={other}", q))
+        self.assertTrue(sized(f"conn 4 control up request block.method/resize block={q} grid=101x14", q))
+        self.assertFalse(sized(f"conn 4 control up request block.method/resize block={other} grid=101x14", q))
 
     def test_a_transient_obsolete_pane_is_not_hidden_by_the_final_bounds(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as directory:

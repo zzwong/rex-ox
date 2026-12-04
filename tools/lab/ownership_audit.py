@@ -14,6 +14,12 @@ def identity_tag(value):
     return "-"
 
 
+def block_list(value):
+    if not isinstance(value, list) or not value:
+        return "-"
+    return ",".join(block_tag(item) for item in value)
+
+
 def workspace_welcomes(log):
     pattern = r"conn (\d+) control down welcome r(\d+) client=([a-f0-9]+) pid=(\d+) (fresh|resumed|invalid)$"
     return [(int(c), int(r), tag, int(pid), state) for c, r, tag, pid, state in re.findall(pattern, log, re.M)]
@@ -62,7 +68,10 @@ class OwnershipAudit:
             if method in ("session.attach", "session.detach", "session.own_block", "session.disown_block",
                           "session.view", "session.list_blocks", "session.new_window", "session.destroy",
                           "session.close_window", "block.close"):
-                return f"request {method} session={identity_tag(payload.get('session_id'))}"
+                line = f"request {method} session={identity_tag(payload.get('session_id'))}"
+                if method in ("session.own_block", "session.disown_block"):
+                    line += " blocks=" + block_list(payload.get("block_ids"))
+                return line
             if method == "session.resize_pane":
                 before = block_tag(payload.get("before_block_id"))
                 after = block_tag(payload.get("after_block_id"))

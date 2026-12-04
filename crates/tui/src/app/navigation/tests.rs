@@ -123,18 +123,14 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
         let mut landing = view("s", "older", "old-pane");
         landing["windows"][0]["layers"][0]["blocks"][0] =
             json!({"block_id":"old-pane", "owner":"peer", "flavor":"com.superlogical.terminal.shell"});
-        let mut changed = landing.clone();
+        landing["windows"].as_array_mut().unwrap().push(app.attachment.raw_view()["windows"][0].clone());
+        let mut initial = landing.clone();
+        initial["active_window_id"] = json!("start");
+        let mut changed = initial.clone();
         changed["revision"] = json!(6);
-        changed["active_window_id"] = json!("start");
-        changed["windows"].as_array_mut().unwrap().push(app.attachment.raw_view()["windows"][0].clone());
         changed["windows"][1]["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
 
-        select_history(&mut app, '<');
-        answer(&mut peer, "focus_history.reverse", json!({}), reverse_reply(7, "s", "older", "old-pane")).await;
-        deliver(&mut app, &mut msgs).await;
-        answer(&mut peer, "session.view", json!({"session_id":"s"}), json!({"view":landing})).await;
-        deliver(&mut app, &mut msgs).await;
-        assert_eq!(app.focused_block().as_deref(), Some("old-pane"));
+        app.on_view(1, initial);
         answer(
             &mut peer,
             "block.method",
@@ -142,6 +138,14 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
             json!({"records":[]}),
         )
         .await;
+        deliver(&mut app, &mut msgs).await;
+
+        select_history(&mut app, '<');
+        answer(&mut peer, "focus_history.reverse", json!({}), reverse_reply(7, "s", "older", "old-pane")).await;
+        deliver(&mut app, &mut msgs).await;
+        answer(&mut peer, "session.view", json!({"session_id":"s"}), json!({"view":landing})).await;
+        deliver(&mut app, &mut msgs).await;
+        assert_eq!(app.focused_block().as_deref(), Some("old-pane"));
         key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
         no_request(&mut peer).await;
 

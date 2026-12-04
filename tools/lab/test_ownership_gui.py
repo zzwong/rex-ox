@@ -12,6 +12,7 @@ from ownership_audit import OwnershipAudit, identity_tag
 from ownership_fixture import grid_marker
 from ownership_gui import GuiLab, PANE, select_workspace, shown, wait_for_paint
 from ownership_probe import ProbeFailure
+from resume_audit import block_tag
 from terminal_bench import BenchError, Events
 from smoke import BoundsFile
 
@@ -76,6 +77,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("grid=", ownership_summary(request, True))
         payload["method"] = "write"
         self.assertEqual(ownership_summary(request, True), "request block.method/write block=-")
+
+    def test_ownership_takes_name_the_blocks_they_claim(self):
+        summary = OwnershipAudit(42)
+        block = "block:00000000-0000-7000-8000-000000000001"
+        request = {"type": "request", "method": "session.own_block",
+                   "payload": {"session_id": "s", "block_ids": [block], "mode": "take"}}
+        self.assertEqual(summary(request, True),
+                         "request session.own_block session=" + identity_tag("s") + " blocks=" + block_tag(block))
+        request["payload"]["block_ids"] = ["private-block"]
+        self.assertEqual(summary(request, True), "request session.own_block session=" + identity_tag("s") + " blocks=-")
 
     def test_undo_confirmation_matches_the_request_on_the_same_socket(self):
         a, b = OwnershipAudit(42), OwnershipAudit(42)

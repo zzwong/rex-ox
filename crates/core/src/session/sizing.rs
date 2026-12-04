@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, Mutex},
 };
 
@@ -17,6 +17,8 @@ type TakesByClient = HashMap<String, HashMap<String, Arc<()>>>;
 /// Ownership follows actual size requests, not the view returned by attach.
 #[derive(Default)]
 pub struct PaneSizing {
+    // Only panes present on entry or seen in a hidden tab can take over from a peer on first size.
+    first_takes: Option<HashSet<String>>,
     // For sized panes, remember whether we tried to take them while unowned.
     sized: HashMap<String, bool>,
     // Only the client that sent an unanswered take must not replay it.
@@ -25,11 +27,26 @@ pub struct PaneSizing {
 
 impl PaneSizing {
     pub fn new_attachment(&mut self) {
+        self.first_takes = None;
         self.sized.clear();
     }
 
     pub fn observe_view(&mut self, client: Option<&str>, view: SessionView<'_>) {
         let blocks: HashMap<_, _> = view.blocks().filter_map(|b| Some((b.id()?, b.owner()))).collect();
+        let entering = self.first_takes.is_none();
+        let first_takes = self.first_takes.get_or_insert_with(HashSet::new);
+        first_takes.retain(|id| blocks.contains_key(id.as_str()));
+        // A pane arriving in the shown tab can already belong to the client that restored it.
+        let sized = &self.sized;
+        first_takes.extend(
+            view.windows()
+                .filter(|tab| entering || tab.id() != view.active_window_id())
+                .flat_map(|tab| tab.blocks())
+                .filter(|b| is_terminal(b.raw()))
+                .filter_map(|b| b.id())
+                .filter(|id| !sized.contains_key(*id))
+                .map(str::to_owned),
+        );
         if let Some(client) = client {
             self.unconfirmed.lock().unwrap().retain(|id, panes| {
                 if id == client {
@@ -55,10 +72,13 @@ impl PaneSizing {
     fn can_take<'v>(&self, client: &str, view: SessionView<'v>, id: &str) -> Option<Block<'v>> {
         let block =
             view.active_window()?.blocks().find(|b| b.id() == Some(id) && !id.is_empty() && is_terminal(b.raw()))?;
-        // First size takes the pane for this attachment. Later sizes don't
-        // steal from a peer, but can fill a vacancy Rex reports in the view.
+        let eligible = if block.raw()["owner"].is_null() {
+            self.sized.get(id).is_none_or(|tried| !tried)
+        } else {
+            !self.sized.contains_key(id) && self.first_takes.as_ref().is_none_or(|panes| panes.contains(id))
+        };
         (block.owner() != Some(client)
-            && self.sized.get(id).is_none_or(|tried| !tried && block.raw()["owner"].is_null())
+            && eligible
             && !self.unconfirmed.lock().unwrap().get(client).is_some_and(|panes| panes.contains_key(id)))
         .then_some(block)
     }

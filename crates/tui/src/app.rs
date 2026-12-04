@@ -761,14 +761,18 @@ impl App {
         let input = TerminalInput::new(ctl.clone(), tokio::runtime::Handle::current(), move |why| {
             let _ = dropped.send(AppMsg::Status(why));
         });
+        let attachment = AcceptedAttachment::from_attached(server, ctl, session_id, (connection, view));
+        let client = attachment.control().client_on_connection(connection);
+        let mut pane_sizing = session::PaneSizing::default();
+        pane_sizing.observe_view(client.as_deref(), attachment.view());
         Self {
-            launch_server: server.clone(),
+            launch_server: attachment.endpoint().to_owned(),
             workspace: 0,
             host_name: None,
             host_picker: None,
             retired: RetiredControls::default(),
             tasks: JoinSet::new(),
-            attachment: AcceptedAttachment::from_attached(server, ctl, session_id, (connection, view)),
+            attachment,
             input,
             layout_epoch: 0,
             resize_pending: None,
@@ -783,7 +787,7 @@ impl App {
             streams: HashMap::new(),
             next_stream: 0,
             requested_size: HashMap::new(),
-            pane_sizing: Default::default(),
+            pane_sizing,
             theme: None,
             themed: HashSet::new(),
             theme_replies: None,
@@ -5733,5 +5737,52 @@ mod tests {
     async fn unconfirmed_new_window_names_the_window_and_where_to_check() {
         let row = create_timeout_row(Some('c'), "session.new_window").await;
         assert!(row.ends_with(" Window not confirmed. Check the window list. "), "{row:?}");
+    }
+
+    // A terminal that appears in the tab this client already shows can belong
+    // to the client that restored it, so sizing it must not take it.
+    #[tokio::test]
+    async fn sizing_a_terminal_restored_into_the_shown_tab_does_not_take_it() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let terminal =
+                |id: &str| json!({"block_id": id, "flavor": "com.superlogical.terminal.shell", "owner": "peer"});
+            let shown = |revision: u64, layout: Value, blocks: Vec<Value>| {
+                json!({
+                    "session_id":"s", "revision":revision, "active_window_id":"w",
+                    "windows":[{"window_id":"w", "layers":[{"kind":"tiled", "layout":layout, "blocks":blocks}]}]
+                })
+            };
+            let split = json!({"split":{
+                "direction":"horizontal", "ratio":0.5,
+                "before":{"block_id":"p"}, "after":{"block_id":"q"}
+            }});
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
+            let (ctl, _events) = connected.unwrap();
+            let (data_tx, _data) = stream::bounded_channel();
+            let (msg_tx, _msgs) = mpsc::unbounded_channel();
+            let attached = shown(1, json!({"block_id":"p"}), vec![terminal("p")]);
+            let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, attached), (80, 24), data_tx, msg_tx);
+            app.on_view(1, shown(2, split, vec![terminal("p"), terminal("q")]));
+            app.render_to(&mut Vec::new()).unwrap();
+
+            let (mut takes, mut resized) = (Vec::new(), Vec::new());
+            while let Ok(request) = tokio::time::timeout(Duration::from_millis(150), peer.next()).await {
+                let payload = &request["payload"];
+                match request["method"].as_str() {
+                    Some("session.own_block") => takes.push(payload["block_ids"][0].as_str().unwrap().to_owned()),
+                    Some("block.method") if payload["method"] == "resize" => {
+                        resized.push(payload["block_id"].as_str().unwrap().to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(takes, ["p"], "the terminal present at attach keeps its first take");
+            assert!(resized.contains(&"p".to_owned()), "{resized:?}");
+            assert!(resized.contains(&"q".to_owned()), "{resized:?}");
+            ctl.close();
+        })
+        .await
+        .unwrap();
     }
 }

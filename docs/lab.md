@@ -753,6 +753,7 @@ tools/lab/ownership_gui.py late-x24 --bin target/debug/rex-gui \
 ```
 
 Repeat with `--backend gnome` and the same revision pins as the handoff.
+Run both backends on stable Rex Server 1.0.1 at revision 30 as well.
 The reader connects directly to the private server. The gate is scoped to
 A's identified workspace socket and a single reply. Its report distinguishes
 `armed`, `captured` (Rex replied and the relay buffered the frame), `release`,
@@ -762,11 +763,12 @@ expired gate fails the run. Use `relay hold METHOD MS` for a fixed delay.
 The cases cover a superseded switch, a still-wanted switch after B closes a
 pane, a divider reply released after B removes the split, addressed pastes
 with A's first reply in flight, and a cut during attach followed by resume
-and clean relaunch. Checkpoints compare direct attachments, server focus
-and layout, actual PTY grids, and fresh per-process paint. The PTY fixtures
-report counts and compare each sender's order independently. The JSON
-checkpoints use run-local aliases and omit request IDs, reconnect tokens
-and clipboard contents.
+and clean relaunch. When B uses Undo Close in the shared tab, the restored
+pane takes B's size, and the surviving pane keeps A's size. Checkpoints
+compare direct attachments, server focus and layout, actual PTY grids, and
+fresh per-process paint. The PTY fixtures report counts and compare each
+sender's order independently. The JSON checkpoints use run-local aliases
+and omit request IDs, reconnect tokens and clipboard contents.
 
 Use a separate copy of the marker-enabled binary if running a normal Cargo
 build or workspace tests concurrently. Cargo can replace `target/debug/rex-gui`

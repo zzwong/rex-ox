@@ -886,6 +886,37 @@ async fn a_pane_closed_after_the_attach_snapshot_cannot_block_its_siblings_take(
     assert_eq!(log.calls[4].1["block_id"], "dest-terminal");
 }
 
+#[test]
+fn a_pane_restored_into_the_shown_tab_keeps_the_owner_rex_gave_it() {
+    let terminal = |id| json!({"block_id": id, "flavor": SHELL_FLAVOR, "owner": "peer"});
+    let mut view = json!({
+        "session_id": "s2", "active_window_id": "w1",
+        "windows": [
+            {"window_id": "w1", "layers": [{"blocks": [terminal("existing")]}]},
+            {"window_id": "w2", "layers": [{"blocks": []}]}
+        ]
+    });
+    let mut sizing = PaneSizing::default();
+    let client = Some("c-mock");
+    sizing.observe_view(client, SessionView::of(&view));
+    assert!(sizing.needs_claim(client, SessionView::of(&view), "existing"));
+
+    view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(terminal("restored"));
+    view["windows"][1]["layers"][0]["blocks"] = json!([terminal("hidden")]);
+    let restored = SessionView::of(&view);
+    sizing.observe_view(client, restored);
+    assert!(!sizing.needs_claim(client, restored, "restored"));
+    assert!(!sizing.needs_claim(client, restored, "hidden"));
+    assert!(sizing.needs_claim(client, restored, "existing"));
+
+    view["windows"][0]["layers"][0]["blocks"][1]["owner"] = Value::Null;
+    sizing.observe_view(client, SessionView::of(&view));
+    assert!(sizing.needs_claim(client, SessionView::of(&view), "restored"));
+    view["active_window_id"] = json!("w2");
+    sizing.observe_view(client, SessionView::of(&view));
+    assert!(sizing.needs_claim(client, SessionView::of(&view), "hidden"));
+}
+
 #[tokio::test]
 async fn a_sized_pane_only_claims_again_when_rex_reports_it_unowned() {
     let tmp = TempSockDir::new("unowned-sizing");
