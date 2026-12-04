@@ -422,7 +422,9 @@ attachment list, then runs **Close Tab** from A's command palette. The
 one-shot relay gate follows A's successful attach, session list, block
 inventory and final view on its workspace socket. It correlates replies
 by request ID, so a sidebar refresh or a bare `session.view` cannot arm
-the hold. The log records tagged IDs and structural metadata.
+the hold. The expected revision comes from A's own attach reply, because
+window A can apply its resize after the observer records the starting
+view. The log records tagged IDs and structural metadata.
 
 - In `close-late-tab`, the relay buffers A's final view reply. B invokes
   **New Tab**. The driver confirms the newer tree and fresh paint from

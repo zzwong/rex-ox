@@ -13,6 +13,25 @@ from ownership_gui import TwoGui, emit, shown
 from ownership_probe import View, direct_attachments, require, unique_ids
 
 
+def close_preflight(replies, session, other_session, tab, original):
+    """Name the Close Tab preflight A reports, using the revision in its own attach reply.
+
+    Window A can apply its resize after the observer records the starting view, so the
+    observer's revision can be older than the one the preflight reads.
+    """
+    tabs = f"{identity_tag(tab)}:{identity_tag(original)}"
+    prefix = f"reply session.attach session={identity_tag(session)} revision="
+    require(replies and replies[0].startswith(prefix), "the captured reply did not identify the Close Tab attach")
+    revision, separator, layout = replies[0][len(prefix):].partition(" tabs=")
+    require(separator and layout == tabs, "the captured attach reply showed a different tab or pane")
+    require(revision.isdigit(), "the captured attach reply did not report a view revision")
+    view = f"session={identity_tag(session)} revision={revision} tabs={tabs}"
+    sessions = " ".join(sorted(map(identity_tag, (session, other_session))))
+    lines = [f"reply session.attach {view}", f"reply session.list sessions={sessions}",
+             f"reply session.list_blocks blocks={identity_tag(original)}:{identity_tag(tab)}"]
+    return int(revision), view, lines
+
+
 class CloseGate(Gate):
     def preflight(self):
         prefix = f"conn {self.actor.conn} close-preflight "
@@ -107,21 +126,18 @@ class GuiClose(TwoGui):
         gate = CloseGate(a, 1, selector, session=s)
         a.display.run(["Return"])
         gate.wait("captured")
-        view = f"session={identity_tag(s)} revision={before.revision} tabs={identity_tag(tab)}:{identity_tag(original)}"
-        sessions = " ".join(sorted(map(identity_tag, (s, u))))
-        preflight = [f"reply session.attach {view}", f"reply session.list sessions={sessions}",
-                     f"reply session.list_blocks blocks={identity_tag(original)}:{identity_tag(tab)}"]
+        revision, view, preflight = close_preflight(gate.preflight(), s, u, tab, original)
         final_view = f"reply session.view {view}"
         if late_tab:
             preflight.append(final_view)
         require(gate.preflight() == preflight, "the captured reply did not identify the Close Tab preflight")
         emit("held-preflight", checks=["attach", "sessions", "inventory"] + (["final-view"] if late_tab else []),
-             sessions=["S", "U"], blocks={"P": "T"}, revision=before.revision)
+             sessions=["S", "U"], blocks={"P": "T"}, revision=revision, recorded_revision=before.revision)
 
         if late_tab:
-            new_tab = self.peer_tab(s, tab, before.revision)
+            new_tab = self.peer_tab(s, tab, revision)
         else:
-            self.detached_block(s, tab, before.revision)
+            self.detached_block(s, tab, revision)
             new_tab = None
         unique_ids(self.blocks.values())
         self.screenshot("peer-created")
@@ -139,7 +155,7 @@ class GuiClose(TwoGui):
                 and gate.closes(s) == [f"{method} session={identity_tag(s)}"],
                 "expected exactly one undoable close of the original target")
         if not late_tab:
-            emit("final-view", actor="A", tree={"T": ["P"]}, revision=before.revision)
+            emit("final-view", actor="A", tree={"T": ["P"]}, revision=revision)
         accepted = reply.endswith(" accepted")
         emit("close", actor="A", method=method, accepted=accepted, undoable=True)
 
