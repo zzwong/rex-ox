@@ -1,4 +1,4 @@
-"""Generate weight-test.ttf with fonttools==4.59.2; no external font data."""
+"""Generate the font test fixtures with fonttools==4.59.2; no external font data."""
 
 from io import BytesIO
 from pathlib import Path
@@ -9,7 +9,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.varLib import build
 
 
-def master(weight, ink, advance):
+def master(weight, ink, advance, family="Weight Test", style="Regular"):
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder([".notdef", "m"])
     fb.setupCharacterMap({ord("m"): "m"})
@@ -22,7 +22,7 @@ def master(weight, ink, advance):
     fb.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "m": pen.glyph()})
     fb.setupHorizontalMetrics({".notdef": (advance, 0), "m": (advance, 64)})
     fb.setupHorizontalHeader(ascent=800, descent=-200)
-    fb.setupNameTable({"familyName": "Weight Test", "styleName": "Regular", "psName": "WeightTest-Regular"})
+    fb.setupNameTable({"familyName": family, "styleName": style, "psName": f"{family.replace(' ', '')}-{style}"})
     fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWeightClass=weight)
     fb.setupPost(isFixedPitch=1)
     # The device-independent advance and visible ink vary separately.
@@ -40,6 +40,15 @@ def main():
     data = BytesIO()
     var_font.save(data)
     Path(__file__).with_name("weight-test.ttf").write_bytes(data.getvalue())
+    master(400, 140, 600, "Lilex").save(Path(__file__).with_name("regular-only-test.ttf"))
+    for weight, ink, advance, style in [
+        (100, 40, 750, "Thin"),
+        (400, 140, 800, "Regular"),
+        (700, 260, 900, "Bold"),
+    ]:
+        master(weight, ink, advance, "Static Weight Test", style).save(
+            Path(__file__).with_name(f"static-weight-{style.lower()}-test.ttf")
+        )
 
 
 if __name__ == "__main__":

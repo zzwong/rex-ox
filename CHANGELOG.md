@@ -119,6 +119,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Headings and other emphasized text stay bold in rex-gui when IBM Plex Sans is not installed and the system has a suitable fallback font.
 - Onboarding keeps all Appearance choices reachable in narrow panes, shows hover feedback on selected choices, and distinguishes a partial Rex Agent Skill install from a complete one.
 - Open Onboarding Session shows the walkthrough again after finishing with the migration agent's pane open, adding it back as a tab beside the agent, and finds it in a renamed session (#1249).
 - rex-gui no longer shows a second desktop alert when the desktop is slow to confirm the first one (#1218).

@@ -141,10 +141,8 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
+        let system = Self(RwLock::new(CosmicTextSystemState {
+            font_system: FontSystem::new(),
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
@@ -154,7 +152,10 @@ impl CosmicTextSystem {
             weight_instances: HashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
-        }))
+        }));
+        #[cfg(target_os = "linux")]
+        system.0.write().select_system_ui_fallback();
+        system
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
@@ -295,6 +296,61 @@ impl PlatformTextSystem for CosmicTextSystem {
 }
 
 impl CosmicTextSystemState {
+    #[cfg(target_os = "linux")]
+    fn select_system_ui_fallback(&mut self) {
+        if self.font_system.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(family, _)| *family == self.system_font_fallback)
+        }) {
+            return;
+        }
+
+        // Resolve a family, not a face, so each UI weight goes through normal matching.
+        // Keep unpruned results: a regular-only family can cover the same glyphs as a later one.
+        // Escape the hyphen so Fontconfig reads it as part of the family name.
+        let families = gpui_util::new_std_command("fc-match")
+            .args(["--all", "--format", "%{family[0]}\n", r"sans\-serif:lang=en"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        for family in families.lines().chain([
+            "Adwaita Sans",
+            "Cantarell",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+        ]) {
+            if seen.insert(family) && self.has_ui_weights(family) {
+                self.system_font_fallback = family.to_owned();
+                break;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_ui_weights(&mut self, family: &str) -> bool {
+        let mut font = gpui::font(family.to_owned());
+        let Some(candidates) = self.load_family(family, &font.features, None).ok() else {
+            return false;
+        };
+        // Fontconfig may report synthetic weights. Require faces or axis instances we can draw.
+        let [regular, semibold, bold] =
+            [Weight::NORMAL, Weight::SEMIBOLD, Weight::BOLD].map(|weight| {
+                font.weight = gpui::FontWeight(weight.0.into());
+                let index = find_best_match(&font, &candidates, self).ok()?;
+                let id = self.instance_for_weight(candidates[index], weight);
+                let loaded = self.loaded_font(id);
+                let face = self.font_system.db().face(loaded.font.id())?;
+                (face.style == Style::Normal).then_some(loaded.variable_weight.unwrap_or(face.weight))
+            });
+        matches!((regular, semibold, bold), (Some(regular), Some(semibold), Some(bold))
+            if regular == Weight::NORMAL && semibold >= Weight::SEMIBOLD && bold >= semibold)
+    }
+
     fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
         &self.loaded_fonts[font_id.0]
     }

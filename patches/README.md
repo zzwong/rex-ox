@@ -127,6 +127,16 @@ are vendored. The patch series is:
    later windows, pipeline rebuilds, device recovery, and headless rendering
    serial. The policy and grouped-builder tests run with the vendored renderer
    tests above.
+5. `gpui-pre-wgpu-0.3.14-ui-font-fallback.patch`: keep IBM Plex Sans when
+   installed. Otherwise, resolve the Linux UI alias to a sans-serif family
+   from Fontconfig's `sans-serif` order that can draw weight 400 for regular
+   text and a heavier face for semibold and bold. Check both static faces
+   and variable weight axes. Explicit font requests and per-glyph fallback
+   are unchanged. Apply after renderer entries 1–4. Run
+   `cargo test --locked -p rex-gui --test ui_font_fallback` with `fc-match`
+   on `PATH`. The tests swap the alias order and skip both
+   regular-only and thin-and-bold families. Remove the patch when GPUI
+   preserves UI weights without Plex and passes the same checks.
 
 The `gpui-base` fork stops caret timers in inactive windows; rex-gui sets the
 idle timeout through the published theme API. It remains pinned by revision in
