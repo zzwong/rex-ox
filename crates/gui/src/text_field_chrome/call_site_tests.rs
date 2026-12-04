@@ -258,11 +258,11 @@ fn muted_toolbar_tab_rename_paints_the_full_ring_on_the_tab_fill() {
                         ws.settings.toolbar_layout = ToolbarLayout::Above;
                         ws.settings.tint_with_theme = true;
                         ws.theme = theme.clone();
-                        ws.view = focused_pane_view("com.superlogical.terminal.shell");
-                        ws.view["windows"].as_array_mut().unwrap().push(serde_json::json!({"window_id":"w2"}));
-                        ws.session_id = "fixture".into();
+                        let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                        view["windows"].as_array_mut().unwrap().push(serde_json::json!({"window_id":"w2"}));
+                        assert!(crate::workspace::tests::install_test_switch(ws, "fixture", view, cx));
                         ws.toggle_mute(Some("w1".into()), cx);
-                        assert!(ws.tab_status(&ws.view["windows"][0]).muted);
+                        assert!(ws.tab_status(ws.snapshot().window("w1").unwrap().raw()).muted);
                         window.resize(gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(700.0)));
                         cx.notify();
                     })

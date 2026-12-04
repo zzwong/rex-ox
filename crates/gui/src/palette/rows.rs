@@ -49,7 +49,7 @@ fn insert_after(items: &mut Vec<Item>, after: &Action, rows: Vec<Item>, group: G
 /// The current session's tabs and panes, and the other sessions.
 pub fn anything(ws: &Workspace) -> Vec<Item> {
     let mut items = Vec::new();
-    for (i, w) in session::windows(&ws.view).enumerate() {
+    for (i, w) in session::windows(ws.snapshot().raw()).enumerate() {
         let name = ws.window_name(w, i);
         let id = w["window_id"].as_str().unwrap_or_default().to_owned();
         items.push(Item {
@@ -77,11 +77,10 @@ pub fn anything(ws: &Workspace) -> Vec<Item> {
         }
     }
     items.extend(
-        sessions(ws).into_iter().filter(|i| i.action != Action::Switch(ws.session_id.clone())).map(|i| Item {
-            glyph: Glyph::Icon(IconName::Layers2),
-            detail: Some("Session".to_owned()),
-            ..i
-        }),
+        sessions(ws)
+            .into_iter()
+            .filter(|i| !matches!(&i.action, Action::Switch(id) if id == ws.shown_id()))
+            .map(|i| Item { glyph: Glyph::Icon(IconName::Layers2), detail: Some("Session".to_owned()), ..i }),
     );
     items
 }
@@ -137,7 +136,7 @@ fn script_items(
 
 /// A row for each floating pane tucked away, to bring it back.
 fn minimized_floats(ws: &Workspace) -> Vec<Item> {
-    let Some(w) = session::active_window(&ws.view) else { return Vec::new() };
+    let Some(w) = session::active_window(ws.snapshot().raw()) else { return Vec::new() };
     let tab = ws.shelf_tab();
     crate::float_shelf::minimized_layers(w)
         .map(|layer| {
@@ -212,7 +211,7 @@ pub fn sessions(ws: &Workspace) -> Vec<Item> {
         .entries
         .iter()
         .map(|s| {
-            let current = s.id == ws.session_id;
+            let current = s.id == ws.shown_id();
             let title = if s.label.is_empty() { "untitled" } else { s.label.as_str() };
             Item {
                 glyph: if current { Glyph::Icon(IconName::Check) } else { Glyph::None },
@@ -285,7 +284,7 @@ impl Workspace {
         Some(match mode {
             Mode::Commands => {
                 let mut items = commands(&self.keys, &self.settings);
-                let front = session::active_window(&self.view).and_then(|w| w["window_id"].as_str());
+                let front = self.snapshot().active_window().and_then(|w| w.id());
                 if front.is_some_and(|w| self.tab_flags(w).muted)
                     && let Some(row) = items.iter_mut().find(|i| i.action == Action::Run(Command::ToggleMuteTab(None)))
                 {
@@ -316,12 +315,12 @@ impl Workspace {
             Mode::Themes => (themes(self), all, "Select Theme…".into()),
             Mode::Modes => (mode_items(self.server_keymap.as_ref()), all, "Search modes...".into()),
             Mode::MoveToTab(block) => {
-                let targets = session::move_targets(&self.view, block);
+                let targets = session::move_targets(self.snapshot().raw(), block);
                 if targets.is_empty() {
                     self.toast("No other tabs", false);
                     return None;
                 }
-                let windows: Vec<&Value> = session::windows(&self.view).collect();
+                let windows: Vec<&Value> = session::windows(self.snapshot().raw()).collect();
                 let items = targets
                     .into_iter()
                     .filter_map(|(i, id)| {
@@ -337,7 +336,7 @@ impl Workspace {
             }
             Mode::Rename(target) => {
                 let current = match target {
-                    Target::Tab(w) => session::windows(&self.view)
+                    Target::Tab(w) => session::windows(self.snapshot().raw())
                         .enumerate()
                         .find(|(_, x)| x["window_id"] == w.as_str())
                         .map(|(i, x)| self.window_name(x, i)),

@@ -174,9 +174,7 @@ impl Workspace {
             || self.drag_obscured_by_overlay()
             || self.float_shelf.occludes_point(target.at)
             || self.over_folding_toolbar(target.at, window)
-            || !SessionView::of(&self.view)
-                .active_window()
-                .is_some_and(|w| w.blocks().any(|b| b.id() == Some(&target.block)))
+            || !self.snapshot().active_window().is_some_and(|w| w.blocks().any(|b| b.id() == Some(&target.block)))
         {
             return;
         }

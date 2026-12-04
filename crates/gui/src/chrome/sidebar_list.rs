@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 use gpui_kit::{component::input::Input, prelude::*, *};
-use rex_core::view::SessionView;
 
 use super::{
     TITLE_H, frame_viewport, hint_tip, hover_tracker, icon_button, sidebar_resize, sidebar_ui, tab_shortcut_badge,
@@ -786,7 +785,8 @@ impl Workspace {
                         let go = wid.clone();
                         let (close, close_width) = self.sidebar_close_button(host, &s.id, &wid, hover, theme, cx);
                         let clock = row_visible(y, row_h).then_some(now);
-                        let status = SessionView::of(&self.view)
+                        let status = self
+                            .snapshot()
                             .window(&wid)
                             .filter(|_| width > 1.0)
                             .map(|w| self.tab_status(w.raw()))
@@ -1168,9 +1168,7 @@ impl Workspace {
     }
 
     fn sidebar_active_tab_changed(&mut self) -> bool {
-        let shown = SessionView::of(&self.view)
-            .active_window_id()
-            .map(|tab| [self.server.as_str(), self.session_id.as_str(), tab]);
+        let shown = self.snapshot().active_window_id().map(|tab| [self.endpoint(), self.shown_id(), tab]);
         if shown == self.sidebar_shown_tab.as_ref().map(|tab| tab.each_ref().map(String::as_str)) {
             return false;
         }

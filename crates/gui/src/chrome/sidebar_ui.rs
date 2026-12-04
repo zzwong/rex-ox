@@ -255,7 +255,7 @@ impl Workspace {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut any = false;
         #[cfg(feature = "terminal-bench")]
-        let local = rex_core::server::same_server(&self.server, &self.local_server);
+        let local = rex_core::server::same_server(self.endpoint(), &self.local_server);
         for group in &groups {
             if let Some((host, icon)) = &group.host {
                 rows.push(

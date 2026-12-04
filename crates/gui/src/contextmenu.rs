@@ -378,7 +378,7 @@ impl Workspace {
             // A menu without a pane names the session in the palette's step,
             // as the tab menu does, rather than opening the sidebar's field.
             None if cmd == Command::RenameSession => self.open_palette(
-                crate::palette::Mode::Rename(crate::rename::Target::Session(self.session_id.clone())),
+                crate::palette::Mode::Rename(crate::rename::Target::Session(self.shown_id().to_owned())),
                 window,
                 cx,
             ),

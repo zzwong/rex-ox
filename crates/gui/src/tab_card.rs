@@ -133,7 +133,7 @@ impl Workspace {
 
     /// The panes of a tab of the session on screen, from the view's blocks.
     fn live_tab_lines(&self, window: &str, theme: &Theme) -> Vec<tooltip::Line> {
-        let Some(w) = session::windows(&self.view).find(|w| w["window_id"].as_str() == Some(window)) else {
+        let Some(w) = session::windows(self.snapshot().raw()).find(|w| w["window_id"].as_str() == Some(window)) else {
             return Vec::new();
         };
         let focused = w["focused_block_id"].as_str();

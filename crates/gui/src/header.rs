@@ -5,10 +5,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::{
-    program::Program,
-    view::{SessionView, Window as RexWindow},
-};
+use rex_core::{program::Program, view::Window as RexWindow};
 
 use crate::{
     motion::{Feel, Spring},
@@ -513,7 +510,7 @@ impl Workspace {
     }
 
     pub fn header_allow(&self, block: &str) -> Allow {
-        Allow::for_block(SessionView::of(&self.view).active_window(), block)
+        Allow::for_block(self.snapshot().active_window(), block)
     }
 
     /// Space above `block`'s grid when it's drawn at `r`.
@@ -1115,7 +1112,7 @@ impl Workspace {
             blocks.push(pane.to_owned());
         }
         for block in blocks {
-            self.close_ordered("block.close", serde_json::json!({"session_id": self.session_id, "block_id": block}));
+            self.close_ordered("block.close", serde_json::json!({"session_id": self.shown_id(), "block_id": block}));
         }
     }
 }

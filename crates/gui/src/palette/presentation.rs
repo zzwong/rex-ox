@@ -181,7 +181,7 @@ impl Workspace {
         self.refresh_anything_items(cx);
         let look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
-        let close_session_asks = self.needs_session_close_confirmation(&self.session_id);
+        let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
         let p = self.palette.as_mut()?;
         p.stale = false;
         p.fit_view(viewport, availability);

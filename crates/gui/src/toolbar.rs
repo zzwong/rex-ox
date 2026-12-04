@@ -768,8 +768,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let [left, right] = self.toolbar.window_buttons;
-        if self.toolbar.session != self.session_id {
-            self.toolbar.session = self.session_id.clone();
+        if self.toolbar.session != self.shown_id() {
+            self.toolbar.session = self.shown_id().to_owned();
             self.toolbar.pills.clear();
             self.toolbar.tab_focus.clear();
             self.toolbar.leaving.clear();
@@ -778,16 +778,16 @@ impl Workspace {
             self.toolbar.kept_in_view = None;
         }
         let label = self.session_label();
-        let startup_failed = matches!(self.link, crate::workspace::Link::StartupFailed(_));
+        let startup_failed = matches!(self.status(), crate::workspace::Link::StartupFailed(_));
         let host = if startup_failed {
             Some(self.startup_host_name())
-        } else if rex_core::server::same_server(&self.server, &self.local_server) {
+        } else if rex_core::server::same_server(self.endpoint(), &self.local_server) {
             Some(self.current_host_name())
         } else {
-            self.settings.host_name(&self.server)
+            self.settings.host_name(self.endpoint())
         };
         let renaming_session =
-            matches!(self.rename.as_ref().map(|r| &r.target), Some(Target::Session(id)) if *id == self.session_id);
+            matches!(self.rename.as_ref().map(|r| &r.target), Some(Target::Session(id)) if id == self.shown_id());
         let mut label_w = text_width(window, &label, LABEL_SIZE, FontWeight::SEMIBOLD);
         if renaming_session {
             label_w = label_w.max(160.0);
@@ -816,13 +816,10 @@ impl Workspace {
         // A label drop needs a placeholder even when the tabs fill or overflow the strip.
         let track_avail = if placeholder { avail - avail.min(pane_drop::PLACEHOLDER_WIDTH) } else { avail };
 
-        let landing = self
-            .tiled_drop_presentation
-            .new_tab_landing(rex_core::view::SessionView::of(&self.view))
-            .map(str::to_owned);
+        let landing = self.tiled_drop_presentation.new_tab_landing(self.snapshot()).map(str::to_owned);
         let tab_shortcuts = self.tab_shortcut_hints(window, cx);
         let mut pills = self.pill_infos();
-        self.tab_reorder.project(&self.session_id, &mut pills, |p| &p.id);
+        self.tab_reorder.project(self.shown_id(), &mut pills, |p| &p.id);
         let flat_single = self.settings.tabs_fill_space && pills.len() == 1;
         let mut natural = vec![PILL_IDEAL; pills.len()];
         let room = (track_avail - 2.0 * TRACK_INSET).max(0.0);
@@ -903,7 +900,7 @@ impl Workspace {
         *animating |= !self.toolbar.scroll.settled();
         // A still lane draws the pills where they sit; only a drag or a
         // landing builds the slots it moves them between.
-        let track = self.tab_reorder.track(&self.session_id, Axis::X);
+        let track = self.tab_reorder.track(&self.toolbar.session, Axis::X);
         let tabs = if self.tab_reorder.moving(&track) {
             let ids: Vec<&str> = pills.iter().map(|p| p.id.as_str()).collect();
             self.tab_reorder.layout(track.clone(), &ids, &widths, PILL_GAP, scroll)
@@ -1378,9 +1375,10 @@ impl Workspace {
     }
 
     fn pill_infos(&self) -> Vec<PillInfo> {
-        let active = self.view["active_window_id"].as_str().unwrap_or_default();
+        let snapshot = self.snapshot();
+        let active = snapshot.active_window_id().unwrap_or_default();
         let now = Instant::now();
-        session::windows(&self.view)
+        session::windows(snapshot.raw())
             .enumerate()
             .filter(|(_, w)| !self.is_pane_drop_holder_tab(rex_core::view::Window::of(w)))
             .map(|(i, w)| {
@@ -1745,7 +1743,7 @@ impl Workspace {
         let elsewhere = self.elsewhere_summary();
         let lit = open || hover > 0.5;
         let ink = if lit { theme.text } else { theme.muted };
-        let glyph = if rex_core::server::same_server(&self.server, &self.local_server) {
+        let glyph = if rex_core::server::same_server(self.endpoint(), &self.local_server) {
             IconName::Monitor
         } else if host.is_some() {
             IconName::Globe
@@ -1761,7 +1759,7 @@ impl Workspace {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color(if stacked { theme.text } else { ink }))
             .child(session);
-        let key = format!("s:{}", self.session_id);
+        let key = format!("s:{}", self.shown_id());
         let here = !self.settings.toolbar_layout.has_sidebar();
         let chip_alpha = if open { 1.0 } else { 0.6 * hover };
         let fill = mix(theme.chrome, theme.raised, chip_alpha);

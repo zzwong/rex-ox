@@ -361,9 +361,10 @@ impl Workspace {
 
     fn tab_of(&self, session: &str, block: &str) -> Option<TabView> {
         let icon_limit = self.settings.show_tab_icons;
-        if session == self.session_id {
-            let active = self.view["active_window_id"].as_str();
-            for (i, w) in session::windows(&self.view).enumerate() {
+        if session == self.shown_id() {
+            let snapshot = self.snapshot();
+            let active = snapshot.active_window_id();
+            for (i, w) in session::windows(snapshot.raw()).enumerate() {
                 if !session::window_blocks(w).any(|b| b["block_id"] == block) {
                     continue;
                 }
@@ -473,7 +474,7 @@ impl Workspace {
         let host = hosts.iter().find(|h| h.is_current).map(|h| (h.name.clone(), h.icon));
         let multi_host = hosts.len() > 1;
         let session_rank = |s: &str| {
-            if s == self.session_id { 0 } else { self.sessions.position(s).map_or(usize::MAX, |i| i + 1) }
+            if s == self.shown_id() { 0 } else { self.sessions.position(s).map_or(usize::MAX, |i| i + 1) }
         };
         let rows = by_state
             .iter()
@@ -529,7 +530,7 @@ impl Workspace {
 
     /// Brings a program's pane to the front, in whichever session it is.
     pub fn go_to_program(&mut self, session: &str, block: &str, cx: &mut Context<Self>) {
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.go_to_block(block, cx);
             return;
         }

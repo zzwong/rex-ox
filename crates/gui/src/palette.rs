@@ -13,7 +13,6 @@ use gpui_kit::{
 use rex_core::{
     prompt::{Answer, Prompt},
     session,
-    view::SessionView,
 };
 use serde_json::{Value, json};
 
@@ -610,14 +609,14 @@ impl Workspace {
     }
 
     fn confirm_question(&mut self, cmd: &Command) -> Option<(String, &'static str)> {
-        let active = session::active_window(&self.view);
+        let active = session::active_window(self.snapshot().raw());
         let yes = confirm_title(cmd);
         let found = match cmd {
             Command::CloseSession => {
-                return crate::closing::close_question(&self.session_label(), self.session_tab_count(&self.session_id))
+                return crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))
                     .map(|q| (q, yes));
             }
-            Command::CloseOtherTabs => match session::windows(&self.view).count().saturating_sub(1) {
+            Command::CloseOtherTabs => match self.snapshot().windows().count().saturating_sub(1) {
                 0 => None,
                 1 => Some(("Close the other tab?".to_owned(), yes)),
                 n => Some((format!("Close the {n} other tabs?"), yes)),
@@ -681,7 +680,7 @@ impl Workspace {
                 QuickSwitch::Activity => self.first_activity_tab(),
             };
             let target = activity.map_or_else(
-                || Action::Switch(self.session_id.clone()),
+                || Action::Switch(self.shown_id().to_owned()),
                 |(session, tab)| Action::Go(session, crate::anything::Aim::Tab(tab)),
             );
             palette.select_action(&target);
@@ -977,10 +976,10 @@ impl Workspace {
             Command::OpenAnything => Mode::Anything,
             Command::ChooseTheme => Mode::Themes,
             Command::MovePaneToTab => Mode::MoveToTab(self.target_block()?),
-            Command::RenameSession => Mode::Rename(Target::Session(self.session_id.clone())),
+            Command::RenameSession => Mode::Rename(Target::Session(self.shown_id().to_owned())),
             Command::RenamePane => Mode::Rename(Target::Pane(self.target_block()?)),
             Command::RenameTab => {
-                let w = session::active_window(&self.view)?["window_id"].as_str()?;
+                let w = self.snapshot().active_window()?.id()?;
                 Mode::Rename(Target::Tab(w.to_owned()))
             }
             Command::GoToDirectory => Mode::Dirs(Purpose::Go),
@@ -990,7 +989,7 @@ impl Workspace {
             // its rows follow agents that started since the window did.
             Command::Setting(name, None) if *name == crate::setting_actions::SSH_AGENT => return None,
             Command::Setting(name, None) => return setting_step(name),
-            Command::CloseSession if !self.needs_session_close_confirmation(&self.session_id) => return None,
+            Command::CloseSession if !self.needs_session_close_confirmation(self.shown_id()) => return None,
             Command::RestartServer => Mode::RestartServer(self.server_restart_target().ok()?.clone()),
             c if asks_first(c) => Mode::Confirm(c.clone()),
             _ => return None,
@@ -1159,7 +1158,7 @@ impl Workspace {
                 self.run_action(&name, args, crate::workspace::ActionOrigin::Palette, false, window, cx);
             }
             Action::Pane(block) => {
-                if let Some(w) = SessionView::of(&self.view).window_of(&block).and_then(|w| w.id()) {
+                if let Some(w) = self.snapshot().window_of(&block).and_then(|w| w.id()) {
                     self.command(Command::GoToTab(w.to_owned()), cx);
                 }
                 self.command(Command::FocusBlock(block), cx);
@@ -1362,7 +1361,7 @@ impl Workspace {
     }
 
     fn apply_rename(&mut self, target: Target, label: String) {
-        let s = json!(self.session_id);
+        let s = json!(self.shown_id());
         match &target {
             Target::Tab(w) => {
                 self.call("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}))
@@ -1381,17 +1380,17 @@ impl Workspace {
 
     /// Runs a command that closes shells, once the palette has asked.
     fn run_confirmed(&mut self, cmd: Command) {
-        let s = json!(self.session_id);
-        let active = session::active_window(&self.view);
+        let s = json!(self.shown_id());
+        let active = session::active_window(self.snapshot().raw());
         let calls: Vec<(&str, Value)> = match cmd {
             Command::CloseSession => {
-                let shown = self.session_id.clone();
+                let shown = self.shown_id().to_owned();
                 self.close_session(&shown, true);
                 Vec::new()
             }
             Command::CloseOtherTabs => {
                 let keep = active.and_then(|w| w["window_id"].as_str()).unwrap_or_default();
-                session::windows(&self.view)
+                session::windows(self.snapshot().raw())
                     .filter_map(|w| w["window_id"].as_str())
                     .filter(|w| *w != keep)
                     .map(|w| ("session.close_window", json!({"session_id": s, "window_id": w})))

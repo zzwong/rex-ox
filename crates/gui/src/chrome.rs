@@ -28,7 +28,6 @@ pub use title_strip::TITLE_H;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{component::input::Input, prelude::*, *};
-use rex_core::view::SessionView;
 
 use crate::{
     motion::ease_out_cubic,
@@ -70,8 +69,8 @@ impl Render for Workspace {
         self.activity_sidebar_labels = false;
         // A tab being renamed can vanish: closed elsewhere, or its session left.
         let gone = match self.rename.as_ref().map(|r| &r.target) {
-            Some(crate::rename::Target::Tab(w)) => SessionView::of(&self.view).window(w).is_none(),
-            Some(crate::rename::Target::Pane(b)) => SessionView::of(&self.view).block(b).is_none(),
+            Some(crate::rename::Target::Tab(w)) => self.snapshot().window(w).is_none(),
+            Some(crate::rename::Target::Pane(b)) => self.snapshot().block(b).is_none(),
             _ => false,
         };
         if gone {
@@ -228,7 +227,7 @@ impl Render for Workspace {
                 if side == 0 { row.children(buttons).children(toggle) } else { row.children(toggle).children(buttons) };
             overlays.push(if side == 0 { clip.left(pad) } else { clip.right(pad) }.child(row));
         }
-        let stage = match &self.link {
+        let stage = match self.status() {
             Link::Paused { host_name, .. } => self.paused_stage(host_name, HostAway::Paused, &interface, cx),
             Link::Disconnected { host_name, .. } => {
                 self.paused_stage(host_name, HostAway::Disconnected, &interface, cx)
@@ -262,7 +261,8 @@ impl Render for Workspace {
             && self.ssh_ask.is_none()
             && self.menu.is_none()
             && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
-            && SessionView::of(&self.view)
+            && self
+                .snapshot()
                 .active_window()
                 .and_then(|w| w.focused_block_id())
                 .is_some_and(|block| self.is_terminal_block(block));
@@ -691,7 +691,7 @@ impl Workspace {
     /// The tab in front has been seen as it is now, while the window is.
     fn mark_seen(&mut self, window: &Window) {
         self.window_active = window.is_window_active();
-        let front = SessionView::of(&self.view).active_window_id().map(str::to_owned);
+        let front = self.snapshot().active_window_id().map(str::to_owned);
         self.release_unread_hold(front.as_deref());
         if !self.front_tab_counts_as_seen() {
             return;
@@ -703,7 +703,7 @@ impl Workspace {
     }
 
     pub fn go_to_block(&mut self, block: &str, cx: &mut Context<Self>) {
-        if let Some(w) = SessionView::of(&self.view).window_of(block).and_then(|w| w.id()) {
+        if let Some(w) = self.snapshot().window_of(block).and_then(|w| w.id()) {
             self.command(Command::GoToTab(w.to_owned()), cx);
         }
         self.command(Command::FocusBlock(block.to_owned()), cx);
@@ -713,7 +713,7 @@ impl Workspace {
 impl Workspace {
     /// Moves a tab to just before another, or to the end.
     pub fn move_tab(&self, id: &str, before: Option<&str>) {
-        let mut payload = serde_json::json!({"session_id": self.session_id, "window_id": id});
+        let mut payload = serde_json::json!({"session_id": self.shown_id(), "window_id": id});
         if let Some(b) = before {
             payload["before_window_id"] = serde_json::json!(b);
         }

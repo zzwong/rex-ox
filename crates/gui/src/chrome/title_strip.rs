@@ -93,15 +93,16 @@ impl Workspace {
             let width = viewport.width.as_f32();
             return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
         }
-        let tab = session::active_window(&self.view)
+        let snapshot = self.snapshot().raw();
+        let tab = session::active_window(snapshot)
             .map(|w| {
-                let i = session::windows(&self.view).position(|x| x == w).unwrap_or(0);
+                let i = session::windows(snapshot).position(|x| x == w).unwrap_or(0);
                 self.window_name(w, i)
             })
             .unwrap_or_default();
         let link = self.link_indicator(theme, now, animating);
         let link_max =
-            if matches!(self.link, Link::StartupFailed(_)) { crate::toolbar::STARTUP_LINK_W - 6.0 } else { 144.0 };
+            if matches!(self.status(), Link::StartupFailed(_)) { crate::toolbar::STARTUP_LINK_W - 6.0 } else { 144.0 };
         let open = self.sidebar.value() >= self.sidebar_content_width(viewport.width.as_f32()) * 0.5;
         let glyph = match (layout.is_right(), open) {
             (false, true) => IconName::PanelLeftClose,
@@ -151,7 +152,7 @@ impl Workspace {
             .on_click(cx.listener(|ws, _, window, cx| ws.toggle_switcher(window, cx)));
         let label = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.session_label());
         let tab = div().min_w_0().text_color(color(theme.muted)).truncate().child(tab);
-        let (chip, remote_tab) = match self.settings.host_name(&self.server) {
+        let (chip, remote_tab) = match self.settings.host_name(self.endpoint()) {
             Some(host) => (
                 chip.items_center()
                     .h(px(32.0))

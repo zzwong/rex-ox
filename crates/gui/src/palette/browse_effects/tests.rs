@@ -1,5 +1,27 @@
 use super::*;
-use crate::palette::tests::{install_fixture_term, open_fixture_browser, show_fixture_listing};
+use crate::{
+    palette::tests::{install_fixture_term, open_fixture_browser, show_fixture_listing},
+    workspace::tests::{connect_test_peer, install_test_terminal_control, test_workspace_root_at},
+};
+
+fn open_browser_peer(
+    rt: &tokio::runtime::Runtime,
+    listener: &tokio::net::TcpListener,
+    cx: &mut App,
+) -> (gpui_kit::WindowHandle<Workspace>, crate::workspace::tests::TestPeer) {
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (ctl, _, peer) = rt.block_on(connect_test_peer(listener));
+    let window = cx
+        .open_window(Default::default(), |window, cx| {
+            cx.new(|cx| {
+                let mut ws = test_workspace_root_at(rt.handle(), &endpoint, window, cx);
+                install_test_terminal_control(&mut ws, ctl, rt.handle().clone(), |err| panic!("{err}"));
+                ws
+            })
+        })
+        .unwrap();
+    (window, peer)
+}
 
 async fn fixture_request(peer: &mut crate::workspace::tests::TestPeer, method: &str) -> Value {
     use futures::StreamExt;
@@ -92,7 +114,7 @@ fn path_browser_does_not_record_or_retry_a_refused_go_write() {
                         open_fixture_browser(ws, Purpose::Go, "src", window, cx);
                         ws.palette_enter_at(true, false, Instant::now(), window, cx);
                         ws.run_pending(window, cx);
-                        (rt, peer, permission_endpoint(&ws.server).unwrap())
+                        (rt, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap()
             });
@@ -153,7 +175,7 @@ fn path_browser_only_records_submitted_input_with_its_kind() {
                             let _ = dropped.send(why);
                         });
                         install_fixture_term(ws);
-                        (rt, listener, peer, permission_endpoint(&ws.server).unwrap())
+                        (rt, listener, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap()
             });
@@ -333,7 +355,7 @@ fn path_browser_refresh_keeps_evicted_selection_empty() {
                     .update(cx, |ws, window, cx| {
                         let _fixture = install_test_terminal_peer(ws);
                         install_fixture_term(ws);
-                        let host = permission_endpoint(&ws.server).unwrap();
+                        let host = permission_endpoint(ws.endpoint()).unwrap();
                         let choice = RecentPaths::choice(cx);
                         RecentPaths::record(
                             cx,
@@ -368,48 +390,46 @@ fn path_browser_refresh_keeps_evicted_selection_empty() {
 
 #[::core::prelude::v1::test]
 fn path_browser_receipts_from_different_windows_keep_choice_order() {
-    use crate::workspace::tests::{install_test_terminal_peer, open_test_workspace, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
 
     with_test_clipboard_workspace(
         module_path!(),
         "path_browser_receipts_from_different_windows_keep_choice_order",
         |first, app| {
-            let ((first_rt, mut first_peer), (second_rt, mut second_peer), host) = app.update(|cx| {
-                let (first_fixture, endpoint) = first
+            let (rt, mut first_peer, mut second_peer, host) = app.update(|cx| {
+                let (rt, listener, first_peer, host) = first
                     .update(cx, |ws, window, cx| {
-                        let fixture = install_test_terminal_peer(ws);
+                        let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
                         install_fixture_term(ws);
                         open_fixture_browser(ws, Purpose::Insert, "review's notes.txt", window, cx);
                         ws.palette_enter_at(false, false, Instant::now(), window, cx);
-                        (fixture, ws.server.clone())
+                        (rt, listener, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap();
-                let second = open_test_workspace(first_fixture.0.handle(), cx);
-                let second_fixture = second
+                let (second, second_peer) = open_browser_peer(&rt, &listener, cx);
+                second
                     .update(cx, |ws, window, cx| {
-                        let fixture = install_test_terminal_peer(ws);
-                        ws.server = endpoint.clone();
+                        assert_eq!(permission_endpoint(ws.endpoint()).as_deref(), Some(host.as_str()));
                         install_fixture_term(ws);
                         open_fixture_browser(ws, Purpose::Insert, "src", window, cx);
                         ws.palette_enter_at(true, false, Instant::now(), window, cx);
                         ws.run_pending(window, cx);
-                        fixture
                     })
                     .unwrap();
                 // Window frames can apply the pending choices out of order, too.
                 first.update(cx, |ws, window, cx| ws.run_pending(window, cx)).unwrap();
-                (first_fixture, second_fixture, permission_endpoint(&endpoint).unwrap())
+                (rt, first_peer, second_peer, host)
             });
             let history = |cx: &App| RecentPaths::for_host(cx, Some(&host));
-            let earlier = first_rt.block_on(fixture_request(&mut first_peer, "block.method"));
-            let later = second_rt.block_on(fixture_request(&mut second_peer, "block.method"));
+            let earlier = rt.block_on(fixture_request(&mut first_peer, "block.method"));
+            let later = rt.block_on(fixture_request(&mut second_peer, "block.method"));
             assert_eq!(earlier["payload"]["args"]["data"], "'/fixture/review'\\''s notes.txt'");
             assert_eq!(later["payload"]["args"]["data"], "/fixture/src");
             assert!(app.read(history).is_empty());
 
-            second_rt.block_on(acknowledge_fixture_write(&mut second_peer, &later, app, |cx| history(cx).len() == 1));
+            rt.block_on(acknowledge_fixture_write(&mut second_peer, &later, app, |cx| history(cx).len() == 1));
             assert_eq!(app.read(history)[0].path, "/fixture/src");
-            first_rt.block_on(acknowledge_fixture_write(&mut first_peer, &earlier, app, |cx| history(cx).len() == 2));
+            rt.block_on(acknowledge_fixture_write(&mut first_peer, &earlier, app, |cx| history(cx).len() == 2));
             assert_eq!(
                 app.read(history).iter().map(|path| path.path.as_str()).collect::<Vec<_>>(),
                 ["/fixture/src", "/fixture/review's notes.txt"],
@@ -420,34 +440,36 @@ fn path_browser_receipts_from_different_windows_keep_choice_order() {
 
 #[::core::prelude::v1::test]
 fn path_browser_receipt_refreshes_the_recorded_and_evicted_hosts() {
-    use crate::workspace::tests::{install_test_terminal_peer, open_test_workspace, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
 
     with_test_clipboard_workspace(
         module_path!(),
         "path_browser_receipt_refreshes_the_recorded_and_evicted_hosts",
         |sender, app| {
-            let (rt, mut peer, endpoint) = app.update(|cx| {
+            let (rt, listener, mut peer, host) = app.update(|cx| {
                 sender
                     .update(cx, |ws, _, _| {
-                        let (rt, peer) = install_test_terminal_peer(ws);
+                        let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
                         install_fixture_term(ws);
-                        (rt, peer, ws.server.clone())
+                        (rt, listener, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap()
             });
             let has_recent = |p: &Palette| p.items.iter().any(|row| row.detail.as_deref() == Some("Recent"));
-            let host = permission_endpoint(&endpoint).unwrap();
             let [(same, _same_peer, _), (evicted, _evicted_peer, evicted_host), (other, _other_peer, _)] =
                 app.update(|cx| {
-                    [(Some(endpoint), false), (None, true), (None, false)].map(|(endpoint, has_history)| {
-                        let handle = open_test_workspace(rt.handle(), cx);
-                        let (peer, host) = handle
+                    [(true, false), (false, true), (false, false)].map(|(same_host, has_history)| {
+                        let other;
+                        let peer_listener = if same_host {
+                            &listener
+                        } else {
+                            other = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+                            &other
+                        };
+                        let (handle, peer) = open_browser_peer(&rt, peer_listener, cx);
+                        let host = handle
                             .update(cx, |ws, window, cx| {
-                                let peer = install_test_terminal_peer(ws);
-                                if let Some(endpoint) = endpoint {
-                                    ws.server = endpoint;
-                                }
-                                let host = permission_endpoint(&ws.server).unwrap();
+                                let host = permission_endpoint(ws.endpoint()).unwrap();
                                 let selected = if has_history {
                                     let path = RecentPath { path: "/fixture/old.txt".into(), kind: PathKind::File };
                                     let choice = RecentPaths::choice(cx);
@@ -458,7 +480,7 @@ fn path_browser_receipt_refreshes_the_recorded_and_evicted_hosts() {
                                 };
                                 open_fixture_browser(ws, Purpose::Insert, selected, window, cx);
                                 assert_eq!(has_recent(ws.palette.as_ref().unwrap()), has_history);
-                                (peer, host)
+                                host
                             })
                             .unwrap();
                         (handle, peer, host)
@@ -519,7 +541,7 @@ fn path_browser_refuses_old_replies_and_commits_after_reconnect() {
                     let b = ws.palette.as_ref().unwrap().browse.as_ref().unwrap();
                     let (identity, generation, home) = (b.identity.clone(), b.connection.generation, b.home.clone());
                     ws.palette_enter_at(false, false, Instant::now(), window, cx);
-                    (rt, listener, peer, ws.ctl.clone().unwrap(), identity, generation, home)
+                    (rt, listener, peer, ws.installed_control().unwrap().clone(), identity, generation, home)
                 })
                 .unwrap();
             rt.block_on(fixture_request(&mut peer, &format!("{}process", session::TERMINAL_CREATOR)));
@@ -553,7 +575,7 @@ fn path_browser_refuses_old_replies_and_commits_after_reconnect() {
                     ws.run_pending(window, cx);
                     assert!(ws.palette.is_none());
                     assert!(ws.test_writes.borrow().is_empty());
-                    assert!(RecentPaths::for_host(cx, permission_endpoint(&ws.server).as_deref()).is_empty());
+                    assert!(RecentPaths::for_host(cx, permission_endpoint(ws.endpoint()).as_deref()).is_empty());
                 })
                 .unwrap();
             assert!(

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use rex_core::{control, keys::RexKey, server::permission_endpoint};
+use rex_core::{keys::RexKey, server::permission_endpoint};
 use tokio::runtime::Runtime;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -9,8 +9,8 @@ use super::{browse_effects::BROWSE_PREFIX_DELAY, captions::NO_RESULTS, *};
 use crate::{
     dirs::{PathKind, RecentPath},
     workspace::tests::{
-        TestPeer, accept_test_peer, connect_test_peer, install_test_terminal_control, install_test_terminal_peer,
-        with_test_clipboard_workspace,
+        TestPeer, accept_test_peer, focused_pane_view, install_test_terminal_peer,
+        install_test_terminal_peer_with_report, with_test_clipboard_workspace,
     },
 };
 
@@ -157,9 +157,12 @@ fn a_late_prefix_cannot_replace_the_listing_for_a_different_pane() {
             app.update(|cx| {
                 window
                     .update(cx, |ws, _, _| {
-                        let tab = &mut ws.view["windows"][0];
+                        let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                        let tab = &mut view["windows"][0];
                         tab["focused_block_id"] = json!("b2");
                         tab["layers"][0]["blocks"][0]["block_id"] = json!("b2");
+                        tab["layers"][0]["blocks"][0]["owner"] = json!("fixture-client");
+                        ws.on_view(view);
                         assert_eq!(ws.focused_block().as_deref(), Some("b2"));
                         assert!(ws.path_browser_connection("fixture", "b1").is_none());
                     })
@@ -365,24 +368,21 @@ enum Reply {
 
 fn check_confirmation(name: &str, reply: Reply) {
     with_test_clipboard_workspace(module_path!(), name, move |workspace, app| {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-        let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
-        let connection = ctl.connection();
-        let host = app.update(|cx| {
+        let (rt, listener, mut peer, ctl, host) = app.update(|cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    ws.server = format!("http://{}", listener.local_addr().unwrap());
-                    install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |err| panic!("{err}"));
+                    let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
+                    let ctl = ws.installed_control().unwrap().clone();
                     tests::install_fixture_term(ws);
                     tests::open_fixture_browser(ws, Purpose::Go, "src", window, cx);
                     ws.palette_enter_at(true, false, Instant::now(), window, cx);
                     ws.run_pending(window, cx);
                     assert!(ws.palette.is_none());
-                    permission_endpoint(&ws.server).unwrap()
+                    (rt, listener, peer, ctl, permission_endpoint(ws.endpoint()).unwrap())
                 })
                 .unwrap()
         });
+        let connection = ctl.connection();
         let process_method = format!("{}process", session::TERMINAL_CREATOR);
         let process = next_request(app, &rt, &mut peer, |req| req["method"] == process_method);
         assert_eq!(process["payload"]["block_id"], "b1");
@@ -407,18 +407,9 @@ fn check_confirmation(name: &str, reply: Reply) {
             drop(peer);
             peer = rt.block_on(accept_test_peer(&listener, true));
             rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while let Some(event) = events.recv().await {
-                        if let control::Event::Back { connection: next, .. } = event {
-                            assert_ne!(next, connection);
-                            return;
-                        }
-                    }
-                    panic!("control closed before reconnecting");
-                })
-                .await
-                .expect("control did not reconnect");
+                tokio::time::timeout(Duration::from_secs(2), ctl.wait_up()).await.expect("control did not reconnect");
             });
+            assert_ne!(ctl.connection(), connection);
             app.run_until_parked();
             app.update(|cx| assert!(!workspace.read(cx).unwrap().forward_connection_ready()));
             type_key(app);

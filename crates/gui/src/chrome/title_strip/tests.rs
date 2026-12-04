@@ -7,7 +7,7 @@ use crate::{
     settings::{HeaderMode, PaneStyle, ToolbarLayout},
     workspace::{
         Link, Workspace,
-        tests::{focused_pane_view, with_test_workspace},
+        tests::{focused_pane_view, install_test_switch, test_workspace_root, with_test_workspace},
     },
 };
 
@@ -22,7 +22,7 @@ fn only_sidebar_layouts_arm_a_window_move_from_the_pane_inset() {
                     for style in [PaneStyle::Comfortable, PaneStyle::Compact] {
                         workspace
                             .update(cx, |ws, _, _| {
-                                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                                ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
                                 ws.settings.toolbar_layout = layout;
                                 ws.settings.pane_style = style;
                                 ws.settings.pane_headers = HeaderMode::Always;
@@ -95,23 +95,32 @@ fn release(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
 
 #[::core::prelude::v1::test]
 fn strip_tracks_motion_and_release_without_a_terminal_stage() {
-    with_test_workspace(module_path!(), "strip_tracks_motion_and_release_without_a_terminal_stage", |workspace, cx| {
-        workspace
-            .update(cx, |ws, _, _| {
-                ws.session_id = "empty".into();
-                ws.view = serde_json::json!({"session_id": "empty", "windows": []});
-                ws.settings.toolbar_layout = ToolbarLayout::Left;
-                ws.settings.pane_style = PaneStyle::Comfortable;
-                ws.motion = crate::motion::Style::Off;
-                assert!(ws.shows_empty_session());
-            })
-            .unwrap();
+    with_test_workspace(module_path!(), "strip_tracks_motion_and_release_without_a_terminal_stage", |template, cx| {
+        let rt = template.read(cx).unwrap().rt.clone();
         for link in [
             Link::Up,
             Link::Paused { host_name: "Test Host".into(), resume_session: None },
             Link::Disconnected { host_name: "Test Host".into(), resume_session: None },
         ] {
-            workspace.update(cx, |ws, _, _| ws.link = link.clone()).unwrap();
+            let workspace = cx
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let mut ws = test_workspace_root(&rt, window, cx);
+                        // Exercise title chrome without opening a transport or changing host settings.
+                        ws.link = link.clone();
+                        ws
+                    })
+                })
+                .unwrap();
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let empty = serde_json::json!({"session_id": "empty", "windows": []});
+                    assert!(install_test_switch(ws, "empty", empty, cx));
+                    ws.settings.toolbar_layout = ToolbarLayout::Left;
+                    ws.settings.pane_style = PaneStyle::Comfortable;
+                    assert!(ws.shows_empty_session());
+                })
+                .unwrap();
             cx.update_window(workspace.into(), |view, window, cx| {
                 window.draw(cx).clear(cx);
                 let view = view.downcast::<Workspace>().unwrap();
@@ -128,6 +137,7 @@ fn strip_tracks_motion_and_release_without_a_terminal_stage() {
                 assert_eq!(view.read(cx).sidebar_top_press, Some(start));
                 release(window, cx, start + point(px(0.0), px(16.0)));
                 assert!(view.read(cx).sidebar_top_press.is_none(), "{link:?}: release did not clear the pending move");
+                window.remove_window();
             })
             .unwrap();
         }

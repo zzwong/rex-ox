@@ -291,7 +291,7 @@ pub(crate) fn bench_row(item: &Item, ordinal: usize, selected: bool) {
 
 fn places(ws: &Workspace, include_current_session: bool) -> Vec<Place> {
     let mut out = Vec::new();
-    if !matches!(ws.link, crate::workspace::Link::Paused { .. }) && !ws.settings.is_host_paused(&ws.server) {
+    if !matches!(ws.status(), crate::workspace::Link::Paused { .. }) && !ws.settings.is_host_paused(ws.endpoint()) {
         push_current_host(ws, include_current_session, &mut out);
     }
     for (host, snapshot, note) in ws.anything_hosts() {
@@ -350,18 +350,19 @@ fn observed_place(host: &str, name: &str, session: &str, title: &str, detail: St
 
 fn push_current_host(ws: &Workspace, include_current_session: bool, out: &mut Vec<Place>) {
     let recent = recent_panes(ws.history.recent());
-    let focused = session::focused_block(&ws.view);
-    let here = ws.session_id.as_str();
+    let snapshot = ws.snapshot().raw();
+    let focused = session::focused_block(snapshot);
+    let here = ws.shown_id();
     let here_name = ws.session_label();
     if include_current_session {
-        let tabs = session::windows(&ws.view).count();
+        let tabs = session::windows(snapshot).count();
         out.push(session_place(ws, here, here_name.clone(), session_detail(tabs)));
     }
-    for (i, w) in session::windows(&ws.view).enumerate() {
+    for (i, w) in session::windows(snapshot).enumerate() {
         let Some(id) = w["window_id"].as_str() else { continue };
         let blocks = session::window_blocks(w)
             .filter_map(|b| b["block_id"].as_str())
-            .map(|b| (b, session::custom_block_label(&ws.view, b).map(str::to_owned)))
+            .map(|b| (b, session::custom_block_label(snapshot, b).map(str::to_owned)))
             .collect();
         let tab = Tab {
             session: here,
@@ -425,7 +426,7 @@ fn session_place(ws: &Workspace, id: &str, title: String, detail: String) -> Pla
         // Its badge stands for a program in one of its panes, whose own
         // row should come first for the same word.
         within: state_words(&records),
-        current: id == ws.session_id,
+        current: id == ws.shown_id(),
         here: false,
         recent: None,
         state: None,
@@ -580,7 +581,7 @@ impl Workspace {
             .entries
             .iter()
             .map(|s| s.id.clone())
-            .filter(|id| *id != self.session_id)
+            .filter(|id| *id != self.shown_id())
             .filter(|id| matches!(self.sidebar_state.tabs_of(id), None | Some(SessionTabsState::Unavailable(_))))
             .collect();
         for id in ids {
@@ -593,7 +594,7 @@ impl Workspace {
     pub fn go_to_place(&mut self, session: String, aim: Aim, cx: &mut Context<Self>) {
         match aim {
             Aim::Tab(tab) => self.go_to_anything_tab(session, tab, cx),
-            Aim::Pane(block) if session == self.session_id => self.command(Command::FocusBlock(block), cx),
+            Aim::Pane(block) if session == self.shown_id() => self.command(Command::FocusBlock(block), cx),
             pane => self.switch_to_place(session, Some(pane)),
         }
     }

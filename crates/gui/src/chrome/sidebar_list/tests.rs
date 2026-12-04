@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::ToolbarLayout;
 use crate::{
     motion::{Feel, Spring, Style},
-    workspace::tests::with_test_workspace_using,
+    workspace::tests::{install_test_switch, with_test_workspace_using},
 };
 
 #[::core::prelude::v1::test]
@@ -24,11 +24,11 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
             .unwrap();
             let view = |active, revision| fixture_view("fixture", active, 48, revision);
             let scroll = workspace
-                .update(cx, |ws, _, _| {
+                .update(cx, |ws, _, cx| {
                     ws.settings.toolbar_layout = ToolbarLayout::Left;
                     ws.sidebar_open = true;
                     ws.motion = Style::Off;
-                    ws.session_id = "fixture".into();
+                    assert!(install_test_switch(ws, "fixture", view(0, 1), cx));
                     ws.sessions.load(
                         vec![SessionEntry { id: "fixture".into(), label: "Fixture".into() }],
                         0,
@@ -178,7 +178,6 @@ fn active_tab_reveals_once_using_the_laid_out_sidebar_rows() {
                             ws.sessions.epoch(),
                         );
                         ws.sidebar_state.forget_session("upper");
-                        ws.link = crate::workspace::Link::Up;
                         if !loading {
                             ws.sidebar_state.cache_view("upper", &upper);
                             ws.sidebar_state.collapse("upper");

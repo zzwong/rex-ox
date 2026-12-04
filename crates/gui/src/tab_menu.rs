@@ -373,7 +373,7 @@ impl Workspace {
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
-        transfer_tab(self.current_control_revision(), &self.session_id, SessionView::of(&self.view), tab)
+        transfer_tab(self.current_control_revision(), self.shown_id(), self.snapshot(), tab)
     }
 
     /// Opens the menu for a tab at `position`, a point in the window.
@@ -385,7 +385,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let session = self.session_id.clone();
+        let session = self.shown_id().to_owned();
         self.open_session_tab_menu(&session, window_id, place, position, window, cx);
     }
 
@@ -498,7 +498,7 @@ impl Workspace {
             prior_focus,
             width: None,
         });
-        if self.shown_destroyed {
+        if self.was_destroyed() {
             self.retire_tab_menu();
         }
         cx.notify();
@@ -604,7 +604,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let from_activity = self.tab_menu.as_ref().is_some_and(|m| m.from_activity);
-        if session != self.session_id {
+        if session != self.shown_id() {
             if from_activity && item == Item::Go {
                 self.close_activity(window, cx);
             }
@@ -632,8 +632,7 @@ impl Workspace {
         if from_activity && matches!(item, Item::Go | Item::Rename | Item::MoveIntoCurrent) {
             self.close_activity(window, cx);
         }
-        let ids: Vec<String> =
-            session::windows(&self.view).filter_map(|w| w["window_id"].as_str().map(str::to_owned)).collect();
+        let ids: Vec<String> = self.snapshot().windows().filter_map(|w| w.id().map(str::to_owned)).collect();
         let Some(i) = ids.iter().position(|w| *w == id) else { return };
         match item {
             Item::Go => self.command(Command::GoToTab(id), cx),
@@ -662,7 +661,7 @@ impl Workspace {
             Item::Mute => self.command(Command::ToggleMuteTab(Some(id)), cx),
             Item::Unread => self.command(Command::MarkTabUnread(Some(id)), cx),
             Item::Read => {
-                let session = self.session_id.clone();
+                let session = self.shown_id().to_owned();
                 self.mark_tab_read(&session, &id, cx);
                 cx.notify();
             }
@@ -702,7 +701,7 @@ impl Workspace {
             SessionStep::NewTab(s) => self.new_tab_in(s, cx),
             // Without a sidebar, only the shown session's name has a field
             // to be edited in, so another's is named in the palette.
-            SessionStep::Rename(s) if s != self.session_id && !self.settings.toolbar_layout.has_sidebar() => {
+            SessionStep::Rename(s) if s != self.shown_id() && !self.settings.toolbar_layout.has_sidebar() => {
                 self.open_palette(crate::palette::Mode::Rename(Target::Session(s)), window, cx);
             }
             SessionStep::Rename(s) => self.start_rename(Target::Session(s), window, cx),
@@ -714,8 +713,10 @@ impl Workspace {
 
     fn read_other_tab_for_action(&mut self, session: String, id: String, item: Item) {
         let navigation = (item == Item::Go).then(|| self.choose_switch_target());
-        let (Some(ctl), Some(connection)) = (self.ctl.clone(), self.close_connection()) else { return };
-        let (tx, server) = (self.msg_tx.clone(), self.server.clone());
+        let (Some(ctl), Some(connection)) = (self.installed_control().cloned(), self.close_connection()) else {
+            return;
+        };
+        let (tx, server) = (self.msg_tx.clone(), self.endpoint().to_owned());
         self.rt.spawn(async move {
             let payload = serde_json::json!({"session_id": session});
             let result = ctl
@@ -761,8 +762,8 @@ impl Workspace {
         };
         match item {
             Item::Go => self.request_session_switch(session_id, Some(crate::anything::Aim::Tab(window_id))),
-            Item::Mute if session_id == self.session_id => self.toggle_mute(Some(window_id), cx),
-            Item::Unread if session_id == self.session_id => self.mark_unread(Some(window_id)),
+            Item::Mute if session_id == self.shown_id() => self.toggle_mute(Some(window_id), cx),
+            Item::Unread if session_id == self.shown_id() => self.mark_unread(Some(window_id)),
             Item::Read => self.mark_tab_read(&session_id, &window_id, cx),
             Item::Mute => {
                 self.modify_attention_tab(&session_id, &window_id, crate::attention::TabEdit::Mute(None));
@@ -791,7 +792,7 @@ impl Workspace {
         let Some(id) = m.window.as_deref() else { return self.session_menu_rows(m, session) };
         let marked = self.tab_marked(session, id);
         let muted = self.attention_tab(session, id).muted;
-        let other = session != self.session_id;
+        let other = session != self.shown_id();
         if other {
             let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(session)? else {
                 return None;
@@ -802,7 +803,7 @@ impl Workspace {
                 labels: Labels::Tab { other, others, muted, unavailable: None },
             });
         }
-        let view = SessionView::of(&self.view);
+        let view = self.snapshot();
         let ids: Vec<_> = view.windows().filter_map(|w| w.id()).collect();
         let index = ids.iter().position(|&w| w == id)?;
         let unavailable = self.tab_for_new_window(Some(id)).err();
@@ -824,7 +825,7 @@ impl Workspace {
             (false, ids.iter().position(|id| id.as_str() == session), ids.len())
         } else {
             let index = self.sessions.position(session);
-            if session != self.session_id && index.is_none() {
+            if session != self.shown_id() && index.is_none() {
                 return None;
             }
             (true, index, self.sessions.entries.len())
@@ -1086,19 +1087,19 @@ mod tests {
         assert_eq!(step(&[None, Some((Item::Close, false))], None, true), None);
     }
 
-    fn fixture_tabs(ws: &mut Workspace) {
-        ws.session_id = "session".into();
-        ws.view = serde_json::json!({
+    fn fixture_tabs(ws: &mut Workspace, cx: &mut Context<Workspace>) {
+        let view = serde_json::json!({
             "session_id": "session",
             "active_window_id": "active",
             "windows": [{"window_id": "active"}, {"window_id": "inactive"}],
         });
+        assert!(crate::workspace::tests::install_test_switch(ws, "session", view, cx));
     }
 
     fn menu_fixture(name: &str, test: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
         crate::workspace::tests::with_test_workspace(module_path!(), name, |ws, cx| {
             ws.update(cx, |ws, window, cx| {
-                fixture_tabs(ws);
+                fixture_tabs(ws, cx);
                 ws.open_tab_menu("inactive", Place::Sidebar, point(px(50.), px(55.)), window, cx);
                 test(ws, window, cx);
             })
@@ -1116,7 +1117,7 @@ mod tests {
                 for session in [false, true] {
                     handle
                         .update(cx, |ws, window, cx| {
-                            fixture_tabs(ws);
+                            fixture_tabs(ws, cx);
                             if session {
                                 ws.open_session_menu("session", at, window, cx);
                             } else {
@@ -1155,8 +1156,8 @@ mod tests {
             |handle, cx| {
                 let at = point(px(50.), px(55.));
                 handle
-                    .update(cx, |ws, _, _| {
-                        fixture_tabs(ws);
+                    .update(cx, |ws, _, cx| {
+                        fixture_tabs(ws, cx);
                         ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                     })
                     .unwrap();
@@ -1220,18 +1221,18 @@ mod tests {
                 for (highlight, dismiss) in [(true, "enter"), (false, "enter"), (true, "escape")] {
                     let blink = handle
                         .update(cx, |ws, window, cx| {
-                            ws.session_id = "session".into();
-                            ws.view = crate::workspace::tests::focused_pane_view("com.superlogical.terminal.shell");
-                            ws.view["windows"]
-                                .as_array_mut()
-                                .unwrap()
-                                .push(serde_json::json!({"window_id": "inactive"}));
+                            use crate::workspace::tests::{focused_pane_view, install_test_switch};
+                            let remaining = focused_pane_view("com.superlogical.terminal.shell");
+                            let mut view = remaining.clone();
+                            view["windows"].as_array_mut().unwrap().push(serde_json::json!({"window_id": "inactive"}));
+                            assert!(install_test_switch(ws, "session", view, cx));
                             ws.open_tab_menu("inactive", Place::Sidebar, point(px(50.), px(55.)), window, cx);
                             if highlight {
                                 ws.tab_menu_key(&Keystroke::parse("down").unwrap(), false, window, cx);
                                 assert_eq!(ws.tab_menu.as_ref().unwrap().selected, Some(Item::Rename));
                             }
-                            ws.view["windows"].as_array_mut().unwrap().pop();
+                            ws.on_view(remaining);
+                            ws.assert_tab_menu_state(highlight.then_some(Item::Rename), false, false);
                             ws.cursor_blink_gen
                         })
                         .unwrap();
@@ -1283,7 +1284,9 @@ mod tests {
                 ws.tab_menu_key(&enter, false, window, cx);
                 assert!(!ws.tab_menu_has_keys(), "a separate press confirms the action");
                 if close == Item::CloseOthers {
-                    ws.view["windows"] = serde_json::json!([]);
+                    ws.on_view(
+                        serde_json::json!({"session_id": "session", "active_window_id": "active", "windows": []}),
+                    );
                     ws.open_session_menu("session", point(px(50.), px(55.)), window, cx);
                 }
             }

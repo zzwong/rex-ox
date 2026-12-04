@@ -29,18 +29,18 @@ impl Workspace {
         };
         let ctl = match binding {
             Some(binding) => self.current_transfer_control(binding, cx),
-            None => self.ctl.clone(),
+            None => self.installed_control().cloned(),
         };
         let Some(ctl) = ctl else {
             self.close_palette(window, cx);
             return;
         };
-        let session = binding.map_or_else(|| self.session_id.clone(), |b| b.session.clone());
+        let session = binding.map_or_else(|| self.shown_id().to_owned(), |b| b.session.clone());
         let Some(connection) = self.path_browser_connection(&session, &block) else {
             self.close_palette(window, cx);
             return;
         };
-        let host = (!purpose.transfers()).then(|| permission_endpoint(&self.server)).flatten();
+        let host = (!purpose.transfers()).then(|| permission_endpoint(self.endpoint())).flatten();
         if self.settings.recent_paths {
             RecentPaths::use_host(cx, host.as_deref());
         }
@@ -135,7 +135,7 @@ impl Workspace {
         if !self.browse_active(&identity, cx) {
             return;
         }
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let Some(p) = self.palette.as_mut() else { return };
         let query = p.query(cx);
         let Some(b) = p.browse.as_mut() else { return };

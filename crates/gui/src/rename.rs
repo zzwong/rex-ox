@@ -8,7 +8,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use rex_core::{control, session, view::SessionView};
+use rex_core::{control, session};
 use serde_json::json;
 
 use crate::{
@@ -77,18 +77,21 @@ impl Workspace {
 
     pub fn start_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let current = match &target {
-            Target::Tab(id) => SessionView::of(&self.view)
+            Target::Tab(id) => self
+                .snapshot()
                 .window(id)
                 .map(|w| w.raw())
                 .filter(|w| !session::has_default_label(w))
                 .and_then(|w| w["label"].as_str())
                 .unwrap_or_default()
                 .to_owned(),
-            Target::Session(id) if *id == self.session_id => self.view["label"].as_str().unwrap_or_default().to_owned(),
+            Target::Session(id) if id == self.shown_id() => {
+                self.snapshot().raw()["label"].as_str().unwrap_or_default().to_owned()
+            }
             Target::Session(id) => {
                 self.sessions.entries.iter().find(|s| s.id == *id).map(|s| s.label.clone()).unwrap_or_default()
             }
-            Target::Pane(b) => session::custom_block_label(&self.view, b).unwrap_or_default().to_owned(),
+            Target::Pane(b) => session::custom_block_label(self.snapshot().raw(), b).unwrap_or_default().to_owned(),
         };
         let placeholder = match target {
             Target::Tab(_) => "Name this tab",
@@ -111,7 +114,8 @@ impl Workspace {
         if in_sidebar && !matches!(target, Target::Pane(_)) {
             self.sidebar_open = true;
             if matches!(target, Target::Tab(_)) {
-                self.sidebar_state.expand(&self.session_id);
+                let shown = self.shown_id().to_owned();
+                self.sidebar_state.expand(&shown);
             }
         }
         self.rename = Some(Rename { target, input, original, _subscription: subscription });
@@ -119,10 +123,10 @@ impl Workspace {
     }
 
     pub(crate) fn session_name_restore_binding(&self) -> Option<RestoreBinding> {
-        let connection = self.ctl.as_ref()?.connection();
+        let connection = self.installed_control()?.connection();
         let revision = self.current_control_revision()?;
         (supports_generated_name(revision) && self.current_control(connection))
-            .then_some(RestoreBinding { incarnation: self.control_incarnation, connection })
+            .then_some(RestoreBinding { incarnation: self.incarnation(), connection })
     }
 
     pub(crate) fn set_session_name(&mut self, id: &str, name: SessionName<'_>) -> bool {
@@ -131,7 +135,7 @@ impl Workspace {
             SessionName::Custom(label) => (label, None),
             SessionName::Generated(binding) => ("", Some(binding)),
         };
-        let Some((ctl, connection)) = self.ctl.as_ref().and_then(|ctl| {
+        let Some((ctl, connection)) = self.installed_control().and_then(|ctl| {
             let connection = ctl.connection();
             self.current_control(connection).then_some((ctl, connection))
         }) else {
@@ -142,7 +146,7 @@ impl Workspace {
             self.toast("The connection changed. Reopen Rename Session to restore the name.", true);
             return false;
         }
-        if self.sessions.position(id).is_none() && (self.sessions.is_loaded() || id != self.session_id) {
+        if self.sessions.position(id).is_none() && (self.sessions.is_loaded() || id != self.shown_id()) {
             self.toast("That session is no longer open. Choose an open session to rename.", true);
             return false;
         }
@@ -169,7 +173,7 @@ impl Workspace {
         let Some(r) = self.rename.take() else { return };
         let label = r.input.read(cx).value().trim().to_owned();
         if save && label != r.original {
-            let s = json!(self.session_id);
+            let s = json!(self.shown_id());
             let animate = match &r.target {
                 Target::Tab(w) => {
                     self.call("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));

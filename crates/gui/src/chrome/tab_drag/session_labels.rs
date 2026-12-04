@@ -132,7 +132,7 @@ mod tests {
     fn a_rendered_toast_blocks_the_sidebar_label_under_it() {
         use crate::{
             settings::{NotificationPosition, ToolbarLayout},
-            workspace::tests::with_test_workspace_using,
+            workspace::tests::{install_test_switch, with_test_workspace_using},
         };
         use rex_core::session::SessionEntry;
 
@@ -142,18 +142,18 @@ mod tests {
             true,
             |ws, cx| {
                 let scope = ws
-                    .update(cx, |ws, _, _| {
+                    .update(cx, |ws, _, cx| {
                         ws.settings.toolbar_layout = ToolbarLayout::Left;
                         ws.settings.notification_position = NotificationPosition::TopLeft;
                         ws.sidebar_open = true;
-                        ws.session_id = "shown".into();
+                        assert!(install_test_switch(ws, "shown", serde_json::Value::Null, cx));
                         ws.sessions.load(
                             vec![SessionEntry { id: "folded".into(), label: "Destination".into() }],
                             0,
                             ws.sessions.epoch(),
                         );
                         Scope {
-                            host: rex_core::server::canonical_address(&ws.server),
+                            host: rex_core::server::canonical_address(ws.endpoint()),
                             connection: 1,
                             incarnation: 1,
                             navigation: 0,

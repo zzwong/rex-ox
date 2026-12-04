@@ -57,11 +57,14 @@ fn anything_refresh_during_cancelled_composition_keeps_the_enter_target() {
         |workspace, cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    ws.view = json!({"windows":[
-                        {"window_id":"a", "label":"Build A"},
-                        {"window_id":"b", "label":"Build B"}
-                    ]});
-                    let target = Action::Go(ws.session_id.clone(), crate::anything::Aim::Tab("b".into()));
+                    let view = |first| {
+                        json!({"windows":[
+                            {"window_id":"a", "label": first},
+                            {"window_id":"b", "label":"Build B"}
+                        ]})
+                    };
+                    ws.on_view(view("Build A"));
+                    let target = Action::Go(ws.shown_id().to_owned(), crate::anything::Aim::Tab("b".into()));
                     ws.open_palette(Mode::Anything, window, cx);
                     let p = ws.palette.as_mut().unwrap();
                     p.input.update(cx, |i, cx| i.set_value("buil", window, cx));
@@ -71,7 +74,7 @@ fn anything_refresh_during_cancelled_composition_keeps_the_enter_target() {
                     assert_eq!(p.chosen(), Some(target.clone()));
                     p.input.update(cx, |i, cx| i.replace_and_mark_text_in_range(None, "d", None, window, cx));
                     assert_eq!(p.query(cx), "build");
-                    ws.view["windows"][0]["label"] = json!("Build C");
+                    ws.on_view(view("Build C"));
                     ws.palette.as_mut().unwrap().stale = true;
                     ws.refresh_anything_items(cx);
                     let p = ws.palette.as_mut().unwrap();
@@ -330,8 +333,8 @@ pub(super) fn open_fixture_browser(
     let viewport = crate::chrome::frame_viewport(window);
     let mut p = Palette::new(mode, items, typed_only, placeholder, viewport, window, cx);
     p.settings = ws.settings.clone();
-    let session = ws.session_id.clone();
-    let host = permission_endpoint(&ws.server);
+    let session = ws.shown_id().to_owned();
+    let host = permission_endpoint(ws.endpoint());
     if ws.settings.recent_paths {
         RecentPaths::use_host(cx, host.as_deref());
     }
@@ -491,7 +494,7 @@ fn session_rename_offers_an_explicit_generated_name_reset() {
                 ws.open_palette(Mode::Rename(session.clone()), window, cx);
                 assert!(ws.palette.as_ref().unwrap().items.is_empty(), "no reset without a qualified connection");
                 let (rt, peer) = install_test_terminal_peer(ws);
-                ws.view["label"] = json!("Current session");
+                ws.on_view(json!({"label": "Current session"}));
                 ws.sessions
                     .entries
                     .push(session::SessionEntry { id: "other".into(), label: "Project nickname".into() });
@@ -537,6 +540,71 @@ fn session_rename_offers_an_explicit_generated_name_reset() {
 }
 
 #[::core::prelude::v1::test]
+fn pending_switch_keeps_the_shown_tab_label_and_rename_target() {
+    use crate::{
+        attachments::Attachments,
+        workspace::tests::{install_test_terminal_peer, with_test_workspace},
+    };
+
+    with_test_workspace(module_path!(), "pending_switch_keeps_the_shown_tab_label_and_rename_target", |ws, cx| {
+        let (rt, mut peer) = ws
+            .update(cx, |ws, _, _| {
+                let peer = install_test_terminal_peer(ws);
+                ws.on_view(json!({
+                    "label": "Shown session",
+                    "active_window_id": "w1",
+                    "windows": [{"window_id": "w1", "label": "Shown tab"}],
+                }));
+                ws.sessions.entries = vec![
+                    session::SessionEntry { id: "fixture".into(), label: "Shown session".into() },
+                    session::SessionEntry { id: "destination".into(), label: "Pending destination".into() },
+                ];
+                let ctl = ws.installed_control().unwrap();
+                ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "fixture".into()));
+                ws.switch_to("destination".into());
+                peer
+            })
+            .unwrap();
+        rt.block_on(async {
+            let attach = tokio::time::timeout(Duration::from_secs(3), rename_request(&mut peer)).await.unwrap();
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], "destination");
+            // Don't answer the attach: the source is still shown when Rename Session runs.
+        });
+        ws.update(cx, |ws, window, cx| {
+            assert!(ws.is_switching());
+            let tab = rows::anything(ws).into_iter().find(|row| row.action == Action::Tab("w1".into())).unwrap();
+            assert_eq!(tab.title, "Shown tab");
+            assert_eq!(tab.detail.as_deref(), Some("Tab 1 in Shown session"));
+            let sessions = rows::sessions(ws);
+            assert!(matches!(sessions[0].glyph, Glyph::Icon(IconName::Check)));
+            assert!(matches!(sessions[1].glyph, Glyph::None));
+            let Some(Mode::Rename(target)) = ws.list_for(&Command::RenameSession) else {
+                panic!("Rename Session should open a rename step");
+            };
+            assert_eq!(target, Target::Session("fixture".into()));
+            open_rename_for_test(ws, target, window, cx);
+            let p = ws.palette.as_mut().unwrap();
+            p.input.update(cx, |i, cx| i.set_value("New name", window, cx));
+            p.refilter(cx);
+            ws.palette_enter(false, window, cx);
+            ws.run_pending(window, cx);
+            assert_eq!(ws.session_label(), "Shown session");
+            assert_eq!(ws.session_name("destination"), "Pending destination");
+        })
+        .unwrap();
+        rt.block_on(async {
+            let rename = tokio::time::timeout(Duration::from_secs(3), rename_request(&mut peer)).await.unwrap();
+            assert_eq!(rename["method"], "session.set_label");
+            assert_eq!(rename["payload"], json!({"session_id": "fixture", "label": "New name"}));
+            if let Ok(extra) = tokio::time::timeout(Duration::from_millis(100), rename_request(&mut peer)).await {
+                panic!("extra request while attach is held: {extra}");
+            }
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
 fn generated_name_reset_cannot_cross_connections() {
     use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
     use std::time::Duration;
@@ -545,7 +613,7 @@ fn generated_name_reset_cannot_cross_connections() {
         let (old, new) = workspace
             .update(cx, |ws, window, cx| {
                 let old = install_test_terminal_peer(ws);
-                let id = ws.session_id.clone();
+                let id = ws.shown_id().to_owned();
                 ws.sessions.entries.push(session::SessionEntry { id: id.clone(), label: "Named session".into() });
                 open_rename_for_test(ws, Target::Session(id), window, cx);
                 ws.palette.as_mut().unwrap().move_selection(1);
