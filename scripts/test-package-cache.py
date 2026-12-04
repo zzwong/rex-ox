@@ -92,6 +92,26 @@ class PackageCacheTests(unittest.TestCase):
                         api.assert_not_called()
                         self.assertEqual(outputs, {})
 
+    def test_hosted_preview_cache_is_separate_from_legacy_packages(self):
+        key = self.key.replace("-release-", "-hosted-preview-")
+        for event, ref, lookup in (("pull_request", PR, True), ("workflow_dispatch", BRANCH, True),
+                                   ("workflow_dispatch", cache.MAIN, False), ("push", TAG, False)):
+            env = dict(PACKAGE_CACHE_MODE="hosted-preview", GITHUB_EVENT_NAME=event, GITHUB_REF=ref)
+            response = json.dumps({"actions_caches": [{"key": key, "ref": ref}]}).encode()
+            with self.subTest(ref=ref), patch.object(cache, "urlopen", return_value=BytesIO(response)) as api:
+                self.assertEqual(self.invoke("lookup", **env), {"key": key} if lookup else {})
+                saved = self.invoke("verify", **env)["save-key"]
+                if lookup:
+                    query = parse_qs(urlsplit(api.call_args.args[0].full_url).query)
+                    self.assertEqual(query["ref"], [ref])
+                    self.assertEqual(query["key"], [PREFIX.replace("-release-", "-hosted-preview-")])
+                    self.assertEqual(saved, key.replace("run-123-attempt-2", "run-456-attempt-1"))
+                    with self.assertRaisesRegex(ValueError, "invalid rehearsal cache key"):
+                        self.invoke("verify", CACHE_HIT="true", CANDIDATE=self.key, MATCHED_KEY=self.key, **env)
+                else:
+                    api.assert_not_called()
+                    self.assertEqual(saved, "")
+
     def test_unavailable_and_wrong_candidates(self):
         with patch.object(cache, "urlopen", return_value=BytesIO(b'{"actions_caches":[]}')):
             self.assertEqual(self.invoke("lookup"), {})

@@ -1,0 +1,78 @@
+name: Build and smoke-test a Linux package
+description: Package a reviewed source commit in the private release lab.
+inputs:
+  sha:
+    description: Full approved source commit on public main.
+    required: true
+  tag:
+    description: Optional protected tag for the approved source commit.
+    required: false
+  version:
+    description: Version read by the approval job.
+    required: true
+  arch:
+    description: Package target architecture.
+    required: true
+outputs:
+  artifact-id:
+    description: Immutable artifact ID from this run.
+    value: ${{ steps.upload.outputs.artifact-id }}
+  receipt-sha:
+    description: Digest of the smoke-tested package receipt.
+    value: ${{ steps.receipt.outputs.receipt-sha }}
+runs:
+  using: composite
+  steps:
+    - name: Check out the approved source commit
+      id: source
+      shell: bash
+      env:
+        PACKAGE_SHA: ${{ inputs.sha }}
+        TAG: ${{ inputs.tag }}
+        RUNNER_NAME: ${{ runner.name }}
+      run: |
+        bash scripts/approved-source.sh "$PACKAGE_SHA" "$TAG" source
+        printf 'Runner: %s (%s)\n' "$RUNNER_NAME" "$(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      with:
+        version: 2026.11.12
+        working_directory: source
+        cache: false
+
+    - name: Build and smoke-test the selected target
+      id: package
+      shell: bash
+      working-directory: source
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ inputs.version }}
+        CHECKED_VERSION: ${{ steps.source.outputs.version }}
+        PACKAGE_SHA: ${{ steps.source.outputs.sha }}
+      run: |
+        test "$VERSION" = "$CHECKED_VERSION"
+        export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+        scripts/ci.sh rust
+        rustup component add rust-docs
+        if [[ $ARCH == aarch64 ]]; then rustup target add aarch64-unknown-linux-gnu; fi
+        bash ../scripts/build-package.sh "$ARCH" "$VERSION" "$PACKAGE_SHA" "$RUNNER_TEMP/package"
+
+    - name: Record the tested files and source commit
+      id: receipt
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        VERSION: ${{ steps.source.outputs.version }}
+        PACKAGE_SHA: ${{ steps.source.outputs.sha }}
+        GLIBC: ${{ steps.package.outputs.glibc }}
+      run: python3 -I -B scripts/package-receipt.py record "$RUNNER_TEMP/package"
+
+    - name: Hand off the tested files for this run only
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: linux-${{ inputs.arch }}-${{ steps.source.outputs.sha }}-attempt-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/package/
+        retention-days: 5
+        if-no-files-found: error
+        compression-level: 0

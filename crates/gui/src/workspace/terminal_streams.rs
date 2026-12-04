@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 use gpui_kit::Context;
 use rex_core::{
@@ -186,7 +183,8 @@ impl Workspace {
             return;
         }
         if !immediate {
-            let now = Instant::now();
+            // Use the same clock as the redraw timer, including in tests.
+            let now = cx.background_executor().now();
             match self.settling.get(block) {
                 Some((size, since)) if *size == (cols, rows) => {
                     if now.duration_since(*since) < RESIZE_SETTLE {

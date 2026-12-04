@@ -316,11 +316,22 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-CI runs the same commands. For dependency changes it also runs
-`cargo deny --locked check advisories bans licenses sources`; the
-[Cargo license policy][cargo-license-policy] describes its allowlist and
-version exceptions. [Release qualification](releasing.md) is a separate
-maintainer task.
+## Hosted checks
+
+On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same commands
+and additional script tests. The
+`dependencies` job runs pinned `cargo deny --locked check advisories bans
+licenses sources` for changes to the dependency graph or policy and once a
+week. Both jobs report a result for fork and same-repository pull requests.
+If a change does not need a set of checks, the job summary says why. Neither
+job needs a Rex server or private credentials.
+
+The [Cargo license policy][cargo-license-policy] explains the allowlist and
+exceptions in `deny.toml`. Actions are pinned to commit SHAs. Dependabot
+proposes Cargo and action updates weekly, once a release is a week old.
+The optional hosted build caches do not supply anything to release builds.
+See [Releasing](releasing.md) for the hosted package preview and the separate
+maintainer process.
 
 [cargo-license-policy]: package-notices.md#cargo-license-policy
 

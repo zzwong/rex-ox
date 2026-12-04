@@ -2299,9 +2299,9 @@ The smoke test's step runner and its reader for the window's bounds file are
 among those unit tests; the click-through itself needs a display and a
 server.
 
-The `ci` workflow does not run `lab.py … smoke`. The runner has no Rex server
-binary, and the kit neither downloads one nor takes a secret for it. The
-command is ready for a runner with a server binary, lavapipe, and the
-chosen display's dependencies. The GUI steps judge state, not screenshots,
-so no image comparison is involved. `docs/releasing.md` runs smoke by hand
-before a tag. rex-tui under a pty needs only the server binary.
+The hosted `ci` workflow does not run `lab.py … smoke`. It has no Rex server
+binary, and the kit neither downloads one nor takes a secret for it. Run the
+command locally with a dedicated server binary, lavapipe and the chosen
+display's dependencies. The GUI steps judge state, not screenshots.
+[Releasing](releasing.md) describes the separate maintainer package tests.
+rex-tui under a PTY needs only the server binary.

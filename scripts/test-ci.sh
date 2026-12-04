@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests scope against scratch commits and the vendored crate lock guard.
+# Tests scope, the vendored crate lock guard and hosted package setup offline.
 #
 #   sh scripts/test-ci.sh
 set -eu
@@ -63,6 +63,7 @@ case_ true true 'echo manifest >vendor/a/Cargo.toml'
 case_ true true 'echo manifest >Cargo.toml'
 case_ true true 'echo config >deny.toml'
 case_ true true 'echo toolchain >rust-toolchain.toml'
+case_ true true 'mkdir -p .cargo; echo config >.cargo/config.toml'
 case_ true true 'mkdir -p .github/workflows; echo workflow >.github/workflows/ci.yml'
 case_ true true 'echo more >>scripts/ci.sh'
 
@@ -105,6 +106,166 @@ if scripts/ci.sh vendored >"$scratch/guard.log" 2>&1; then
 fi
 grep -Fq 'accesskit_atspi_common comes from' "$scratch/guard.log"
 echo 'ok   registry AT-SPI crate rejected'
+
+# The hosted image keeps Ubuntu's sources in a deb822 file that takes its
+# mirrors from a list beside them, next to its own third-party sources. The
+# fixture mirrors that: Ubuntu's hosts answer, the third-party host does not.
+apt=$scratch/apt
+reset_apt() {
+    rm -rf "$apt"
+    mkdir -p "$apt/sources.list.d"
+    printf '# Ubuntu sources live in sources.list.d on this image.\n' >"$apt/sources.list"
+    printf 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\nhttp://security.ubuntu.com/ubuntu/\tpriority:3\n' \
+        >"$apt/apt-mirrors.txt"
+    cat >"$apt/sources.list.d/ubuntu.sources" <<EOF
+Types: deb
+URIs: mirror+file:$apt/apt-mirrors.txt
+Suites: noble noble-updates
+Components: main
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+    cat >"$apt/sources.list.d/microsoft.list" <<'EOF'
+deb [arch=amd64,arm64,armhf] https://packages.microsoft.com/ubuntu/24.04/prod noble main
+EOF
+}
+reset_apt
+
+mkdir "$scratch/bin"
+export APT_LOG="$scratch/apt.log"
+cat >"$scratch/bin/dpkg-query" <<'EOF'
+#!/bin/sh
+case $* in *cmake) exit 1 ;; esac
+printf 'install ok installed\n'
+EOF
+cat >"$scratch/bin/sudo" <<'EOF'
+#!/bin/sh
+set -eu
+
+# An update fails the way APT::Update::Error-Mode=any does when one of the
+# files it reads names a host that does not answer.
+update_sources() {
+    list= parts= error_mode=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -o)
+                shift
+                case $1 in
+                    APT::Update::Error-Mode=any) error_mode=1 ;;
+                    Dir::Etc::sourcelist=*) list=${1#*=} ;;
+                    Dir::Etc::sourceparts=*) parts=${1#*=} ;;
+                    Acquire::*) ;;
+                    *) exit 2 ;;
+                esac
+                ;;
+            update) ;;
+            *) exit 2 ;;
+        esac
+        shift
+    done
+    # Without the restriction, apt reads the configuration directory itself.
+    [ -n "$error_mode" ] || exit 2
+    [ -n "$list" ] || list=$APT_DIR/sources.list
+    [ -n "$parts" ] || parts=$APT_DIR/sources.list.d
+    hosts=$(fetch_hosts "$list" "$parts"/* | sort -u | paste -sd+)
+    echo "update:$hosts" >>"$APT_LOG"
+    case $hosts in *packages.microsoft.com*) exit 100 ;; esac
+}
+
+urls() {
+    [ -f "$1" ] || return 0
+    grep -oE 'https?://[^/ ]+' "$1" | sed -e 's#^https\?://##'
+}
+
+# The hosts an update reads, including the ones a mirror list provides.
+fetch_hosts() {
+    for file in "$@"; do
+        urls "$file"
+        for mirrors in $(grep -oE 'mirror\+file:[^[:space:]]+' "$file" 2>/dev/null | sed -e 's#^mirror+file:##'); do
+            urls "$mirrors"
+        done
+    done
+}
+
+case $1 in
+    sed)
+        # The fixture stands in for the image's files; the host's are never
+        # edited.
+        [ "$2" = -i ] && [ "$3" = -E ] || exit 2
+        shift 3
+        expression=$1
+        shift
+        for file in "$@"; do
+            case $file in "$APT_DIR"/*) ;; *) exit 2 ;; esac
+        done
+        sed -i -E "$expression" "$@"
+        echo rewrite >>"$APT_LOG"
+        ;;
+    timeout)
+        [ "$2" = --kill-after=15s ] || exit 2
+        limit=$3
+        shift 3
+        [ "$1" = apt-get ] || exit 2
+        shift
+        case " $* " in
+            *' Acquire::http::Timeout=15 '*' Acquire::https::Timeout=15 '*' Acquire::Retries=0 '*) ;;
+            *) exit 2 ;;
+        esac
+        case " $* " in
+            *' --download-only cmake ')
+                [ "$limit" = 8m ] || exit 2
+                echo download >>"$APT_LOG"
+                [ "${STALL:-}" != always ] || exit 124
+                [ "${STALL:-}" != once ] || [ "$(grep -c '^download$' "$APT_LOG")" -gt 1 ] || exit 124
+                ;;
+            *)
+                [ "$limit" = 2m ] || exit 2
+                update_sources "$@"
+                ;;
+        esac
+        ;;
+    apt-get)
+        [ "$*" = 'apt-get install -y --no-install-recommends --no-download cmake' ] || exit 2
+        echo install >>"$APT_LOG"
+        ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x "$scratch/bin/"*
+check_packages() {
+    : >"$APT_LOG"
+    reset_apt
+    status=0
+    PATH="$scratch/bin:$PATH" APT_DIR=$apt STALL="$1" scripts/ci.sh packages >"$scratch/packages.log" 2>&1 || status=$?
+    # The retry rewrites each source file in its own call.
+    if [ "$status" -eq "$2" ] && [ "$(uniq "$APT_LOG" | paste -sd ' ')" = "$3" ]; then
+        echo "ok   hosted package setup: $1"
+    else
+        printf 'FAIL hosted package setup: %s (exit %s, calls: %s)\n' "$1" "$status" "$(uniq "$APT_LOG" | paste -sd ' ')"
+        cat "$scratch/packages.log"
+        failures=$((failures + 1))
+    fi
+}
+ubuntu_fetch='update:archive.ubuntu.com+azure.archive.ubuntu.com+security.ubuntu.com'
+retried_fetch='update:us.archive.ubuntu.com'
+check_packages never 0 "$ubuntu_fetch download install"
+check_packages once 0 "$ubuntu_fetch download rewrite $retried_fetch download install"
+check_packages always 124 "$ubuntu_fetch download rewrite $retried_fetch download"
+
+# A configuration directory whose Ubuntu sources this script cannot find
+# fails before apt reads the third-party files in it.
+empty=$scratch/apt-empty
+mkdir -p "$empty/sources.list.d"
+cp "$apt/sources.list.d/microsoft.list" "$empty/sources.list.d/"
+: >"$APT_LOG"
+status=0
+PATH="$scratch/bin:$PATH" APT_DIR=$empty scripts/ci.sh packages >"$scratch/packages.log" 2>&1 || status=$?
+if [ "$status" -eq 1 ] && ! grep -q '^update:' "$APT_LOG" && grep -Fq 'no Ubuntu apt sources' "$scratch/packages.log"; then
+    echo 'ok   hosted package setup: no Ubuntu sources'
+else
+    printf 'FAIL hosted package setup: no Ubuntu sources (exit %s, calls: %s)\n' "$status" "$(uniq "$APT_LOG" | paste -sd ' ')"
+    cat "$scratch/packages.log"
+    failures=$((failures + 1))
+fi
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures failed"

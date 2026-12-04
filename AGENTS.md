@@ -61,4 +61,4 @@ For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qu
 
 ## Releases
 
-[Release qualification and publishing](docs/releasing.md) are maintainer tasks, separate from contributor checks.
+[Release qualification and publishing](docs/releasing.md) are maintainer tasks, separate from contributor checks. Tag pushes run hosted checks only. The first public release is source only.

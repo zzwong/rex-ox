@@ -1,8 +1,6 @@
 #!/bin/sh
-# Steps of .github/workflows/ci.yml that are easier to read as shell. The
-# lab runners start every job from a fresh guest, so the setup below
-# downloads its tools each time; running it in the background lets those
-# downloads overlap the cache restore instead of queueing behind it.
+# CI steps that are easier to read as shell. Running setup in the background
+# lets downloads overlap cache restores on fresh hosted machines.
 #
 #   ci.sh scope              print code and deps decisions for CI steps
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
@@ -58,7 +56,7 @@ cmd_scope() {
         changed=$(git -C "$here" diff --no-renames --name-only "$base" HEAD) && [ -n "$changed" ] &&
         decisions=$(printf '%s\n' "$changed" | awk '
             !/^docs\// && !(/\.md$/ && !/^(crates|vendor)\//) { code = 1 }
-            /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ { deps = 1 }
+            /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ || /^\.cargo\// { deps = 1 }
             END { printf "code=%s\ndeps=%s\n", code ? "true" : "false", deps ? "true" : "false" }'); then
         printf '%s\n' "$decisions"
     else
@@ -124,7 +122,60 @@ cmd_wait() {
     exit "$status"
 }
 
-apt_mirror=http://mirrors.edge.kernel.org/ubuntu
+apt_mirror=https://us.archive.ubuntu.com/ubuntu
+# The offline test points this at fixtures instead of the host's files.
+apt_dir=${APT_DIR:-/etc/apt}
+# Matches every host the retry below can rewrite.
+ubuntu_host='(([[:alnum:]-]+\.)?archive|security)\.ubuntu\.com/ubuntu'
+
+apt_fetch() {
+    # Bound each mirror's network work without interrupting dpkg. One
+    # alternate mirror is enough; don't retry each stalled file in turn.
+    limit=$1
+    shift
+    sudo timeout --kill-after=15s "$limit" apt-get \
+        -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=0 "$@"
+}
+
+# The image lists its own apt sources beside Ubuntu's, and Error-Mode=any
+# fails the update when any host it lists does not answer. The retry below can
+# only repair Ubuntu URLs, so an update reads the Ubuntu files alone. They are
+# copied because the retry rewrites the originals. Ubuntu's cloud images keep
+# their archive hosts in an apt mirror list that the sources refer to.
+ubuntu_sources() {
+    dir=$1
+    mkdir "$dir/parts"
+    : >"$dir/sources.list"
+    found=
+    for list in "$apt_dir/sources.list" "$apt_dir/sources.list.d"/*.list "$apt_dir/sources.list.d"/*.sources; do
+        [ -f "$list" ] || continue
+        grep -Eq "https?://$ubuntu_host|mirror\+file:" "$list" || continue
+        case $list in
+        "$apt_dir/sources.list") cp "$list" "$dir/sources.list" ;;
+        *) cp "$list" "$dir/parts/" ;;
+        esac
+        found=1
+    done
+    [ -n "$found" ]
+}
+
+fetch_packages() {
+    dir=$(mktemp -d)
+    status=0
+    ubuntu_sources "$dir" || status=1
+    if [ "$status" -ne 0 ]; then
+        echo "ci.sh: no Ubuntu apt sources under $apt_dir" >&2
+    else
+        apt_fetch 2m -o APT::Update::Error-Mode=any \
+            -o Dir::Etc::sourcelist="$dir/sources.list" \
+            -o Dir::Etc::sourceparts="$dir/parts" update || status=$?
+    fi
+    if [ "$status" -eq 0 ]; then
+        apt_fetch 8m install -y --no-install-recommends --download-only "$@" || status=$?
+    fi
+    rm -rf "$dir"
+    return "$status"
+}
 
 cmd_packages() {
     missing=
@@ -137,19 +188,22 @@ cmd_packages() {
         return 0
     fi
     echo "installing:$missing"
-    if ! sudo apt-get update; then
-        # Canonical's archive and security hosts are sometimes unreachable
-        # while its mirrors answer. The mirror serves the same signed
-        # indexes, so apt still verifies them against the Ubuntu archive key.
-        echo "apt-get update failed; retrying against $apt_mirror"
-        for list in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-            [ -f "$list" ] || continue
-            sudo sed -i -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#$apt_mirror/#g" "$list"
-        done
-        sudo apt-get update
-    fi
     # shellcheck disable=SC2086
-    sudo apt-get install -y --no-install-recommends $missing
+    set -- $missing
+    if ! fetch_packages "$@"; then
+        # Switch from the hosted image's Azure mirror to Canonical's archive.
+        # A third-party mirror can lag behind packages installed on the image.
+        echo "apt-get fetch failed; retrying against $apt_mirror"
+        # Every file the update can take a host from, which includes a mirror
+        # list that the sources refer to.
+        for list in "$apt_dir"/* "$apt_dir"/sources.list.d/*; do
+            [ -f "$list" ] || continue
+            grep -Eq "https?://$ubuntu_host" "$list" || continue
+            sudo sed -i -E "s#https?://$ubuntu_host/?#$apt_mirror/#g" "$list"
+        done
+        fetch_packages "$@"
+    fi
+    sudo apt-get install -y --no-install-recommends --no-download "$@"
 }
 
 # Installs what rust-toolchain.toml pins, with the minimal profile: its

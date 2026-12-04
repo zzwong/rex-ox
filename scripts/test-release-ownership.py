@@ -29,6 +29,7 @@ class ReleaseOwnershipTests(unittest.TestCase):
         self.tools = self.root / "tools"
         self.tools.mkdir()
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home), "PATH": str(self.tools)}, clear=True))
+        self.enterContext(patch.object(ownership, "SYSTEM_TOOL_PATH", ""))
 
     def write(self, path, data=b"fixture\n", mode=0o644):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,7 +79,12 @@ class ReleaseOwnershipTests(unittest.TestCase):
         self.write(owned)
         self.write(other)
         query = self.tools / "dpkg-query"
-        self.write(query, ('#!/bin/sh\ncase "$3" in\n  *rex-gui) printf "rex-ox: %s\\n" "$3" ;;\n  *) exit 1 ;;\nesac\n').encode(), 0o755)
+        self.write(query, b'''#!/bin/sh
+case "$3" in
+  *rex-gui) printf 'rex-ox: %s\\n' "$3" ;;
+  *) printf 'dpkg-query: no path found matching pattern %s\\n' "$3" >&2; exit 1 ;;
+esac
+''', 0o755)
         with self.assertRaises(ValueError) as refused:
             ownership.require_install("source", self.bin, self.data)
         text = str(refused.exception)
@@ -91,6 +97,17 @@ class ReleaseOwnershipTests(unittest.TestCase):
             ownership.require_install("source", self.bin, self.data)
         self.assertIn("owner could not be determined", str(refused.exception))
         self.assertNotIn("mv -n --", str(refused.exception))
+
+    def test_backup_query_can_run_helpers_on_the_system_path(self):
+        path = self.bin / "rex-gui"
+        self.write(path)
+        system_tools = self.root / "system tools"
+        self.write(system_tools / "rpm", b'#!/bin/sh\nexec rpm-helper "$@"\n', 0o755)
+        self.write(system_tools / "rpm-helper", b'#!/bin/sh\nexit 1\n', 0o755)
+        with patch.object(ownership, "SYSTEM_TOOL_PATH", str(system_tools)):
+            self.assertIsNone(ownership.backup_owner(path))
+            self.write(system_tools / "rpm-helper", b'#!/bin/sh\necho rex-ox\n', 0o755)
+            self.assertEqual(ownership.backup_owner(path), "rpm")
 
     def test_relative_state_home_is_ignored(self):
         self.write(self.bin / "rex-gui")

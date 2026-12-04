@@ -318,14 +318,16 @@ def backup_owner(path):
                 candidates.append(resolved)
         except (OSError, RuntimeError):
             pass
+        # A reduced build PATH must not hide package tools or their helpers (such as Bash for RPM).
+        tool_path = os.pathsep.join(filter(None, (os.environ.get("PATH"), SYSTEM_TOOL_PATH)))
+        env = {**os.environ, "PATH": tool_path, "LC_ALL": "C"}
         for manager, command in PACKAGE_QUERIES:
-            # A reduced build PATH must not make an installed package database look empty.
-            tool = shutil.which(command[0], path=os.pathsep.join(filter(None, (os.environ.get("PATH"), SYSTEM_TOOL_PATH))))
+            tool = shutil.which(command[0], path=tool_path)
             if not tool:
                 continue
             for candidate in candidates:
                 result = subprocess.run([tool, *command[1:], "--", candidate], stdin=subprocess.DEVNULL,
-                                        capture_output=True, env={**os.environ, "LC_ALL": "C"}, timeout=3)
+                                        capture_output=True, env=env, timeout=3)
                 if result.returncode not in (0, 1):
                     return "undetermined"
                 if result.returncode == 1 and result.stderr.strip():

@@ -28,15 +28,21 @@ FIELDS = {
 }
 
 
-def scope(event, ref):
+def scope(event, ref, mode="legacy"):
     """Namespace, ref to read, permission to save after smoke."""
-    if event == "push" and ref.startswith("refs/tags/"):
+    if mode not in ("legacy", "hosted-preview"):
+        raise ValueError("invalid package cache mode")
+    preview = "preview" if mode == "legacy" else "hosted-preview"
+    if event == "push" and ref.startswith("refs/tags/") and mode == "legacy":
         return "release", MAIN, False
     if event == "workflow_dispatch" and ref.startswith("refs/heads/"):
-        return ("release", None, True) if ref == MAIN else ("preview", ref, True)
+        if ref == MAIN:
+            # Hosted rehearsals build fresh; only the retired tag job read these packages from main.
+            return ("release", None, True) if mode == "legacy" else (preview, None, False)
+        return preview, ref, True
     if event == "pull_request" and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref):
         # The preview job admits only same-repository, non-draft PRs.
-        return "preview", ref, True
+        return preview, ref, True
     return "", None, False
 
 
@@ -162,7 +168,7 @@ def main(command):
         verify_handoff(env, target, version, check_handoff_key(env, target, sha))
         return
 
-    namespace, ref, can_save = scope(env["GITHUB_EVENT_NAME"], env["GITHUB_REF"])
+    namespace, ref, can_save = scope(env["GITHUB_EVENT_NAME"], env["GITHUB_REF"], env.get("PACKAGE_CACHE_MODE", "legacy"))
     prefix = f"rex-ox-package-v2-{namespace}-{sha}-{target}-{version}-"
     if command == "lookup":
         if ref and (key := lookup(env["GITHUB_REPOSITORY"], ref, target, prefix)):

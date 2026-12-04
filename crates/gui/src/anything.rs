@@ -893,19 +893,24 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn ranking_hundreds_of_rows_stays_instant() {
+        use rustix::time::{ClockId, clock_gettime};
+        use std::time::Duration;
+
         let places = many();
         assert_eq!(places.len(), 650);
         let queries = ["", "c", "claude", "logs", "project-42 build", "blocked", "zzz", "pi", "srv"];
-        let started = Instant::now();
+        // Parallel tests can preempt this thread on a shared runner. Count
+        // the time spent ranking, not the time spent waiting to run.
+        let started = clock_gettime(ClockId::ThreadCPUTime);
         let rounds = 20;
         for _ in 0..rounds {
             for q in queries {
                 std::hint::black_box(rank(q, places.iter().map(Some)));
             }
         }
-        let each = started.elapsed() / (rounds * queries.len() as u32);
-        eprintln!("ranking {} rows: {each:?} a query", places.len());
-        // Generous for an unoptimized build on a loaded machine; a frame is 16 ms.
+        let elapsed = Duration::try_from(clock_gettime(ClockId::ThreadCPUTime).checked_sub(started).unwrap()).unwrap();
+        let each = elapsed / (rounds * queries.len() as u32);
+        eprintln!("ranking {} rows: {each:?} CPU time a query", places.len());
         assert!(each.as_millis() < 16, "{each:?} a query");
         assert_eq!(titles("project-42 build", &places), ["build"]);
     }

@@ -48,11 +48,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::Cell,
-        rc::Rc,
-        time::{Duration, Instant},
-    };
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use futures::StreamExt;
     use ghostty_vt::{Terminal, terminal::Options};
@@ -191,6 +187,8 @@ mod tests {
             module_path!(),
             "discrete_layout_uses_confirmed_grid_with_pending_previews",
             |workspace, app| {
+                // Drive the draws before letting the scheduler run pending redraws.
+                let manual = app.to_async();
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
                 let (ordered, _pending) = ordered_queue::channel();
@@ -209,7 +207,7 @@ mod tests {
                 let draw = |cx: &mut App| {
                     cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
                 };
-                app.update(|cx| {
+                manual.update(|cx| {
                     cx.update_window(workspace.into(), |_, window, cx| {
                         window.resize(size(px(960.), px(600.)));
                         window.bounds_changed(cx);
@@ -228,7 +226,7 @@ mod tests {
                         .unwrap();
                     draw(cx);
                 });
-                app.update(|cx| {
+                manual.update(|cx| {
                     workspace
                         .update(cx, |ws, _, cx| {
                             for (block, grid) in blocks.into_iter().zip(old) {
@@ -257,7 +255,7 @@ mod tests {
                         assert_eq!(ws.terms[block].requested, Some(old));
                     }
                 });
-                let (grids, cell) = app.update(|cx| {
+                let (grids, cell) = manual.update(|cx| {
                     enter_fullscreen(workspace, cx);
                     draw(cx);
                     workspace
@@ -310,16 +308,11 @@ mod tests {
                     }
                 });
 
-                let woke = Rc::new(Cell::new(false));
-                let _observer = app.update(|cx| {
-                    let entity = workspace.update(cx, |_, _, cx| cx.entity()).unwrap();
-                    let woke = woke.clone();
-                    cx.observe(&entity, move |_, _| woke.set(true))
-                });
-                app.advance_clock(RESIZE_SETTLE);
-                app.run_until_parked();
-                assert!(woke.get(), "the pending debounce timers must wake the workspace");
-                app.update(|cx| {
+                manual.update(|cx| {
+                    draw(cx);
+                    // A slow runner can take longer than the debounce between layouts.
+                    // Only the simulated clock should settle this preview.
+                    std::thread::sleep(RESIZE_SETTLE);
                     draw(cx);
                     let ws = workspace.read(cx).unwrap();
                     for (block, grid) in blocks.into_iter().zip(grids) {
@@ -333,6 +326,16 @@ mod tests {
                 });
                 ctl.close();
                 rt.block_on(expect_control_closed(&mut peer));
+
+                let woke = Rc::new(Cell::new(false));
+                let _observer = manual.update(|cx| {
+                    let entity = workspace.update(cx, |_, _, cx| cx.entity()).unwrap();
+                    let woke = woke.clone();
+                    cx.observe(&entity, move |_, _| woke.set(true))
+                });
+                app.advance_clock(RESIZE_SETTLE);
+                app.run_until_parked();
+                assert!(woke.get(), "the pending debounce timers must wake the workspace");
             },
         );
     }
@@ -439,11 +442,12 @@ mod tests {
                 .update(cx, |ws, _, cx| {
                     ws.terms.insert("pane".into(), terminal((22, 10), true));
                     ws.want_size("pane", 40, 20, (8, 20), false, cx);
-                    ws.settling.get_mut("pane").unwrap().1 = Instant::now() - RESIZE_SETTLE;
+                    let now = cx.background_executor().now();
+                    ws.settling.get_mut("pane").unwrap().1 = now - RESIZE_SETTLE;
                     assert!(ws.want_confirmed_stage_size("pane", (40, 0), (8, 20), cx));
                     assert!(!ws.settling.contains_key("pane"));
                     ws.want_size("pane", 40, 20, (8, 20), false, cx);
-                    assert!(ws.settling["pane"].1.elapsed() < RESIZE_SETTLE);
+                    assert!(cx.background_executor().now().duration_since(ws.settling["pane"].1) < RESIZE_SETTLE);
                     assert_eq!(ws.terms["pane"].requested, Some((22, 10)));
                 })
                 .unwrap();
@@ -505,12 +509,12 @@ mod tests {
                     workspace.update(cx, |ws, _, _| ws.font_size.snap(target)).unwrap();
                     draw(cx);
                     let result = workspace
-                        .update(cx, |ws, window, _| {
+                        .update(cx, |ws, window, cx| {
                             assert!(!ws.font_moving);
                             assert_eq!(ws.terms["pane"].requested, Some(old));
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
-                            *since = Instant::now() - RESIZE_SETTLE;
+                            *since = cx.background_executor().now() - RESIZE_SETTLE;
                             let metrics = ws.metrics.as_ref().unwrap();
                             assert_eq!(metrics.size, px(target));
                             let scale = window.scale_factor();
@@ -593,11 +597,11 @@ mod tests {
                     workspace.update(cx, |ws, _, _| ws.sidebar.snap(ws.sidebar.target())).unwrap();
                     draw(cx);
                     let result = workspace
-                        .update(cx, |ws, window, _| {
+                        .update(cx, |ws, window, cx| {
                             assert_eq!(ws.terms["pane"].requested, Some(old), "do not replay the fullscreen change");
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
-                            *since = Instant::now() - RESIZE_SETTLE;
+                            *since = cx.background_executor().now() - RESIZE_SETTLE;
                             let metrics = ws.metrics.as_ref().unwrap();
                             let scale = window.scale_factor();
                             let cell = (

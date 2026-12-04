@@ -95,8 +95,9 @@ launch is source only; older entries describe development before that launch.
 - Linux packages no longer include the KDE Blur protocol bindings, and the RPM licence no longer lists LGPL-2.1-or-later. Windows look the same.
 - Onboarding looks like Settings: the app icon on the first and last pages, picture tiles for the color scheme, a segmented control for the toolbar layout, per-agent rows on the agent skill step, and Back and Continue stay in view in small windows (#1247).
 - Onboarding's migration step shows each agent's logo on its brand colour and offers Antigravity (`agy`) when it is on PATH (#1246).
-- The dependency check for ready, same-repository pull requests no longer waits for a lab runner (#1121).
-- Linux x86-64 pull request previews can reuse dependencies built on `main`. Each preview still packages and tests its own revision (#1119).
+- Fork and same-repository pull requests run their checks on GitHub-hosted Ubuntu. Maintainers run release packaging separately.
+- Run hosted Linux x86-64 package previews manually. They can reuse dependencies built on `main` and test packages from the selected revision.
+- On Ubuntu with RPM installed, the source installer can suggest backup commands for unowned files even when `PATH` omits the system tools.
 - Show the first restored terminal snapshot sooner when attaching with rex-tui (#1095).
 
 - rex-tui uses less memory while idle on large machines (#1091).
