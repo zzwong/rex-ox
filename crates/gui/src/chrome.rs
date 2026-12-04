@@ -274,8 +274,8 @@ impl Render for Workspace {
                 .and_then(|w| w.focused_block_id())
                 .is_some_and(|block| self.is_terminal_block(block));
         let copy_tab = self.copy.is_some() && self.focus.is_focused(window);
-        // Appearance needs the raw event so Compose can claim Tab before the footer moves focus.
-        let raw_tab = terminal_tab || copy_tab || self.appearance_footer_tab_target(window, cx);
+        // Onboarding footers need the raw event so Compose can claim Tab before they move focus.
+        let raw_tab = terminal_tab || copy_tab || self.onboarding_footer_tab_target(window, cx);
         let root = div()
             .id("rex")
             .key_context(if raw_tab { "Rex RawTab" } else { "Rex" })

@@ -867,13 +867,10 @@ impl Workspace {
             .is_some_and(|focus| focus.first.is_focused(window) || focus.second.is_focused(window))
     }
 
-    pub(crate) fn appearance_footer_tab_target(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn onboarding_footer_tab_target(&self, window: &Window, cx: &App) -> bool {
         !self.overlay_has_keys(window, cx)
             && self.current_footer_focus().is_some_and(|focus| {
-                focus.page == FooterPage::Appearance
-                    && (self.focus.is_focused(window)
-                        || focus.first.is_focused(window)
-                        || focus.second.is_focused(window))
+                self.focus.is_focused(window) || focus.first.is_focused(window) || focus.second.is_focused(window)
             })
     }
 
@@ -1559,23 +1556,47 @@ mod tests {
                     (focus.first.clone(), focus.second.clone(), ws.focus.clone())
                 })
                 .unwrap();
-            let stroke = |app: &mut App, key: &'static str, expected: &FocusHandle| {
+            let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
                 app.update_window(workspace.into(), |_, window, cx| {
-                    window.draw(cx).clear(cx);
                     let keystroke = Keystroke::parse(key).unwrap();
-                    window.dispatch_event(
-                        PlatformInput::KeyDown(KeyDownEvent {
-                            keystroke: keystroke.clone(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        }),
-                        cx,
-                    );
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                    if down {
+                        window.dispatch_event(
+                            PlatformInput::KeyDown(KeyDownEvent {
+                                keystroke: keystroke.clone(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            }),
+                            cx,
+                        );
+                    }
+                    if up {
+                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                    }
+                })
+                .unwrap();
+            };
+            let stroke = |app: &mut App, key: &'static str, expected: &FocusHandle| {
+                app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                send(app, key, true, true);
+                app.update_window(workspace.into(), |_, window, _| {
                     assert!(expected.is_focused(window), "wrong focus after {key}");
                 })
                 .unwrap();
             };
+            workspace
+                .update(app, |ws, window, cx| {
+                    gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "", None, window, cx);
+                })
+                .unwrap();
+            send(app, "multi_key", true, true);
+            stroke(app, "tab", &pane);
+            workspace
+                .update(app, |ws, window, cx| {
+                    gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "´", None, window, cx);
+                })
+                .unwrap();
+            stroke(app, "shift-tab", &pane);
+            workspace.update(app, gpui_kit::EntityInputHandler::unmark_text).unwrap();
             stroke(app, "tab", &advance);
             stroke(app, "tab", &skip);
             stroke(app, "shift-tab", &advance);
