@@ -12,7 +12,8 @@ scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/rex-ox-vendor-test.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$scratch/scripts"
-cp "$here/scripts/verify-vendor-replay.sh" "$scratch/scripts/"
+cp "$here/scripts/verify-vendor-replay.sh" "$here/scripts/verify-vendor-example-match.sh" \
+    "$scratch/scripts/"
 cp -R "$here/patches" "$here/vendor" "$scratch/"
 verify=$scratch/scripts/verify-vendor-replay.sh
 log=$scratch/replay.log
@@ -43,6 +44,29 @@ expect 'vendor/gpui-pre matches the replay'
 expect 'vendor/gpui-pre-linux matches the replay'
 expect 'vendor/gpui-pre-wgpu matches the replay'
 expect 'vendor/accesskit_atspi_common matches the replay'
+echo "ok   $label"
+
+# A checkout mismatch must stop before the general diff prints example content.
+sample=$scratch/vendor/gpui-pre/examples/text_wrapper.rs
+marker=synthetic-wrapping-example-drift
+printf '%s\n' "$marker" >"$sample"
+check 1 'text-wrapping example content drift' "$@"
+expect 'GPUI text-wrapping example differs from the replay'
+if grep -Fq -- "$marker" "$log"; then
+    printf 'FAIL text-wrapping drift leaked into replay output\n' >&2
+    exit 1
+fi
+echo "ok   $label"
+rm -- "$sample"
+ln -s "$scratch/$marker" "$sample"
+check 1 'dangling text-wrapping example symlink' "$@"
+expect 'GPUI text-wrapping example differs from the replay'
+if grep -Fq -- "$marker" "$log"; then
+    printf 'FAIL dangling example target leaked into replay output\n' >&2
+    exit 1
+fi
+rm -- "$sample"
+cp "$here/vendor/gpui-pre/examples/text_wrapper.rs" "$sample"
 echo "ok   $label"
 
 for tree in gpui-pre gpui-pre-linux gpui-pre-wgpu accesskit_atspi_common; do

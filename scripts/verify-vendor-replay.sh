@@ -105,6 +105,11 @@ while IFS= read -r entry || [ -n "$entry" ]; do
         --no-backup-if-mismatch --reject-file=- <"$patches/$entry" || fail "could not apply patches/$entry with fuzz=0"
 done <"$patches/series"
 
+# Do not show the previous sample if the checkout or replay differs.
+checkout_example=$here/vendor/$core/examples/text_wrapper.rs
+sh "$here/scripts/verify-vendor-example-match.sh" "$example" "$checkout_example" ||
+    fail 'GPUI text-wrapping example differs from the replay. Check the example and its patch, then rerun the verifier.'
+
 status=0
 for tree in "$core" "$linux" "$renderer" "$atspi"; do
     [ -d "$here/vendor/$tree" ] || fail "missing vendor/$tree"

@@ -6,7 +6,9 @@ from hashlib import sha256
 import io
 from pathlib import Path
 import runpy
+import subprocess
 import tarfile
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -28,23 +30,67 @@ class NoticeTests(unittest.TestCase):
     def test_reviewed_file_sets(self):
         GENERATOR["verify_file_sets"](self.groups, self.review["file_set_sha256"])
 
-    def test_text_wrapper_distribution_omits_borrowed_prose(self):
-        for relative in (
-            "vendor/gpui-pre/examples/text_wrapper.rs",
-            "patches/gpui-pre-0.3.14-original-text-example.patch",
-        ):
-            with self.subTest(file=relative):
-                text = (HERE.parent / relative).read_text()
-                self.assertFalse("refers to a lung disease" in text, "borrowed prose is present")
-                if relative.endswith(".patch"):
-                    self.assertFalse(
-                        any(line.startswith("-") and not line.startswith("--- ")
-                            for line in text.splitlines()),
-                        "the example patch must contain no deletion lines",
-                    )
+    def test_text_wrapper_patch_has_no_deletions(self):
+        text = (HERE.parent / "patches/gpui-pre-0.3.14-original-text-example.patch").read_text()
+        self.assertFalse(
+            any(line.startswith("-") and not line.startswith("--- ") for line in text.splitlines()),
+            "the example patch must contain no deletion lines",
+        )
+
+    def test_vendor_replay_example_match_is_quiet(self):
+        helper = Path(__file__).resolve().with_name("verify-vendor-example-match.sh")
+        cases = (
+            ("both absent", "absent", "absent", 0),
+            ("identical", "ordinary", "ordinary", 0),
+            ("mismatch", "ordinary", "different", 1),
+            ("left absent", "absent", "ordinary", 1),
+            ("right absent", "ordinary", "absent", 1),
+            ("directory", "directory", "ordinary", 1),
+            ("left dangling", "dangling", "absent", 1),
+            ("right dangling", "absent", "dangling", 1),
+            ("valid symlink", "symlink", "ordinary", 1),
+        )
+        for label, left, right, expected in cases:
+            with self.subTest(case=label), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                target = root / "target"
+                target.write_bytes(b"synthetic example\n")
+                paths = (root / "left", root / "right")
+                for path, kind in zip(paths, (left, right)):
+                    if kind == "ordinary":
+                        path.write_bytes(b"synthetic example\n")
+                    elif kind == "different":
+                        path.write_bytes(b"synthetic mismatch\n")
+                    elif kind == "directory":
+                        path.mkdir()
+                    elif kind == "dangling":
+                        path.symlink_to(root / "missing")
+                    elif kind == "symlink":
+                        path.symlink_to(target)
+                result = subprocess.run(
+                    ["sh", str(helper), *(str(path) for path in paths)],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertFalse(bool(result.stdout), "comparison wrote stdout")
+                self.assertFalse(bool(result.stderr), "comparison wrote stderr")
+                self.assertEqual(result.returncode, expected)
 
     def test_text_wrapper_uses_original_sample(self):
-        source = (HERE.parent / "vendor/gpui-pre/examples/text_wrapper.rs").read_text()
+        source_bytes = (HERE.parent / "vendor/gpui-pre/examples/text_wrapper.rs").read_bytes()
+        self.assertEqual(
+            sha256(source_bytes).hexdigest(),
+            "409d2988ec584fcc5b3e6b89a8bf4f46a7cbd4fb4270d2438063cce6483d980e",
+        )
+        # Patch replay ignores leading prose, so pin the whole patch as well.
+        patch_bytes = (HERE.parent / "patches/gpui-pre-0.3.14-original-text-example.patch").read_bytes()
+        self.assertEqual(
+            sha256(patch_bytes).hexdigest(),
+            "df32a8739ade2e423ee6508f8d06b0c3b1eaf1f21b15972407faff66026602ac",
+            "the text-wrapping example patch changed",
+        )
+        source = source_bytes.decode("utf-8")
         self.assertEqual(source.splitlines()[0], "// Modified by the rex-ox project; see patches/README.md.")
         self.assertIn("pneumonoultramicroscopicsilicovolcanoconiosis", source)
         self.assertIn("你好世界", source)

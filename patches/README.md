@@ -15,8 +15,10 @@ clone; its checked-out branch and working files are not used. The verifier
 checks the archives' SHA-256 sums, exports the pinned renderer files, omits
 selected example files, the borrowed text-wrapping sample and the old sRGB
 implementation, and applies [`series`](series) in order with `patch -p3 --fuzz=0`.
-It works in a temporary
-directory and prints a diff against the checkout's `vendor/` on drift,
+It works in a temporary directory. If the text-wrapping example does not
+match, the verifier stops with one line and prints no file contents. Check
+the example and its patch, then rerun the verifier to see any other drift.
+Otherwise, the verifier prints a diff against the checkout's `vendor/`,
 including uncommitted changes. It never fetches; Cargo and CI builds still
 use the vendored files directly. Add new patches to `series` in replay order
 and describe them below.
