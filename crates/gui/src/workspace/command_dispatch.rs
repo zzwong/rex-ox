@@ -383,10 +383,11 @@ impl Workspace {
             Command::ModeExitAll => self.key_state.exit_all(),
             Command::Quit => self.request_transfer_quit(window, cx),
             Command::Help => {
-                if !crate::links::open(crate::links::REX_DOCS, cx) {
-                    self.toast("Could not open the Rex documentation", true);
-                    cx.notify();
-                }
+                self.report_link_failure(
+                    crate::links::open_with_result(crate::links::REX_DOCS, cx),
+                    "Couldn't open Rex Help. Check your default browser.",
+                    cx,
+                );
             }
             Command::ToggleVisibility => {
                 if window.is_window_active() {

@@ -9,7 +9,7 @@ use gpui::{
 use super::WaylandConnection;
 #[cfg(feature = "x11")]
 use super::X11Connection;
-use super::{HeadlessConnection, LinuxKeyboardLayout, PaneClipboardOffer, platform::RevealResultSender};
+use super::{HeadlessConnection, LinuxKeyboardLayout, PaneClipboardOffer, platform::LaunchResultSender};
 
 /// Returns the display server `environment` selects among the windowed modes in `modes`:
 /// Wayland, then X11.
@@ -166,11 +166,11 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.is_cursor_visible(), headless => true)
     }
 
-    pub(crate) fn open_uri(&self, uri: &str) {
-        dispatch!(self, connection => connection.open_uri(uri), headless => ())
+    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
+        dispatch!(self, connection => connection.open_uri(uri, result), headless => drop(result))
     }
 
-    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
+    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<LaunchResultSender>) {
         dispatch!(self, connection => connection.reveal_path(path, result), headless => drop(result))
     }
 

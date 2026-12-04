@@ -7,12 +7,14 @@
 //! Terminal > Links that open apps allows: after asking, always, or never.
 
 use std::{
+    future::{Future, ready},
     hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState},
     ops::Range,
     sync::LazyLock,
     time::Instant,
 };
 
+use futures::future::Either;
 use ghostty_vt::{
     Error, Terminal,
     screen::{Cell, CellWide, GridRef, Row},
@@ -256,36 +258,42 @@ fn local_file(url: &str, host: &str) -> String {
 /// web, mail and file links open here; a link to an app opens only from a
 /// click in a terminal, through [`open_terminal_custom`].
 pub fn open(url: &str, cx: &App) -> bool {
+    let Some(url) = direct_url(url) else { return false };
+    log_open(&url).unwrap_or_else(|| {
+        cx.open_url(&url);
+        true
+    })
+}
+
+pub(crate) fn open_with_result(url: &str, cx: &App) -> impl Future<Output = bool> + use<> {
+    dispatch_with_result(direct_url(url).as_deref(), cx)
+}
+
+/// Hand the approved URI to the desktop exactly as it was checked and shown.
+pub(crate) fn open_terminal_custom(uri: &CustomUri, cx: &App) -> impl Future<Output = bool> + use<> {
+    dispatch_with_result(Some(uri.as_str()), cx)
+}
+
+fn direct_url(url: &str) -> Option<String> {
     if !openable(url) {
-        return false;
+        return None;
     }
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    dispatch_url(&local_file(url, host.trim()), cx)
+    Some(local_file(url, host.trim()))
 }
 
-/// Hands a link to an app to the desktop, exactly as it was checked and
-/// shown. Only the terminal click handler calls this, after the policy or
-/// the user allowed this URI.
-pub(crate) fn open_terminal_custom(uri: &CustomUri, cx: &App) -> bool {
-    dispatch_url(uri.as_str(), cx)
-}
-
-/// The handoff both kinds of link share. GPUI's Linux platform runs
-/// xdg-open and friends directly, never through a shell, and falls back to
-/// the desktop portal. That the call returns says nothing about whether an
-/// app took the link.
-fn dispatch_url(url: &str, cx: &App) -> bool {
-    if let Some(log) = std::env::var_os(OPEN_LOG_ENV) {
-        use std::io::Write;
-        return std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .and_then(|mut f| writeln!(f, "{url}"))
-            .is_ok();
+fn dispatch_with_result(url: Option<&str>, cx: &App) -> impl Future<Output = bool> + use<> {
+    let Some(url) = url else { return Either::Left(ready(false)) };
+    match log_open(url) {
+        Some(logged) => Either::Left(ready(logged)),
+        None => Either::Right(gpui_linux::open_url_with_result(cx, url)),
     }
-    cx.open_url(url);
-    true
+}
+
+fn log_open(url: &str) -> Option<bool> {
+    use std::io::Write;
+    let log = std::env::var_os(OPEN_LOG_ENV)?;
+    Some(std::fs::OpenOptions::new().create(true).append(true).open(log).and_then(|mut f| writeln!(f, "{url}")).is_ok())
 }
 
 /// A link to an app that passed every check a click makes: a well-formed

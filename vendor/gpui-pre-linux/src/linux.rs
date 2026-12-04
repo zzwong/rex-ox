@@ -29,7 +29,7 @@ pub use pane_clipboard::*;
 pub(crate) use platform::*;
 pub use platform::{
     current_scroll_is_finger, key_up_info, last_key_altgr, last_key_altgr_text, last_key_code,
-    last_key_held, last_key_info, last_key_shift, reveal_path_with_result,
+    last_key_held, last_key_info, last_key_shift, open_url_with_result, reveal_path_with_result,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) use text_system::*;

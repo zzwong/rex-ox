@@ -828,7 +828,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        self.connection.borrow().open_uri(url);
+        self.connection.borrow().open_uri(url, LAUNCH_RESULT.take());
     }
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
@@ -964,7 +964,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn reveal_path(&self, path: &Path) {
-        let result = REVEAL_RESULT.take();
+        let result = LAUNCH_RESULT.take();
         self.connection.borrow().reveal_path(path.to_owned(), result);
     }
 
@@ -1229,57 +1229,74 @@ pub(super) fn open_uri_internal(
     uri: &str,
     activation_token: Option<String>,
     environment: GraphicalEnvironment,
+    result: Option<LaunchResultSender>,
 ) {
     if let Some(uri) = ashpd::Uri::parse(uri).log_err() {
         executor
             .spawn(async move {
-                let opened = run_open_commands(
+                let mut handled = run_open_commands(
                     uri.as_str().as_ref(),
                     activation_token.as_deref(),
                     &environment,
                 )
                 .await;
-                if !opened {
-                    match ashpd::desktop::open_uri::OpenFileRequest::default()
+                if !handled {
+                    handled = match ashpd::desktop::open_uri::OpenFileRequest::default()
                         .activation_token(activation_token.map(ashpd::ActivationToken::from))
                         .send_uri(&uri)
                         .await
-                        .and_then(|e| e.response())
+                        .and_then(|request| request.response())
                     {
-                        Ok(()) => {}
-                        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => {}
+                        Ok(())
+                        | Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled))
+                        | Err(ashpd::Error::Portal(ashpd::PortalError::Cancelled(_))) => true,
                         Err(e) => {
                             log::error!("Failed to open with dbus: {}", e);
+                            false
                         }
-                    }
+                    };
+                }
+                if let Some(result) = result {
+                    let _ = result.try_send(handled);
                 }
             })
             .detach();
     }
 }
 
-pub(super) type RevealResultSender = smol::channel::Sender<bool>;
+pub(super) type LaunchResultSender = smol::channel::Sender<bool>;
 
 thread_local! {
-    static REVEAL_RESULT: std::cell::Cell<Option<RevealResultSender>> = const { std::cell::Cell::new(None) };
+    static LAUNCH_RESULT: std::cell::Cell<Option<LaunchResultSender>> = const { std::cell::Cell::new(None) };
+}
+
+/// Hands a URI to the desktop. Handler acceptance and portal cancellation
+/// count as handled, not as proof that the content was displayed. Call from
+/// the input handler so Wayland can use its serial.
+pub fn open_url_with_result(cx: &gpui::App, url: &str) -> impl Future<Output = bool> + use<> {
+    with_launch_result(&|| cx.open_url(url))
 }
 
 /// Reveals a path through the current Linux backend and reports whether it
 /// was handled. Call from the input handler so Wayland can use its serial.
 /// A cancelled portal request is handled; a missing backend reports failure.
 pub fn reveal_path_with_result(cx: &gpui::App, path: &Path) -> impl Future<Output = bool> + use<> {
+    with_launch_result(&|| cx.reveal_path(path))
+}
+
+fn with_launch_result(launch: &dyn Fn()) -> impl Future<Output = bool> + use<> {
     let (sender, receiver) = smol::channel::bounded(1);
     // The App dispatches synchronously to LinuxPlatform. Pass the sender just
     // for this call so the GPUI Platform trait and other callers stay unchanged.
     struct ResetResult;
     impl Drop for ResetResult {
         fn drop(&mut self) {
-            REVEAL_RESULT.take();
+            LAUNCH_RESULT.take();
         }
     }
-    REVEAL_RESULT.set(Some(sender));
+    LAUNCH_RESULT.set(Some(sender));
     let _reset = ResetResult;
-    cx.reveal_path(path);
+    launch();
     async move { receiver.recv().await.unwrap_or(false) }
 }
 
@@ -1289,7 +1306,7 @@ pub(super) fn reveal_path_internal(
     path: PathBuf,
     activation_token: Option<String>,
     environment: GraphicalEnvironment,
-    result: Option<RevealResultSender>,
+    result: Option<LaunchResultSender>,
 ) {
     executor
         .spawn(async move {

@@ -92,7 +92,7 @@ use crate::linux::{
     feed_xkb_compose, get_xkb_compose_state, is_within_click_distance,
     keyboard_preview::{clear_keyboard_preview, update_keyboard_preview},
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    platform::RevealResultSender, read_fd_with_timeout, record_key_down, reveal_path_internal,
+    platform::LaunchResultSender, read_fd_with_timeout, record_key_down, reveal_path_internal,
     unshifted_utf32_from_xkb,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
@@ -573,10 +573,10 @@ pub(crate) struct KeyRepeat {
 }
 
 pub(crate) enum PendingActivation {
-    /// URI to open in the web browser.
-    Uri(String),
+    /// URI to open with the desktop's handler.
+    Uri(String, Option<LaunchResultSender>),
     /// Path to open in the file explorer.
-    Path(PathBuf, Option<RevealResultSender>),
+    Path(PathBuf, Option<LaunchResultSender>),
     /// A window from ourselves to raise.
     Window(ObjectId),
 }
@@ -1452,24 +1452,26 @@ impl WaylandConnection {
         self.0.borrow().cursor_hidden_window.is_none()
     }
 
-    pub(crate) fn open_uri(&self, uri: &str) {
+    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
         let state = self.0.borrow();
         if let (Some(activation), Some(context)) = (
             state.globals.activation.clone(),
             state.serial_tracker.activation_context(),
         ) {
-            let token = activation
-                .get_activation_token(&state.globals.qh, PendingActivation::Uri(uri.to_string()));
+            let token = activation.get_activation_token(
+                &state.globals.qh,
+                PendingActivation::Uri(uri.to_string(), result),
+            );
             token.set_serial(context.serial.as_raw(), &state.wl_seat);
             token.set_surface(&context.requesting_surface);
             token.commit();
         } else {
             let executor = state.common.borrow().background_executor.clone();
-            open_uri_internal(executor, uri, None, state.graphical_environment.clone());
+            open_uri_internal(executor, uri, None, state.graphical_environment.clone(), result);
         }
     }
 
-    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
+    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<LaunchResultSender>) {
         let state = self.0.borrow();
         if let (Some(activation), Some(context)) = (
             state.globals.activation.clone(),
@@ -1987,8 +1989,8 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
             let executor = state.common.borrow().background_executor.clone();
             let environment = state.graphical_environment.clone();
             match pending_activation {
-                PendingActivation::Uri(uri) => {
-                    open_uri_internal(executor, uri, Some(token), environment)
+                PendingActivation::Uri(uri, result) => {
+                    open_uri_internal(executor, uri, Some(token), environment, result.clone())
                 }
                 PendingActivation::Path(path, result) => {
                     reveal_path_internal(executor, path.clone(), Some(token), environment, result.clone())

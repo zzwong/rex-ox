@@ -10,6 +10,7 @@
 //! nothing opens.
 
 use std::{
+    future::Future,
     io,
     time::{Duration, Instant},
 };
@@ -27,6 +28,8 @@ use crate::{
     theme::{Theme, alpha, color},
     trusted_links::TrustedLinks,
 };
+
+const LINK_OPEN_FAILED: &str = "Couldn't open the link. Check your default app.";
 
 /// Where a prompted link came from: what the window showed, and the cell
 /// and gesture of the click.
@@ -255,23 +258,41 @@ impl Workspace {
         let decision = links::terminal_decision(&target, self.settings.link_handling, policy, |uri| {
             TrustedLinks::load().is_ok_and(|trusted| trusted.contains(uri))
         });
-        let opened = match (decision, &target) {
-            (Decision::Block, _) => return false,
-            (Decision::Direct, TerminalTarget::Direct(url)) => links::open(url, cx),
-            (Decision::AllowedCustom, TerminalTarget::Custom(uri)) => links::open_terminal_custom(uri, cx),
+        match (decision, &target) {
+            (Decision::Direct, TerminalTarget::Direct(url)) => {
+                self.report_link_failure(links::open_with_result(url, cx), LINK_OPEN_FAILED, cx);
+            }
+            (Decision::AllowedCustom, TerminalTarget::Custom(uri)) => {
+                self.report_link_failure(links::open_terminal_custom(uri, cx), LINK_OPEN_FAILED, cx);
+            }
             (Decision::Ask, TerminalTarget::Custom(uri)) => {
                 let uri = uri.clone();
                 self.ask_terminal_link(block, (x, y), projection, uri, rows, pointer, window, cx);
                 return true;
             }
             _ => return false,
-        };
-        if opened {
-            self.finish_terminal_link(block, rows, url, pointer);
-        } else {
-            self.toast("Couldn't open the link", true);
         }
+        self.finish_terminal_link(block, rows, url, pointer);
         true
+    }
+
+    pub(super) fn report_link_failure(
+        &self,
+        handled: impl Future<Output = bool> + 'static,
+        message: impl Into<SharedString>,
+        cx: &Context<Self>,
+    ) {
+        let Some(window) = self.window_handle.downcast::<Self>() else { return };
+        let message = message.into();
+        cx.spawn(async move |_, cx| {
+            if !handled.await {
+                let _ = window.update(cx, |ws, _, cx| {
+                    ws.toast = Some(super::Toast { wrap: true, ..super::Toast::message(message, true) });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The flash over the link's text and the chip at the pointer that say a
@@ -385,11 +406,8 @@ impl Workspace {
             }
             Outcome::Open(uri) => {
                 let Some((rows, pointer)) = self.close_terminal_link(window, cx) else { return };
-                if links::open_terminal_custom(&uri, cx) {
-                    self.finish_terminal_link(&request.source.block, rows, uri.as_str().to_owned(), pointer);
-                } else {
-                    self.toast("Couldn't open the link", true);
-                }
+                self.report_link_failure(links::open_terminal_custom(&uri, cx), LINK_OPEN_FAILED, cx);
+                self.finish_terminal_link(&request.source.block, rows, uri.as_str().to_owned(), pointer);
             }
         }
     }
@@ -582,6 +600,60 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+    use crate::workspace::tests::{open_test_workspace, with_test_clipboard_workspace};
+
+    #[::core::prelude::v1::test]
+    fn a_late_link_failure_only_reaches_its_live_origin() {
+        with_test_clipboard_workspace(
+            module_path!(),
+            "a_late_link_failure_only_reaches_its_live_origin",
+            |origin, app| {
+                let survivor = app.update(|cx| open_test_workspace(&origin.read(cx).unwrap().rt.clone(), cx));
+                app.update(|cx| survivor.update(cx, |_, window, _| window.activate_window()).unwrap());
+                for closed in [false, true] {
+                    let (result, handled) = futures::channel::oneshot::channel();
+                    app.update(|cx| {
+                        origin
+                            .update(cx, |ws, _, cx| {
+                                ws.report_link_failure(
+                                    async { handled.await.expect("fixture result") },
+                                    LINK_OPEN_FAILED,
+                                    cx,
+                                );
+                            })
+                            .unwrap();
+                    });
+                    app.run_until_parked();
+                    app.update(|cx| {
+                        origin
+                            .update(cx, |ws, window, _| {
+                                assert!(ws.toast.is_none(), "no notice before the answer");
+                                if closed {
+                                    window.remove_window();
+                                }
+                            })
+                            .unwrap();
+                    });
+                    result.send(false).unwrap();
+                    app.run_until_parked();
+                    app.update(|cx| {
+                        if closed {
+                            assert!(origin.read(cx).is_err());
+                        } else {
+                            origin
+                                .update(cx, |ws, _, _| {
+                                    let toast = ws.toast.take().expect("the origin should report the failure");
+                                    assert!(toast.danger);
+                                    assert_eq!(toast.text.as_ref(), LINK_OPEN_FAILED);
+                                })
+                                .unwrap();
+                        }
+                        assert!(survivor.read(cx).unwrap().toast.is_none());
+                    });
+                }
+            },
+        );
+    }
 
     fn source() -> Source {
         Source {

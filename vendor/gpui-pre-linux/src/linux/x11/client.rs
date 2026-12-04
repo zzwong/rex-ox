@@ -56,7 +56,7 @@ use crate::linux::{
     keyboard_preview::{clear_keyboard_preview, update_keyboard_preview},
     keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    platform::{DOUBLE_CLICK_INTERVAL, RevealResultSender, SCROLL_LINES},
+    platform::{DOUBLE_CLICK_INTERVAL, LaunchResultSender, SCROLL_LINES},
     record_key_down, reveal_path_internal, unshifted_utf32_from_xkb,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
@@ -2105,16 +2105,17 @@ impl X11Client {
         self.0.borrow().cursor_hidden_window.is_none()
     }
 
-    pub(crate) fn open_uri(&self, uri: &str) {
+    pub(crate) fn open_uri(&self, uri: &str, result: Option<LaunchResultSender>) {
         open_uri_internal(
             self.with_common(|c| c.background_executor.clone()),
             uri,
             None,
             self.graphical_environment(),
+            result,
         );
     }
 
-    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<RevealResultSender>) {
+    pub(crate) fn reveal_path(&self, path: PathBuf, result: Option<LaunchResultSender>) {
         reveal_path_internal(
             self.with_common(|c| c.background_executor.clone()),
             path,

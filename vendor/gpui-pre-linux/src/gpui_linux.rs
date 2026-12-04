@@ -19,5 +19,6 @@ pub use linux::{
     PaneClipboardSource, PaneClipboardValidation, PreviewKey, current_platform,
     current_platform_with_pane_clipboard, current_platform_with_startup_token,
     current_scroll_is_finger, key_up_info, keyboard_preview, last_key_altgr, last_key_altgr_text,
-    last_key_code, last_key_held, last_key_info, last_key_shift, linux_platform, reveal_path_with_result,
+    last_key_code, last_key_held, last_key_info, last_key_shift, linux_platform, open_url_with_result,
+    reveal_path_with_result,
 };

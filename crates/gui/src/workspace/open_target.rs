@@ -10,8 +10,8 @@ use futures::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PromptLevel, PromptResponse, Render, Role, StatefulInteractiveElement, Styled, WeakEntity, Window,
-    div, opaque_grey, white,
+    ParentElement, PromptLevel, PromptResponse, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, opaque_grey, white,
 };
 use rex_core::{
     control::Control,
@@ -688,6 +688,7 @@ impl Workspace {
     }
 
     fn finish_open(&mut self, target: Ready, cx: &mut Context<Self>) {
+        let mut message = SharedString::from("Couldn't open the link. Check your default app.");
         let url = match target {
             Ready::Url(url) => url,
             Ready::Reused(url, block) => {
@@ -698,14 +699,17 @@ impl Workspace {
             }
             Ready::Forwarded(_, _) => return,
             Ready::Download(file) => match file.publish() {
-                Ok(path) => match Url::from_file_path(path) {
-                    Ok(url) => url,
-                    Err(()) => {
-                        self.toast("Couldn't make a URL for the downloaded file.", true);
-                        cx.notify();
-                        return;
+                Ok(path) => {
+                    message = format!("Couldn't open the file. Open it from this path: {}", path.display()).into();
+                    match Url::from_file_path(&path) {
+                        Ok(url) => url,
+                        Err(()) => {
+                            self.toast(message, true);
+                            cx.notify();
+                            return;
+                        }
                     }
-                },
+                }
                 Err(e) => {
                     self.toast(format!("Couldn't save the downloaded file: {e:#}"), true);
                     cx.notify();
@@ -713,9 +717,7 @@ impl Workspace {
                 }
             },
         };
-        if !links::open(url.as_str(), cx) {
-            self.toast("Couldn't open the requested target.", true);
-        }
+        self.report_link_failure(links::open_with_result(url.as_str(), cx), message, cx);
         cx.notify();
     }
 }
