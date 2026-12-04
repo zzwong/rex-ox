@@ -76,10 +76,10 @@ impl Drop for TempSockDir {
 enum MockOwnership {
     #[default]
     Success,
-    Rejected,
-    Unanswered,
-    DestroySession,
-    LostReply,
+    ClosedSibling,
+    PeerRetakesBeforeDeadline,
+    AppliesBeforeDeadline,
+    DropsConnection,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -102,12 +102,15 @@ struct MockScript {
     pane_window: Option<&'static str>,
     terminal_cwd: Option<&'static str>,
     focus_error: Option<&'static str>,
-    close_focused_during_ownership: bool,
+    close_focused_before_view: bool,
+    destroy_after_attach: bool,
+    drop_view_reply: bool,
     attach_not_found: Option<&'static str>,
     hold_attach: bool,
     drop_attach_reply: bool,
     view_not_found: Option<&'static str>,
     ownership: MockOwnership,
+    client_id: Option<&'static str>,
     creation: MockCreation,
     drop_list_reply: bool,
     created_id: &'static str,
@@ -127,7 +130,10 @@ impl MockLog {
 }
 
 #[allow(clippy::result_large_err)]
-fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> tokio::task::JoinHandle<MockLog> {
+fn spawn_mock_server(
+    listener: impl Into<std::sync::Arc<tokio::net::UnixListener>>,
+    script: MockScript,
+) -> tokio::task::JoinHandle<MockLog> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{
         accept_hdr_async,
@@ -137,7 +143,9 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
         },
     };
 
+    let listener = listener.into();
     tokio::spawn(async move {
+        let client_id = script.client_id.unwrap_or("c-mock");
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = accept_hdr_async(stream, |req: &Request, mut resp: Response| {
             let proto = req.headers().get("Sec-WebSocket-Protocol").unwrap().clone();
@@ -154,7 +162,7 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                 "protocol": control::CONTROL_SUBPROTOCOL,
                 "api_revision": control::API_REVISION,
                 "api_server_revision": control::API_REVISION,
-                "client": {"id": "c-mock"}
+                "client": {"id": client_id}
             })
             .to_string(),
         ))
@@ -174,6 +182,7 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
         let mut revision = 1;
         let mut attached_session = None;
         let mut destroyed_session = None;
+        let mut owner_after_take = None;
         while let Some(msg) = ws.next().await {
             match msg {
                 Ok(Message::Text(t)) => {
@@ -298,6 +307,16 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                         "session.attach" | "session.view" => {
                             let req_sid = payload["session_id"].as_str().unwrap_or_default();
                             let attaching = method == "session.attach";
+                            if !attaching {
+                                if script.drop_view_reply {
+                                    break;
+                                }
+                                if script.close_focused_before_view {
+                                    windows.retain(|w| Some(*w) != active_window);
+                                    active_window = windows.first().copied();
+                                    revision += 1;
+                                }
+                            }
                             if (attaching && script.attach_not_found == Some(req_sid))
                                 || (!attaching
                                     && (script.view_not_found == Some(req_sid)
@@ -312,16 +331,30 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                             } else {
                                 if attaching {
                                     attached_session = Some(req_sid.to_owned());
+                                    if script.destroy_after_attach {
+                                        destroyed_session = attached_session.take();
+                                        current_sessions.retain(|(id, _)| Some(id) != destroyed_session.as_ref());
+                                    }
                                 }
                                 let windows: Vec<_> = windows.iter().map(|w| {
                                     if Some(*w) == script.pane_window
                                         || (script.terminal_cwd.is_some() && Some(*w) == active_window)
                                     {
-                                        json!({"window_id": w, "focused_block_id": "dest-terminal", "layers": [{"blocks": [
-                                            {"block_id": "dest-terminal", "flavor": SHELL_FLAVOR}
-                                        ]}]})
+                                        let owner = owner_after_take.or_else(||
+                                            matches!(script.ownership, MockOwnership::ClosedSibling).then_some("peer")
+                                        );
+                                        let mut blocks = vec![
+                                            json!({"block_id": "dest-terminal", "flavor": SHELL_FLAVOR, "owner": owner}),
+                                            json!({"block_id": "peer-listener", "flavor": "com.superlogical.tunnel.listen", "owner": "peer"}),
+                                        ];
+                                        if attaching && matches!(script.ownership, MockOwnership::ClosedSibling) {
+                                            blocks.push(json!({"block_id": "closed", "flavor": SHELL_FLAVOR, "owner": "peer"}));
+                                        }
+                                        json!({"window_id": w, "focused_block_id": "dest-terminal", "layers": [{"blocks": blocks}]})
                                     } else {
-                                        json!({"window_id": w, "layers": []})
+                                        json!({"window_id": w, "layers": [{"blocks": [
+                                            {"block_id": "peer-listener", "flavor": "com.superlogical.tunnel.listen", "owner": "peer"}
+                                        ]}]})
                                     }
                                 }).collect();
                                 let view = json!({
@@ -329,32 +362,29 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
                                     "active_window_id": active_window, "windows": windows
                                 });
                                 let payload =
-                                    if attaching { json!({"client_id": "c-mock", "view": view}) } else { view };
+                                    if attaching { json!({"client_id": client_id, "view": view}) } else { view };
                                 json!({"type": "response", "id": id, "seq": 12, "payload": payload})
                             }
                         }
                         "session.own_block" => match script.ownership {
-                            MockOwnership::Success => {
-                                if script.close_focused_during_ownership {
-                                    windows.retain(|w| Some(*w) != active_window);
-                                    active_window = windows.first().copied();
-                                    revision += 1;
-                                }
-                                json!({"type": "response", "id": id, "seq": 13, "payload": {"blocks": []}})
-                            }
-                            MockOwnership::Rejected => json!({
-                                "type": "response", "id": id, "seq": 13,
-                                "error": {"code": "bad_request", "message": "cannot claim blocks"}
-                            }),
-                            MockOwnership::Unanswered => continue,
-                            MockOwnership::DestroySession => {
-                                destroyed_session = attached_session.take();
-                                current_sessions.retain(|(id, _)| Some(id) != destroyed_session.as_ref());
+                            MockOwnership::ClosedSibling
+                                if payload["block_ids"].as_array().unwrap().contains(&json!("closed")) =>
+                            {
                                 json!({"type": "response", "id": id, "seq": 13,
-                                    "error": {"code": "session_not_found", "message": "gone"}})
+                                    "error": {"code": "block_not_found", "message": "gone"}})
                             }
-                            MockOwnership::LostReply => break,
+                            MockOwnership::PeerRetakesBeforeDeadline => {
+                                owner_after_take = Some("peer");
+                                continue;
+                            }
+                            MockOwnership::AppliesBeforeDeadline if owner_after_take.is_none() => {
+                                owner_after_take = Some(client_id);
+                                continue;
+                            }
+                            MockOwnership::DropsConnection => break,
+                            _ => json!({"type": "response", "id": id, "seq": 13, "payload": {"blocks": []}}),
                         },
+                        "block.method" if payload["method"] == "resize" => continue,
                         "session.detach" => json!({"type":"response", "id":id, "seq":14, "payload":{}}),
                         _ => panic!("unexpected mock request: {method}"),
                     };
@@ -376,21 +406,17 @@ fn spawn_mock_server(listener: tokio::net::UnixListener, script: MockScript) -> 
 
 #[tokio::test]
 async fn connect_host_target_exact_session_attaches_requested_id_not_first() {
-    assert_exact_session_target(MockOwnership::Success).await;
-}
-
-#[tokio::test]
-async fn connect_host_target_exact_session_ignores_rejected_ownership_and_attaches_requested_id() {
-    assert_exact_session_target(MockOwnership::Rejected).await;
-}
-
-async fn assert_exact_session_target(ownership: MockOwnership) {
     let tmp = TempSockDir::new("exact");
     let sock = tmp.sock();
     let listener = tokio::net::UnixListener::bind(&sock).unwrap();
     let srv = spawn_mock_server(
         listener,
-        MockScript { bootstrap_sessions: vec![("s1", "api"), ("s2", "frontend")], ownership, ..Default::default() },
+        MockScript {
+            bootstrap_sessions: vec![("s1", "api"), ("s2", "frontend")],
+            windows: vec!["w1"],
+            pane_window: Some("w1"),
+            ..Default::default()
+        },
     );
 
     let mut outcome = None;
@@ -416,27 +442,29 @@ async fn assert_exact_session_target(ownership: MockOwnership) {
     );
     attached.ctl.close();
     let log = srv.await.unwrap();
-    log.assert_closed_after(&["session.bootstrap", "session.attach", "session.own_block", "session.view"]);
+    log.assert_closed_after(&["session.bootstrap", "session.attach", "session.view"]);
     assert_eq!(log.calls[1].1, json!({"session_id": "s2"}));
-    assert_eq!(log.calls[2].1, json!({"session_id": "s2", "mode": "take"}));
-    assert_eq!(log.calls[3].1, json!({"session_id": "s2"}));
+    assert_eq!(log.calls[2].1, json!({"session_id": "s2"}));
 }
 
 #[tokio::test]
-async fn connect_host_target_exact_session_refuses_if_the_claim_outlives_it() {
-    for (ownership, expected, refreshes) in [
-        (
-            MockOwnership::DestroySession,
-            HostSwitchError::SessionGone { label: "logs".into(), refreshed_sessions: Some(vec![]) },
-            true,
-        ),
-        (MockOwnership::LostReply, HostSwitchError::AttachFailed, false),
+async fn connect_host_target_exact_session_requires_a_live_view_after_attach() {
+    for (destroy_after_attach, expected) in [
+        (true, HostSwitchError::SessionGone { label: "logs".into(), refreshed_sessions: Some(vec![]) }),
+        (false, HostSwitchError::AttachFailed),
     ] {
         let tmp = TempSockDir::new("exact-session-claim");
         let sock = tmp.sock();
         let srv = spawn_mock_server(
             tokio::net::UnixListener::bind(&sock).unwrap(),
-            MockScript { bootstrap_sessions: vec![("s2", "logs")], ownership, ..Default::default() },
+            MockScript {
+                bootstrap_sessions: vec![("s2", "logs")],
+                windows: vec!["w1"],
+                pane_window: Some("w1"),
+                destroy_after_attach,
+                drop_view_reply: !destroy_after_attach,
+                ..Default::default()
+            },
         );
         let target = HostTarget::ExactSession { id: "s2".into(), label: "logs".into() };
         let mut outcome = None;
@@ -453,18 +481,12 @@ async fn connect_host_target_exact_session_refuses_if_the_claim_outlives_it() {
         assert_eq!(result.err(), Some(expected));
         assert_eq!(outcome, Some(AttachOutcome::Replied));
         let log = srv.await.unwrap();
-        if refreshes {
-            log.assert_closed_after(&[
-                "session.bootstrap",
-                "session.attach",
-                "session.own_block",
-                "session.view",
-                "session.list",
-            ]);
+        if destroy_after_attach {
+            log.assert_closed_after(&["session.bootstrap", "session.attach", "session.view", "session.list"]);
         } else {
             assert_eq!(
                 log.calls.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(),
-                ["session.bootstrap", "session.attach", "session.own_block"]
+                ["session.bootstrap", "session.attach", "session.view"]
             );
         }
     }
@@ -477,7 +499,8 @@ async fn preflight_exact_tab(sock: &str) -> std::result::Result<AttachedHost, Ho
 
 #[tokio::test]
 async fn exact_pane_preflight_never_hands_off_a_fallback_tab() {
-    for (pane_window, closes_during_claim) in [(Some("pane-tab"), false), (None, false), (Some("pane-tab"), true)] {
+    for (pane_window, close_focused_before_view) in [(Some("pane-tab"), false), (None, false), (Some("pane-tab"), true)]
+    {
         let tmp = TempSockDir::new("exact-pane");
         let sock = tmp.sock();
         let srv = spawn_mock_server(
@@ -486,7 +509,7 @@ async fn exact_pane_preflight_never_hands_off_a_fallback_tab() {
                 bootstrap_sessions: vec![("s1", "build"), ("s2", "logs")],
                 windows: vec!["other-tab", "pane-tab"],
                 pane_window,
-                close_focused_during_ownership: closes_during_claim,
+                close_focused_before_view,
                 ..Default::default()
             },
         );
@@ -498,7 +521,7 @@ async fn exact_pane_preflight_never_hands_off_a_fallback_tab() {
             std::time::Duration::from_secs(2),
         )
         .await;
-        if pane_window.is_some() && !closes_during_claim {
+        if pane_window.is_some() && !close_focused_before_view {
             let host = result.unwrap();
             assert_eq!(host.session_id, "s2");
             let tab = SessionView::of(&host.view).active_window().unwrap();
@@ -512,13 +535,7 @@ async fn exact_pane_preflight_never_hands_off_a_fallback_tab() {
         if pane_window.is_none() {
             log.assert_closed_after(&["session.bootstrap", "session.attach"]);
         } else {
-            log.assert_closed_after(&[
-                "session.bootstrap",
-                "session.attach",
-                "session.focus_block",
-                "session.own_block",
-                "session.view",
-            ]);
+            log.assert_closed_after(&["session.bootstrap", "session.attach", "session.focus_block", "session.view"]);
             assert_eq!(log.calls[2].1, json!({"session_id": "s2", "block_id": "dest-terminal"}));
         }
     }
@@ -556,7 +573,6 @@ async fn new_tab_preflight_hands_off_only_the_created_tab() {
         "session.attach",
         "com.superlogical.terminal.process",
         "session.new_window",
-        "session.own_block",
         "session.view",
     ]);
     assert_eq!(log.calls[3].1["layout"]["block"]["options"], json!({"cwd": "/dest/child", "command": shell_argv()}));
@@ -649,7 +665,7 @@ async fn failed_refresh_after_session_creation_keeps_the_confirmed_outcome() {
 }
 
 #[tokio::test]
-async fn exact_tab_preflight_reads_view_after_focusing_and_claiming_ownership() {
+async fn exact_tab_preflight_reads_view_after_focusing() {
     let tmp = TempSockDir::new("exact-tab");
     let sock = tmp.sock();
     let srv = spawn_mock_server(
@@ -657,6 +673,7 @@ async fn exact_tab_preflight_reads_view_after_focusing_and_claiming_ownership() 
         MockScript {
             bootstrap_sessions: vec![("s1", "build"), ("s2", "logs")],
             windows: vec!["w1", "w2"],
+            pane_window: Some("w2"),
             ..Default::default()
         },
     );
@@ -667,17 +684,10 @@ async fn exact_tab_preflight_reads_view_after_focusing_and_claiming_ownership() 
     assert_eq!(view.revision(), 2);
     host.ctl.close();
     let log = srv.await.unwrap();
-    log.assert_closed_after(&[
-        "session.bootstrap",
-        "session.attach",
-        "session.focus_window",
-        "session.own_block",
-        "session.view",
-    ]);
+    log.assert_closed_after(&["session.bootstrap", "session.attach", "session.focus_window", "session.view"]);
     assert_eq!(log.calls[1].1, json!({"session_id": "s2"}));
     assert_eq!(log.calls[2].1, json!({"session_id": "s2", "window_id": "w2"}));
-    assert_eq!(log.calls[3].1, json!({"session_id": "s2", "mode": "take"}));
-    assert_eq!(log.calls[4].1, json!({"session_id": "s2"}));
+    assert_eq!(log.calls[3].1, json!({"session_id": "s2"}));
 }
 
 #[tokio::test]
@@ -701,37 +711,16 @@ async fn exact_tab_preflight_does_not_focus_when_attach_fails() {
 }
 
 #[tokio::test]
-async fn exact_tab_preflight_fails_when_ownership_is_rejected_without_retrying_or_reading_view() {
-    let tmp = TempSockDir::new("exact-tab-claim-rejected");
+async fn exact_tab_preflight_rejects_tab_closed_after_focus() {
+    let tmp = TempSockDir::new("exact-tab-closed-after-focus");
     let sock = tmp.sock();
     let srv = spawn_mock_server(
         tokio::net::UnixListener::bind(&sock).unwrap(),
         MockScript {
             bootstrap_sessions: vec![("s2", "logs")],
             windows: vec!["w1", "w2"],
-            ownership: MockOwnership::Rejected,
-            ..Default::default()
-        },
-    );
-    assert_eq!(preflight_exact_tab(&sock).await.err(), Some(HostSwitchError::AttachFailed));
-    srv.await.unwrap().assert_closed_after(&[
-        "session.bootstrap",
-        "session.attach",
-        "session.focus_window",
-        "session.own_block",
-    ]);
-}
-
-#[tokio::test]
-async fn exact_tab_preflight_rejects_tab_closed_during_ownership() {
-    let tmp = TempSockDir::new("exact-tab-closed-during-claim");
-    let sock = tmp.sock();
-    let srv = spawn_mock_server(
-        tokio::net::UnixListener::bind(&sock).unwrap(),
-        MockScript {
-            bootstrap_sessions: vec![("s2", "logs")],
-            windows: vec!["w1", "w2"],
-            close_focused_during_ownership: true,
+            pane_window: Some("w2"),
+            close_focused_before_view: true,
             ..Default::default()
         },
     );
@@ -740,7 +729,6 @@ async fn exact_tab_preflight_rejects_tab_closed_during_ownership() {
         "session.bootstrap",
         "session.attach",
         "session.focus_window",
-        "session.own_block",
         "session.view",
     ]);
 }
@@ -817,21 +805,36 @@ async fn exact_tab_preflight_refreshes_sessions_when_focus_reports_target_missin
 }
 
 #[tokio::test]
-async fn switch_returns_the_view_and_detaches_old_session_despite_unanswered_ownership() {
-    let tmp = TempSockDir::new("ownership-unanswered");
+async fn switch_returns_the_view_and_detaches_old_session_without_taking_panes() {
+    let tmp = TempSockDir::new("switch-attach");
     let sock = tmp.sock();
     let srv = spawn_mock_server(
         tokio::net::UnixListener::bind(&sock).unwrap(),
-        MockScript { windows: vec!["w1"], ownership: MockOwnership::Unanswered, ..Default::default() },
+        MockScript { windows: vec!["w1"], pane_window: Some("w1"), ..Default::default() },
     );
-    let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
-    ctl.answer_within = std::time::Duration::from_millis(250);
+    let (ctl, _events) = Control::connect(&sock).await.unwrap();
     let view = switch(&ctl, "s2", "s1").await.unwrap();
     assert_eq!(SessionView::of(&view).session_id(), Some("s2"));
     ctl.close();
     let log = srv.await.unwrap();
-    log.assert_closed_after(&["session.attach", "session.own_block", "session.detach"]);
-    assert_eq!(log.calls[2].1["session_id"], "s1");
+    log.assert_closed_after(&["session.attach", "session.detach"]);
+    assert_eq!(log.calls[1].1["session_id"], "s1");
+}
+
+#[tokio::test]
+async fn attach_leaves_ownership_to_the_client_sizing_the_panes() {
+    for pane_window in [Some("w1"), Some("w2"), None] {
+        let tmp = TempSockDir::new("scoped-claim");
+        let sock = tmp.sock();
+        let srv = spawn_mock_server(
+            tokio::net::UnixListener::bind(&sock).unwrap(),
+            MockScript { windows: vec!["w1", "w2"], pane_window, ..Default::default() },
+        );
+        let (ctl, _events) = Control::connect(&sock).await.unwrap();
+        attach(&ctl, "s2").await.unwrap();
+        ctl.close();
+        srv.await.unwrap().assert_closed_after(&["session.attach"]);
+    }
 }
 
 #[tokio::test]
@@ -846,21 +849,119 @@ async fn a_stale_attach_neither_attaches_nor_claims_ownership_on_the_live_socket
 }
 
 #[tokio::test]
-async fn attach_keeps_the_view_when_ownership_is_rejected_or_unanswered() {
-    for ownership in [MockOwnership::Rejected, MockOwnership::Unanswered] {
-        let tmp = TempSockDir::new("ownership-failed");
-        let sock = tmp.sock();
-        let srv = spawn_mock_server(
-            tokio::net::UnixListener::bind(&sock).unwrap(),
-            MockScript { windows: vec!["w1"], ownership, ..Default::default() },
-        );
-        let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
-        ctl.answer_within = std::time::Duration::from_millis(250);
-        let view = attach(&ctl, "s2").await.unwrap();
-        assert_eq!(SessionView::of(&view).active_window_id(), Some("w1"));
-        ctl.close();
-        srv.await.unwrap().assert_closed_after(&["session.attach", "session.own_block"]);
-    }
+async fn a_pane_closed_after_the_attach_snapshot_cannot_block_its_siblings_take() {
+    let tmp = TempSockDir::new("stale-split");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            windows: vec!["w1"],
+            pane_window: Some("w1"),
+            ownership: MockOwnership::ClosedSibling,
+            ..Default::default()
+        },
+    );
+    let (ctl, _events) = Control::connect(&sock).await.unwrap();
+    let view = attach(&ctl, "s2").await.unwrap();
+    let view = SessionView::of(&view);
+    assert!(view.block("closed").is_some());
+    let mut sizing = PaneSizing::default();
+    let size = json!({"columns": 88, "rows": 23});
+    let stale = sizing.resize(&ctl, ctl.connection(), view, "s2", "closed", size.clone()).unwrap();
+    let survivor = sizing.resize(&ctl, ctl.connection(), view, "s2", "dest-terminal", size).unwrap();
+    assert!(survivor.await.is_none());
+    assert!(SessionView::of(&stale.await.unwrap()).block("closed").is_none());
+    ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&[
+        "session.attach",
+        "session.own_block",
+        "block.method",
+        "session.own_block",
+        "block.method",
+        "session.view",
+    ]);
+    assert_eq!(log.calls[1].1["block_ids"], json!(["closed"]));
+    assert_eq!(log.calls[3].1["block_ids"], json!(["dest-terminal"]));
+    assert_eq!(log.calls[4].1["block_id"], "dest-terminal");
+}
+
+#[tokio::test]
+async fn a_sized_pane_only_claims_again_when_rex_reports_it_unowned() {
+    let tmp = TempSockDir::new("unowned-sizing");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript { windows: vec!["w1"], pane_window: Some("w1"), ..Default::default() },
+    );
+    let (ctl, _events) = Control::connect(&sock).await.unwrap();
+    let connection = ctl.connection();
+    let unowned = attach(&ctl, "s2").await.unwrap();
+    let mut owned = unowned.clone();
+    owned["windows"][0]["layers"][0]["blocks"][0]["owner"] = json!("peer");
+    let owned = SessionView::of(&owned);
+    let unowned = SessionView::of(&unowned);
+    let pane = "dest-terminal";
+    let mut sizing = PaneSizing::default();
+    let size = json!({"columns": 88, "rows": 23});
+    assert!(sizing.resize(&ctl, connection, owned, "s2", pane, size.clone()).unwrap().await.is_none());
+    let client = Some("c-mock");
+    assert!(!sizing.needs_claim(client, owned, pane));
+    sizing.observe_view(client, SessionView::of(&json!({"windows": []})));
+    sizing.observe_view(client, owned);
+    assert!(!sizing.needs_claim(client, owned, pane), "Undo Close must not take the restored pane from its owner");
+    sizing.observe_view(client, unowned);
+    assert!(sizing.needs_claim(client, unowned, pane));
+    assert!(sizing.resize(&ctl, connection, unowned, "s2", pane, size).unwrap().await.is_none());
+    sizing.observe_view(client, unowned);
+    assert!(!sizing.needs_claim(client, unowned, pane), "the same snapshot must not queue another take");
+    ctl.close();
+    srv.await.unwrap().assert_closed_after(&[
+        "session.attach",
+        "session.own_block",
+        "block.method",
+        "session.own_block",
+        "block.method",
+    ]);
+}
+
+#[tokio::test]
+async fn an_unanswered_take_reads_the_peer_owner_and_is_never_replayed() {
+    let tmp = TempSockDir::new("ownership-unanswered");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            windows: vec!["w1"],
+            pane_window: Some("w1"),
+            ownership: MockOwnership::PeerRetakesBeforeDeadline,
+            ..Default::default()
+        },
+    );
+    let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
+    ctl.answer_within = std::time::Duration::from_millis(250);
+    let view = attach(&ctl, "s2").await.unwrap();
+    let stale = SessionView::of(&view);
+    assert_eq!(stale.block("dest-terminal").unwrap().owner(), None);
+    let mut sizing = PaneSizing::default();
+    let size = json!({"columns": 88, "rows": 23});
+    let first = sizing.resize(&ctl, ctl.connection(), stale, "s2", "dest-terminal", size.clone()).unwrap();
+    let client = Some("c-mock");
+    assert!(!sizing.needs_claim(client, stale, "dest-terminal"));
+    let fresh = first.await.unwrap();
+    assert_eq!(SessionView::of(&fresh).block("dest-terminal").unwrap().owner(), Some("peer"));
+    sizing.observe_view(client, SessionView::of(&fresh));
+    sizing.new_attachment();
+    assert!(!sizing.needs_claim(client, stale, "dest-terminal"));
+    assert!(sizing.resize(&ctl, ctl.connection(), stale, "s2", "dest-terminal", size).is_none());
+    ctl.close();
+    srv.await.unwrap().assert_closed_after(&[
+        "session.attach",
+        "session.own_block",
+        "block.method",
+        "session.view",
+        "block.method",
+    ]);
 }
 
 #[tokio::test]
@@ -888,6 +989,112 @@ async fn bootstrap_projects_inventory_without_pairing_reads_or_replies() {
         ctl.close();
         srv.await.unwrap().assert_closed_after(&["session.bootstrap"]);
     }
+}
+
+#[tokio::test]
+async fn unanswered_take_does_not_block_a_fresh_client_after_reconnect() {
+    let tmp = TempSockDir::new("ownership-fresh-client");
+    let sock = tmp.sock();
+    let listener = std::sync::Arc::new(tokio::net::UnixListener::bind(&sock).unwrap());
+    let first_peer = spawn_mock_server(
+        listener.clone(),
+        MockScript {
+            windows: vec!["w1"],
+            pane_window: Some("w1"),
+            ownership: MockOwnership::DropsConnection,
+            ..Default::default()
+        },
+    );
+    let (ctl, mut events) = Control::connect(&sock).await.unwrap();
+    let first_connection = ctl.connection();
+    let view = attach(&ctl, "s2").await.unwrap();
+    let mut sizing = PaneSizing::default();
+    let size = json!({"columns": 88, "rows": 23});
+    let pane = "dest-terminal";
+    let first = sizing.resize(&ctl, first_connection, SessionView::of(&view), "s2", pane, size.clone()).unwrap();
+    assert!(first.await.is_none());
+    assert!(matches!(events.recv().await, Some(control::Event::Lost(_))));
+    let first_log = first_peer.await.unwrap();
+    assert_eq!(
+        first_log.calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(),
+        ["session.attach", "session.own_block"]
+    );
+
+    let second_peer = spawn_mock_server(
+        listener,
+        MockScript { windows: vec!["w1"], pane_window: Some("w1"), client_id: Some("c-fresh"), ..Default::default() },
+    );
+    let Some(control::Event::Back { connection, resumed: false }) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), events.recv()).await.unwrap()
+    else {
+        panic!("expected a fresh client after reconnect");
+    };
+    assert_ne!(connection, first_connection);
+    assert_eq!(ctl.client_on_connection(connection).as_deref(), Some("c-fresh"));
+    sizing.new_attachment();
+    let view = attach(&ctl, "s2").await.unwrap();
+    assert!(
+        sizing
+            .resize(&ctl, connection, SessionView::of(&view), "s2", pane, size)
+            .expect("fresh client can take")
+            .await
+            .is_none()
+    );
+    ctl.close();
+    let log = second_peer.await.unwrap();
+    log.assert_closed_after(&["session.attach", "session.own_block", "block.method"]);
+    assert_eq!(log.calls[1].1["block_ids"], json!([pane]));
+}
+
+#[tokio::test]
+async fn unanswered_take_confirmed_by_a_view_allows_one_later_vacancy_take() {
+    let tmp = TempSockDir::new("ownership-late-take");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            windows: vec!["w1"],
+            pane_window: Some("w1"),
+            ownership: MockOwnership::AppliesBeforeDeadline,
+            ..Default::default()
+        },
+    );
+    let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
+    ctl.answer_within = std::time::Duration::from_millis(250);
+    let connection = ctl.connection();
+    let view = attach(&ctl, "s2").await.unwrap();
+    let pane = "dest-terminal";
+    let size = json!({"columns": 88, "rows": 23});
+    let mut sizing = PaneSizing::default();
+    let owned =
+        sizing.resize(&ctl, connection, SessionView::of(&view), "s2", pane, size.clone()).unwrap().await.unwrap();
+    let owned = SessionView::of(&owned);
+    assert_eq!(owned.block(pane).unwrap().owner(), Some("c-mock"));
+    let client = Some("c-mock");
+    sizing.observe_view(client, owned);
+
+    let mut vacant = view;
+    vacant["revision"] = json!(owned.revision() + 1);
+    let vacant = SessionView::of(&vacant);
+    sizing.observe_view(client, vacant);
+    assert!(
+        sizing
+            .resize(&ctl, connection, vacant, "s2", pane, size)
+            .expect("observed ownership resolved the earlier take")
+            .await
+            .is_none()
+    );
+    sizing.observe_view(client, vacant);
+    assert!(!sizing.needs_claim(client, vacant, pane));
+    ctl.close();
+    srv.await.unwrap().assert_closed_after(&[
+        "session.attach",
+        "session.own_block",
+        "block.method",
+        "session.view",
+        "session.own_block",
+        "block.method",
+    ]);
 }
 
 #[tokio::test]

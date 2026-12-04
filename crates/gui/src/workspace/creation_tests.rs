@@ -387,9 +387,9 @@ fn resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach() {
 }
 
 #[::core::prelude::v1::test]
-fn fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused() {
+fn fresh_recovery_receipt_confirms_attachment_before_pane_sizing() {
     workspace_case(
-        "fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused",
+        "fresh_recovery_receipt_confirms_attachment_before_pane_sizing",
         |ws, window, cx, rt, listener, peer, mut events, mut rx| {
             ws.start_receipt(ws.receipt_destination(window.window_handle().window_id(), cx.entity_id()), cx).unwrap();
             drop(peer);
@@ -409,12 +409,11 @@ fn fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused() {
                         "session.attach" => {
                             calls.push("attach");
                             assert_eq!(rpc["payload"]["session_id"], session);
-                            json!({"payload":{"view":{"session_id":session,"revision":3,"windows":[]}}})
+                            json!({"payload":{"view":{"session_id":session,"revision":3,"windows":[
+                                {"window_id":"tab","layers":[{"blocks":[{"block_id":"pane","owner":"peer"}]}]}
+                            ]}}})
                         }
-                        "session.own_block" => {
-                            calls.push("claim");
-                            json!({"error":{"code":"denied","message":"private ownership reason"}})
-                        }
+                        "session.own_block" => panic!("pane sizing must wait for attachment handoff"),
                         _ => json!({"payload":{}}),
                     }
                 }));
@@ -424,7 +423,7 @@ fn fresh_recovery_receipt_uses_the_attach_reply_even_if_ownership_is_refused() {
                     break;
                 }
             }
-            assert_eq!(calls, ["attach", "claim"]);
+            assert_eq!(calls, ["attach"]);
             let text = ws.copy_receipt().unwrap();
             let rows: Vec<_> = text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect();
             assert_eq!(
@@ -539,9 +538,6 @@ fn destruction_wins_over_a_recovered_restore_view() {
                                 "session.attach_all" => restored_inventory(&session),
                                 "session.list_clients" => json!({"payload":{"clients":[]}}),
                                 "session.attach" => {
-                                    json!({"payload":{"view":{"session_id":session,"revision":3,"label":"Stale"}}})
-                                }
-                                "session.own_block" => {
                                     peer.send(Message::text(
                                         json!({"type":"event", "seq":3, "payload": {
                                             "type":"session_destroyed", "payload":{"session_id":session},
@@ -550,7 +546,11 @@ fn destruction_wins_over_a_recovered_restore_view() {
                                     ))
                                     .await
                                     .unwrap();
-                                    gone(&mut peer, &rpc).await;
+                                    answer(&mut peer, &rpc, json!({"payload":{"view":{
+                                        "session_id":session,"revision":3,"label":"Stale","windows":[
+                                            {"window_id":"tab","layers":[{"blocks":[{"block_id":"pane","owner":"peer"}]}]}
+                                        ]
+                                    }}})).await;
                                     break events.recv().await.unwrap();
                                 }
                                 _ => json!({"payload":{}}),

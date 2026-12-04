@@ -32,8 +32,6 @@ struct Gate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShownLease {
     Confirmed,
-    // Directly attached, but the normal ownership claim has not been sent.
-    NeedsOwnership,
     NeedsAttach,
     // A view read is safe here but does not prove that a direct attach took effect.
     Unanswered,
@@ -46,22 +44,13 @@ impl ShownLease {
                 .as_array()
                 .is_some_and(|rows| rows.iter().any(|r| r["client_id"].as_str() == Some(client)))
         {
-            *self = Self::NeedsOwnership;
-        }
-    }
-
-    pub(crate) fn after_ownership(result: &anyhow::Result<Value>) -> Self {
-        match result {
-            Err(e) if control::rpc_error_code(e).is_none() && !control::is_outcome_unknown(e) => Self::NeedsOwnership,
-            // Rex arbitrates ownership; a refusal or lost reply is not a reason
-            // to take a pane again. Saved defaults still belong to this client.
-            _ => Self::Confirmed,
+            *self = Self::Confirmed;
         }
     }
 
     pub(crate) fn after_attach(result: &anyhow::Result<Value>) -> Self {
         match result {
-            Ok(_) => Self::NeedsOwnership,
+            Ok(_) => Self::Confirmed,
             Err(e) if control::is_outcome_unknown(e) => Self::Unanswered,
             Err(_) => Self::NeedsAttach,
         }
@@ -173,8 +162,8 @@ impl Socket {
         Ok(attached["view"].clone())
     }
 
-    async fn take_ownership(&self, session: &str) -> anyhow::Result<Value> {
-        self.call("session.own_block", json!({"session_id": session, "mode": "take"})).await
+    async fn read_shown_view(&self, session: &str) -> anyhow::Result<Value> {
+        self.call("session.view", json!({"session_id": session})).await
     }
 }
 
@@ -324,19 +313,10 @@ impl Transaction<'_> {
         {
             self.leases.shown_lease.observe_attached_clients(&client, &list);
         }
-        self.finish_ownership().await;
         if self.leases.shown_lease != ShownLease::Confirmed {
             return None;
         }
-        // Include panes opened while disconnected; repeat only this read if it fails.
-        self.socket.call("session.view", json!({"session_id": session})).await.ok()
-    }
-
-    async fn finish_ownership(&mut self) {
-        if self.leases.shown_lease == ShownLease::NeedsOwnership {
-            let claim = self.socket.take_ownership(&self.leases.shown).await;
-            self.leases.shown_lease = ShownLease::after_ownership(&claim);
-        }
+        self.socket.read_shown_view(&self.leases.shown).await.ok()
     }
 
     pub(crate) async fn recover_shown(
@@ -358,15 +338,14 @@ impl Transaction<'_> {
                 list["clients"].as_array().ok_or_else(|| anyhow::anyhow!("Rex did not return the attached clients"))?;
             let attached = clients.iter().any(|row| row["client_id"].as_str() == Some(&client));
             if attached && matches!(self.leases.shown_lease, ShownLease::NeedsAttach | ShownLease::Unanswered) {
-                self.leases.shown_lease = ShownLease::NeedsOwnership;
+                self.leases.shown_lease = ShownLease::Confirmed;
             }
             attached
         } else {
             !restoring && self.leases.shown_lease != ShownLease::NeedsAttach
         };
         if attached {
-            self.finish_ownership().await;
-            return self.socket.call("session.view", json!({"session_id": self.leases.shown})).await;
+            return self.socket.read_shown_view(&self.leases.shown).await;
         }
         anyhow::ensure!(self.gate.current(self.socket.connection), "The Rex connection changed");
         let result = self.socket.attach(&self.leases.shown).await;
@@ -374,21 +353,13 @@ impl Transaction<'_> {
         // A later resume still needs a refused or unsent attach, but cannot
         // replay one whose outcome is unknown.
         self.leases.shown_lease = ShownLease::after_attach(&result);
-        self.finish_ownership().await;
         result
     }
 
     /// The UI accepted the switched view, even if the socket went away again
     /// before we received its acknowledgement.
     pub(crate) async fn shown(&mut self, session: &str) {
-        // Reattaching a confirmed session for Undo should not take sizing from another client.
-        let claim = self.leases.shown != session || self.leases.shown_lease != ShownLease::Confirmed;
-        let old = self.leases.show(session, Instant::now());
-        if claim {
-            let claim = self.socket.take_ownership(session).await;
-            self.leases.shown_lease = ShownLease::after_ownership(&claim);
-        }
-        if let Some(old) = old {
+        if let Some(old) = self.leases.show(session, Instant::now()) {
             let forwards: Vec<_> = self.leases.forward_blocks(&old).collect();
             if !forwards.is_empty() {
                 // Other clients may take over the panes, but the tunnel needs
@@ -578,18 +549,6 @@ mod tests {
         assert!(leases.reconnect(2, 1));
         assert_eq!(leases.shown_lease, ShownLease::Unanswered);
         leases.show("a", Instant::now());
-        assert_eq!(leases.shown_lease, ShownLease::Confirmed);
-    }
-
-    #[test]
-    fn resume_finishes_an_unsent_ownership_claim_but_never_replays_a_timeout() {
-        let mut leases = leases();
-        leases.shown_lease = ShownLease::after_ownership(&Err(anyhow::anyhow!("connection changed before send")));
-        assert!(leases.reconnect(2, 1));
-        assert_eq!(leases.shown_lease, ShownLease::NeedsOwnership);
-        let timeout = control::Unanswered { waited: Duration::from_secs(1) };
-        leases.shown_lease = ShownLease::after_ownership(&Err(timeout.into()));
-        assert!(leases.reconnect(3, 1));
         assert_eq!(leases.shown_lease, ShownLease::Confirmed);
     }
 

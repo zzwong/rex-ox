@@ -576,6 +576,7 @@ pub struct Workspace {
     empty_preedit: EmptyPreedit,
     /// Pending resize requests per block, sent once a size holds still.
     pub settling: HashMap<String, ((u16, u16), Instant)>,
+    pane_sizing: session::PaneSizing,
     pub link_pulse: Instant,
     pub metrics: Option<crate::stage::Metrics>,
     /// Wheel movement not yet a whole row, per pane.
@@ -1340,6 +1341,7 @@ impl Workspace {
             marked_text: None,
             empty_preedit: EmptyPreedit::Idle,
             settling: HashMap::new(),
+            pane_sizing: Default::default(),
             link_pulse: Instant::now(),
             metrics: None,
             pinch_zoom: Default::default(),
@@ -1592,6 +1594,7 @@ impl Workspace {
         self.control_connection = connection;
         self.sidebar_control_since = Some(Instant::now());
         self.attachment_connection = connection;
+        self.pane_sizing.new_attachment();
         self.control_state.install_bootstrap(connection);
         let attachments = Attachments::new(ctl.clone(), self.control_connection, session_id.clone());
         self.attachments = Some(attachments.clone());
@@ -1746,7 +1749,7 @@ impl Workspace {
                     self.connection_receipt.finish_attempt(key, attach_outcome, &[AttachmentPhase::ViewUnavailable]);
                     return;
                 }
-                let lease_phase = if matches!(lease, ShownLease::Confirmed | ShownLease::NeedsOwnership) {
+                let lease_phase = if lease == ShownLease::Confirmed {
                     AttachmentPhase::LeaseConfirmed
                 } else {
                     AttachmentPhase::LeaseUnconfirmed
@@ -2600,6 +2603,7 @@ impl Workspace {
         self.ending.clear();
         self.ends = Default::default();
         if !continuous {
+            self.pane_sizing.new_attachment();
             self.retire_pane_gestures(|_| true);
             self.revision = 0;
             self.view_revisions = Default::default();
@@ -2798,12 +2802,8 @@ impl Workspace {
         for block in &terminals {
             self.ensure_stream(block);
         }
-        let unowned = session::unowned_blocks(&self.view);
-        if !unowned.is_empty()
-            && let Some(ctl) = &self.ctl
-        {
-            ctl.send("session.own_block", json!({"session_id": self.session_id, "block_ids": unowned, "mode": "take"}));
-        }
+        let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(self.accepted_epoch()));
+        self.pane_sizing.observe_view(client.as_deref(), SessionView::of(&self.view));
         self.send_theme();
         self.read_onboarding_steps();
         true
@@ -2952,6 +2952,7 @@ impl Workspace {
         self.shown_destroyed = false;
         self.switches.restore = RestoreAttach::Idle;
         if self.session_id != session_id {
+            self.pane_sizing.new_attachment();
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
             self.paste_view = watch::Sender::new(0);

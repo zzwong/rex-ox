@@ -46,7 +46,6 @@ async fn run_attach(
             match method {
                 "session.attach" | "session.view" => json!({"session_id":"new"}),
                 "session.set_label" => json!({"session_id":"new", "label":"Build (new)"}),
-                "session.own_block" => json!({"session_id":"new", "block_ids":["left","right"], "mode":"take"}),
                 "session.focus_window" => json!({"session_id":"new", "window_id":"w"}),
                 _ => panic!("unexpected method {method}"),
             }
@@ -66,7 +65,14 @@ fn tab_view(active: &str, blocks: &[Value]) -> Value {
 }
 
 fn attached(label: &str) -> Result<Value> {
-    let mut view = tab_view("w", &[json!({"block_id":"left"}), json!({"block_id":"right"})]);
+    let mut view = tab_view(
+        "w",
+        &[
+            json!({"block_id":"left"}),
+            json!({"block_id":"right"}),
+            json!({"block_id":"listener", "flavor":"com.superlogical.tunnel.listen", "owner":"peer"}),
+        ],
+    );
     view["label"] = json!(label);
     Ok(json!({"client_id":"dest-client", "view":view}))
 }
@@ -93,14 +99,9 @@ async fn a_failed_attachment_or_view_stops_opening_without_another_mutation() {
         let error = || if timed_out { unanswered() } else { anyhow::anyhow!("refused") };
         for script in [
             vec![("session.attach", Err(error()))],
+            vec![("session.attach", attached("Renamed")), ("session.view", Err(error()))],
             vec![
                 ("session.attach", attached("Renamed")),
-                ("session.own_block", Ok(json!({}))),
-                ("session.view", Err(error())),
-            ],
-            vec![
-                ("session.attach", attached("Renamed")),
-                ("session.own_block", Ok(json!({}))),
                 ("session.view", Ok(tab_view("other", &[]))),
                 ("session.focus_window", Ok(json!({}))),
                 ("session.view", Err(error())),
@@ -116,7 +117,6 @@ async fn an_unanswered_rename_does_not_repeat_or_discard_the_moved_tab() {
     let (_, warning) = run_attach([
         ("session.attach", attached("Build")),
         ("session.set_label", Err(unanswered())),
-        ("session.own_block", Ok(json!({}))),
         ("session.view", Ok(tab_view("w", &[]))),
     ])
     .await
@@ -125,60 +125,17 @@ async fn an_unanswered_rename_does_not_repeat_or_discard_the_moved_tab() {
 }
 
 #[tokio::test]
-async fn refused_rename_and_ownership_race_do_not_strand_the_attachment() {
+async fn refused_rename_and_closed_pane_do_not_strand_the_attachment() {
     let fresh = tab_view("w", &[json!({"block_id":"left", "owner":"other-client"})]);
     let (view, warning) = run_attach([
         ("session.attach", attached("Build")),
         ("session.set_label", Err(anyhow::anyhow!("label refused"))),
-        ("session.own_block", Err(anyhow::anyhow!("right pane disappeared"))),
         ("session.view", Ok(json!({"view":fresh}))),
     ])
     .await
     .unwrap();
     assert_eq!(view, fresh);
-    let warning = warning.unwrap();
-    assert!(warning.contains("label refused") && warning.contains("right pane disappeared"));
-}
-
-#[tokio::test]
-async fn unanswered_claim_requires_ownership_or_absence_in_the_fresh_view() {
-    for (block, reconciled) in [
-        (Some(json!({"block_id":"left", "owner":"dest-client"})), true),
-        (None, true),
-        (Some(json!({"block_id":"left"})), false),
-        (Some(json!({"block_id":"left", "owner":"other-client"})), false),
-    ] {
-        let fresh = tab_view("w", block.as_slice());
-        let result = run_attach([
-            ("session.attach", attached("Renamed")),
-            ("session.own_block", Err(unanswered())),
-            ("session.view", Ok(fresh.clone())),
-        ])
-        .await;
-        if reconciled {
-            let (view, warning) = result.unwrap();
-            assert_eq!(view, fresh);
-            assert!(warning.unwrap().contains("ownership"));
-        } else {
-            assert!(control::is_unanswered(&result.unwrap_err()));
-        }
-    }
-}
-
-#[tokio::test]
-async fn checks_ownership_in_the_view_after_refocusing_even_if_the_pane_changed_tabs() {
-    let inactive = tab_view("other", &[json!({"block_id":"left", "owner":"dest-client"})]);
-    let mut active = tab_view("w", &[]);
-    active["windows"][1]["layers"][0]["blocks"] = json!([{"block_id":"left"}]);
-    let result = run_attach([
-        ("session.attach", attached("Renamed")),
-        ("session.own_block", Err(unanswered())),
-        ("session.view", Ok(inactive)),
-        ("session.focus_window", Ok(json!({}))),
-        ("session.view", Ok(active)),
-    ])
-    .await;
-    assert!(control::is_unanswered(&result.unwrap_err()));
+    assert!(warning.unwrap().contains("label refused"));
 }
 
 #[tokio::test]
@@ -195,7 +152,6 @@ async fn refocuses_only_the_moved_tab_once_and_requires_confirmation() {
         let timed_out = focus.is_err();
         let result = run_attach([
             ("session.attach", attached("Renamed")),
-            ("session.own_block", Ok(json!({}))),
             ("session.view", Ok(inactive.clone())),
             ("session.focus_window", focus),
             ("session.view", Ok(json!({"view":final_view}))),
@@ -220,12 +176,7 @@ async fn does_not_act_on_a_view_without_the_exact_destination_and_tab() {
     for wrong in [wrong_session, missing_tab] {
         let result = run_attach([("session.attach", Ok(json!({"view":wrong})))]).await;
         assert!(result.is_err());
-        let result = run_attach([
-            ("session.attach", attached("Renamed")),
-            ("session.own_block", Ok(json!({}))),
-            ("session.view", Ok(wrong)),
-        ])
-        .await;
+        let result = run_attach([("session.attach", attached("Renamed")), ("session.view", Ok(wrong))]).await;
         assert!(result.is_err());
     }
 }

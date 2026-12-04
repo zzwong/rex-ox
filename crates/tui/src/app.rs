@@ -329,6 +329,7 @@ struct App {
     streams: HashMap<String, TerminalStream>,
     next_stream: u64,
     requested_size: HashMap<String, (u16, u16)>,
+    pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
     theme: Option<Value>,
@@ -806,6 +807,7 @@ impl App {
             streams: HashMap::new(),
             next_stream: 0,
             requested_size: HashMap::new(),
+            pane_sizing: Default::default(),
             theme: None,
             themed: HashSet::new(),
             theme_replies: None,
@@ -2406,6 +2408,7 @@ impl App {
         self.extra_attachments.remove(&session_id);
         let previous = self.attachment.show_opened(connection, session_id, view);
         if previous.id != self.attachment.session() {
+            self.pane_sizing.new_attachment();
             self.retire_active_forwards();
             self.clean_retired_forwards();
             // Rex doesn't cancel a pending attach when it handles a detach.
@@ -2419,6 +2422,8 @@ impl App {
             }
         }
         self.reset_panes();
+        let client = self.attachment.control().client_on_connection(connection);
+        self.pane_sizing.observe_view(client.as_deref(), self.attachment.view());
         rex_core::fs_transfer::reconnect_ready(
             self.attachment.control(),
             connection,
@@ -2642,6 +2647,7 @@ impl App {
         // received the presses, even if their IDs also exist on this server.
         self.forget_pointer_targets(|_| true);
         // What the old client asked of each terminal went with it.
+        self.pane_sizing.new_attachment();
         self.requested_size.clear();
         self.themed.clear();
         let seq = self.switches.start(Some(self.attachment.session()));
@@ -2700,7 +2706,8 @@ impl App {
             // Even an unchanged view must reach the screen before creates can use it.
             self.prev = None;
         }
-        self.claim_unowned();
+        let client = self.attachment.control().client_on_connection(connection);
+        self.pane_sizing.observe_view(client.as_deref(), self.attachment.view());
         self.send_theme();
         self.dirty = true;
         if effects.reread {
@@ -2721,16 +2728,6 @@ impl App {
 
     fn blocks(&self) -> impl Iterator<Item = &Value> {
         session::blocks(self.attachment.raw_view())
-    }
-
-    fn claim_unowned(&self) {
-        let ids = session::unowned_blocks(self.attachment.raw_view());
-        if !ids.is_empty() {
-            self.attachment.control().send(
-                "session.own_block",
-                json!({"session_id": self.attachment.session(), "block_ids": ids, "mode": "take"}),
-            );
-        }
     }
 
     /// Asks the host terminal for its colors again. Focus can come and go
@@ -3078,19 +3075,29 @@ impl App {
     }
 
     fn request_size(&mut self, block: &str, r: Rect) {
-        if r.w == 0 || r.h == 0 || self.requested_size.get(block) == Some(&(r.w, r.h)) {
+        let Some(connection) = self.current_input_view() else { return };
+        let ctl = self.attachment.control();
+        let view = self.attachment.view();
+        if r.w == 0
+            || r.h == 0
+            || self.attachment.is_closed()
+            || self.attachment.shown_has_newer_announcement()
+            || (self.requested_size.get(block) == Some(&(r.w, r.h))
+                && !self.pane_sizing.needs_claim(ctl.client_on_connection(connection).as_deref(), view, block))
+        {
             return;
         }
         self.requested_size.insert(block.to_owned(), (r.w, r.h));
-        self.attachment.control().send(
-            "block.method",
-            json!({
-                "session_id": self.attachment.session(),
-                "block_id": block,
-                "method": "resize",
-                "args": {"columns": r.w, "rows": r.h},
-            }),
-        );
+        let args = json!({"columns": r.w, "rows": r.h});
+        if let Some(reconcile) = self.pane_sizing.resize(ctl, connection, view, self.attachment.session(), block, args)
+        {
+            let (tx, session_id) = (self.msg_tx.clone(), self.attachment.session().to_owned());
+            self.tasks.spawn(async move {
+                if let Some(view) = reconcile.await {
+                    let _ = tx.send(AppMsg::View { connection, session_id, view: Some(view) });
+                }
+            });
+        }
     }
 
     /// A window's name: the label the user gave it, or else the title of the
@@ -4095,9 +4102,6 @@ mod tests {
                 let mut lower_revision = view.clone();
                 lower_revision["revision"] = json!(1);
                 next.answer(&recovery, json!({"view":lower_revision})).await;
-                let own = next.next().await;
-                assert_eq!(own["method"], "session.own_block");
-                next.answer(&own, json!({})).await;
             }
             app.on_msg(msgs.recv().await.unwrap());
             assert!(app.attachment.accepted_on(2));
@@ -4159,9 +4163,6 @@ mod tests {
             assert_eq!(attach["method"], "session.attach");
             let new_view = json!({"session_id":"created", "revision":1, "windows":[]});
             next.answer(&attach, json!({"view":new_view})).await;
-            let own = next.next().await;
-            assert_eq!(own["method"], "session.own_block");
-            next.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "created");
             assert_eq!(app.displayed_connection, None);
@@ -4251,7 +4252,7 @@ mod tests {
             active.mark_painted(true);
             assert!(matches!(active.key(enter, &endpoint_a), Step::Stay));
             let (reply, ()) = tokio::join!(HostPicker::next(&mut picker), async {
-                for method in ["session.attach", "session.own_block", "session.view"] {
+                for method in ["session.attach", "session.view"] {
                     let request = peer_b.next().await;
                     assert_eq!(request["method"], method);
                     assert_eq!(request["payload"]["session_id"], "same-session");
@@ -4739,9 +4740,6 @@ mod tests {
             assert_eq!(attach["method"], "session.attach");
             assert_eq!(attach["payload"]["session_id"], "other");
             next.answer(&attach, json!({"view":{"session_id":"other", "revision":1, "windows":[]}})).await;
-            let own = next.next().await;
-            assert_eq!(own["method"], "session.own_block");
-            next.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "other");
             app.render_to(&mut Vec::new()).unwrap();
@@ -4867,17 +4865,11 @@ mod tests {
             assert_eq!(attach["method"], "session.attach");
             assert_eq!(attach["payload"]["session_id"], "other");
             peer.answer(&attach, json!({"view":{"session_id":"other", "windows":[]}})).await;
-            let own = peer.next().await;
-            assert_eq!(own["method"], "session.own_block");
-            peer.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.attachment.session(), "other");
             no_request(&mut peer).await;
 
             peer.answer(&recover, json!({"view":{"session_id":"s", "windows":[]}})).await;
-            let own = peer.next().await;
-            assert_eq!(own["method"], "session.own_block");
-            peer.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             attachment_inventory(&mut peer, &["s", "other"]).await;
             app.on_msg(msgs.recv().await.unwrap());
@@ -4900,12 +4892,13 @@ mod tests {
             let (mut app, mut msgs, mut peer, _, mut events) = recovery_fixture().await;
             app.switch_from_picker("other".into(), 1, Some(1));
             let attach = peer.next().await;
-            peer.answer(&attach, json!({"view":{"session_id":"other", "windows":[]}})).await;
-            let own = peer.next().await;
-            assert_eq!(own["method"], "session.own_block");
             peer.send(json!({"type":"event", "payload":{"type":"session_destroyed","payload":{"session_id":"other"}}}))
                 .await;
-            peer.send(json!({"type":"response","id":own["id"],"error":{"code":"session_not_found"}})).await;
+            peer.answer(
+                &attach,
+                json!({"view":{"session_id":"other", "windows":[{"layers":[{"blocks":[{"block_id":"pane"}]}]}]}}),
+            )
+            .await;
             // Let the reply win the select while destruction is still queued.
             let opened = msgs.recv().await.unwrap();
             assert!(app.deliver_msg(opened, &mut events).is_none());
@@ -5019,9 +5012,6 @@ mod tests {
                     assert_eq!(attach["payload"]["session_id"], id);
                     if id == "gamma" {
                         first.answer(&attach, json!({"view":{"label":id, "windows":[]}})).await;
-                        let own = first.next().await;
-                        assert_eq!(own["method"], "session.own_block");
-                        first.answer(&own, json!({})).await;
                         app.on_msg(msgs.recv().await.unwrap());
                     }
                 }

@@ -178,9 +178,15 @@ impl Workspace {
             return;
         }
         let Some(term) = self.terms.get(block) else { return };
+        let connection = self.last_direct_epoch();
+        let session = self.shown_id().to_owned();
+        let view = SessionView::of(&self.view);
         if term.requested == Some((cols, rows)) {
-            self.settling.remove(block);
-            return;
+            let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(connection));
+            if !self.pane_sizing.needs_claim(client.as_deref(), view, block) {
+                self.settling.remove(block);
+                return;
+            }
         }
         if !immediate {
             // Use the same clock as the redraw timer, including in tests.
@@ -203,21 +209,25 @@ impl Workspace {
             }
         }
         self.settling.remove(block);
-        // A request made while the connection is down is dropped; this one
-        // waits until it's back.
-        let Some(ctl) = self.installed_control().filter(|c| c.is_up()).cloned() else { return };
+        if !self.current_control(connection)
+            || self.was_destroyed()
+            || self.announced_after(&session, self.view_floor())
+        {
+            return;
+        }
+        let Some(ctl) = self.installed_control().cloned() else { return };
         if let Some(t) = self.terms.get_mut(block) {
             t.requested = Some((cols, rows));
         }
-        ctl.send(
-            "block.method",
-            json!({
-                "session_id": self.shown_id(),
-                "block_id": block,
-                "method": "resize",
-                "args": {"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1},
-            }),
-        );
+        let args = json!({"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1});
+        if let Some(reconcile) = self.pane_sizing.resize(&ctl, connection, view, &session, block, args) {
+            let (tx, session, control_id) = (self.msg_tx.clone(), session, self.incarnation());
+            self.rt.spawn(async move {
+                if let Some(view) = reconcile.await {
+                    let _ = tx.send(Msg::View { control_id, connection, session, view });
+                }
+            });
+        }
     }
 }
 

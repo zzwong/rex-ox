@@ -35,7 +35,6 @@ impl Workspace {
     }
 
     /// Last direct evidence, not a grant to send on the live socket.
-    #[cfg_attr(not(any(test, feature = "terminal-a11y-viewport-lab")), allow(dead_code))]
     pub(crate) fn last_direct_epoch(&self) -> u64 {
         self.attachment_connection
     }

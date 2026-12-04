@@ -302,11 +302,8 @@ pub(super) async fn attach<F: Future<Output = Result<Value>>>(
     }
 
     let target = json!({"session_id": id});
-    let attached = call("session.attach", target.clone()).await?;
-    let client = attached["client_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
-    let initial = session::unwrap_view(attached);
-    let window = exact_window(&initial, id, tab)?;
-    let blocks: Vec<_> = window.blocks().map(|b| b.id().context("Missing block ID")).collect::<Result<_>>()?;
+    let initial = session::unwrap_view(call("session.attach", target.clone()).await?);
+    exact_window(&initial, id, tab)?;
     let mut warnings = Vec::new();
     if initial["label"].as_str() == Some(name)
         && let Some(label) = collision_label(id, name, sessions)
@@ -314,12 +311,7 @@ pub(super) async fn attach<F: Future<Output = Result<Value>>>(
     {
         warnings.push(format!("Session rename not confirmed: {e:#}"));
     }
-    let claim_error = if blocks.is_empty() {
-        None
-    } else {
-        call("session.own_block", json!({"session_id":id,"block_ids":blocks,"mode":"take"})).await.err()
-    };
-    // Read after the follow-ups so we don't open on stale ownership or focus.
+    // The moved tab may have closed or lost focus before the new window opens.
     let mut fresh = session::unwrap_view(call("session.view", target.clone()).await?);
     exact_window(&fresh, id, tab)?;
     if SessionView::of(&fresh).active_window_id() != Some(tab) {
@@ -333,19 +325,6 @@ pub(super) async fn attach<F: Future<Output = Result<Value>>>(
         if let Err(e) = focused {
             warnings.push(format!("Tab focus request not confirmed: {e:#}"));
         }
-    }
-    if let Some(e) = claim_error {
-        let view = SessionView::of(&fresh);
-        // on_view claims unowned blocks anywhere in this session, including panes
-        // that changed tabs. Don't hand it an unanswered claim to make again.
-        if control::is_unanswered(&e)
-            && blocks
-                .iter()
-                .any(|id| view.block(id).is_some_and(|b| client.as_deref().is_none_or(|ours| b.owner() != Some(ours))))
-        {
-            return Err(e.context("Could not reconcile pane ownership"));
-        }
-        warnings.push(format!("Pane ownership request not confirmed: {e:#}"));
     }
     Ok((fresh, (!warnings.is_empty()).then(|| warnings.join("; "))))
 }

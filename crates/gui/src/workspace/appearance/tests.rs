@@ -184,8 +184,6 @@ fn timed_out_reattach_allows_later_slot_changes_and_new_panes_on_the_resumed_soc
     delivery.invalidate();
     assert!(delivery.needs_check());
     lease.observe_attached_clients("resumed", &json!({"clients":[{"client_id":"resumed"}]}));
-    assert_eq!(lease, ShownLease::NeedsOwnership);
-    lease = ShownLease::after_ownership(&Ok(json!({})));
     assert!(delivery.checked(lease == ShownLease::Confirmed));
     delivery.enqueue(&tx, 3, "s", ["existing"].into_iter(), &saved.args);
     delivery.enqueue(&tx, 3, "s", ["existing", "new"].into_iter(), &saved.args);

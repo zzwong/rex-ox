@@ -124,9 +124,6 @@ async fn confirmed_session_close_keeps_the_tui_open_and_undo_attaches_by_reply_i
         assert_eq!(attach["method"], "session.attach");
         assert_eq!(attach["payload"]["session_id"], "restored");
         peer.answer(&attach, json!({"view":{"session_id":"restored", "revision":8, "label":"restored view"}})).await;
-        let own = peer.next().await;
-        assert_eq!(own["method"], "session.own_block");
-        peer.answer(&own, json!({})).await;
         app.on_msg(msgs.recv().await.unwrap());
         assert_eq!(app.attachment.session(), "restored");
         assert_eq!(app.attachment.raw_view()["label"], "restored view");

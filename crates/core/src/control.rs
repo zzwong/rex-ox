@@ -938,6 +938,10 @@ impl Control {
         let _ = self.start(method, payload, None, None, None);
     }
 
+    pub(crate) fn send_on_connection(&self, connection: u64, method: &str, payload: Value) {
+        let _ = self.start(method, payload, None, Some(connection), None);
+    }
+
     fn start(
         &self,
         method: &str,

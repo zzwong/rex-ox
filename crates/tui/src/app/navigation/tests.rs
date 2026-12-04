@@ -97,7 +97,6 @@ async fn back_adopts_the_server_destination_and_forward_replays_the_exact_pane()
         deliver(&mut app, &mut msgs).await;
         assert_eq!(app.attachment.session(), "other");
         assert_eq!(app.focused_block().as_deref(), Some("old-pane"));
-        answer(&mut peer, "session.own_block", json!({"session_id":"other","mode":"take"}), json!({})).await;
         answer(&mut peer, "session.detach", json!({"session_id":"s"}), json!({})).await;
         deliver(&mut app, &mut msgs).await;
         app.render_to(&mut Vec::new()).unwrap();
@@ -122,7 +121,8 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (mut app, mut msgs, mut peer) = fixture().await;
         let mut landing = view("s", "older", "old-pane");
-        landing["windows"][0]["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
+        landing["windows"][0]["layers"][0]["blocks"][0] =
+            json!({"block_id":"old-pane", "owner":"peer", "flavor":"com.superlogical.terminal.shell"});
         let mut changed = landing.clone();
         changed["revision"] = json!(6);
         changed["active_window_id"] = json!("start");
@@ -146,6 +146,13 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
         no_request(&mut peer).await;
 
         app.render_to(&mut Vec::new()).unwrap();
+        answer(
+            &mut peer,
+            "session.own_block",
+            json!({"session_id":"s", "block_ids":["old-pane"], "mode":"take"}),
+            json!({}),
+        )
+        .await;
         let resize = peer.next().await;
         assert_eq!(resize["method"], "block.method");
         assert_eq!(resize["payload"]["method"], "resize");
@@ -224,7 +231,6 @@ async fn delayed_back_cannot_override_a_newer_session_choice() {
             app.switch_from_picker("chosen".into(), 1, Some(1));
             let chosen = view("chosen", "chosen-tab", "chosen-pane");
             answer(&mut peer, "session.attach", json!({"session_id":"chosen"}), json!({"view":chosen})).await;
-            answer(&mut peer, "session.own_block", json!({"session_id":"chosen","mode":"take"}), json!({})).await;
             deliver(&mut app, &mut msgs).await;
             answer(&mut peer, "session.detach", json!({"session_id":"s"}), json!({})).await;
             deliver(&mut app, &mut msgs).await;

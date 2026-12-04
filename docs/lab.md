@@ -490,6 +490,10 @@ the snapshot.2819 lab binary for r20, r25 and r27. `--grid-bin` selects a
 different copy of `lab_grid` when it sits outside the TUI binary's `examples`
 directory.
 
+Pass `--case hidden-tab` to check each frontend against a peer that owns
+panes in two tabs. The peer can still resize the hidden PTY after attach.
+When the peer selects that tab, the frontend takes the pane and sizes it.
+
 The driver changes the outer TUI PTY's size and reads the inner pane sizes
 from the fixture programs. Each checkpoint matches direct attachments,
 owners, active tab and focus, GUI paint markers and fresh markers in the

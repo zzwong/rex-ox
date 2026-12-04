@@ -139,13 +139,11 @@ mod tests {
     impl ResizeFixture {
         fn install(self, ws: &mut Workspace, ctl: &Control) {
             ws.session_id = "fixture".into();
+            // Size claims are leased to the connection that attached the pane.
+            ws.control_connection = ctl.connection();
+            ws.attachment_connection = ctl.connection();
             let layout = match self {
-                Self::ConfirmedLayout(view) => {
-                    ws.control_connection = ctl.connection();
-                    ws.attachment_connection = ctl.connection();
-                    Some(view)
-                }
-                Self::ShownLayout(view) => Some(view),
+                Self::ConfirmedLayout(view) | Self::ShownLayout(view) => Some(view),
                 Self::TransportOnly => None,
             };
             // Seed the layout before opening the fixture handle so size requests are the only traffic.

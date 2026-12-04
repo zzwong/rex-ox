@@ -11,6 +11,7 @@ pub mod close;
 pub mod create;
 mod list;
 mod server;
+mod sizing;
 
 pub use attachment::{
     AttachOutcome, AttachedHost, HostSwitchError, HostTarget, LaunchTarget, attach, attach_on_connection,
@@ -31,6 +32,7 @@ pub use server::{
     server_tailscale_login, server_tailscale_logout, server_tailscale_rename, server_version, server_whoami,
     set_client_label, validate_client_label, validate_tailscale_hostname,
 };
+pub use sizing::PaneSizing;
 
 #[cfg(test)]
 #[path = "session/create_tests.rs"]
@@ -311,13 +313,6 @@ pub fn move_targets(view: &Value, block: &str) -> Vec<(usize, String)> {
         .filter(|(_, w)| !window_blocks(w).any(|b| b["block_id"] == block))
         .filter_map(|(i, w)| Some((i, w["window_id"].as_str()?.to_owned())))
         .collect()
-}
-
-/// IDs of the view's blocks that no client owns. Blocks created after
-/// attaching, such as new splits, start that way, so nothing would size
-/// them to their pane until claimed.
-pub fn unowned_blocks(view: &Value) -> Vec<&str> {
-    blocks(view).filter(|b| b["owner"].is_null()).filter_map(|b| b["block_id"].as_str()).collect()
 }
 
 pub fn is_terminal(block: &Value) -> bool {

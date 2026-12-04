@@ -113,9 +113,10 @@ async fn frontier_back_sends_an_empty_payload_then_only_the_cursor_without_focus
         reply(&mut peer, "session.attach", json!({"session_id":"other"}), json!({"view":view("other","t3","x",1)}))
             .await;
         landed(&mut rx, &x, Some(11)).await.send(SwitchHandoff::ReadAgain).ok().unwrap();
-        reply(&mut peer, "session.view", json!({"session_id":"other"}), view("other", "t3", "x", 2)).await;
+        let mut refreshed = view("other", "t3", "x", 2);
+        refreshed["windows"][0]["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
+        reply(&mut peer, "session.view", json!({"session_id":"other"}), refreshed).await;
         landed(&mut rx, &x, Some(11)).await.send(SwitchHandoff::Shown(None)).ok().unwrap();
-        reply(&mut peer, "session.own_block", json!({"session_id":"other","mode":"take"}), json!({})).await;
         reply(&mut peer, "session.detach", json!({"session_id":"s"}), json!({})).await;
         quiet(&mut peer).await;
     });

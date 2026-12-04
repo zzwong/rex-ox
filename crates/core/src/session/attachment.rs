@@ -16,21 +16,18 @@ use super::{
     focused_terminal, shell_layout, shell_layout_with_command, unwrap_view,
 };
 
-/// Attaches the control connection to a session and tries to take its
-/// terminals so they're sized to this client's panes. Returns the session's
-/// view even if the ownership claim fails.
+/// Attaches the control connection and returns the session view.
+/// Ownership is claimed only as the caller sizes individual panes.
 pub async fn attach(ctl: &Control, session_id: &str) -> Result<Value> {
     attach_on_connection(ctl, ctl.connection(), session_id).await
 }
 
-/// Keep the attach and its ownership claim on the same socket, so a caller
-/// handing the view to a window knows which connection acknowledged it.
+/// Pin the attach to the connection that will use its view.
 pub async fn attach_on_connection(ctl: &Control, connection: u64, session_id: &str) -> Result<Value> {
     attach_on_connection_observed(ctl, connection, session_id, &mut None).await
 }
 
-/// The client-side result of the direct attach RPC, independent of later
-/// ownership claims and view reads.
+/// The client-side result of the direct attach RPC, independent of later view reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachOutcome {
     Replied,
@@ -58,28 +55,12 @@ pub async fn attach_on_connection_observed(
     session_id: &str,
     outcome: &mut Option<AttachOutcome>,
 ) -> Result<Value> {
-    let view = attach_view_observed(ctl, connection, session_id, outcome).await?;
-    let _ = take_ownership(ctl, connection, session_id).await;
-    Ok(view)
-}
-
-async fn attach_view_observed(
-    ctl: &Control,
-    connection: u64,
-    session_id: &str,
-    outcome: &mut Option<AttachOutcome>,
-) -> Result<Value> {
     // A caller's overall deadline can expire while the RPC is waiting.
     *outcome = Some(AttachOutcome::Deadline);
     let result = ctl.call_on_connection(connection, "session.attach", json!({"session_id": session_id})).await;
     *outcome = Some(AttachOutcome::from_result(&result));
     let attached = result?;
     Ok(attached["view"].clone())
-}
-
-async fn take_ownership(ctl: &Control, connection: u64, session_id: &str) -> Result<()> {
-    ctl.call_on_connection(connection, "session.own_block", json!({"session_id": session_id, "mode": "take"})).await?;
-    Ok(())
 }
 
 /// Select a pane on an already attached session without focusing its last known tab.
@@ -183,7 +164,7 @@ pub enum HostSwitchError {
     TabGone { revision: u64 },
     /// Focus failed or a fresh view could not confirm the selected tab.
     FocusFailed,
-    /// Attaching to the resolved session or claiming ownership for an exact tab failed.
+    /// Attaching to the resolved session or confirming it is still live failed.
     AttachFailed,
 }
 
@@ -309,14 +290,7 @@ pub async fn connect_host_target_observed(
             }
         };
 
-        let attached = if matches!(
-            target,
-            HostTarget::ExactTab { .. } | HostTarget::ExactPane { .. } | HostTarget::NewTabIn { .. }
-        ) {
-            attach_view_observed(&ctl, connection, &session_id, attach_outcome).await
-        } else {
-            attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await
-        };
+        let attached = attach_on_connection_observed(&ctl, connection, &session_id, attach_outcome).await;
         let view = match attached {
             Ok(view) => view,
             Err(e) => {
@@ -336,8 +310,7 @@ pub async fn connect_host_target_observed(
             }
         };
         let view = if let HostTarget::ExactSession { label, .. } = &target {
-            // An ownership refusal can leave a readable session, but the attach
-            // reply alone cannot tell whether it survived the claim.
+            // An exact selection must still exist when handing off the attachment.
             deadline_error = HostSwitchError::AttachFailed;
             match read_exact_host_view(&ctl, connection, &session_id).await {
                 Ok(view) => view,
@@ -407,8 +380,6 @@ pub async fn connect_host_target_observed(
                     if !select_attached_pane(&ctl, connection, &session_id, &block, &view).await? {
                         return Ok(None);
                     }
-                    take_ownership(&ctl, connection, &session_id).await?;
-                    // The pane can close or lose focus while the claim is pending.
                     confirmed_pane_view(&ctl, connection, &session_id, &block).await
                 };
                 return match confirmed.await {
@@ -434,15 +405,7 @@ pub async fn connect_host_target_observed(
         let view = if let Some((label, window, focused)) = selection {
             let did_focus = focused.is_ok();
             let view = match focused {
-                Ok(()) => {
-                    // An unanswered claim may still take effect, so don't retry it.
-                    if take_ownership(&ctl, connection, &session_id).await.is_err() {
-                        ctl.close();
-                        return Err(HostSwitchError::AttachFailed);
-                    }
-                    // The tab can close while the claim is pending.
-                    read_exact_host_view(&ctl, connection, &session_id).await
-                }
+                Ok(()) => read_exact_host_view(&ctl, connection, &session_id).await,
                 Err(e)
                     if exact_tab
                         && matches!(

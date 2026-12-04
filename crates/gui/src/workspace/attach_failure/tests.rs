@@ -570,11 +570,9 @@ fn named_launch_uses_the_same_id_with_or_without_the_resolver() {
                         Some(code) => refuse(&mut peer, req, code).await,
                         None => respond(&mut peer, req, resolution(ID)).await,
                     }
-                    for method in ["session.attach", "session.own_block"] {
-                        let req = request(&mut peer, method).await;
-                        assert_eq!(req["payload"]["session_id"], ID);
-                        respond(&mut peer, req, json!({"view":{}})).await;
-                    }
+                    let req = request(&mut peer, "session.attach").await;
+                    assert_eq!(req["payload"]["session_id"], ID);
+                    respond(&mut peer, req, json!({"view":{}})).await;
                     assert_no_session_request(&mut peer).await;
                 };
                 let client = async {
@@ -796,11 +794,9 @@ fn unanswered_named_attach_is_retried_once_on_a_fresh_client() {
             .await;
             let req = resolver_request(&mut retry, ID).await;
             respond(&mut retry, req, resolution(ID)).await;
-            for method in ["session.attach", "session.own_block"] {
-                let req = request(&mut retry, method).await;
-                assert_eq!(req["payload"]["session_id"], ID);
-                respond(&mut retry, req, json!({"view":{}})).await;
-            }
+            let req = request(&mut retry, "session.attach").await;
+            assert_eq!(req["payload"]["session_id"], ID);
+            respond(&mut retry, req, json!({"view":{}})).await;
             assert_no_session_request(&mut retry).await;
         };
         let client = async {
@@ -897,8 +893,6 @@ fn assert_retry_keeps_exact_target(create: bool) {
             let req = request(&mut retry, "session.attach").await;
             assert_eq!(req["payload"]["session_id"], "confirmed");
             respond(&mut retry, req, json!({"view":{}})).await;
-            let req = request(&mut retry, "session.own_block").await;
-            respond(&mut retry, req, json!({})).await;
             // Keep the socket open until the attempt receives the final reply.
             retry
         };

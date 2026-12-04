@@ -346,6 +346,49 @@ new GLib.MainLoop(null, false).run();"""
         publish(b.config, {"pause_view": None})
         b.wait(lambda _: released in trace(), "focus notification release")
 
+    def hidden_tab(self):
+        self.create("S", "P")
+        s = self.sessions["S"]
+        p = self.blocks["P"]
+        self.peer.call("session.attach", session_id=s)
+        hidden = self.peer.call("session.new_window", session_id=s, focus=False,
+                                layout=self.fixtures["Q"].layout(self.lab.home))
+        q = self.blocks["Q"] = single_block(hidden)
+
+        def resize_hidden(columns, rows):
+            self.peer.call("block.method", session_id=s, block_id=q, method="resize",
+                           args={"columns": columns, "rows": rows, "cell_width_px": 8, "cell_height_px": 16})
+            self.lab.wait(lambda: self.sample(("Q",))["Q"].grid == (columns, rows), TIMEOUT, "peer's hidden PTY size")
+
+        def wait_for_size(actor, pane):
+            block = self.blocks[pane]
+
+            def sized():
+                grid = actor.requested(block)
+                return (grid and View.read(self.peer, s).owners[block] == actor.identity
+                        and self.sample((pane,))[pane].grid == grid)
+
+            self.lab.wait(sized, TIMEOUT, f"{actor.alias} owns and sizes pane {pane}")
+
+        for actor in (self.a, self.b):
+            self.peer.call("session.focus_window", session_id=s, window_id=self.tabs["S"])
+            self.peer.call("session.own_block", session_id=s, mode="take", block_ids=[p, q])
+            resize_hidden(102, 31)
+            with ExitStack() as stack:
+                if actor is self.a:
+                    actor.start(self.peer, s)
+                else:
+                    actor.start(stack, self.peer, s)
+                wait_for_size(actor, "P")
+                require(not actor.requested(q) and View.read(self.peer, s).owners[q] == self.peer.client_id,
+                        "the client took or sized a hidden pane")
+                resize_hidden(95, 26)
+                self.peer.call("session.focus_window", session_id=s, window_id=hidden["window_id"])
+                wait_for_size(actor, "Q")
+                actor.quit() if actor is self.a else actor.detach()
+            emit("hidden-tab", client="gui" if actor is self.a else "tui", peer_grid=[95, 26], result="pass")
+        return True
+
     def run(self):
         a, b = self.a, self.b
         self.create("S", "P")
@@ -446,6 +489,7 @@ def main():
     parser.add_argument("--grid-bin", type=Path)
     parser.add_argument("--revision", type=int, choices=(20, 24, 25, 27), required=True)
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
+    parser.add_argument("--case", choices=("handoff", "hidden-tab"), default="handoff")
     args = parser.parse_args()
     args.gui, args.tui = executable(args.gui), executable(args.tui)
     args.grid_bin = executable(args.grid_bin or args.tui.parent / "examples" / "lab_grid")
@@ -459,7 +503,8 @@ def main():
             x11_start(lab, f":{200 + secrets.randbelow(30000)}", "1600x900")
         with backend(lab) as display, ControlPeer(lab.sock, args.revision, "observer",
                 expected_pid=lab.children["server"].pid, check_interrupt=lab.check_interrupt) as peer:
-            restore_fresh = MixedHandoff(lab, display, args, peer).run()
+            scenario = MixedHandoff(lab, display, args, peer)
+            restore_fresh = scenario.hidden_tab() if args.case == "hidden-tab" else scenario.run()
     emit("teardown", backend=args.backend, revision=args.revision)
     require(restore_fresh, "TUI drew the pre-close frame after GUI Undo Close")
 

@@ -1,4 +1,13 @@
-use super::{HashMap, Pane, record_stream_close};
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::{sync::mpsc, time::timeout};
+
+use super::{HashMap, Msg, Pane, record_stream_close};
+use crate::workspace::{
+    creation_tests::{answer, request},
+    tests::{install_test_terminal_peer, with_test_workspace},
+};
 
 #[::core::prelude::v1::test]
 fn stream_close_preserves_only_the_recorded_snapshot_error() {
@@ -22,8 +31,85 @@ fn stream_close_preserves_only_the_recorded_snapshot_error() {
 }
 
 #[::core::prelude::v1::test]
+fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
+    let name = "sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace.update(cx, |ws, _, cx| {
+            let (rt, mut peer) = install_test_terminal_peer(ws);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            ws.msg_tx = tx;
+            let mut view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one", "windows": []});
+            for (tab, pane) in [("one", "b1"), ("two", "b2")] {
+                view["windows"].as_array_mut().unwrap().push(json!({
+                    "window_id": tab, "focused_block_id": pane,
+                    "layers": [{"blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "owner": "peer"}]}],
+                }));
+                ws.streams.insert(pane.into(), tokio::sync::watch::channel(()).0.into());
+                let mut term = crate::term::Term::new(Pane::new(0).unwrap());
+                if tab == "two" {
+                    term.requested = Some((80, 24));
+                }
+                ws.terms.insert(pane.into(), term);
+            }
+            ws.on_view(view.clone());
+            let connection = ws.attachment_connection;
+            ws.attachment_connection = 0;
+            ws.want_size("b1", 80, 24, (8, 16), true, cx);
+            ws.attachment_connection = connection;
+            ws.shown_destroyed = true;
+            ws.want_size("b1", 80, 24, (8, 16), true, cx);
+            ws.shown_destroyed = false;
+            ws.view_revisions.note("fixture", 2);
+            ws.want_size("b1", 80, 24, (8, 16), true, cx);
+            assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());
+
+            let short = Duration::from_secs(3);
+            view["revision"] = json!(2);
+            ws.on_view(view.clone());
+            for pane in ["b1", "b2"] {
+                ws.want_size(pane, 80, 24, (8, 16), true, cx);
+                rt.block_on(async {
+                    let take = timeout(short, request(&mut peer)).await.unwrap();
+                    assert_eq!(take["method"], "session.own_block");
+                    assert_eq!(take["payload"], json!({"session_id": "fixture", "block_ids": [pane], "mode": "take"}));
+                    let resize = timeout(short, request(&mut peer)).await.unwrap();
+                    assert_eq!(resize["method"], "block.method");
+                    assert_eq!(resize["payload"]["block_id"], pane);
+                    assert_eq!(resize["payload"]["method"], "resize");
+                    if pane == "b1" {
+                        answer(&mut peer, &take, json!({"payload": {}})).await;
+                        assert!(timeout(Duration::from_millis(50), request(&mut peer)).await.is_err(), "hidden tab must receive no requests");
+                    }
+                });
+                if pane == "b1" {
+                    assert_eq!(ws.terms["b2"].requested, Some((80, 24)));
+                    view["revision"] = json!(3);
+                    view["active_window_id"] = json!("two");
+                    ws.on_view(view.clone());
+                }
+            }
+
+            // Leave the second take unanswered until the real control deadline.
+            let reconciled = rt.block_on(async {
+                let read = timeout(Duration::from_secs(20), request(&mut peer)).await.unwrap();
+                assert_eq!(read["method"], "session.view");
+                assert_eq!(read["payload"], json!({"session_id": "fixture"}));
+                view["revision"] = json!(4);
+                view["windows"][1]["layers"][0]["blocks"][0]["owner"] = json!(null);
+                answer(&mut peer, &read, json!({"payload": view})).await;
+                timeout(short, rx.recv()).await.unwrap().unwrap()
+            });
+            assert!(matches!(&reconciled, Msg::View { session, .. } if session == "fixture"));
+            ws.on_msg(reconciled, cx);
+            assert_eq!(ws.revision, 4);
+            ws.want_size("b2", 80, 24, (8, 16), true, cx);
+            assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(), "must not replay the unanswered take");
+        }).unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn repair_retires_receipt_probe() {
-    use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
     use rex_core::stream::StreamPhase;
 
     with_test_workspace(module_path!(), "repair_retires_receipt_probe", |workspace, cx| {

@@ -39,7 +39,7 @@ impl ThemeDelivery {
         }
         match lease {
             ShownLease::Confirmed => self.attached(),
-            ShownLease::Unanswered | ShownLease::NeedsOwnership => *self = Self::Unanswered,
+            ShownLease::Unanswered => *self = Self::Unanswered,
             ShownLease::NeedsAttach => return false,
         }
         true

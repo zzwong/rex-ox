@@ -360,16 +360,7 @@ impl App {
             self.on_view(connection, view);
         } else {
             self.opening.remove(&seq);
-            let session_id = target.location.session;
-            let ownership = self.attachment.control().request_on_connection(
-                connection,
-                "session.own_block",
-                json!({"session_id": session_id, "mode": "take"}),
-            );
-            self.tasks.spawn(async move {
-                let _ = ownership.await;
-            });
-            self.show_session(connection, seq, session_id, view);
+            self.show_session(connection, seq, target.location.session, view);
         }
     }
 

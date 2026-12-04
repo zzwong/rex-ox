@@ -233,7 +233,7 @@ impl SwitchState {
         lease: ShownLease,
         view_ok: bool,
     ) -> Option<bool> {
-        let attached = matches!(lease, ShownLease::Confirmed | ShownLease::NeedsOwnership);
+        let attached = lease == ShownLease::Confirmed;
         // A read from an inherited subscription alone cannot revive the window.
         (current
             && (!restoring || self.restore == RestoreAttach::Recovery(connection))

@@ -126,10 +126,6 @@ async fn assert_open(peer: &mut Peer, id: &str) {
     assert_eq!(attach["method"], "session.attach");
     assert_eq!(attach["payload"]["session_id"], id);
     peer.answer(&attach, json!({"view":null})).await;
-    let ownership = peer.next().await;
-    assert_eq!(ownership["method"], "session.own_block");
-    assert_eq!(ownership["payload"]["session_id"], id);
-    peer.answer(&ownership, json!({})).await;
 }
 
 #[tokio::test]

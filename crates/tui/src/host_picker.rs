@@ -509,10 +509,6 @@ mod tests {
             let view = json!({"session_id":"exact", "revision":1,"windows":[]});
             let (reply, mut peer) = tokio::join!(HostPicker::next(&mut picker), async {
                 peer.answer(&attach, json!({"view":view})).await;
-                let own = peer.next().await;
-                assert_eq!(own["method"], "session.own_block");
-                assert_eq!(own["payload"]["session_id"], "exact");
-                peer.answer(&own, json!({})).await;
                 let read = peer.next().await;
                 assert_eq!(read["method"], "session.view");
                 assert_eq!(read["payload"]["session_id"], "exact");

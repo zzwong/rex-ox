@@ -409,8 +409,32 @@ fn view_helpers_find_windows_and_blocks() {
     let v = view();
     assert_eq!(focused_block(&v).as_deref(), Some("c"));
     assert_eq!(window_of(&v, "a").unwrap()["window_id"], "w1");
-    assert_eq!(unowned_blocks(&v), vec!["b"]);
     assert_eq!(blocks(&v).count(), 3);
+}
+
+#[test]
+fn only_terminals_in_the_shown_tab_are_eligible_for_a_sizing_claim() {
+    let mut v = json!({"session_id": "s", "active_window_id": "a", "windows": [
+        {"window_id": "a", "layers": [{"kind": "tiled", "blocks": [
+            {"block_id": "shell", "flavor": SHELL_FLAVOR, "owner": "peer"},
+            {"block_id": "listener", "flavor": "com.superlogical.tunnel.listen"},
+            {"block_id": "onboarding", "flavor": "com.superlogical.onboarding.onboarding"}
+        ]}]},
+        {"window_id": "b", "layers": [{"kind": "floating", "blocks": [
+            {"block_id": "float", "flavor": SHELL_FLAVOR},
+            {"block_id": "legacy"},
+            {"block_id": "", "flavor": SHELL_FLAVOR}
+        ]}]}
+    ]});
+    let sizing = PaneSizing::default();
+    let eligible = |view: &Value, id: &str| sizing.needs_claim(Some("c-mock"), SessionView::of(view), id);
+    assert!(eligible(&v, "shell"));
+    for id in ["listener", "onboarding", "float", "legacy", ""] {
+        assert!(!eligible(&v, id));
+    }
+    v["active_window_id"] = json!("b");
+    assert!(eligible(&v, "float") && eligible(&v, "legacy"));
+    assert!(!eligible(&v, "shell") && !eligible(&v, ""));
 }
 
 #[test]
