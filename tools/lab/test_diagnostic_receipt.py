@@ -5,7 +5,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from diagnostic_receipt import CANARIES, MAX_BYTES, Clipboard, Phase, absent, active_controls, ordered, parse_receipt, recovery
+from diagnostic_receipt import (
+    CANARIES, MAX_BYTES, Clipboard, Phase, absent, active_controls, input_dropped, ordered, parse_receipt, recovery,
+)
 from multi_host_outage import Relay
 from smoke import Failed
 
@@ -125,6 +127,20 @@ class ReceiptTests(unittest.TestCase):
             ordered(phases, "stream", "snapshot stream opened", "resume attempted")
         with self.assertRaises(Failed):
             absent(phases, "stream", "resumed")
+
+    def test_input_typed_behind_a_lost_create_is_entirely_a_local_drop(self):
+        tail = (b"2 control lost C1", b"3 back C2 handshake fresh", b"3 A1 recovery start")
+        for wording in (b"input not submitted", b"waiting input discarded"):
+            input_dropped(self.parse(b"0 connected C1", b"1 " + wording + b" C1", *tail), 1)
+        input_dropped(self.parse(b"0 connected C1", b"1 input not submitted C1",
+                                 b"1 waiting input discarded C1", *tail), 1)
+        for rows in (
+            (b"0 connected C1",),
+            (b"0 connected C1", b"1 input not submitted C2"),
+            (b"0 connected C1", b"1 input outcome unknown (deadline) C1"),
+        ):
+            with self.assertRaisesRegex(Failed, "did not account for input"):
+                input_dropped(self.parse(*rows), 1)
 
     def test_workspace_welcome_excludes_inventory_and_the_frozen_predecessor(self):
         relay = Relay(

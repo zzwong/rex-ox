@@ -152,6 +152,20 @@ def ordered(phases, kind, *labels, same_alias=False):
             f"receipt missing ordered {kind} phases: {', '.join(labels)}")
 
 
+# Input typed while a create is pending never leaves the client. The loss can
+# catch a key still in its lane or one the lane has just dispatched onto the
+# connection that is already gone, so the client has two wordings for a local
+# drop. Neither one is an unanswered request the server may still apply.
+LOCAL_INPUT_DROP = ("input not submitted", "waiting input discarded")
+
+
+def input_dropped(phases, alias):
+    """Require input on `alias` to be present and entirely dropped locally."""
+    rows = [row for row in phases if row.kind == "input"]
+    require(rows and all(row.alias == alias and row.label in LOCAL_INPUT_DROP for row in rows),
+            "receipt did not account for input queued behind the lost create")
+
+
 def absent(phases, kind, *labels):
     require(not any(row.kind == kind and (not labels or row.label in labels) for row in phases),
             f"unexpected {kind} phase")
@@ -445,8 +459,7 @@ class ReceiptLab(Smoke):
             self.ui.open()
             phases = self.ui.copy()
             recovery(phases)
-            require(Phase("input", "waiting input discarded", 1) in phases,
-                    "receipt did not account for input queued behind the lost create")
+            input_dropped(phases, 1)
             self.ui.clear()
             self.ui.close()
             self.cut_phases = phases
