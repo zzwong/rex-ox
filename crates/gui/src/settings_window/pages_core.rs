@@ -298,6 +298,7 @@ impl SettingsWindow {
                     .child(label.to_owned())
                     .into_any_element(),
                 layout == self.data.toolbar_layout,
+                None,
             )
         });
         let tb_seg = kit::segments(

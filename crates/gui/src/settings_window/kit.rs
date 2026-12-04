@@ -321,7 +321,7 @@ pub(super) fn segmented(
     segments(
         id_prefix,
         label,
-        options.iter().map(|&(option, selected)| (option, option.to_owned(), selected)),
+        options.iter().map(|&(option, selected)| (option, option.to_owned(), selected, None)),
         theme,
         focus,
         on_pick,
@@ -331,7 +331,7 @@ pub(super) fn segmented(
 pub(crate) fn segments<L: Into<SharedString>, E: IntoElement>(
     id_prefix: &'static str,
     label: &str,
-    options: impl IntoIterator<Item = (L, E, bool)>,
+    options: impl IntoIterator<Item = (L, E, bool, Option<&'static str>)>,
     theme: &Theme,
     focus: Option<&DetailFocus>,
     on_pick: impl Fn(&usize, &mut Window, &mut App) + 'static,
@@ -339,6 +339,7 @@ pub(crate) fn segments<L: Into<SharedString>, E: IntoElement>(
     let on_pick = std::rc::Rc::new(on_pick);
     let active_bg = color(theme.accent);
     let active_fg = theme.on_accent();
+    let active_hover = Hsla { a: 0.6, ..active_fg };
     let idle_fg = color(theme.muted);
     let hover_bg = control_hover(theme);
     let mut track = div()
@@ -355,25 +356,36 @@ pub(crate) fn segments<L: Into<SharedString>, E: IntoElement>(
         .gap(px(2.0));
     let options: Vec<_> = options.into_iter().collect();
     let count = options.len();
-    let current = options.iter().position(|(_, _, selected)| *selected).unwrap_or(0);
-    for (idx, (option, item, selected)) in options.into_iter().enumerate() {
+    let current = options.iter().position(|(_, _, selected, _)| *selected).unwrap_or(0);
+    for (idx, (option, item, selected, key)) in options.into_iter().enumerate() {
         let cb = on_pick.clone();
         let arrow = on_pick.clone();
+        let id = SharedString::from(match key {
+            Some(key) => format!("{id_prefix}-{key}"),
+            None => format!("{id_prefix}-{idx}"),
+        });
         track = track.child(
             div()
-                .id(SharedString::from(format!("{id_prefix}-{idx}")))
+                .id(id.clone())
                 .role(Role::RadioButton)
                 .aria_label(option)
                 .aria_toggled(if selected { Toggled::True } else { Toggled::False })
-                .px(px(10.0))
+                .px(px(9.0))
                 .h(px(22.0))
                 .rounded(px(6.0))
+                .border_1()
+                .border_color(alpha(theme.accent, 0.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(12.0))
                 .cursor_pointer()
-                .when(selected, |d| d.bg(active_bg).text_color(active_fg).font_weight(FontWeight::SEMIBOLD))
+                .when(selected, |d| {
+                    d.bg(active_bg)
+                        .text_color(active_fg)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(move |s| s.border_color(active_hover))
+                })
                 .when(!selected, |d| d.text_color(idle_fg).hover(move |s| s.bg(hover_bg)))
                 .when_some(focus.filter(|_| idx == current), |d, focus| {
                     focus.track(d).on_key_down(move |ev, w, cx| {
@@ -391,7 +403,8 @@ pub(crate) fn segments<L: Into<SharedString>, E: IntoElement>(
                     })
                 })
                 .on_click(move |_, w, cx| cb(&idx, w, cx))
-                .child(item),
+                .child(item)
+                .when(key.is_some(), |d| crate::bounds::watching(d, id)),
         );
     }
     track
@@ -1249,11 +1262,10 @@ pub(super) fn slider(
         .child(div().text_size(px(12.0)).text_color(color(theme.muted)).child(value.to_owned()))
 }
 
-/// The hover group of a picture tile, whose ring lights under the pointer.
+/// The hover group shared by a picture tile and its ring.
 pub(crate) const TILE_GROUP: &str = "kit-picture-tile";
 
-/// The ring round a picture tile: the accent when it's chosen, else a
-/// hairline that shows under the pointer.
+/// Keep the accent ring visible on hover when the tile is selected.
 pub(crate) fn picture_ring(selected: bool, theme: &Theme) -> Div {
     let hover = control_hover(theme);
     div()
@@ -1261,7 +1273,7 @@ pub(crate) fn picture_ring(selected: bool, theme: &Theme) -> Div {
         .rounded(px(12.0))
         .border_2()
         .border_color(if selected { color(theme.accent) } else { alpha(theme.chrome, 0.0) })
-        .when(!selected, |d| d.group_hover(TILE_GROUP, move |s| s.border_color(hover)))
+        .group_hover(TILE_GROUP, move |s| if selected { s.bg(hover) } else { s.border_color(hover) })
 }
 
 /// Rex Beta miniature theme preview card (`112 × 88px` card + label underneath).

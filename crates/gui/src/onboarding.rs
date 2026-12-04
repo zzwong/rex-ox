@@ -543,7 +543,12 @@ fn migration_tile(
         .rounded(px(17.0))
         .border_2()
         .border_color(if selected { color(theme.accent) } else { alpha(theme.accent, 0.0) })
-        .when(!selected && on_click.is_some(), |d| d.group_hover(kit::TILE_GROUP, move |s| s.border_color(hover_ring)))
+        .when(on_click.is_some(), |d| {
+            d.group_hover(
+                kit::TILE_GROUP,
+                move |s| if selected { s.bg(hover_ring) } else { s.border_color(hover_ring) },
+            )
+        })
         .p(px(3.0))
         .child(face);
     let id = id.into();
@@ -572,19 +577,44 @@ fn migration_tile(
     crate::bounds::watching(tile, id).into_any_element()
 }
 
-/// The skill's state as the agents card's badge shows it.
-fn skill_badge(status: Option<&Result<SkillStatus, String>>) -> (RollupTone, &'static str) {
-    match status {
-        None => (RollupTone::Muted, "Checking…"),
-        Some(Err(_)) => (RollupTone::Error, "Could not check"),
-        Some(Ok(status)) if status.harnesses.iter().any(HarnessStatus::has_conflict) => {
-            (RollupTone::Error, "Needs attention")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SkillAction {
+    Install,
+    InstallRemaining,
+    Update,
+    Reinstall,
+}
+
+impl SkillAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Install => "Install",
+            Self::InstallRemaining => "Install remaining",
+            Self::Update => "Update",
+            Self::Reinstall => "Reinstall",
         }
-        Some(Ok(status)) if status.harnesses.iter().any(HarnessStatus::needs_update) => {
-            (RollupTone::Warn, "Update available")
-        }
-        Some(Ok(status)) if status.has_installed() => (RollupTone::Ok, "Installed"),
-        Some(Ok(_)) => (RollupTone::Muted, "Recommended"),
+    }
+}
+
+fn skill_badge(status: Option<&Result<SkillStatus, String>>) -> (RollupTone, &'static str, SkillAction) {
+    let status = match status {
+        None => return (RollupTone::Muted, "Checking…", SkillAction::Install),
+        Some(Err(_)) => return (RollupTone::Error, "Could not check", SkillAction::Install),
+        Some(Ok(status)) => status,
+    };
+    let installed = status.has_installed();
+    let mut supported = status.harnesses.iter().filter(|h| h.supported_items().next().is_some());
+    if status.harnesses.iter().any(HarnessStatus::has_conflict) {
+        let action = if installed { SkillAction::Update } else { SkillAction::Install };
+        (RollupTone::Error, "Needs attention", action)
+    } else if status.harnesses.iter().any(HarnessStatus::needs_update) {
+        (RollupTone::Warn, "Update available", SkillAction::Update)
+    } else if !installed {
+        (RollupTone::Muted, "Recommended", SkillAction::Install)
+    } else if supported.all(HarnessStatus::all_current) {
+        (RollupTone::Ok, "Installed", SkillAction::Reinstall)
+    } else {
+        (RollupTone::Warn, "Partially installed", SkillAction::InstallRemaining)
     }
 }
 
@@ -903,8 +933,13 @@ impl Workspace {
     }
 
     fn appearance_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let mut schemes =
-            div().id("onboarding-schemes").role(Role::RadioGroup).aria_label("Color scheme").flex().gap(px(10.0));
+        let mut schemes = div()
+            .id("onboarding-schemes")
+            .role(Role::RadioGroup)
+            .aria_label("Color scheme")
+            .flex()
+            .flex_wrap()
+            .gap(px(10.0));
         for scheme in ColorScheme::ALL.iter().copied() {
             let cmd = Command::Appearance(scheme.as_appearance());
             let id = SharedString::from(format!("onboarding-scheme-{}", scheme.key()));
@@ -916,12 +951,12 @@ impl Workspace {
                 theme,
                 cx.listener(move |ws, _, window, cx| ws.command_in(cmd.clone(), window, cx)),
             );
-            schemes = schemes.child(crate::bounds::watching(tile, id));
+            schemes = schemes.child(crate::bounds::watching(tile.flex_none(), id));
         }
         let current = self.settings.toolbar_layout;
         let layouts = TOOLBAR_LAYOUT_SEGMENTS.iter().map(|&(label, icon, layout)| {
             let item = div().flex().items_center().gap(px(5.0)).child(compact(icon)).child(label);
-            (label, item, layout == current)
+            (label, item, layout == current, Some(layout.key()))
         });
         let layouts = kit::segments(
             "onboarding-layout",
@@ -934,7 +969,9 @@ impl Workspace {
                 let cmd = Command::Setting("client.setting.interface.toolbar.layout", Some(json!(layout.key())));
                 ws.command_in(cmd, window, cx);
             }),
-        );
+        )
+        .max_w_full()
+        .flex_wrap();
         let card = card(
             theme,
             APPEARANCE_WIDTH,
@@ -943,6 +980,7 @@ impl Workspace {
                     .into_any_element(),
                 section([])
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .child(section_label(theme, "Toolbar layout"))
@@ -967,8 +1005,7 @@ impl Workspace {
         if checking && !self.onboarding_agents_probing {
             self.start_agents_probe(cx);
         }
-        let installed = matches!(status, Some(Ok(status)) if status.has_installed());
-        let (tone, badge) = skill_badge(status);
+        let (tone, badge, skill_action) = skill_badge(status);
         let install = |ws: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| ws.start_agents_setup(cx);
         let action = if self.onboarding_agents_installing || checking {
             let label = if checking { "Install" } else { "Installing…" };
@@ -976,10 +1013,10 @@ impl Workspace {
                 kit::button("onboarding-agents-install", label, ButtonStyle::Accent, false, theme, |_, _, _| {}),
                 "onboarding-agents-install",
             )
-        } else if installed && tone == RollupTone::Ok {
-            link("onboarding-agents-install", false, "Reinstall", theme, Box::new(cx.listener(install)))
+        } else if skill_action == SkillAction::Reinstall {
+            link("onboarding-agents-install", false, skill_action.label(), theme, Box::new(cx.listener(install)))
         } else {
-            let label = if installed { "Update" } else { "Install" };
+            let label = skill_action.label();
             card_button(
                 kit::button("onboarding-agents-install", label, ButtonStyle::Accent, true, theme, cx.listener(install)),
                 "onboarding-agents-install",
@@ -1506,10 +1543,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn agents_card_badges_the_skill_and_each_agent() {
-        assert_eq!(skill_badge(None), (RollupTone::Muted, "Checking…"));
+        assert_eq!(skill_badge(None), (RollupTone::Muted, "Checking…", SkillAction::Install));
         assert_eq!(agent_state("pi", None), Some((RollupTone::Muted, "Checking…")));
         let failed: Result<SkillStatus, String> = Err("rex skill status failed".into());
-        assert_eq!(skill_badge(Some(&failed)), (RollupTone::Error, "Could not check"));
+        assert_eq!(skill_badge(Some(&failed)), (RollupTone::Error, "Could not check", SkillAction::Install));
         assert_eq!(agent_state("pi", Some(&failed)), None);
         let fresh = crate::agents::parse_status_json(
             r#"{"harnesses":[
@@ -1517,22 +1554,34 @@ mod tests {
                 {"id":"codex","detected":false,"items":[{"kind":"skill","state":"missing"}]}
             ]}"#,
         );
-        assert_eq!(skill_badge(Some(&fresh)), (RollupTone::Muted, "Recommended"));
+        assert_eq!(skill_badge(Some(&fresh)), (RollupTone::Muted, "Recommended", SkillAction::Install));
         assert_eq!(agent_state("claude", Some(&fresh)), Some((RollupTone::Muted, "Not installed")));
         assert_eq!(agent_state("codex", Some(&fresh)), Some((RollupTone::Muted, "Not detected")));
         assert_eq!(agent_state("pi", Some(&fresh)), None);
         let installed = crate::agents::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"current"}]}]}"#,
         );
-        assert_eq!(skill_badge(Some(&installed)), (RollupTone::Ok, "Installed"));
+        assert_eq!(skill_badge(Some(&installed)), (RollupTone::Ok, "Installed", SkillAction::Reinstall));
+        let partial = crate::agents::parse_status_json(
+            r#"{"harnesses":[
+                {"id":"claude","detected":true,"items":[{"kind":"skill","state":"current"}]},
+                {"id":"codex","detected":true,"items":[{"kind":"skill","state":"missing"}]},
+                {"id":"opencode","detected":true,"items":[{"kind":"skill","state":"missing"}]},
+                {"id":"pi","detected":true,"items":[{"kind":"skill","state":"missing"}]}
+            ]}"#,
+        );
+        assert_eq!(
+            skill_badge(Some(&partial)),
+            (RollupTone::Warn, "Partially installed", SkillAction::InstallRemaining)
+        );
         let outdated = crate::agents::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"outdated"}]}]}"#,
         );
-        assert_eq!(skill_badge(Some(&outdated)), (RollupTone::Warn, "Update available"));
+        assert_eq!(skill_badge(Some(&outdated)), (RollupTone::Warn, "Update available", SkillAction::Update));
         let foreign = crate::agents::parse_status_json(
             r#"{"harnesses":[{"id":"claude","detected":true,"items":[{"kind":"skill","state":"foreign"}]}]}"#,
         );
-        assert_eq!(skill_badge(Some(&foreign)), (RollupTone::Error, "Needs attention"));
+        assert_eq!(skill_badge(Some(&foreign)), (RollupTone::Error, "Needs attention", SkillAction::Install));
     }
 
     #[::core::prelude::v1::test]

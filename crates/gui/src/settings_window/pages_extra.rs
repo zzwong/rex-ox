@@ -2101,7 +2101,7 @@ impl SettingsWindow {
     ) -> Option<AnyElement> {
         let options = crate::settings::HostIcon::ALL
             .iter()
-            .map(|&kind| (kind.label(), compact(kind.icon()), kind == self.host_icon));
+            .map(|&kind| (kind.label(), compact(kind.icon()), kind == self.host_icon, None));
         let icon_picker = kit::segments(
             HOST_ICON_ID,
             "Icon",
