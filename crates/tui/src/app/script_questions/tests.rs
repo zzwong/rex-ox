@@ -600,9 +600,12 @@ fn unsupported_icons_leave_one_static_marker_on_the_same_question() {
     assert_eq!(after.matches(notice).count(), 1, "{after}");
     assert_eq!(grid(&held, (100, 20)).join("\n"), after);
     // The warning wraps inside the smallest question the client draws.
-    let small = grid(&held, (28, 11)).join("\n");
-    assert!(small.contains("Icons omitted"), "{small}");
-    assert!(small.contains("Esc Cancel"), "the footer fell outside the box: {small}");
+    let small = grid(&held, (28, 11));
+    let frame = small.join("\n");
+    assert!(frame.contains("Icons omitted"), "{frame}");
+    let footer = small.iter().position(|line| line.contains("Esc Cancel")).expect("missing footer");
+    assert!(small[footer].starts_with('│') && small[footer].ends_with('│'), "footer outside box:\n{frame}");
+    assert_eq!(small.get(footer + 1), Some(&format!("╰{}╯", "─".repeat(26))), "missing bottom border:\n{frame}");
 
     for item in [json!({"id":"known", "title":"Known", "icon":"folder"}), json!({"id":"absent", "title":"No icon"})] {
         let normal = question(json!({"kind":"pick", "items":[item]}));
