@@ -1673,6 +1673,39 @@ mod tests {
             stroke(app, "tab", &back);
             stroke(app, "tab", &advance);
             draw(app);
+            send(app, "enter", true, false);
+            workspace
+                .update(app, |ws, window, _| {
+                    // Change only the accepted step while the old frame still owns focus.
+                    ws.onboarding_steps.insert("b1".into(), String::new());
+                    assert!(advance.is_focused(window));
+                    assert!(ws.current_footer_focus().is_none());
+                })
+                .unwrap();
+            send(app, "enter", false, true);
+            assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+
+            draw(app);
+            let welcome = workspace
+                .update(app, |ws, window, cx| {
+                    let focus = ws.current_footer_focus().expect("the new Welcome footer rendered");
+                    assert!(focus.page == FooterPage::Welcome);
+                    assert!(focus.first != advance);
+                    let first = focus.first.clone();
+                    ws.focus.focus(window, cx);
+                    first
+                })
+                .unwrap();
+            stroke(app, "tab", &welcome);
+            draw(app);
+            send(app, "space", true, true);
+            assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
+
+            draw(app);
+            let (back, advance) = handles(app);
+            stroke(app, "tab", &back);
+            stroke(app, "tab", &advance);
+            draw(app);
             send(app, "enter", true, true);
             // Check the result, then restore Appearance before teardown can render Agents and start its probe.
             assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("agents"));
