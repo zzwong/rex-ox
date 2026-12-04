@@ -66,7 +66,7 @@ mod tests {
         split::{Placement, place_window},
         term::Term,
         workspace::{
-            Link, ordered_queue,
+            ordered_queue,
             terminal_streams::RESIZE_SETTLE,
             tests::{
                 TestPeer, drag_resize::request, open_test_workspace, test_control_peer, with_test_clipboard_workspace,
@@ -148,7 +148,7 @@ mod tests {
             };
             // Seed the layout before opening the fixture handle so size requests are the only traffic.
             if let Some(view) = layout {
-                ws.link = Link::Up;
+                crate::workspace::tests::mark_test_attached(ws);
                 ws.on_view(view);
             }
             ws.control_state.install(bootstrap, ctl.clone());

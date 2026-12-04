@@ -1528,7 +1528,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn welcome_tab_routes_to_the_footer_and_enter_advances() {
         use crate::workspace::{
-            Link, bind_keys,
+            bind_keys,
             tests::{focused_pane_view, with_test_workspace},
         };
 
@@ -1542,7 +1542,7 @@ mod tests {
                     let layer = &mut ws.view["windows"][0]["layers"][0];
                     layer["kind"] = json!("tiled");
                     layer["layout"] = json!({"block_id": "b1"});
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     ws.focus.focus(window, cx);
                 })
                 .unwrap();
@@ -1610,7 +1610,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
         use crate::workspace::{
-            Link, bind_keys,
+            bind_keys,
             tests::{focused_pane_view, with_test_workspace},
         };
 
@@ -1624,7 +1624,7 @@ mod tests {
                     let layer = &mut ws.view["windows"][0]["layers"][0];
                     layer["kind"] = json!("tiled");
                     layer["layout"] = json!({"block_id": "b1"});
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     ws.onboarding_steps.insert("b1".into(), "appearance".into());
                     ws.focus.focus(window, cx);
                 })
@@ -1941,7 +1941,7 @@ mod tests {
                     .update(app, |ws, _, cx| {
                         let (rt, mut peer) = install_test_terminal_peer(ws);
                         ws.local_server = std::env::temp_dir().join("onboarding-fixture.sock").display().to_string();
-                        ws.server = ws.local_server.clone();
+                        crate::workspace::tests::point_test_root_at(ws, ws.local_server.clone());
                         ws.onboarding_agents = Some(crate::agents::parse_status_json(
                             r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#,
                         ));

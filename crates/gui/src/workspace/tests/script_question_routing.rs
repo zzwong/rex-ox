@@ -58,7 +58,7 @@ fn same_host_session_switch_keeps_the_shown_question_and_focus() {
             workspace
                 .update(cx, |ws, _, cx| {
                     ws.rt = rt.handle().clone();
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                     ws.pump_events(events, cx);
                 })
@@ -141,11 +141,11 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
             let old_root = workspace.root(cx).unwrap();
             workspace
                 .update(cx, |ws, _, cx| {
-                    ws.server = a_addr.clone();
+                    crate::workspace::tests::point_test_root_at(ws, a_addr.clone());
                     ws.local_server = a_addr;
                     ws.settings = Settings::load_from_path(&settings_path);
                     ws.rt = rt.handle().clone();
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     crate::workspace::tests::bootstrap_test_control(ws, a_ctl.clone(), a_ctl.connection());
                     ws.pump_events(a_events, cx);
 

@@ -566,7 +566,7 @@ mod tests {
                 let (ctl, mut events, peer) = rt.block_on(connect_test_peer(&listener));
                 workspace
                     .update(cx, |ws, _, _| {
-                        ws.link = Link::Up;
+                        crate::workspace::tests::mark_test_attached(ws);
                         crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                         ws.rt = rt.handle().clone();
                         let call =
@@ -679,11 +679,11 @@ mod tests {
                         .update(cx, |ws, window, cx| {
                             ws.settings = Settings::load_from_path(&file);
                             ws.started_via_cli_server = true;
-                            ws.link = Link::Up;
+                            crate::workspace::tests::mark_test_attached(ws);
                             ws.rt = rt.handle().clone();
                             let attach =
                                 |ws: &mut Workspace, address: &std::path::Path, ctl: rex_core::control::Control| {
-                                    ws.server = address.to_str().unwrap().to_owned();
+                                    crate::workspace::tests::point_test_root_at(ws, address.to_str().unwrap());
                                     let connection = ctl.connection();
                                     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
                                 };
@@ -763,7 +763,7 @@ mod tests {
                             ("/lab/paused.sock#marker".into(), "/lab/paused.sock"),
                             ("/lab/fixture.sock#marker".into(), "/lab/fixture.sock (2)"),
                         ] {
-                            ws.server = address;
+                            crate::workspace::tests::point_test_root_at(ws, address);
                             assert_eq!(ws.question_host_name(), name);
                         }
                         let source = ws.question_attachment();

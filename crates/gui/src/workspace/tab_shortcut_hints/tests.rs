@@ -224,7 +224,7 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::workspace::{
-        Link, Workspace,
+        Workspace,
         tests::{accept_test_terminal_generation, test_control_peer},
     };
 
@@ -232,7 +232,7 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
         ws.rt = rt.handle().clone();
         crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ws.accepted_epoch());
         ws.session_id = "s".into();
-        ws.link = Link::Up;
+        crate::workspace::tests::mark_test_attached(ws);
         ws.view = json!({"session_id":"s", "active_window_id":"front", "windows":[
             {"window_id":"front"}, {"window_id":"new-second"}, {"window_id":"old-second"}
         ]});

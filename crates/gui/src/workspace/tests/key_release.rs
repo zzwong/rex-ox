@@ -12,7 +12,7 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
                 {"block_id":"b2", "flavor":"com.superlogical.terminal.shell"},
             ]);
             ws.view = view;
-            ws.link = Link::Up;
+            crate::workspace::tests::mark_test_attached(ws);
             crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
             ws.attachment_connection = ws.accepted_epoch();
             ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));

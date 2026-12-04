@@ -399,7 +399,6 @@ pub enum Link {
 pub struct Workspace {
     pub rt: Handle,
     pub local_server: String,
-    pub server: String,
     pub(crate) restart_probe: crate::server_restart::Probe,
     pub(crate) file_transfer: file_transfer::Transfers,
     image_paste: image_paste::UploadSlot,
@@ -419,7 +418,6 @@ pub struct Workspace {
     input: Option<TerminalInput>,
     _close_window_sub: Subscription,
     _quit_sub: Subscription,
-    pub link: Link,
     pub session_id: String,
     pub view: Value,
     revision: u64,
@@ -943,7 +941,7 @@ pub fn open_workspace(
     };
     handle.update(cx, |ws, _, cx| {
         ws.start_opening(opening);
-        ws.falls_back = falls_back && !matches!(ws.link, Link::Paused { .. });
+        ws.falls_back = falls_back && !matches!(ws.status(), Link::Paused { .. });
         if warning {
             ws.toast("Desktop relaunch is unavailable for this window.", true);
             cx.notify();
@@ -966,25 +964,25 @@ impl Workspace {
 
     fn start_opening(&mut self, opening: Opening) {
         use attach_failure::{PendingAttach, RetryTarget};
-        if self.settings.is_host_paused(&self.server) {
-            let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote Host".to_owned());
+        if self.settings.is_host_paused(self.endpoint()) {
+            let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
                 Opening::Restore(id) | Opening::Transferred { id, .. } => Some(id.clone()),
                 _ => None,
             };
-            self.link = Link::Paused { host_name, resume_session };
+            self.control_state.pause(host_name, resume_session);
             self.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
             return;
         }
         // A window opened on a host the user disconnected from waits to be
         // told to connect, as one on a paused host does.
-        if crate::host_link::is_disconnected(&self.server) {
-            let host_name = self.settings.host_name(&self.server).unwrap_or_else(|| "Remote Host".to_owned());
+        if crate::host_link::is_disconnected(self.endpoint()) {
+            let host_name = self.settings.host_name(self.endpoint()).unwrap_or_else(|| "Remote Host".to_owned());
             let resume_session = match &opening {
                 Opening::Restore(id) | Opening::Transferred { id, .. } => Some(id.clone()),
                 _ => None,
             };
-            self.link = Link::Disconnected { host_name, resume_session };
+            self.control_state.disconnect_here(host_name, resume_session);
             self.pending_attach = Some(PendingAttach::new(RetryTarget::Original(opening)));
             return;
         }
@@ -1218,7 +1216,6 @@ impl Workspace {
         Self {
             rt,
             local_server,
-            server,
             restart_probe: Default::default(),
             file_transfer: Default::default(),
             image_paste: Default::default(),
@@ -1232,8 +1229,7 @@ impl Workspace {
             pane_drop_pending: Default::default(),
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
-            control_state: ControlState::default(),
-            link: Link::Connecting,
+            control_state: ControlState::opening(server),
             session_id: String::new(),
             view: Value::Null,
             revision: 0,
@@ -1607,7 +1603,7 @@ impl Workspace {
             },
             self.connection_receipt.replace_input_observer(),
         ));
-        crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(connection));
+        crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
         self.control_state.install(bootstrap, ctl);
         self.bind_clipboard(instance_id.as_deref().unwrap_or_default(), connection, cx);
         self.fetch_pane_drop_methods();
@@ -1627,7 +1623,7 @@ impl Workspace {
                 }
             });
         }
-        self.link = Link::Up;
+        self.control_state.attached();
         self.connection_receipt.observe_back(connection, Handshake::Fresh, cx);
         self.sidebar_swipe.reset();
         self.session_id = session_id;
@@ -1907,7 +1903,7 @@ impl Workspace {
                 }
             }
             Msg::OtherTabAction { server, connection, navigation, session, window, item, result } => {
-                if self.server == server
+                if self.endpoint() == server
                     && self.current_control(connection)
                     && navigation.is_none_or(|ticket| ticket == self.navigation)
                 {
@@ -2062,7 +2058,7 @@ impl Workspace {
                         ),
                     }
                     if let Some(f) = fallback {
-                        self.link = Link::StartupFailed(f.failure.fallback_failed());
+                        self.control_state.startup_failed(f.failure.fallback_failed());
                     }
                     self.reconcile_switcher_hosts(cx);
                     self.prune_unused_ssh_tunnels(cx);
@@ -2136,7 +2132,7 @@ impl Workspace {
                                                 return false;
                                             }
                                             sw.set_shortcut_source(&source, ws.current_shortcut_map(), cx);
-                                            sw.follow_workspace(&ws.server, ws.report(window), cx);
+                                            sw.follow_workspace(ws.endpoint(), ws.report(window), cx);
                                             true
                                         })
                                         .unwrap_or(false)
@@ -2187,7 +2183,7 @@ impl Workspace {
                     return;
                 }
                 if let Some(f) = self.switches.restore_fallback.take_if(|f| f.seq == seq) {
-                    self.link = Link::StartupFailed(f.failure.fallback_failed());
+                    self.control_state.startup_failed(f.failure.fallback_failed());
                     cx.notify();
                     return;
                 }
@@ -2249,7 +2245,7 @@ impl Workspace {
                 self.cancel_shelf_press();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
-                self.link = Link::Lost(why);
+                self.control_state.lost(why);
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
@@ -2271,13 +2267,13 @@ impl Workspace {
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
                 self.switches.cancel_session();
-                self.link = Link::Failed(why);
+                self.control_state.gone(why);
                 self.recover_switch_input(false, cx);
                 self.show_pending_create_notices();
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
-                if self.server.trim().starts_with("ssh://") {
+                if self.endpoint().trim().starts_with("ssh://") {
                     self.prune_unused_ssh_tunnels(cx);
                 }
             }
@@ -2564,7 +2560,7 @@ impl Workspace {
         self.queue_open_forward_cleanup();
         self.tab_reorder.disconnect();
         self.tab_transfers.connection_lost();
-        self.link = Link::Restored(Instant::now());
+        self.control_state.restored_at(Instant::now());
         self.remote_control.await_view();
         let endpoint = self.endpoint().to_owned();
         cx.defer(move |cx| {
@@ -2578,7 +2574,7 @@ impl Workspace {
             self.probe_server_restart(cx);
             self.probe_transfer_support(cx);
         }
-        crate::sidebar_ssh::note_attachment(&self.server, ctl.ssh_attachment(connection));
+        crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
         let (restoring, restore_cancelled) = self.switches.reconnect(connection, self.shown_destroyed);
         let control_id = self.incarnation();
         if !restore_cancelled {
@@ -2746,7 +2742,7 @@ impl Workspace {
         let tab = SessionView::of(&self.view).active_window().and_then(|window| {
             let tab = crate::float_shelf::Tab::new(
                 self.control_state.accepted_epoch(),
-                &self.server,
+                self.control_state.endpoint(),
                 &self.session_id,
                 window.id()?,
             );
@@ -2855,22 +2851,22 @@ impl Workspace {
         {
             return;
         }
-        let paused = matches!(self.link, Link::Paused { .. });
-        let disconnected = matches!(self.link, Link::Disconnected { .. });
+        let paused = matches!(self.status(), Link::Paused { .. });
+        let disconnected = matches!(self.status(), Link::Disconnected { .. });
         if !paused && !disconnected {
             return;
         }
         self.choose_switch_target();
         // Claim the reopen before saving: adopting a merged host edit can also try to resume it.
-        self.link = Link::Connecting;
-        if paused && self.settings.set_host_paused(&self.server, false) {
+        self.control_state.begin_retry();
+        if paused && self.settings.set_host_paused(self.control_state.endpoint(), false) {
             self.save_settings(window, cx);
-            if !matches!(self.link, Link::Connecting) {
+            if !matches!(self.status(), Link::Connecting) {
                 return;
             }
         }
         if disconnected {
-            crate::host_link::reconnect(&self.server);
+            crate::host_link::reconnect(self.endpoint());
         }
         if let Some(target) = self.pending_attach.as_ref().and_then(attach_failure::PendingAttach::target) {
             self.resume_initial_attach(target, cx);
@@ -2878,7 +2874,7 @@ impl Workspace {
         }
         let old_root = cx.entity();
         let (rt, local_server, server, cli) =
-            (self.rt.clone(), self.local_server.clone(), self.server.clone(), self.started_via_cli_server);
+            (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
         let presentation = self.float_shelf.take_presentation();
         let diagnostics_destination_epoch = self.diagnostics_destination_epoch;
         let image_paste = self.image_paste.clone();
@@ -2905,10 +2901,10 @@ impl Workspace {
 
     /// Records the shown session as the one to reopen on the next launch.
     fn remember_shown(&self) {
-        if self.record_held || matches!(self.link, Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_)) {
+        if self.record_held || matches!(self.status(), Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_)) {
             return;
         }
-        crate::last_session::remember(&self.server, &self.session_id, &self.settings.remote_hosts);
+        crate::last_session::remember(self.endpoint(), &self.session_id, &self.settings.remote_hosts);
     }
 
     fn install_switched_view(

@@ -56,7 +56,7 @@ fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) 
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
     let connection = ctl.connection();
     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
-    ws.link = super::super::Link::Up;
+    crate::workspace::tests::mark_test_attached(ws);
     ws.view = focused_pane_view("com.superlogical.terminal.shell");
     ws.view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.terminal");
 }

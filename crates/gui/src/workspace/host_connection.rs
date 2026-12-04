@@ -175,7 +175,7 @@ impl Workspace {
         }
         let resume_session = (!self.shown_id().is_empty()).then(|| self.shown_id().to_owned());
         self.drop_connection(window, cx);
-        self.link = Link::Paused { host_name, resume_session };
+        self.control_state.pause(host_name, resume_session);
         self.prune_unused_ssh_tunnels(cx);
         let removed = !self.is_configured_target(self.endpoint());
         if removed {
@@ -245,7 +245,7 @@ impl Workspace {
         // the connection does.
         self.stop_all_forwards();
         self.drop_connection(window, cx);
-        self.link = Link::Disconnected { host_name, resume_session };
+        self.control_state.disconnect_here(host_name, resume_session);
         self.prune_unused_ssh_tunnels(cx);
         self.reset_sidebar_hosts();
         cx.notify();
@@ -261,6 +261,11 @@ impl Workspace {
     /// Reconnects this window to its host, for the banner's button.
     pub fn reconnect_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reconnect_here(window, cx);
+    }
+
+    /// Ends the banner's reconnected check once it has been shown for its full time.
+    pub(crate) fn expire_restored(&mut self, now: Instant) -> bool {
+        self.control_state.expire_restored(now)
     }
 
     #[cfg(test)]

@@ -603,7 +603,7 @@ impl Workspace {
             );
             self.switches.restore_fallback = Some(super::RestoreFallback { seq, host_name, failure });
         } else {
-            self.link = Link::StartupFailed(failure);
+            self.control_state.startup_failed(failure);
         }
     }
 
@@ -644,7 +644,7 @@ impl Workspace {
         let retry = failure.retry.clone();
         self.choose_switch_target();
         self.falls_back = false;
-        self.link = Link::Connecting;
+        self.control_state.begin_retry();
         Some(retry)
     }
 

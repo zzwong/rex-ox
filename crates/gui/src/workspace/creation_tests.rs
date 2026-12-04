@@ -135,7 +135,7 @@ async fn message_while_answering(
 
 fn install_creation_peer(ws: &mut Workspace, rt: &tokio::runtime::Runtime, listener: &TcpListener, ctl: &Control) {
     install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
-    ws.server = format!("http://{}", listener.local_addr().unwrap());
+    crate::workspace::tests::point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
     ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), ws.shown_id().to_owned()));
 }
 

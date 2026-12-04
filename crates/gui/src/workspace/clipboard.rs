@@ -280,7 +280,7 @@ pub(super) mod tests {
     use crate::{
         palette::Mode,
         workspace::{
-            Command, Link,
+            Command,
             tests::{
                 TestPeer, accept_test_stream_as, open_test_workspace, reinstall_test_control_at_accepted_epoch,
                 test_workspace_root, with_test_clipboard_workspace, with_test_workspace_using,
@@ -395,7 +395,7 @@ pub(super) mod tests {
         let workspace = handle.entity(cx).unwrap();
         workspace.update(cx, |ws, _| {
             peer.install(ws);
-            ws.server = format!("http://{}", peer.listener.local_addr().unwrap());
+            crate::workspace::tests::point_test_root_at(ws, format!("http://{}", peer.listener.local_addr().unwrap()));
             ws.session_id = "shown".into();
             // Clipboard events use control; this fixture doesn't open terminal data streams.
             ws.view = json!({"active_window_id": "front", "windows": [
@@ -580,8 +580,8 @@ pub(super) mod tests {
 
             handle
                 .update(cx, |ws, window, cx| {
-                    ws.link = Link::Up;
-                    ws.local_server = ws.server.clone();
+                    crate::workspace::tests::mark_test_attached(ws);
+                    ws.local_server = ws.endpoint().to_owned();
                     ws.note_pane_key();
                     ws.prompt_requested(
                         ws.accepted_epoch(),

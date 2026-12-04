@@ -38,7 +38,7 @@ use crate::{
     remote::Plan,
     term::Term,
     workspace::{
-        Command, Link, Msg, ShownLease, SwitchHandoff, Workspace,
+        Command, Msg, ShownLease, SwitchHandoff, Workspace,
         terminal_keys::{TEST_DOWN, TEST_UP},
         tests::{
             accept_test_stream_with_limit, reinstall_test_control_at_accepted_epoch, with_test_clipboard_workspace,
@@ -91,7 +91,7 @@ impl Peer {
 
     fn install(&self, ws: &mut Workspace) {
         ws.rt = self.rt.handle().clone();
-        ws.server = format!("http://{}", self.listener.local_addr().unwrap());
+        crate::workspace::tests::point_test_root_at(ws, format!("http://{}", self.listener.local_addr().unwrap()));
         ws.session_id = SESSION.into();
         ws.view = json!({"active_window_id": "w1", "windows": [{
             "window_id": "w1", "focused_block_id": A,
@@ -100,7 +100,7 @@ impl Peer {
                 {"block_id": B, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
             ]}],
         }]});
-        ws.link = Link::Up;
+        crate::workspace::tests::mark_test_attached(ws);
         crate::workspace::tests::bootstrap_test_control(ws, self.ctl.clone(), self.ctl.connection());
         ws.attachment_connection = ws.accepted_epoch();
         ws.input = Some(TerminalInput::new(self.ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));

@@ -8,7 +8,7 @@ use super::{Link, Workspace};
 impl Workspace {
     /// This root's endpoint, even while offline or switching hosts.
     pub(crate) fn endpoint(&self) -> &str {
-        &self.server
+        self.control_state.endpoint()
     }
 
     /// The installed handle, which may be down or on an unobserved socket.
@@ -21,7 +21,7 @@ impl Workspace {
     }
 
     pub(crate) fn status(&self) -> &Link {
-        &self.link
+        self.control_state.status()
     }
 
     /// The last socket accepted by the UI, not necessarily the live socket.

@@ -1105,3 +1105,43 @@ fn successful_restore_fallback_opens_this_computer_instead_of_the_panel() {
         },
     );
 }
+
+#[::core::prelude::v1::test]
+fn choosing_a_host_during_the_restore_fallback_shows_the_original_failure() {
+    with_test_workspace(
+        module_path!(),
+        "choosing_a_host_during_the_restore_fallback_shows_the_original_failure",
+        |template, cx| {
+            let rt = template.read(cx).unwrap().rt.clone();
+            let err = io::Error::from(io::ErrorKind::ConnectionRefused).into();
+            let failure = StartupFailure::classify(&err, Phase::Connect, original());
+            for falls_back in [false, true] {
+                let workspace = startup_fixture_at(cx, &rt, "https://remote.invalid");
+                workspace
+                    .update(cx, |ws, window, _| {
+                        ws.local_server = std::env::var("HOME").unwrap() + "/absent.sock";
+                        ws.falls_back = falls_back;
+                        ws.on_initial_failure(failure.clone());
+                        if falls_back {
+                            assert_eq!(ws.status(), &Link::Connecting, "the fallback is still preflighting");
+                            assert_eq!(ws.switches.host.as_ref().unwrap().address, ws.local_server);
+                        } else {
+                            assert_eq!(ws.status(), &Link::StartupFailed(failure.clone()));
+                        }
+                        let navigation = ws.choose_switch_target();
+                        assert_eq!(ws.status(), &Link::StartupFailed(failure.clone()), "falls_back={falls_back}");
+                        assert!(ws.switches.restore_fallback.is_none() && ws.switches.host.is_none());
+                        assert_eq!(ws.endpoint(), "https://remote.invalid");
+                        assert_eq!(ws.choose_switch_target(), navigation + 1);
+                        assert_eq!(ws.status(), &Link::StartupFailed(failure.clone()), "only the fallback's failure");
+                        assert_eq!(ws.claim_startup_retry(), Some(original()));
+                        assert_eq!(ws.status(), &Link::Connecting);
+                        ws.on_initial_failure(failure.clone());
+                        assert_eq!(ws.status(), &Link::StartupFailed(failure.clone()), "no second fallback");
+                        window.remove_window();
+                    })
+                    .unwrap();
+            }
+        },
+    );
+}

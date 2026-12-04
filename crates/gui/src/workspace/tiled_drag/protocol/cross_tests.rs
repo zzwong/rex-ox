@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::workspace::{
-    Link, ordered_queue,
+    ordered_queue,
     tests::{
         TestPeer,
         drag_resize::{next_request, reply, request},
@@ -432,7 +432,7 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                         ws.rt = rt.handle().clone();
                         ws.attachment_connection = connection;
                         ws.session_id = SESSION.into();
-                        ws.link = Link::Up;
+                        crate::workspace::tests::mark_test_attached(ws);
                         crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                         ws.msg_tx = msgs;
                         ws.ordered_tx = Some(ordered_tx);
@@ -556,7 +556,7 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                     ws.rt = rt.handle().clone();
                     ws.attachment_connection = connection;
                     ws.session_id = SESSION.into();
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     crate::workspace::tests::bootstrap_test_control_as(ws, ID, ctl.clone(), connection);
                     ws.view = owned(split("tab", false));
                     ws.revision = 4;

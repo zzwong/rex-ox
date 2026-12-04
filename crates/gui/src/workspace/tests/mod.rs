@@ -1,4 +1,5 @@
 pub(super) mod drag_resize;
+mod link_status;
 mod script_question_routing;
 mod tab_transition;
 
@@ -305,7 +306,7 @@ pub(crate) fn install_test_terminal_peer_with_report(
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
     let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
-    ws.server = format!("http://{}", listener.local_addr().unwrap());
+    point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
     install_test_terminal_control(ws, ctl, rt.handle().clone(), report);
     (rt, listener, peer)
 }
@@ -319,7 +320,7 @@ pub(crate) fn install_test_terminal_control(
 ) {
     ws.session_id = "fixture".into();
     ws.view = focused_pane_view("com.superlogical.terminal.shell");
-    ws.link = Link::Up;
+    mark_test_attached(ws);
     install_test_control(ws, ctl, rt, report);
 }
 
@@ -339,6 +340,25 @@ fn install_test_control(ws: &mut Workspace, ctl: Control, rt: Handle, report: im
     ws.attachment_connection = ws.accepted_epoch();
     ws.rt = rt;
     ws.input = Some(TerminalInput::new(ctl, ws.rt.clone(), report));
+}
+
+/// Point the root at a fixture's endpoint without replacing the root.
+pub(crate) fn point_test_root_at(ws: &mut Workspace, endpoint: impl Into<String>) {
+    ws.control_state.point_test_endpoint(endpoint.into());
+}
+
+/// Show the root as attached, as a finished bootstrap does, without running one.
+pub(crate) fn mark_test_attached(ws: &mut Workspace) {
+    ws.control_state.attached();
+}
+
+/// Hold the root on a paused or disconnected host with no session to resume.
+pub(crate) fn hold_test_root(ws: &mut Workspace, paused: bool, host_name: &str) {
+    if paused {
+        ws.control_state.pause(host_name.into(), None);
+    } else {
+        ws.control_state.disconnect_here(host_name.into(), None);
+    }
 }
 
 /// Install `ctl` as a new installation whose bootstrap accepted `connection`, without the
@@ -751,7 +771,7 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
         let session = workspace
             .update(cx, |ws, window, cx| {
                 ws.view = focused_pane_view("com.superlogical.terminal.shell");
-                ws.link = Link::Up;
+                mark_test_attached(ws);
                 bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                 ws.attachment_connection = ws.accepted_epoch();
                 let input = TerminalInput::new(ctl.clone(), rt.handle().clone(), move |err| {
@@ -1013,29 +1033,29 @@ fn resuming_a_paused_host_while_merging_a_rename_reopens_once() {
             workspace
                 .update(cx, |ws, window, cx| {
                     // Keep the replacement dial isolated and worker path delimiters out of the host label.
-                    ws.server = sockets.path().join("server.sock").to_str().unwrap().to_owned();
-                    ws.local_server = ws.server.clone();
+                    point_test_root_at(ws, sockets.path().join("server.sock").to_str().unwrap());
+                    ws.local_server = ws.endpoint().to_owned();
                     std::fs::write(
                         &path,
                         json!({"remote_hosts": [
-                            {"id": "test", "name": "Paused Host", "address": ws.server, "paused": true}
+                            {"id": "test", "name": "Paused Host", "address": ws.endpoint(), "paused": true}
                         ]})
                         .to_string(),
                     )
                     .unwrap();
                     ws.settings = Settings::load();
                     ws.settings_base = ws.settings.clone();
-                    ws.link = Link::Paused { host_name: "Paused Host".into(), resume_session: None };
+                    ws.control_state.pause("Paused Host".into(), None);
                     Settings::update_committed(|s| s.remote_hosts[0].name = "Renamed Host".into()).unwrap();
 
                     let navigation = ws.navigation;
                     ws.resume_paused_host(window, cx);
                     assert_eq!(ws.navigation, navigation + 1, "one reopen per Resume click");
-                    assert!(matches!(ws.link, Link::Connecting));
-                    assert_eq!(ws.settings.host_name(&ws.server).as_deref(), Some("Renamed Host"));
+                    assert!(matches!(ws.status(), Link::Connecting));
+                    assert_eq!(ws.settings.host_name(ws.endpoint()).as_deref(), Some("Renamed Host"));
                     let saved = Settings::read_committed().unwrap();
                     assert_eq!(ws.settings_base, saved);
-                    assert!(!saved.is_host_paused(&ws.server));
+                    assert!(!saved.is_host_paused(ws.endpoint()));
                 })
                 .unwrap();
         },
@@ -1110,8 +1130,8 @@ fn copy_debug_info_omits_the_connection_error() {
         app.update(|cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    ws.server = "ssh://fixture-user@private.example.invalid:2222/fixture/rex.sock".to_owned();
-                    ws.link = Link::Failed("Could not run fixture-command with token=fixture-secret".to_owned());
+                    point_test_root_at(ws, "ssh://fixture-user@private.example.invalid:2222/fixture/rex.sock");
+                    ws.control_state.gone("Could not run fixture-command with token=fixture-secret".to_owned());
                     ws.command_in(Command::CopyDebugInfo, window, cx);
                     let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
                     assert!(text.contains("\nEndpoint: Remote host (SSH)\nConnected: no\n"), "{text}");

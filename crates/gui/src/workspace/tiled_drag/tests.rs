@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     settings::{HeaderMode, ToolbarBehavior, ToolbarLayout},
     workspace::{
-        Link, Ordered, ordered_queue,
+        Ordered, ordered_queue,
         tests::{
             TestPeer,
             drag_resize::{down, input, motion, next_request, reply, request, up},
@@ -130,7 +130,7 @@ fn with_drag_app(
                 ws.settings.focus_follows_mouse = true;
                 ws.rt = rt.handle().clone();
                 ws.session_id = "s".into();
-                ws.link = Link::Up;
+                crate::workspace::tests::mark_test_attached(ws);
                 ws.attachment_connection = connection;
                 ws.pane_drop_methods = Some(protocol::MethodCache::test_methods(12, connection));
                 crate::workspace::tests::bootstrap_test_control_as(ws, 12, ctl, connection);

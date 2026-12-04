@@ -532,7 +532,7 @@ fn chrome_release_samples_the_endpoint_and_only_the_matching_revision_hands_back
                 .update(cx, |ws, _, _| {
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                     ws.motion = crate::motion::Style::Natural;
-                    ws.link = crate::workspace::Link::Up;
+                    crate::workspace::tests::mark_test_attached(ws);
                     ws.rt = rt.handle().clone();
                     ws.msg_tx = read_tx;
                     crate::workspace::tests::bootstrap_test_control_as(ws, CONTROL_ID, ctl.clone(), connection);
@@ -748,7 +748,7 @@ pub(in crate::workspace) fn with_divider_using(
         workspace
             .update(cx, |ws, _, _| {
                 ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
-                ws.link = crate::workspace::Link::Up;
+                crate::workspace::tests::mark_test_attached(ws);
                 ws.rt = rt.handle().clone();
                 ws.attachment_connection = ctl.connection();
                 let connection = ctl.connection();

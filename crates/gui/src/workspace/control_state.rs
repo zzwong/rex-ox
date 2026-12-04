@@ -1,13 +1,23 @@
-//! The installed control and the handshakes the UI has accepted on it.
+//! The installed control, the handshakes the UI has accepted on it, and the root's endpoint and
+//! connection status.
 //!
 //! Only a Back sampled live on the installed handle can advance the accepted epoch. Client
 //! continuity follows every observed handshake, including ones the UI skips, so a missed fresh
-//! client still ends it.
+//! client still ends it. The endpoint is fixed for the root, even while offline: a change of host
+//! replaces the root. The status changes only through the named transitions below.
+
+use std::time::{Duration, Instant};
 
 use rex_core::control::Control;
 
-#[derive(Default)]
+use super::{Link, attach_failure::StartupFailure};
+
+/// How long the banner shows its check after a reconnect.
+const RESTORED: Duration = Duration::from_millis(1800);
+
 pub(super) struct ControlState {
+    endpoint: String,
+    link: Link,
     ctl: Option<Control>,
     /// Distinguishes successive installations, whose handshake epochs start over.
     incarnation: u64,
@@ -45,6 +55,10 @@ pub(super) enum Back {
 }
 
 impl ControlState {
+    pub(super) fn opening(endpoint: String) -> Self {
+        Self { endpoint, link: Link::Connecting, ctl: None, incarnation: 0, accepted: 0, client_since: 0 }
+    }
+
     pub(super) fn begin_bootstrap(&mut self, connection: u64) -> Bootstrap {
         self.accepted = connection;
         self.client_since = connection;
@@ -89,6 +103,57 @@ impl ControlState {
         self.accepted = admitted.connection;
     }
 
+    pub(super) fn attached(&mut self) {
+        self.link = Link::Up;
+    }
+
+    pub(super) fn lost(&mut self, why: String) {
+        self.link = Link::Lost(why);
+    }
+
+    pub(super) fn gone(&mut self, why: String) {
+        self.link = Link::Failed(why);
+    }
+
+    pub(super) fn restored_at(&mut self, at: Instant) {
+        self.link = Link::Restored(at);
+    }
+
+    /// Ends the reconnected check once it has been shown for its full time. Drawing calls this,
+    /// so a window that isn't drawn keeps the check until it is.
+    pub(super) fn expire_restored(&mut self, now: Instant) -> bool {
+        let expired = matches!(self.link, Link::Restored(at) if now.duration_since(at) > RESTORED);
+        if expired {
+            self.link = Link::Up;
+        }
+        expired
+    }
+
+    pub(super) fn startup_failed(&mut self, failure: StartupFailure) {
+        self.link = Link::StartupFailed(failure);
+    }
+
+    /// Claims a retry or a reopen, before anything it triggers can see the old status.
+    pub(super) fn begin_retry(&mut self) {
+        self.link = Link::Connecting;
+    }
+
+    pub(super) fn pause(&mut self, host_name: String, resume_session: Option<String>) {
+        self.link = Link::Paused { host_name, resume_session };
+    }
+
+    pub(super) fn disconnect_here(&mut self, host_name: String, resume_session: Option<String>) {
+        self.link = Link::Disconnected { host_name, resume_session };
+    }
+
+    pub(super) fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub(super) fn status(&self) -> &Link {
+        &self.link
+    }
+
     pub(super) fn installed(&self) -> Option<&Control> {
         self.ctl.as_ref()
     }
@@ -113,6 +178,13 @@ impl ControlState {
         self.is_current(self.accepted).then_some(info.revision)
     }
 
+    /// Point a fixture's root at the listener it bound after building the root. Production
+    /// replaces the root to change host, which a fixture with an installed peer can't.
+    #[cfg(test)]
+    pub(super) fn point_test_endpoint(&mut self, endpoint: String) {
+        self.endpoint = endpoint;
+    }
+
     /// Accept the next socket's resumed Back without its handshake, so a fixture can move the
     /// accepted epoch past a socket that still answers. Only forward, as in production.
     #[cfg(test)]
@@ -127,17 +199,87 @@ impl ControlState {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::{Back, ControlState};
-    use crate::workspace::tests::{accept_test_peer, connect_test_peer};
+    use super::{Back, ControlState, Link, RESTORED};
+    use crate::workspace::{
+        attach_failure::{StartupFailure, Unconfirmed},
+        tests::{accept_test_peer, connect_test_peer},
+    };
+
+    const ENDPOINT: &str = "unix:///lab/fixture.sock";
+
+    enum Step {
+        Attached,
+        Lost,
+        Restored,
+        /// Draw the banner this long after the reconnect, and whether that ends the check.
+        Draw(Duration, bool),
+        Gone,
+        StartupFailed,
+        Retry,
+        Pause,
+        Disconnect,
+        Take,
+    }
+
+    #[test]
+    fn named_transitions_keep_the_endpoint_and_only_a_late_draw_ends_the_check() {
+        use Step::*;
+
+        let at = Instant::now();
+        let failure = StartupFailure::unconfirmed(Unconfirmed::Create);
+        let late = RESTORED + Duration::from_millis(1);
+        let lost = Link::Lost("dropped".into());
+        let gone = Link::Failed("closed".into());
+        let paused = Link::Paused { host_name: "Lab".into(), resume_session: Some("shown".into()) };
+        let disconnected = Link::Disconnected { host_name: "Lab".into(), resume_session: None };
+        // Each step and the status after it.
+        let rows = [
+            (Attached, Link::Up),
+            (Draw(late, false), Link::Up),
+            (Lost, lost.clone()),
+            (Draw(late, false), lost),
+            (Restored, Link::Restored(at)),
+            (Draw(Duration::ZERO, false), Link::Restored(at)),
+            (Draw(RESTORED, false), Link::Restored(at)),
+            (Draw(late, true), Link::Up),
+            (Draw(late, false), Link::Up),
+            (Gone, gone.clone()),
+            (Draw(late, false), gone),
+            (StartupFailed, Link::StartupFailed(failure.clone())),
+            (Retry, Link::Connecting),
+            (Pause, paused),
+            (Retry, Link::Connecting),
+            (Disconnect, disconnected.clone()),
+            (Take, disconnected),
+        ];
+        let mut state = ControlState::opening(ENDPOINT.into());
+        assert_eq!(state.status(), &Link::Connecting);
+        for (row, (step, status)) in rows.into_iter().enumerate() {
+            match step {
+                Attached => state.attached(),
+                Lost => state.lost("dropped".into()),
+                Restored => state.restored_at(at),
+                Draw(after, expires) => assert_eq!(state.expire_restored(at + after), expires, "row {row}"),
+                Gone => state.gone("closed".into()),
+                StartupFailed => state.startup_failed(failure.clone()),
+                Retry => state.begin_retry(),
+                Pause => state.pause("Lab".into(), Some("shown".into())),
+                Disconnect => state.disconnect_here("Lab".into(), None),
+                Take => assert!(state.take_for_disconnect().is_none()),
+            }
+            assert_eq!(state.status(), &status, "row {row}");
+            assert_eq!(state.endpoint(), ENDPOINT, "row {row}");
+        }
+    }
 
     /// One Back as the GUI observes it: epoch, wire `resumed`, live socket sampled, and the result
     /// as `Ok((client_since, continuous))`, `Err("skipped")` or `Err("duplicate")`.
     type Row = (u64, bool, Option<u64>, Result<(u64, bool), &'static str>);
 
     fn replay(rows: &[Row]) {
-        let mut state = ControlState::default();
+        let mut state = ControlState::opening(ENDPOINT.into());
         let _ = state.begin_bootstrap(1);
         for (step, &(connection, resumed, live, expected)) in rows.iter().enumerate() {
             let seen = match state.classify_back(connection, resumed, live) {
@@ -180,7 +322,7 @@ mod tests {
     #[test]
     fn skipped_back_does_not_hide_a_client_change() {
         for (wire_resumed, live) in [(false, Some(3)), (true, Some(3)), (false, None)] {
-            let mut state = ControlState::default();
+            let mut state = ControlState::opening(ENDPOINT.into());
             let _ = state.begin_bootstrap(1);
             assert_eq!(state.classify_back(2, wire_resumed, live), Back::Skipped);
             let Back::Accepted { admitted, client_since, continuous } = state.classify_back(3, true, Some(3)) else {
@@ -194,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_fresh_duplicate_updates_the_boundary_even_when_down() {
-        let mut state = ControlState::default();
+        let mut state = ControlState::opening(ENDPOINT.into());
         let _ = state.begin_bootstrap(1);
         state.accept_test_successor();
         assert_eq!(state.classify_back(2, false, None), Back::Duplicate);
@@ -209,7 +351,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let (ctl, _events, peer) = rt.block_on(connect_test_peer(&listener));
-        let mut state = ControlState::default();
+        let mut state = ControlState::opening(ENDPOINT.into());
         let bootstrap = state.begin_bootstrap(ctl.connection());
         assert_eq!((bootstrap.incarnation(), state.accepted_epoch()), (1, 1));
         assert!(state.installed().is_none() && !state.is_current(1), "the epochs come before the handle");

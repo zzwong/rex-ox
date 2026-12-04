@@ -68,13 +68,13 @@ fn two_panes() -> Value {
 
 fn attach(ws: &mut Workspace, rt: &Handle, ctl: Control, settings: &Settings, address: &str) {
     ws.local_server = LOCAL.into();
-    ws.server = address.into();
+    crate::workspace::tests::point_test_root_at(ws, address);
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
     ws.rt = rt.clone();
     let connection = ctl.connection();
     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
-    ws.link = Link::Up;
+    crate::workspace::tests::mark_test_attached(ws);
     ws.session_id = "s1".into();
     ws.view = two_panes();
 }
@@ -426,7 +426,7 @@ fn ambiguous_ssh_picker_row_is_refused() {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, _| {
-                    ws.server = BUILD.into();
+                    crate::workspace::tests::point_test_root_at(ws, BUILD);
                     ws.settings = settings.clone();
                     ws.remote_control = State::new(&settings, LOCAL, BUILD);
                     let settings = ws.perform_permissions(ws.accepted_epoch()).unwrap();

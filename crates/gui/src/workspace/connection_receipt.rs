@@ -1041,7 +1041,7 @@ mod receipt_tests {
                             cx.new(|cx| {
                                 let mut ws = test_workspace_root_at(rt.handle(), endpoint, window, cx);
                                 // Keep the shown root's status while omitting its transport.
-                                ws.link = Link::Up;
+                                crate::workspace::tests::mark_test_attached(&mut ws);
                                 ws
                             })
                         })

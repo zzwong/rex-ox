@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
 
@@ -16,7 +16,6 @@ pub(super) enum HostAway {
     Paused,
     Disconnected,
 }
-const RESTORED: Duration = Duration::from_millis(1800);
 
 fn status_chip(dot: Hsla, label: SharedString, tone: u32) -> Div {
     div()
@@ -46,8 +45,7 @@ impl Workspace {
             Link::Up => return None,
             Link::Restored(at) => {
                 let t = now.duration_since(*at);
-                if t > RESTORED {
-                    self.link = Link::Up;
+                if self.expire_restored(now) {
                     return None;
                 }
                 *animating = true;

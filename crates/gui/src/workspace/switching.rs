@@ -15,7 +15,7 @@ use rex_core::{
 use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
-use super::{Command, ExactSwitch, Link, RestoreFallback, ShownLease, Workspace};
+use super::{Command, ExactSwitch, RestoreFallback, ShownLease, Workspace};
 
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
@@ -484,7 +484,7 @@ impl Workspace {
         self.cancel_host_switch();
         self.connection_receipt.supersede(AttemptKind::Session);
         if let Some(fallback) = self.switches.restore_fallback.take() {
-            self.link = Link::StartupFailed(fallback.failure);
+            self.control_state.startup_failed(fallback.failure);
         }
         self.switches.choose();
         self.navigation

@@ -1,6 +1,6 @@
 use super::*;
 use crate::workspace::{
-    AttemptKey, Command, Link, RestoreAttach, SessionTarget, ShownLease, ordered_queue,
+    AttemptKey, Command, RestoreAttach, SessionTarget, ShownLease, ordered_queue,
     tests::{destroy_test_shown, install_test_switch},
 };
 use tokio::runtime::{Builder, Runtime};
@@ -26,7 +26,7 @@ fn install_at(
 ) -> (ordered_queue::OrderedRx, mpsc::UnboundedReceiver<Msg>) {
     install_navigation_peer(ws, ctl, snapshot, direct);
     ws.rt = rt.handle().clone();
-    ws.link = Link::Up;
+    crate::workspace::tests::mark_test_attached(ws);
     let (tx, worker) = ordered_queue::channel();
     ws.ordered_tx = Some(tx);
     let (tx, rx) = mpsc::unbounded_channel();

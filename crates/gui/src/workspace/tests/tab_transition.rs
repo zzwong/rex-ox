@@ -195,7 +195,7 @@ fn assert_next_source_frame(
 
 fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control) -> mpsc::UnboundedReceiver<Msg> {
     ws.rt = rt.handle().clone();
-    ws.link = Link::Up;
+    crate::workspace::tests::mark_test_attached(ws);
     ws.attachment_connection = ctl.connection();
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "source".into()));
     crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());

@@ -569,7 +569,7 @@ mod tests {
 
     use super::*;
     use crate::workspace::{
-        Attachments, Link, ordered_queue,
+        Attachments, ordered_queue,
         tests::{
             TestPeer,
             drag_resize::{reply, request},
@@ -749,7 +749,7 @@ mod tests {
                             ws.rt = rt.handle().clone();
                             ws.attachment_connection = connection;
                             ws.session_id = SESSION.into();
-                            ws.link = Link::Up;
+                            crate::workspace::tests::mark_test_attached(ws);
                             crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                             ws.pane_drop_methods = Some(MethodCache::test_methods(control_id, connection));
                             ws.revision = SessionView::of(&shown).revision();

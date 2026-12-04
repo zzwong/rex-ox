@@ -75,7 +75,10 @@ fn with_fixture(name: &str, test: impl FnOnce(&mut Fixture, &mut TestApp)) {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, _| {
-                    ws.server = format!("http://{}", listener.local_addr().unwrap());
+                    crate::workspace::tests::point_test_root_at(
+                        ws,
+                        format!("http://{}", listener.local_addr().unwrap()),
+                    );
                     install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| panic!("{error}"));
                     let blocks = ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
                     blocks[0]["owner"] = json!("fixture");

@@ -7,7 +7,10 @@ use crate::{
     settings::{HeaderMode, PaneStyle, ToolbarLayout},
     workspace::{
         Link, Workspace,
-        tests::{focused_pane_view, install_test_switch, test_workspace_root, with_test_workspace},
+        tests::{
+            focused_pane_view, hold_test_root, install_test_switch, mark_test_attached, test_workspace_root,
+            with_test_workspace,
+        },
     },
 };
 
@@ -107,7 +110,13 @@ fn strip_tracks_motion_and_release_without_a_terminal_stage() {
                     cx.new(|cx| {
                         let mut ws = test_workspace_root(&rt, window, cx);
                         // Exercise title chrome without opening a transport or changing host settings.
-                        ws.link = link.clone();
+                        match &link {
+                            Link::Up => mark_test_attached(&mut ws),
+                            Link::Paused { host_name, .. } => hold_test_root(&mut ws, true, host_name),
+                            Link::Disconnected { host_name, .. } => hold_test_root(&mut ws, false, host_name),
+                            _ => unreachable!(),
+                        }
+                        assert_eq!(ws.status(), &link);
                         ws
                     })
                 })

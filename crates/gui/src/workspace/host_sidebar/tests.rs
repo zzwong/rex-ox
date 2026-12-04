@@ -140,7 +140,7 @@ fn earlier_host_recovery_does_not_restart_a_settled_reveal() {
 
 fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
     use super::super::tests::{install_test_switch, test_workspace_root_at};
-    use crate::{motion::Style, sidebar_hosts::SidebarHostUpdate, workspace::Link};
+    use crate::{motion::Style, sidebar_hosts::SidebarHostUpdate};
     use gpui_kit::{App, AppContext, WindowOptions, px, size};
 
     super::super::tests::with_test_workspace_using(module_path!(), name, true, move |original, cx| {
@@ -152,7 +152,7 @@ fn check_first_inventory_reveal(name: &str, fresh_selection: bool) {
                     let mut ws = test_workspace_root_at(rt.handle(), "unix:///later-reveal-fixture.sock", window, cx);
                     ws.local_server = local;
                     // This fixture paints an attached sidebar without starting RPCs for the shown host.
-                    ws.link = Link::Up;
+                    crate::workspace::tests::mark_test_attached(&mut ws);
                     ws
                 })
             })
