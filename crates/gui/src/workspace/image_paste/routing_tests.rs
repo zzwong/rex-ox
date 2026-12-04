@@ -10,7 +10,9 @@ use std::{
 use super::reader::{FakeReader, Pending, Selection, Source};
 use futures::{SinkExt, StreamExt, channel::oneshot};
 use ghostty_vt::{Terminal, terminal::Options};
-use gpui_kit::{App, ClipboardItem, EntityInputHandler, Image, ImageFormat, KeyDownEvent, Keystroke, Modifiers};
+use gpui_kit::{
+    App, AppContext, ClipboardItem, EntityInputHandler, Image, ImageFormat, KeyDownEvent, Keystroke, Modifiers,
+};
 use gpui_linux::PaneClipboardError;
 use rex_core::{
     control::{self, Control},
@@ -37,9 +39,10 @@ use crate::{
     term::Term,
     workspace::{
         Command, Link, Msg, ShownLease, SwitchHandoff, Workspace,
+        terminal_keys::{TEST_DOWN, TEST_UP},
         tests::{
             accept_test_stream_with_limit, reinstall_test_control_at_accepted_epoch, with_test_clipboard_workspace,
-            with_test_workspace_then, with_test_workspace_using,
+            with_test_clipboard_workspace_configured, with_test_workspace_then, with_test_workspace_using,
         },
     },
 };
@@ -547,6 +550,169 @@ fn paste_reservation_cannot_cross_a_reconnect_after_target_validation() {
                     .unwrap();
             });
             peer.expect_quiet();
+        },
+    );
+}
+
+// Keep these red reproductions separate from the supported timing contract below.
+#[::core::prelude::v1::test]
+#[ignore = "requires Copy Mode type-ahead during a clipboard read"]
+fn slow_copy_mode_paste_holds_the_motion_and_its_commit() {
+    gated_copy_mode_paste("slow_copy_mode_paste_holds_the_motion_and_its_commit", "h", Ok(b"SECOND".to_vec()), false);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Copy Mode type-ahead during a clipboard read"]
+fn slow_copy_mode_paste_keys_and_release_precede_focus() {
+    gated_copy_mode_paste("slow_copy_mode_paste_keys_and_release_precede_focus", "h", Ok(b"SECOND".to_vec()), true);
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Copy Mode type-ahead during a clipboard read"]
+fn failed_copy_mode_paste_holds_enter_until_the_read_settles() {
+    gated_copy_mode_paste(
+        "failed_copy_mode_paste_holds_enter_until_the_read_settles",
+        "enter",
+        Err(PaneClipboardError::Read),
+        false,
+    );
+}
+
+#[::core::prelude::v1::test]
+#[ignore = "requires Copy Mode type-ahead during a clipboard read"]
+fn empty_copy_mode_paste_holds_enter_until_the_read_settles() {
+    gated_copy_mode_paste("empty_copy_mode_paste_holds_enter_until_the_read_settles", "enter", Ok(Vec::new()), false);
+}
+
+fn gated_copy_mode_paste(
+    test: &'static str,
+    next: &'static str,
+    result: Result<Vec<u8>, PaneClipboardError>,
+    interleave_focus: bool,
+) {
+    with_test_clipboard_workspace_configured(
+        module_path!(),
+        test,
+        |child, _| {
+            child.arg("--ignored");
+        },
+        move |workspace, app| {
+            let mut peer = Peer::new();
+            let (send, receive) = oneshot::channel();
+            let key = |chord, text: Option<&str>| KeyDownEvent {
+                keystroke: Keystroke { key_char: text.map(str::to_owned), ..Keystroke::parse(chord).unwrap() },
+                is_held: false,
+                prefer_character_input: false,
+            };
+            app.update(|cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("original clipboard".into()));
+                fake_reader(cx, [Selection::Text(fake_source(receive))]);
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        peer.install(ws);
+                        start_ordered(ws, &peer.ctl);
+                        let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
+                        terminal.vt_write(b"selected\r\nlive");
+                        if interleave_focus {
+                            terminal.vt_write(b"\x1b[>11u");
+                        }
+                        ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                        ws.focus.focus(window, cx);
+                        ws.command_in(Command::CopyMode, window, cx);
+                        for chord in ["k", "0", "v", "l", "l"] {
+                            ws.on_key_down(&key(chord, None), window, cx);
+                        }
+                        assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("sel"));
+                        ws.on_key_down(&key("ctrl-shift-v", None), window, cx);
+                    })
+                    .unwrap();
+            });
+            app.run_until_parked();
+            app.update(|cx| {
+                let mut press = |chord: &'static str, code: u32, typed: Option<&str>| {
+                    TEST_DOWN.set(Some(code));
+                    let event = key(chord, (chord != "enter").then_some(chord));
+                    let dispatch = cx
+                        .update_window(workspace.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                            window.dispatch_event(gpui_kit::PlatformInput::KeyDown(event), cx)
+                        })
+                        .unwrap();
+                    // The platform's ordinary text fallback calls the pane input handler.
+                    if let Some(typed) = typed.filter(|_| dispatch.propagate && !dispatch.default_prevented) {
+                        workspace
+                            .update(cx, |ws, window, cx| ws.replace_text_in_range(None, typed, window, cx))
+                            .unwrap();
+                    }
+                    TEST_DOWN.set(None);
+                };
+                press(next, if next == "h" { 43 } else { 36 }, (next == "h").then_some("h"));
+                if interleave_focus {
+                    press("j", 44, Some("é"));
+                    cx.update_window(workspace.into(), |_, window, cx| {
+                        TEST_UP.set(Some((43, Modifiers::default())));
+                        let event = gpui_kit::KeyUpEvent { keystroke: Keystroke::parse("h").unwrap() };
+                        window.dispatch_event(gpui_kit::PlatformInput::KeyUp(event), cx);
+                        TEST_UP.set(None);
+                    })
+                    .unwrap();
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            ws.submit_focus("session.focus_block", json!({"session_id": SESSION, "block_id": B}));
+                        })
+                        .unwrap();
+                }
+            });
+            app.run_until_parked();
+            peer.expect_quiet();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        assert_eq!(
+                            cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+                            Some("original clipboard")
+                        );
+                        assert!(ws.copy.is_some());
+                        assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("sel"));
+                    })
+                    .unwrap();
+            });
+            send.send(result).unwrap();
+            drive(app, &peer);
+            if next == "h" {
+                let write = peer.request("block.method");
+                assert_eq!(write["payload"]["block_id"], A);
+                assert_eq!(write["payload"]["args"]["data"], "SECOND");
+                peer.expect_quiet();
+                peer.reply(&write, json!({"payload": {}}));
+                let expect_key = |peer: &mut Peer, key, action, text| {
+                    let request = peer.request("client.key");
+                    assert!(request["payload"]["block_id"].as_str().is_none_or(|block| block == A));
+                    assert_eq!(request["payload"]["key"]["key"], key);
+                    assert_eq!(request["payload"]["key"]["action"], action);
+                    assert_eq!(request["payload"]["key"]["text"], text);
+                    peer.reply(&request, json!({"payload": {"handled": false}}));
+                };
+                expect_key(&mut peer, "h", "press", "h");
+                if interleave_focus {
+                    expect_key(&mut peer, "é", "press", "é");
+                    expect_key(&mut peer, "h", "release", "");
+                    let focus = peer.request("session.focus_block");
+                    assert_eq!(focus["payload"]["block_id"], B);
+                    peer.reply_with_focus(&focus, B);
+                }
+            }
+            peer.expect_quiet();
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, cx| {
+                        assert!(ws.copy.is_none());
+                        if next == "enter" {
+                            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("sel"));
+                        }
+                    })
+                    .unwrap();
+            });
         },
     );
 }

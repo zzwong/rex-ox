@@ -582,8 +582,13 @@ after a count such as `5k` where a count makes sense:
 | `y` or enter, `D` | Copy the selection, or the rest of the line, and leave |
 | escape, `q`, `ctrl+c` | Leave and restore the entry view; escape in Find only closes the bar |
 
-Keys copy mode doesn't use do what they do outside it. Typing or pasting
-into the pane leaves copy mode and returns to the live screen.
+Keys copy mode doesn't use do what they do outside it. Typing into the pane
+returns to the live screen. While Paste is reading the clipboard, the pane is
+still in copy mode, so a key copy mode uses (such as `h` or Enter) moves the
+cursor or copies the selection and never reaches the terminal. After Paste,
+wait for the COPY or VISUAL badge in the pane's corner to disappear before
+typing. If Paste can't read any text, copy mode stays on. Press Escape to
+leave it.
 
 A line that wrapped is one line to `0`, `$`, `D` and `f`. Each of these is
 also an action under the Mac app's name, such as `pane.copy_mode.search`,

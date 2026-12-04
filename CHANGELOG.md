@@ -181,8 +181,6 @@ launch is source only; older entries describe development before that launch.
 - rex-gui no longer hangs at startup when its settings file is not a regular file (#1131).
 - Close Pane leaves detached programs running when you close the last visible pane. Undo Close brings the pane back (#1115).
 - Paste into a pane uses the clipboard from when you pressed Paste, not a later copy, even while an earlier paste is still sending (#1116).
-- Paste into a pane uses the clipboard from when you pressed Paste, not a later copy, even while an earlier paste is still sending. In Copy Mode, keys you type while Paste reads the clipboard go to the terminal after the paste (#1116).
-- Paste into a pane uses the clipboard from when you pressed Paste, not a later copy, even while an earlier paste is still sending (#1116).
 - The left and right sidebars scroll just enough to show the tab you open or switch to, without undoing manual scrolling (#1111).
 - Drag the strip above the panes to move the window in left and right sidebar layouts, even with the sidebar collapsed (#1124).
 - Tab and session menus keep Enter and typing out of the shell. Use Up or Down to highlight an item, Enter to choose it, or Escape to dismiss the menu (#1109).
