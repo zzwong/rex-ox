@@ -252,8 +252,9 @@ async fn destruction_on_superseded_connection(second_resumed: bool) {
 #[tokio::test]
 async fn a_closed_stream_cannot_mark_its_restored_pane_as_closed() {
     let (mut app, _msgs, _peer, _, _) = recovery_fixture().await;
-    let (cancel, _rx) = watch::channel(());
-    app.streams.insert("b".into(), TerminalStream { id: 2, _cancel: cancel });
+    app.terminals.ensure_terminal("b", true, |_| watch::channel(()).0);
+    app.terminals.forget("b");
+    app.terminals.ensure_terminal("b", true, |_| watch::channel(()).0);
     app.on_data(QueuedData { generation: 2, message: DataMsg::Open { block: "b".into(), nonce: 3 } });
     app.on_data(QueuedData {
         generation: 1,

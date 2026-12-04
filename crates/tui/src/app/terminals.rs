@@ -1,0 +1,122 @@
+//! An installed subscription owns the right to deliver output for a block.
+//! A transport resume (or an ended stream) does not change that identity.
+//! An ended stream stays installed until a view drops the block or the
+//! closed-stream repair replaces it, so a restored block isn't connected twice.
+
+use std::collections::{HashMap, HashSet};
+
+use tokio::sync::watch;
+
+#[derive(Default)]
+pub(super) struct Terminals {
+    streams: HashMap<String, TerminalStream>,
+    // Queued data can outlive a session, but not its host's inbox.
+    next_stream: u64,
+}
+
+struct TerminalStream {
+    id: u64,
+    // Dropping the sole sender cancels even a backpressured subscription.
+    _cancel: watch::Sender<()>,
+}
+
+impl Terminals {
+    pub(super) fn matches(&self, block: &str, id: u64) -> bool {
+        self.streams.get(block).is_some_and(|current| current.id == id)
+    }
+
+    pub(super) fn ensure_terminal(
+        &mut self,
+        block: &str,
+        terminal_in_view: bool,
+        start: impl FnOnce(u64) -> watch::Sender<()>,
+    ) {
+        if !terminal_in_view || self.streams.contains_key(block) {
+            return;
+        }
+        self.next_stream += 1;
+        let id = self.next_stream;
+        let cancel = start(id);
+        self.streams.insert(block.to_owned(), TerminalStream { id, _cancel: cancel });
+    }
+
+    /// Recheck after the repair view was applied: it may have retired the stream.
+    pub(super) fn repair_if_still_installed(
+        &mut self,
+        block: &str,
+        id: u64,
+        terminal_in_view: bool,
+        start: impl FnOnce(u64) -> watch::Sender<()>,
+    ) {
+        if self.matches(block, id) {
+            self.forget(block);
+            self.ensure_terminal(block, terminal_in_view, start);
+        }
+    }
+
+    pub(super) fn forget(&mut self, block: &str) {
+        self.streams.remove(block);
+    }
+
+    pub(super) fn retain_terminals(&mut self, terminals: &HashSet<&str>) {
+        self.streams.retain(|block, _| terminals.contains(block.as_str()));
+    }
+
+    pub(super) fn reset_session(&mut self) {
+        self.stop_streams();
+    }
+
+    pub(super) fn stop_streams(&mut self) {
+        self.streams.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancellation_observer(&self, block: &str) -> watch::Receiver<()> {
+        self.streams[block]._cancel.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Factory(Vec<(u64, watch::Receiver<()>)>);
+
+    impl Factory {
+        fn start(&mut self) -> impl FnOnce(u64) -> watch::Sender<()> + '_ {
+            |id| {
+                let (sender, receiver) = watch::channel(());
+                self.0.push((id, receiver));
+                sender
+            }
+        }
+    }
+
+    #[test]
+    fn repair_can_only_replace_the_install_it_names() {
+        let mut terminals = Terminals::default();
+        let mut factory = Factory::default();
+        terminals.ensure_terminal("custom", false, factory.start());
+        terminals.ensure_terminal("a", true, factory.start());
+        terminals.ensure_terminal("a", true, factory.start());
+        terminals.ensure_terminal("b", true, factory.start());
+        assert_eq!(factory.0.iter().map(|&(id, _)| id).collect::<Vec<_>>(), [1, 2]);
+
+        terminals.retain_terminals(&HashSet::from(["a", "b"]));
+        assert!(!factory.0[0].1.has_changed().unwrap());
+        terminals.repair_if_still_installed("a", 1, true, factory.start());
+        terminals.repair_if_still_installed("a", 1, true, factory.start());
+        assert_eq!(factory.0.len(), 3);
+        assert!(terminals.matches("a", 3));
+        assert!(factory.0[0].1.has_changed().is_err());
+        assert!(!factory.0[1].1.has_changed().unwrap());
+        assert!(!factory.0[2].1.has_changed().unwrap());
+
+        terminals.repair_if_still_installed("a", 3, false, factory.start());
+        assert_eq!(factory.0.len(), 3);
+        assert!(!terminals.matches("a", 3));
+        assert!(factory.0[2].1.has_changed().is_err());
+        assert!(!factory.0[1].1.has_changed().unwrap());
+    }
+}

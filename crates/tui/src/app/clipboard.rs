@@ -168,7 +168,6 @@ mod tests {
     use super::*;
     use crate::{
         app::{
-            TerminalStream,
             test_peer::Peer,
             tests::{answer_program_status, host_reader, no_request},
         },
@@ -194,7 +193,7 @@ mod tests {
         });
         let mut app = App::new(endpoint, ctl, "shown".into(), (1, view), (80, 24), data_tx, msg_tx);
         for block in ["front", "back"] {
-            app.streams.insert(block.into(), TerminalStream { id: 1, _cancel: watch::channel(()).0 });
+            app.terminals.ensure_terminal(block, true, |_| watch::channel(()).0);
         }
         app.render_to(&mut Vec::new()).unwrap();
         for block in ["front", "back"] {
@@ -218,13 +217,12 @@ mod tests {
         app.forget_pane("front");
         app.render_to(&mut Vec::new()).unwrap();
 
-        let (cancel, _rx) = watch::channel(());
-        app.streams.insert("front".into(), TerminalStream { id: 2, _cancel: cancel });
+        assert!(app.terminals.matches("front", 3));
         let opened =
             |stream| QueuedData { generation: stream, message: DataMsg::Open { block: "front".into(), nonce: 1 } };
         app.on_data(opened(1));
         assert_eq!(app.on_clipboard_written(1, &copy), None);
-        app.on_data(opened(2));
+        app.on_data(opened(3));
         assert_eq!(app.on_clipboard_written(1, &copy), None);
         app.render_to(&mut Vec::new()).unwrap();
         assert_eq!(app.on_clipboard_written(1, &copy), Some("copy"));

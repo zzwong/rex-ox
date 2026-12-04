@@ -68,6 +68,7 @@ mod pointer;
 mod rearrange;
 mod script_questions;
 mod session_picker;
+mod terminals;
 mod transfer;
 
 use attach_attempts::{AttachAttempts, Checked, CleanupRequest, DetachState, Detached, LeftShown};
@@ -76,6 +77,7 @@ use display_fence::DisplayFence;
 use open_offer::Offer;
 use script_questions::ScriptQuestions;
 use session_picker::Picker as SessionPicker;
+use terminals::Terminals;
 
 /// The host's colors are asked for at most this often on focus.
 const THEME_RECHECK: Duration = Duration::from_secs(1);
@@ -280,11 +282,6 @@ enum Drag {
     Select { block: String, at: PanePoint },
 }
 
-struct TerminalStream {
-    id: u64,
-    _cancel: watch::Sender<()>,
-}
-
 struct App {
     launch_server: String,
     host_name: Option<String>,
@@ -301,9 +298,7 @@ struct App {
     closing: closing::Closing,
     navigation: navigation::Navigation,
     panes: HashMap<String, Pane>,
-    /// One per block being followed; dropping the sender ends its stream.
-    streams: HashMap<String, TerminalStream>,
-    next_stream: u64,
+    terminals: Terminals,
     requested_size: HashMap<String, (u16, u16)>,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
@@ -411,7 +406,7 @@ pub async fn run(server: String, launch: Launch<'_>) -> Result<()> {
             let (report, ()) = tokio::join!(transfer.shutdown(), async {
                 app.cancel_open();
                 app.cancel_script_question_before_close().await;
-                app.streams.clear();
+                app.terminals.stop_streams();
                 app.close_forwards().await;
             });
             let retired = app.retired.clone();
@@ -643,6 +638,23 @@ fn workspace(server: String, ctl: Control, session_id: String, view: (u64, Value
     (app, Inbox { data, messages })
 }
 
+fn terminal_start<'a>(
+    attachment: &'a AcceptedAttachment,
+    data_tx: &'a mpsc::Sender<QueuedData>,
+    block: &'a str,
+) -> impl FnOnce(u64) -> watch::Sender<()> + 'a {
+    move |generation| {
+        stream::spawn_bounded(
+            attachment.control().clone(),
+            attachment.endpoint().to_owned(),
+            attachment.session().to_owned(),
+            block.to_owned(),
+            generation,
+            data_tx.clone(),
+        )
+    }
+}
+
 impl Drop for App {
     fn drop(&mut self) {
         self.cancel_open();
@@ -650,7 +662,7 @@ impl Drop for App {
         self.clean_retired_forwards();
         self.tasks.abort_all();
         self.input.close();
-        self.streams.clear();
+        self.terminals.stop_streams();
         self.retired.close(self.attachment.control().clone());
     }
 }
@@ -779,8 +791,7 @@ impl App {
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
             panes: HashMap::new(),
-            streams: HashMap::new(),
-            next_stream: 0,
+            terminals: Terminals::default(),
             requested_size: HashMap::new(),
             pane_sizing,
             theme: None,
@@ -2156,17 +2167,19 @@ impl App {
                 self.on_view_reply(connection, view);
             }
             AppMsg::ClosedStreamView { connection, block, stream, view } => {
-                if !self.accepts(connection) || !self.is_current_stream(&block, stream) {
+                if !self.accepts(connection) || !self.terminals.matches(&block, stream) {
                     return;
                 }
                 let view = session::unwrap_view(view);
                 if view.is_object() && SessionView::of(&view).session_id().is_none_or(|id| id == self.attachment.session()) {
                     self.on_view(connection, view);
                     // A view can skip the removal if Undo Close has already restored the pane.
-                    if self.is_current_stream(&block, stream) {
-                        self.streams.remove(&block);
-                        self.ensure_stream(&block);
-                    }
+                    self.terminals.repair_if_still_installed(
+                        &block,
+                        stream,
+                        self.is_terminal(&block),
+                        terminal_start(&self.attachment, &self.data_tx, &block),
+                    );
                 }
             }
             AppMsg::PaneResized { connection, epoch, result } => self.pane_resized(connection, epoch, result),
@@ -2335,7 +2348,7 @@ impl App {
         self.leave_copy_mode();
         self.copy_leader = false;
         self.held_keys.clear();
-        self.streams.clear();
+        self.terminals.reset_session();
         self.panes.clear();
         self.requested_size.clear();
         self.themed.clear();
@@ -2351,7 +2364,7 @@ impl App {
         self.forget_pointer_targets(|target| target == block);
         self.clipboard.close_block(block);
         self.panes.remove(block);
-        self.streams.remove(block);
+        self.terminals.forget(block);
         self.forget_held_keys(block);
         self.requested_size.remove(block);
         self.themed.remove(block);
@@ -2552,7 +2565,7 @@ impl App {
             .filter(|block| session::is_terminal(block))
             .filter_map(|block| block["block_id"].as_str())
             .collect();
-        self.streams.retain(|block, _| terminals.contains(block.as_str()));
+        self.terminals.retain_terminals(&terminals);
         self.panes.retain(|block, _| terminals.contains(block.as_str()));
         self.held_keys.retain(
             |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
@@ -2650,17 +2663,13 @@ impl App {
         }
     }
 
-    fn is_current_stream(&self, block: &str, stream: u64) -> bool {
-        self.streams.get(block).is_some_and(|current| current.id == stream)
-    }
-
     fn on_data(&mut self, QueuedData { generation: stream, message: msg }: QueuedData) {
         let block = match &msg {
             DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
         };
         // A stream ended by a session switch or a closed block may still
         // have messages in flight.
-        if !self.is_current_stream(block, stream) {
+        if !self.terminals.matches(block, stream) {
             return;
         }
         if matches!(&msg, DataMsg::Open { .. }) && self.copy_mode.as_ref().is_some_and(|copy| copy.mode.block == *block)
@@ -2718,23 +2727,12 @@ impl App {
         self.attachment.view().block(block).is_some_and(|b| session::is_terminal(b.raw()))
     }
 
-    /// Starts following a block's output. Keep ended streams until the view
-    /// removes the block or confirms it has been restored.
     fn ensure_stream(&mut self, block: &str) {
-        if !self.is_terminal(block) || self.streams.contains_key(block) {
-            return;
-        }
-        self.next_stream += 1;
-        let stream = self.next_stream;
-        let cancel = stream::spawn_bounded(
-            self.attachment.control().clone(),
-            self.attachment.endpoint().to_owned(),
-            self.attachment.session().to_owned(),
-            block.to_owned(),
-            stream,
-            self.data_tx.clone(),
+        self.terminals.ensure_terminal(
+            block,
+            self.is_terminal(block),
+            terminal_start(&self.attachment, &self.data_tx, block),
         );
-        self.streams.insert(block.to_owned(), TerminalStream { id: stream, _cancel: cancel });
     }
 
     fn view_has_no_windows(&self) -> bool {
@@ -3401,6 +3399,98 @@ mod tests {
     use super::{test_peer::Peer, *};
 
     #[tokio::test]
+    async fn render_follows_only_terminals_once_even_after_stream_end() {
+        let mut view = json!({"session_id":"s", "revision":1, "windows":[{"layers":[{"blocks":[
+            {"block_id":"shell", "owner":"fixture"},
+            {"block_id":"custom", "flavor":"fixture.placeholder", "owner":"fixture"}
+        ]}]}]});
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view.clone()).await;
+        app.activity.sync(SessionView::of(&view), false);
+        let mut frame = Frame::new(80, 24);
+        let rect = Rect { x: 0, y: 0, w: 80, h: 23 };
+        let no_resize = Rect { h: 0, ..rect };
+        for _ in 0..2 {
+            app.render_pane("custom", rect, &mut frame, false, false);
+            app.render_pane("shell", no_resize, &mut frame, false, false);
+        }
+        let start = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(start["method"], "data.connect");
+        assert_eq!(start["payload"]["block_id"], "shell");
+        assert!(app.terminals.matches("shell", 1));
+        app.on_data(QueuedData {
+            generation: 1,
+            message: DataMsg::Closed { block: "shell".into(), why: "fixture end".into() },
+        });
+        view["revision"] = json!(2);
+        app.on_view(1, view);
+        app.render_pane("shell", no_resize, &mut frame, false, false);
+        assert!(app.terminals.matches("shell", 1));
+        assert_eq!(app.panes["shell"].error.as_deref(), Some("fixture end"));
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn a_current_repair_retires_a_stream_if_the_shown_block_is_not_terminal() {
+        let view = |revision, flavor| {
+            json!({"session_id":"s", "revision":revision, "windows":[
+                {"layers":[{"blocks":[{"block_id":"b", "flavor":flavor, "owner":"fixture"}]}]}
+            ]})
+        };
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view(1, session::SHELL_FLAVOR)).await;
+        app.ensure_stream("b");
+        let start = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(start["method"], "data.connect");
+        assert!(app.terminals.matches("b", 1));
+        // Seed the still-installed/non-terminal case without running view pruning.
+        app.attachment.show_opened(1, "s".into(), view(2, "fixture.placeholder"));
+        app.on_msg(AppMsg::ClosedStreamView {
+            connection: 1,
+            block: "b".into(),
+            stream: 1,
+            view: view(1, session::SHELL_FLAVOR),
+        });
+        assert!(!app.terminals.matches("b", 1));
+        assert!(!app.is_terminal("b"));
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn retiring_subscriptions_drops_only_their_installed_senders() {
+        let view = json!({"session_id":"s", "revision":1, "windows":[{"layers":[{"blocks":[
+            {"block_id":"a", "owner":"fixture"}, {"block_id":"b", "owner":"fixture"}
+        ]}]}]});
+        let (mut app, _, _peer, _, _) = recovery_fixture_with_view(view.clone()).await;
+        app.activity.sync(SessionView::of(&view), false);
+        app.ensure_stream("a");
+        app.ensure_stream("b");
+        let old = app.terminals.cancellation_observer("a");
+        let other = app.terminals.cancellation_observer("b");
+        app.on_msg(AppMsg::ClosedStreamView { connection: 1, block: "a".into(), stream: 1, view });
+        assert!(old.has_changed().is_err());
+        assert!(!other.has_changed().unwrap());
+        assert!(app.terminals.matches("a", 3));
+        let first_restore = app.terminals.cancellation_observer("a");
+        app.reset_panes();
+        assert!(first_restore.has_changed().is_err());
+        assert!(other.has_changed().is_err());
+        app.ensure_stream("a");
+        app.ensure_stream("b");
+        assert!(app.terminals.matches("a", 4));
+        let a = app.terminals.cancellation_observer("a");
+        let b = app.terminals.cancellation_observer("b");
+        app.terminals.stop_streams();
+        assert!(a.has_changed().is_err());
+        assert!(b.has_changed().is_err());
+        app.ensure_stream("a");
+        app.ensure_stream("b");
+        let a = app.terminals.cancellation_observer("a");
+        let b = app.terminals.cancellation_observer("b");
+        drop(app);
+        assert!(a.has_changed().is_err());
+        assert!(b.has_changed().is_err());
+    }
+
+    #[tokio::test]
     async fn restored_pane_replaces_the_closed_stream_even_if_the_removal_view_was_skipped() {
         for saw_removal in [true, false] {
             let (listener, endpoint) = Peer::listen().await;
@@ -3418,7 +3508,8 @@ mod tests {
             app.ensure_stream("b");
             let current = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
             assert_eq!(current["method"], "data.connect");
-            let old = app.streams["b"].id;
+            let old = 1;
+            assert!(app.terminals.matches("b", old));
             let opened =
                 |stream| QueuedData { generation: stream, message: DataMsg::Open { block: "b".into(), nonce: 1 } };
             let closed = |stream| QueuedData {
@@ -3435,7 +3526,7 @@ mod tests {
 
             if saw_removal {
                 app.on_view(1, json!({"session_id":"s", "revision":2, "windows":[]}));
-                assert!(!app.streams.contains_key("b"));
+                assert!(!app.terminals.matches("b", old));
                 assert!(!app.panes.contains_key("b"));
                 assert!(!app.requested_size.contains_key("b"));
                 assert!(!app.themed.contains("b"));
@@ -3446,11 +3537,15 @@ mod tests {
                 app.on_view(1, view.clone());
                 app.ensure_stream("b");
             }
+            if saw_removal {
+                // If the stale repair is accepted, this newer view would expose it.
+                view["revision"] = json!(4);
+            }
             peer.answer(&read, view).await;
             app.on_msg(tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap());
             assert_eq!(app.attachment.revision(), 3);
-            let restored = app.streams["b"].id;
-            assert_ne!(old, restored);
+            let restored = old + 1;
+            assert!(app.terminals.matches("b", restored));
             let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
             assert_eq!(request["method"], "data.connect");
             assert_eq!(request["payload"]["block_id"], "b");
@@ -4551,17 +4646,23 @@ mod tests {
     async fn retired_stream_events_cannot_change_a_replacement_pane() {
         let block = String::from("same-block");
         let view = json!({"windows":[{"layers":[{"blocks":[{"block_id":block,"flavor":session::SHELL_FLAVOR}]}]}]});
-        let (mut app, ..) = recovery_fixture_with_view(view).await;
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view).await;
         app.ensure_stream(&block);
-        let retired = app.streams[&block].id;
-        app.streams.clear();
+        let retired = 1;
+        assert!(app.terminals.matches(&block, retired));
+        let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(request["method"], "data.connect");
+        app.reset_panes();
         app.ensure_stream(&block);
-        let active = app.streams[&block].id;
+        let active = retired + 1;
+        assert!(app.terminals.matches(&block, active));
+        let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(request["method"], "data.connect");
 
         for msg in [
             DataMsg::Open { block: block.clone(), nonce: 1 },
             DataMsg::Chunk { block: block.clone(), bytes: b"\x1b]2;retired\x07".to_vec() },
-            DataMsg::Closed { block: block.clone(), why: "retired stream closed".into() },
+            DataMsg::Closed { block: block.clone(), why: rex_core::data::BLOCK_CLOSED.into() },
         ] {
             let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
             let mut pane = Pane::for_terminal(terminal).unwrap();
@@ -4581,6 +4682,7 @@ mod tests {
         });
         assert_eq!(app.panes[&block].title().as_deref(), Some("live"));
         assert!(app.dirty);
+        no_request(&mut peer).await;
     }
 
     #[tokio::test]

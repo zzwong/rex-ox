@@ -11,7 +11,7 @@ use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 use super::*;
 use crate::{
-    app::{Inbox, TerminalStream, test_peer::Peer},
+    app::{Inbox, test_peer::Peer},
     input::{Input, InputTarget, KeyInfo, Received},
     layout::place_window,
 };
@@ -44,7 +44,7 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
     app.placement = place_window(app.active_window().unwrap(), app.pane_area());
     for block in ["left", "right"] {
         app.panes.insert(block.into(), terminal());
-        app.streams.insert(block.into(), TerminalStream { id: 1, _cancel: tokio::sync::watch::channel(()).0 });
+        app.terminals.ensure_terminal(block, true, |_| tokio::sync::watch::channel(()).0);
     }
     (app, inbox, peer, listener, events)
 }
@@ -238,7 +238,7 @@ async fn replacing_a_stream_cancels_a_paste_and_the_click_waiting_behind_it() {
     input(&mut app, Event::Paste("sample".into()));
     mouse(&mut app, Down(Left), 44);
     mouse(&mut app, Up(Left), 44);
-    app.on_data(QueuedData { generation: 1, message: DataMsg::Open { block: "right".into(), nonce: 2 } });
+    app.on_data(QueuedData { generation: 2, message: DataMsg::Open { block: "right".into(), nonce: 2 } });
     app.panes.insert("right".into(), terminal());
     deliver(&mut app, &mut inbox, &mut events).await;
     peer.answer(&focus, json!({})).await;

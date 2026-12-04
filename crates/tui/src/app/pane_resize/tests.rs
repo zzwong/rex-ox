@@ -176,13 +176,13 @@ async fn terminal_resize_between_keys_cannot_select_a_newly_visible_divider() {
     assert_eq!((divider.before.as_str(), divider.after.as_str()), ("a", "b"));
 
     let (cancel, receiver) = tokio::sync::watch::channel(());
-    app.streams.insert("b".into(), crate::app::TerminalStream { id: 7, _cancel: cancel });
+    app.terminals.ensure_terminal("b", true, |_| cancel);
     let (mut reader, mut host) = host_reader(&mut app);
     tokio::time::timeout(Duration::from_secs(3), async {
         host_bytes(&mut app, &mut reader, &mut host, b"\x1d", 1).await;
         app.on_resize(201, 42);
         paint(&mut app);
-        assert!(app.is_current_stream("b", 7));
+        assert!(app.terminals.matches("b", 1));
         assert!(!receiver.has_changed().unwrap());
         host_bytes(&mut app, &mut reader, &mut host, b"L", 1).await;
         assert_eq!(app.status.as_deref(), Some(LAYOUT_CHANGED));

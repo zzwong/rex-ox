@@ -36,8 +36,7 @@ pub(super) fn type_bytes(app: &mut App, bytes: &[u8]) {
 #[tokio::test]
 async fn a_closed_stream_ends_a_kitty_hold_before_undo_close() {
     let (mut app, mut peer, _, _, _) = connect(true).await;
-    let (cancel, _receiver) = watch::channel(());
-    app.streams.insert("a".into(), TerminalStream { id: 1, _cancel: cancel });
+    app.terminals.ensure_terminal("a", true, |_| watch::channel(()).0);
 
     type_bytes(&mut app, b"\x1b[97u");
     let press = expect_key(&mut peer, Some("a"), "key_a", "press", "", "a").await;
