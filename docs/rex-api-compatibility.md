@@ -7,11 +7,23 @@ close. If the server's range excludes r20–r30, use a compatible client or
 server build; if it only misses a lowered `REX_OX_API_REVISION` offer, raise
 or remove the cap. rex-ox does not update or restart the server
 automatically. Version Info lists the negotiated revision separately from
-the client and server ranges. If rex-gui can't attach on launch, the
-[startup recovery panel](desktop-app.md#startup-recovery) shows the
-server's range when it reports one below the client floor. Stable Rex Server
+the client range and says when the server did not report its range. If
+rex-gui can't attach on launch, the [startup recovery
+panel](desktop-app.md#startup-recovery) shows the server's range when it
+reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r30 with both clients. Snapshot.2742
 selects r27, and Settings reports it as compatible with fewer features.
+
+If a server omits the upper bound, the clients use its selected revision as
+that bound. The selection still has to fit the client's offer. When the
+welcome includes neither a client ID nor a reconnect token, the clients can
+list and open sessions, but cannot take pane ownership, check which sessions
+they joined after a missing reply, or resume a lost control connection. Open
+the session again after a connection loss. The clients address terminal keys
+to the displayed pane when they know the destination. In rex-gui, wait for
+the pane to gain focus after a relative focus move before typing if the
+server cannot route keys by client focus. rex-gui uses local shortcuts when
+the server doesn't identify the client.
 
 See the [current Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md).
 

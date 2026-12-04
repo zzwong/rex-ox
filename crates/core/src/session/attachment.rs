@@ -550,14 +550,7 @@ pub async fn confirm_launch_target(
     let args = json!({"kinds": ["session"], "queries": [id]});
     let reply = match ctl.call_on_connection(connection, "target.resolve", args).await {
         Ok(reply) => reply,
-        Err(e)
-            if matches!(
-                control::rpc_error_code(&e),
-                Some(
-                    "method_not_found" | "unknown_method" | "unsupported_method" | "not_supported" | "revision_too_low"
-                )
-            ) =>
-        {
+        Err(e) if control::is_method_unavailable(&e) => {
             return Ok(if sessions.iter().any(|s| s.id == id) {
                 LaunchTarget::Session(id.to_owned())
             } else {

@@ -757,8 +757,13 @@ impl TerminalInput {
         key: Value,
         prefix: &[String],
     ) {
-        let payload = focus_key_payload(session_id, key, prefix);
-        self.shared.submit(connection, session_id, focused, vec![Item::key(payload, KeyPair::None, None)]);
+        if self.shared.ctl.is_unidentified_connection(connection) {
+            // Without a client ID, Rex may not route keys to this client's focus.
+            self.key_to_block_on_connection(connection, session_id, focused, key, prefix);
+        } else {
+            let payload = focus_key_payload(session_id, key, prefix);
+            self.shared.submit(connection, session_id, focused, vec![Item::key(payload, KeyPair::None, None)]);
+        }
     }
 
     /// Routes a key by server focus when no destination pane is known yet.
@@ -842,7 +847,7 @@ impl TerminalInput {
     ) -> Option<KeyHold> {
         let lane = LaneId::block(connection, focused);
         let mut payload = focus_key_payload(session_id, key, prefix);
-        if pin {
+        if pin || self.shared.ctl.is_unidentified_connection(connection) {
             payload["block_id"] = json!(focused);
         }
         self.submit_key(lane, session_id, payload, Some(physical), None, None)

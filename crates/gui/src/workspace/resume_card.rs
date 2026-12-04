@@ -395,7 +395,13 @@ impl Workspace {
         let inspection = model.inspect(&target.session, &target.block);
         let update = inspection.update;
         let reply = ctl.request_program_resume(target.generation, &target.session, &target.block);
-        let lookup = if reply.is_some() { Lookup::Pending } else { Lookup::None };
+        let lookup = if reply.is_some() {
+            Lookup::Pending
+        } else if ctl.program_resume_details_refused(target.generation) {
+            Lookup::Unavailable
+        } else {
+            Lookup::None
+        };
         self.resume_request_id += 1;
         let ticket = Ticket { target, update, id: self.resume_request_id };
         let requested = ticket.clone();

@@ -47,11 +47,15 @@ async fn an_exiting_client_dispatches_its_create_reconciliation() {
 }
 
 async fn exchange(args: &[&str], revision: u64, serve: impl AsyncFnOnce(&mut Peer)) -> Output {
+    exchange_within(args, revision, Duration::from_secs(5), serve).await
+}
+
+async fn exchange_within(args: &[&str], revision: u64, within: Duration, serve: impl AsyncFnOnce(&mut Peer)) -> Output {
     let (listener, endpoint) = Peer::listen().await;
     let mut command = cli(&endpoint);
     // Exercise CLI diagnostics even when anyhow backtraces are enabled.
     command.env("RUST_LIB_BACKTRACE", "1");
-    let (output, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (output, ()) = tokio::time::timeout(within, async {
         tokio::join!(command.args(args).output(), async {
             let mut peer = Peer::accept(&listener, revision, false).await;
             serve(&mut peer).await;
@@ -196,6 +200,48 @@ async fn json_listing_writes_only_ids_and_labels_in_server_order() {
         assert!(output.stderr.is_empty());
         assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
     }
+}
+
+#[tokio::test]
+async fn plain_listing_falls_back_when_the_passive_subscription_is_unavailable() {
+    let output = exchange(&["ls"], 24, async |peer| {
+        let subscribe = peer.next().await;
+        assert_eq!(subscribe["method"], "session.attach_all");
+        peer.send(json!({"type":"response", "id":subscribe["id"], "error":{"code":"method_not_found"}})).await;
+        let bootstrap = peer.next().await;
+        assert_eq!(bootstrap["method"], "session.bootstrap");
+        assert_eq!(bootstrap["payload"]["attach_session_ids"], json!([]));
+        peer.answer(&bootstrap, json!({"attach_all":{"sessions":[{"session_id":"session:A","label":"Fixture"}]}}))
+            .await;
+        let view = peer.next().await;
+        assert_eq!(view["method"], "session.view");
+        assert_eq!(view["payload"]["session_id"], "session:A");
+        peer.answer(&view, json!({"windows":[{}]})).await;
+    })
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Fixture  1 window    session:A\n");
+}
+
+#[tokio::test]
+async fn plain_listing_does_not_replace_an_unanswered_subscription() {
+    let output = exchange_within(&["ls"], 30, Duration::from_secs(20), async |peer| {
+        assert_eq!(peer.next().await["method"], "session.attach_all");
+    })
+    .await;
+    assert_failure(&output, 1, "the Rex server didn't answer");
+}
+
+#[tokio::test]
+async fn plain_listing_distinguishes_a_refusal_from_no_reply() {
+    let output = exchange(&["ls"], 30, async |peer| {
+        let subscribe = peer.next().await;
+        assert_eq!(subscribe["method"], "session.attach_all");
+        peer.send(json!({"type":"response", "id":subscribe["id"], "error":{"code":"forbidden"}})).await;
+    })
+    .await;
+    assert_failure(&output, 1, "refused the session listing request");
 }
 
 /// The plain listing is text for a terminal, so a label or ID that carries a

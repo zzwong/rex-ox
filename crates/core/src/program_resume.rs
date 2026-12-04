@@ -243,12 +243,30 @@ impl Model {
         self.0.updates.subscribe()
     }
 
+    pub(crate) fn details_refused(&self, generation: u64) -> bool {
+        self.0
+            .projection
+            .lock()
+            .unwrap()
+            .live
+            .as_ref()
+            .is_some_and(|live| live.generation == generation && live.details_refused)
+    }
+
+    pub(crate) fn refuse_details(&self, generation: u64) {
+        let mut projection = self.0.projection.lock().unwrap();
+        if let Some(live) = projection.live.as_mut().filter(|live| live.generation == generation) {
+            live.details_refused = true;
+        }
+    }
+
     pub(crate) fn connect(&self, generation: u64, revision: u64) {
         let mut projection = self.0.projection.lock().unwrap();
         if !projection.retired {
             projection.live = Some(Live {
                 generation,
                 revision,
+                details_refused: false,
                 last_seq: None,
                 update: 0,
                 sessions: HashMap::new(),
@@ -373,6 +391,7 @@ struct Projection {
 struct Live {
     generation: u64,
     revision: u64,
+    details_refused: bool,
     last_seq: Option<u64>,
     update: u64,
     sessions: HashMap<String, HashMap<String, Entry>>,

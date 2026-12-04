@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui_kit::EntityId;
-use rex_core::control::{Control, rpc_error_code};
+use rex_core::control::{Control, is_method_unavailable};
 use serde_json::{Value, json};
 
 use super::Running;
@@ -29,13 +29,7 @@ impl Target {
         match ctl.call_seq_on_connection(self.connection.generation, PORTS, args).await {
             Ok((reply, seq)) => (PortList::parse(&reply), Some(seq)),
             Err(e) => {
-                let status = match rpc_error_code(&e) {
-                    Some(
-                        "unsupported" | "not_supported" | "unsupported_method" | "revision_too_low"
-                        | "method_not_found" | "unknown_method",
-                    ) => Status::Unsupported,
-                    _ => Status::Failed,
-                };
+                let status = if is_method_unavailable(&e) { Status::Unsupported } else { Status::Failed };
                 (PortList::with_status(status), None)
             }
         }

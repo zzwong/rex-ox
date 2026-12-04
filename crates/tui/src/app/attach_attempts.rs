@@ -332,6 +332,10 @@ impl AttachAttempts {
             return Vec::new();
         }
         let ctl = attachment.control();
+        if ctl.client_on_connection(connection).is_none() {
+            // Without an identity, no inventory can confirm a late attach.
+            return Vec::new();
+        }
         let mut checks = Vec::new();
         self.cleanups.retain(|id, cleanup| {
             if !ctl.same_client_on_connection(cleanup.original, connection) {

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
 use super::{MAX_RECORDS, MIN_REVISION, Record, RecordContext};
-use crate::control::Control;
+use crate::control::{Control, is_method_missing};
 
 const METHOD: &str = "com.superlogical.terminal.program_resume_records";
 const MAX_COMMAND_ITEMS: usize = 64;
@@ -95,6 +95,11 @@ impl Budget {
 }
 
 impl Control {
+    /// Returns true once the server has reported that the details method is missing.
+    pub fn program_resume_details_refused(&self, connection: u64) -> bool {
+        self.program_resume().details_refused(connection)
+    }
+
     /// Starts one deliberate, connection-pinned lookup. There is no lookup on
     /// older revisions, and no retry. Errors may include server-supplied text;
     /// do not let it or the raw result reach the caller's diagnostics.
@@ -105,7 +110,8 @@ impl Control {
         block: &str,
     ) -> Option<impl Future<Output = Option<Details>> + Send + use<>> {
         let revision = self.connection_info()?.revision;
-        if revision < MIN_REVISION || self.connection() != connection {
+        if revision < MIN_REVISION || self.connection() != connection || self.program_resume_details_refused(connection)
+        {
             return None;
         }
         let deadline = Instant::now() + self.deadline(METHOD);
@@ -116,10 +122,18 @@ impl Control {
                 "session_id": session, "block_id": block, "args": {}
             }),
         );
+        let model = self.program_resume().clone();
         Some(async move {
-            let wire = timeout_at(deadline, response).await.ok()?.ok()?;
+            let result = timeout_at(deadline, response).await.ok()?;
             // A ready response can win a timeout poll after the deadline.
-            (Instant::now() < deadline).then(|| Details::decode(&wire, revision)).flatten()
+            if Instant::now() >= deadline {
+                return None;
+            }
+            // Other refusals can apply to just this pane, not the whole connection.
+            if result.as_ref().is_err_and(is_method_missing) {
+                model.refuse_details(connection);
+            }
+            Details::decode(&result.ok()?, revision)
         })
     }
 }

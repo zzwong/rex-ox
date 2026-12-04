@@ -10,7 +10,7 @@ use std::{
 use futures::{StreamExt, stream};
 use rex_core::{
     block_view::View,
-    control::{Control, Event, ProbeError, classify_probe_error},
+    control::{self, Control, Event, ProbeError, classify_probe_error},
     program::Process,
     prompt,
     session::{self, SessionEntry},
@@ -1180,7 +1180,21 @@ fn terminal_title(snapshot: &HostSnapshot, session: &str, block: &str) -> Option
 }
 
 async fn call(ctl: &Control, epoch: u64, method: &'static str, payload: Value) -> Result<Reply, ProbeError> {
-    ctl.call_seq_on_connection_within(epoch, method, payload, ANSWER_WITHIN).await.map_err(|e| classify_probe_error(&e))
+    let reply = ctl.call_seq_on_connection_within(epoch, method, payload, ANSWER_WITHIN).await;
+    if method == "session.attach_all" && reply.as_ref().is_err_and(control::is_method_unavailable) {
+        // A refusal rules out a subscription already in progress.
+        let (reply, seq) = ctl
+            .call_seq_on_connection_within(
+                epoch,
+                "session.bootstrap",
+                json!({"event_scope": "all", "attach_session_ids": []}),
+                ANSWER_WITHIN,
+            )
+            .await
+            .map_err(|e| classify_probe_error(&e))?;
+        return Ok((reply["attach_all"].clone(), seq));
+    }
+    reply.map_err(|e| classify_probe_error(&e))
 }
 
 fn parse_sessions(list: &Value) -> Result<Vec<SessionEntry>, ProbeError> {
@@ -2147,6 +2161,85 @@ mod tests {
             Err(ProbeError::TimedOut)
         );
         assert_eq!(calls.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_passive_subscription_uses_bootstrap_once() {
+        for code in ["method_not_found", "unknown_method", "unsupported_method"] {
+            passive_subscription(Some(code)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn unanswered_passive_subscription_does_not_use_bootstrap() {
+        passive_subscription(None).await;
+    }
+
+    async fn passive_subscription(refusal: Option<&str>) {
+        use futures::SinkExt;
+        use tokio_tungstenite::{
+            accept_hdr_async,
+            tungstenite::{
+                Message,
+                handshake::server::{Request, Response},
+            },
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let peer = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            #[allow(clippy::result_large_err)]
+            let mut ws = accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                response.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(response)
+            })
+            .await
+            .unwrap();
+            let read = |frame: Result<Message, _>| {
+                serde_json::from_str::<Value>(frame.unwrap().into_text().unwrap().as_str()).unwrap()
+            };
+            assert_eq!(read(ws.next().await.unwrap())["client"]["kind"], "other");
+            ws.send(Message::text(r#"{"type":"welcome","protocol":"rex.control.v1","api_revision":24,"limits":{"max_message_bytes":65536}}"#)).await.unwrap();
+            let initial = read(ws.next().await.unwrap());
+            assert_eq!(initial["method"], "session.attach_all");
+            let Some(code) = refusal else {
+                while let Some(Ok(message)) = ws.next().await {
+                    assert!(!message.is_text(), "unexpected request: {message}");
+                }
+                return;
+            };
+            ws.send(Message::text(json!({"type":"response", "id":initial["id"], "error":{"code":code}}).to_string()))
+                .await
+                .unwrap();
+            let fallback = read(ws.next().await.unwrap());
+            assert_eq!(fallback["method"], "session.bootstrap");
+            assert_eq!(fallback["payload"], json!({"event_scope":"all", "attach_session_ids":[]}));
+            ws.send(Message::text(
+                json!({"type":"response", "id":fallback["id"], "seq":7,
+                "payload":{"attach_all":{"sessions":[{"session_id":"s","label":"Fixture"}]}}})
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        };
+        let observe = async {
+            let (ctl, _events) = Control::connect_observer(&endpoint, "fixture").await.unwrap();
+            let result = call(&ctl, ctl.connection(), "session.attach_all", json!({"event_scope":"all"})).await;
+            if refusal.is_some() {
+                let (list, seq) = result.unwrap();
+                assert_eq!(parse_sessions(&list).unwrap(), [SessionEntry { id: "s".into(), label: "Fixture".into() }]);
+                assert_eq!(seq, 7);
+            } else {
+                assert_eq!(result, Err(ProbeError::TimedOut));
+            }
+            ctl.close();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(peer, observe);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

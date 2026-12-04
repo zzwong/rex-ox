@@ -280,6 +280,48 @@ async fn server_error_is_opaque_and_does_not_retry_the_inspection() {
 }
 
 #[tokio::test]
+async fn only_a_missing_method_disables_later_details_lookups() {
+    for (code, missing) in [("not_supported", false), ("method_not_found", true), ("unknown_method", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let peer = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = accept_hdr_async(stream, select_protocol).await.unwrap();
+            ws.next().await.unwrap().unwrap(); // HELLO
+            ws.send(Message::text(welcome(24, 0, 24, "fixture", false).to_string())).await.unwrap();
+            let read = |msg: Message| serde_json::from_str::<Value>(msg.to_text().unwrap()).unwrap();
+            let first = read(ws.next().await.unwrap().unwrap());
+            assert_eq!(first["method"], METHOD);
+            assert_eq!(first["payload"]["block_id"], BLOCK);
+            let refusal = json!({"type":"response", "id":first["id"], "error":{"code":code}});
+            ws.send(Message::text(refusal.to_string())).await.unwrap();
+            if !missing {
+                let next = read(ws.next().await.unwrap().unwrap());
+                assert_eq!(next["method"], METHOD);
+                assert_eq!(next["payload"]["block_id"], "other");
+                let response = json!({"type":"response", "id":next["id"], "payload":{"records":[]}});
+                ws.send(Message::text(response.to_string())).await.unwrap();
+            }
+            assert!(ws.next().await.unwrap().unwrap().is_close());
+        };
+        let client = async {
+            let (ctl, _events) = Control::connect_as(&endpoint, "fixture").await.unwrap();
+            let connection = ctl.connection();
+            assert!(ctl.request_program_resume(connection, SESSION, BLOCK).unwrap().await.is_none());
+            assert_eq!(ctl.program_resume_details_refused(connection), missing, "{code}");
+            let later = ctl.request_program_resume(connection, SESSION, "other");
+            if missing {
+                assert!(later.is_none());
+            } else {
+                assert!(later.unwrap().await.unwrap().records.is_empty());
+            }
+            ctl.close();
+        };
+        timeout(Duration::from_secs(2), async { tokio::join!(peer, client) }).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn deadline_drops_late_replies_without_retry() {
     for poll_first in [true, false] {
         deadline_drops_reply(poll_first).await;

@@ -1803,7 +1803,7 @@ impl App {
         let unsupported = matches!(model.state(&session, &block), State::Unsupported);
         let inspection = (!unsupported).then(|| model.inspect(&session, &block));
         let mut lines =
-            vec![if unsupported { "Program Resume is unavailable on this server revision" } else { "Loading…" }.into()];
+            vec![if unsupported { "Program Resume is unavailable on this server" } else { "Loading…" }.into()];
         if !unsupported {
             if let Some(reply) = self.attachment.control().request_program_resume(connection, &session, &block) {
                 let tx = self.msg_tx.clone();
@@ -1812,7 +1812,7 @@ impl App {
                     let _ = tx.send(AppMsg::Resume { id, records });
                 });
             } else {
-                lines = vec!["Program Resume lookup unavailable".into()];
+                lines = vec!["Program Resume details are unavailable".into()];
             }
         }
         self.overlay =
@@ -2162,7 +2162,13 @@ impl App {
             AppMsg::Rearranged(completion) => self.finish_rearrangement(completion),
             AppMsg::Resume { id, records } => {
                 if let Some(Overlay::Resume(view)) = self.overlay.as_mut().filter(|overlay| matches!(overlay, Overlay::Resume(r) if r.id == id && r.inspection.as_ref().is_some_and(Inspection::is_current))) {
-                    view.lines = records.map_or_else(|| vec!["Could not read Program Resume records".into()], |records| resume_lines(&records));
+                    view.lines = match records {
+                        Some(records) => resume_lines(&records),
+                        None if self.attachment.control().program_resume_details_refused(view.connection) => {
+                            vec!["Program Resume details are unavailable".into()]
+                        }
+                        None => vec!["Could not read Program Resume records".into()],
+                    };
                     view.scroll = 0;
                 }
             }
@@ -3377,9 +3383,21 @@ fn pane_point(r: Rect, x: u16, y: u16) -> PanePoint {
 /// Prints the server's sessions with how many windows each has.
 pub async fn list(server: &str) -> Result<()> {
     let (ctl, _events) = Control::connect(server).await.context("connecting to the Rex server")?;
-    // Reading views needs an attachment; this one joins no session.
-    ctl.call("session.attach_all", json!({"event_scope": "session"})).await?;
-    let sessions = list_sessions(&ctl).await?;
+    // Both subscriptions make views available without joining any session.
+    let sessions = match ctl.call("session.attach_all", json!({"event_scope": "session"})).await {
+        Ok(_) => list_sessions(&ctl).await,
+        Err(e) if control::is_method_unavailable(&e) => session::bootstrap(&ctl).await.map(|(sessions, _)| sessions),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| {
+        if control::is_outcome_unknown(&e) {
+            e
+        } else if control::rpc_error_code(&e).is_some() {
+            anyhow::anyhow!("Rex refused the session listing request")
+        } else {
+            anyhow::anyhow!("Could not list sessions. Check the host and try again.")
+        }
+    })?;
     if sessions.is_empty() {
         println!("no sessions");
     }
@@ -3621,6 +3639,17 @@ mod tests {
                 let request = peer.next().await;
                 assert_eq!(request["method"], "com.superlogical.terminal.program_resume_records");
                 assert_eq!(request["payload"]["block_id"], "block:00000000-0000-7000-8000-000000000001");
+                let request = if revision == 24 {
+                    peer.send(json!({"type":"response", "id":request["id"], "error":{"code":"not_supported"}})).await;
+                    app.on_msg(msgs.recv().await.unwrap());
+                    assert!(
+                        matches!(&app.overlay, Some(Overlay::Resume(r)) if r.lines == ["Could not read Program Resume records"])
+                    );
+                    app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
+                    peer.next().await
+                } else {
+                    request
+                };
                 peer.answer(&request, json!({"records":[{"program":"demo", "command":["demo", "secret-argument"], "trusted":true, "rule":"demo"}]})).await;
                 let msg = msgs.recv().await.unwrap();
                 app.on_msg(msg);

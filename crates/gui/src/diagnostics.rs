@@ -135,11 +135,13 @@ impl Report {
         };
         let mut summary = format!("rex-gui {}\n{server}", self.app_version_info());
         if let Some(info) = self.connection {
-            let _ = write!(
-                summary,
-                "\nNegotiated API r{} (server supports r{}–r{})",
-                info.revision, info.server_min_revision, info.server_max_revision
-            );
+            let _ = write!(summary, "\nNegotiated API r{}", info.revision);
+            if info.server_range_reported {
+                let _ =
+                    write!(summary, " (server supports r{}–r{})", info.server_min_revision, info.server_max_revision);
+            } else {
+                summary.push_str(" (server range not reported)");
+            }
         }
         summary
     }
@@ -237,6 +239,7 @@ mod tests {
             revision: 20,
             server_min_revision: 0,
             server_max_revision: 25,
+            server_range_reported: true,
             max_message_bytes: 1_048_576,
         });
         assert!(r.version_info().ends_with("Negotiated API r20 (server supports r0–r25)"));
@@ -250,6 +253,7 @@ mod tests {
             revision: 30,
             server_min_revision: 0,
             server_max_revision: 31,
+            server_range_reported: true,
             max_message_bytes: 1_048_576,
         });
         assert_eq!(
@@ -261,6 +265,19 @@ mod tests {
             )
         );
         assert!(!r.version_info().contains(SOCKET_PATH));
+    }
+
+    #[::core::prelude::v1::test]
+    fn version_info_does_not_claim_an_inferred_range() {
+        let mut r = report(None);
+        r.connection = Some(rex_core::control::ConnectionInfo {
+            revision: 24,
+            server_min_revision: 0,
+            server_max_revision: 24,
+            server_range_reported: false,
+            max_message_bytes: 65_536,
+        });
+        assert!(r.version_info().ends_with("Negotiated API r24 (server range not reported)"));
     }
 
     /// The toast's second line names both versions as they are, or says
@@ -300,6 +317,7 @@ mod tests {
             revision: 20,
             server_min_revision: 0,
             server_max_revision: 25,
+            server_range_reported: true,
             max_message_bytes: 1_048_576,
         });
         let text = r.debug_info();

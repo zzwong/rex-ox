@@ -86,9 +86,16 @@ impl Workspace {
         let (Some(ctl), Some(revision)) = (self.installed_control().cloned(), self.current_control_revision()) else {
             return;
         };
+        let epoch = self.accepted_epoch();
+        if ctl.is_unidentified_connection(epoch) {
+            // With no client to register, keep the local shortcuts.
+            if let Some(ready) = ready {
+                let _ = ready.send(());
+            }
+            return;
+        }
         self.keymap_request += 1;
         let request = self.keymap_request;
-        let epoch = self.accepted_epoch();
         let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
         if revision < rex_core::open_request::MIN_REVISION
             && let Some(actions) = req["actions"].as_array_mut()

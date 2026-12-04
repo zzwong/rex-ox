@@ -313,6 +313,20 @@ pub fn rpc_error_code(err: &anyhow::Error) -> Option<&str> {
     err.chain().find_map(|cause| rpc_failure(cause).map(|rpc| rpc.code.as_str()))
 }
 
+/// Whether the server reports an unknown RPC method, not a contextual refusal.
+pub fn is_method_missing(err: &anyhow::Error) -> bool {
+    matches!(rpc_error_code(err), Some("method_not_found" | "unknown_method"))
+}
+
+/// Whether the server refused the method as unavailable for this request.
+pub fn is_method_unavailable(err: &anyhow::Error) -> bool {
+    is_method_missing(err)
+        || matches!(
+            rpc_error_code(err),
+            Some("unsupported_method" | "not_supported" | "unsupported" | "revision_too_low")
+        )
+}
+
 /// Returns `(code, message)` when `err` came from a server RPC error response.
 pub fn rpc_error(err: &anyhow::Error) -> Option<(&str, &str)> {
     err.chain().find_map(|c| c.downcast_ref::<RpcFailure>().map(|rpc| (rpc.code.as_str(), rpc.message.as_str())))
@@ -362,6 +376,8 @@ pub struct ConnectionInfo {
     pub revision: u64,
     pub server_min_revision: u64,
     pub server_max_revision: u64,
+    /// False when we had to use the selected revision as the server's ceiling.
+    pub server_range_reported: bool,
     /// The largest message the server accepts; a larger request closes
     /// the connection.
     pub max_message_bytes: usize,
@@ -712,6 +728,12 @@ impl Control {
         let up = self.up.borrow();
         let (epoch, peer) = &*self.peer.borrow();
         (*up && *epoch == connection && !peer.client_id.is_empty()).then(|| peer.client_id.clone())
+    }
+
+    /// Whether the latest handshake was for this connection and omitted a client ID.
+    pub fn is_unidentified_connection(&self, connection: u64) -> bool {
+        let (epoch, peer) = &*self.peer.borrow();
+        *epoch == connection && peer.client_id.is_empty()
     }
 
     /// An address can now point to another server. Only a continuous resume
@@ -1223,26 +1245,36 @@ fn parse_welcome(text: &str, offered_max: u64) -> Result<Welcome> {
             .ok_or_else(|| CompatibilityError::new(format!("invalid {key} in the server welcome"), offered_max))
     };
     let revision = revision_field("api_revision", None)?;
-    // Older welcomes can omit the lower bound, which then means r0.
+    // An omitted lower bound means r0.
     let server_min_revision = revision_field("api_min_revision", Some(0))?;
-    let server_max_revision = revision_field("api_server_revision", None)?;
+    // With no advertised maximum, validate the selected revision against the offer.
+    let server_range_reported = welcome.get("api_server_revision").is_some();
+    let server_max_revision = revision_field("api_server_revision", Some(revision))?;
     let max_message_bytes = welcome["limits"]["max_message_bytes"]
         .as_u64()
         .map_or(MIN_MESSAGE_LIMIT, |n| usize::try_from(n).unwrap_or(usize::MAX));
     let lowest = API_MIN_REVISION.max(server_min_revision);
     let highest = offered_max.min(server_max_revision);
     if lowest > highest || revision != highest {
-        let mut error = CompatibilityError::new(
-            format!("server advertises r{server_min_revision}–r{server_max_revision} and selected r{revision}"),
-            offered_max,
-        );
-        if (server_min_revision..=server_max_revision).contains(&revision) {
+        let reason = if server_range_reported {
+            format!("server advertises r{server_min_revision}–r{server_max_revision} and selected r{revision}")
+        } else {
+            format!("server selected r{revision} without advertising its revision range")
+        };
+        let mut error = CompatibilityError::new(reason, offered_max);
+        if server_range_reported && (server_min_revision..=server_max_revision).contains(&revision) {
             error = error.with_server_range(server_min_revision, server_max_revision);
         }
         return Err(error.into());
     }
     Ok(Welcome {
-        info: ConnectionInfo { revision, server_min_revision, server_max_revision, max_message_bytes },
+        info: ConnectionInfo {
+            revision,
+            server_min_revision,
+            server_max_revision,
+            server_range_reported,
+            max_message_bytes,
+        },
         client_id: welcome["client"]["id"].as_str().unwrap_or_default().to_owned(),
         token: welcome["client"]["reconnect_token"].as_str().map(str::to_owned),
         resumed: welcome["client"]["resumed"].as_bool().unwrap_or(false),
@@ -1345,6 +1377,11 @@ impl Supervisor {
                 }
                 Ended::Dropped(why) => why,
             };
+            if self.role == Role::App && self.peer.borrow().1.client_id.is_empty() && self.token.is_none() {
+                // A connection without an identity cannot resume its attachments.
+                let _ = self.events.send(Event::Gone("Lost the connection to Rex. Open the session again.".into()));
+                return;
+            }
             let _ = self.events.send(Event::Lost(why));
             if self.role == Role::Observer {
                 return;
@@ -1480,6 +1517,7 @@ impl Supervisor {
                         let changed_pid = previous.local_pid.zip(peer.local_pid).is_some_and(|(a, b)| a != b);
                         if welcome.resumed
                             && self.token.is_some()
+                            && !peer.client_id.is_empty()
                             && previous.client_id == peer.client_id
                             && !changed_pid
                         {
@@ -1557,6 +1595,128 @@ pub(crate) mod tests {
         })
     }
 
+    const MINIMAL_WELCOME: &str =
+        r#"{"type":"welcome","protocol":"rex.control.v1","api_revision":24,"limits":{"max_message_bytes":65536}}"#;
+
+    #[tokio::test]
+    async fn minimal_welcome_connects_both_clients() {
+        use crate::session::{self, HostTarget};
+        let view = json!({"session_id":"s", "revision":1, "windows":[]});
+        for name in ["rex-tui", "rex-gui"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let attach_view = view.clone();
+            let peer = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_hdr_async(stream, select_protocol).await.unwrap();
+                let hello = next_request(&mut ws).await;
+                assert_eq!(hello["client"]["name"], name);
+                assert!(hello.get("reconnect_token").is_none());
+                ws.send(Message::text(MINIMAL_WELCOME)).await.unwrap();
+                let bootstrap = next_request(&mut ws).await;
+                assert_eq!(bootstrap["method"], "session.bootstrap");
+                assert_eq!(bootstrap["payload"]["attach_session_ids"], json!([]));
+                answer(&mut ws, &bootstrap, json!({"attach_all":{"sessions":[{"session_id":"s", "label":"Fixture"}]}}))
+                    .await;
+                let attach = next_request(&mut ws).await;
+                assert_eq!(attach["method"], "session.attach");
+                assert_eq!(attach["payload"]["session_id"], "s");
+                answer(&mut ws, &attach, json!({"view":attach_view})).await;
+                let key = next_request(&mut ws).await;
+                assert_eq!(key["method"], "client.key");
+                assert_eq!(key["payload"]["block_id"], "b", "the server cannot route by client focus");
+                assert_eq!(key["payload"]["key"]["key"], "arrow_down");
+                answer(&mut ws, &key, json!({"handled":true})).await;
+                if name == "rex-gui" {
+                    let details = next_request(&mut ws).await;
+                    assert_eq!(details["method"], "com.superlogical.terminal.program_resume_records");
+                    ws.send(Message::text(
+                        json!({"type":"response", "id":details["id"], "error":{"code":"method_not_found"}}).to_string(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                let detach = next_request(&mut ws).await;
+                assert_eq!(detach["method"], "session.detach");
+                assert_eq!(detach["payload"]["session_id"], "s");
+                answer(&mut ws, &detach, json!({})).await;
+            });
+            let (ctl, mut events, attached) = if name == "rex-tui" {
+                let (ctl, events) = Control::connect(&endpoint).await.unwrap();
+                let (rows, _) = session::bootstrap(&ctl).await.unwrap();
+                let attached = session::attach(&ctl, &rows[0].id).await.unwrap();
+                (ctl, events, attached)
+            } else {
+                let host = session::connect_host_target(
+                    &endpoint,
+                    name,
+                    Some("fixture"),
+                    HostTarget::Default,
+                    Duration::from_secs(3),
+                )
+                .await
+                .unwrap();
+                (host.ctl, host.events, host.view)
+            };
+            assert_eq!(attached, view);
+            assert_eq!(
+                ctl.connection_info().unwrap(),
+                ConnectionInfo {
+                    revision: 24,
+                    server_min_revision: 0,
+                    server_max_revision: 24,
+                    server_range_reported: false,
+                    max_message_bytes: 65_536
+                }
+            );
+            assert!(ctl.client_on_connection(ctl.connection()).is_none());
+            let input = crate::input::TerminalInput::new(ctl.clone(), tokio::runtime::Handle::current(), |_| {});
+            let key = crate::keys::RexKey::named("arrow_down").to_json();
+            if name == "rex-gui" {
+                input.physical_key(
+                    "s",
+                    "b",
+                    key,
+                    &[],
+                    crate::input::PhysicalKey { code: 116, pair_release: false },
+                    false,
+                );
+            } else {
+                input.key("s", Some("b"), key, &[]);
+            }
+            if name == "rex-gui" {
+                assert!(ctl.request_program_resume(1, "s", "b").unwrap().await.is_none());
+                assert!(ctl.program_resume_details_refused(1));
+                assert!(ctl.request_program_resume(1, "s", "b").is_none());
+            }
+            assert_eq!(ctl.call("session.detach", json!({"session_id":"s"})).await.unwrap(), json!({}));
+            peer.await.unwrap();
+            assert!(matches!(events.recv().await, Some(Event::Gone(_))));
+            assert!(events.recv().await.is_none());
+            assert_eq!(ctl.connection(), 1);
+        }
+    }
+
+    #[test]
+    fn minimal_welcome_validates_the_selection_and_present_bounds() {
+        let welcome = parse_welcome(MINIMAL_WELCOME, 27).unwrap();
+        assert!(welcome.token.is_none());
+        assert!(!welcome.resumed);
+        assert!(parse_welcome(MINIMAL_WELCOME, 23).is_err());
+        for (field, value) in [
+            ("api_revision", json!(19)),
+            ("api_revision", json!("24")),
+            ("api_min_revision", json!(25)),
+            ("api_server_revision", Value::Null),
+            ("api_server_revision", json!("24")),
+            ("api_server_revision", json!(25)),
+        ] {
+            let mut welcome: Value = serde_json::from_str(MINIMAL_WELCOME).unwrap();
+            welcome[field] = value;
+            assert!(parse_welcome(&welcome.to_string(), API_REVISION).is_err(), "{field}");
+        }
+    }
+
     #[test]
     fn welcome_validates_the_selected_revision_and_hides_peer_payloads() {
         let above = API_REVISION + 1;
@@ -1568,6 +1728,7 @@ pub(crate) mod tests {
                 revision: API_REVISION,
                 server_min_revision: 0,
                 server_max_revision: above,
+                server_range_reported: true,
                 max_message_bytes: 1_048_576
             }
         );
