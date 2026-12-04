@@ -804,6 +804,7 @@ impl Workspace {
             window.request_animation_frame();
         }
         drop(glyph_tiles);
+        self.trim_after_initial_paint(window, drawn, !moving);
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::finish_frame();
     }

@@ -111,6 +111,7 @@ mod settings_windows;
 mod shell_creation;
 pub(crate) use shell_creation::allows_startup_argv;
 mod startup_command;
+mod startup_trim;
 mod switching;
 mod tab_attention;
 pub(crate) use tab_attention::{MarkToggle, mark_toggle};
