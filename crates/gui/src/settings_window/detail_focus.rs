@@ -257,6 +257,24 @@ impl SettingsWindow {
         control.map_element(|d| self.detail_focus(handle).keyboard_only().track(d))
     }
 
+    /// Moves the keyboard onto `next` when `removed` is about to leave the tree.
+    ///
+    /// A secondary control that removes itself, such as the sidebar text size
+    /// reset turning into a spacer, keeps its focus handle but stops being a
+    /// Tab stop. Without this, the next Tab starts again from the top of
+    /// Settings instead of from where the user was.
+    pub(super) fn focus_after_removal(
+        &self,
+        removed: &FocusHandle,
+        next: FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if removed.is_focused(window) {
+            next.focus(window, cx);
+        }
+    }
+
     pub(super) fn reveal_detail_tab(&self, scroll: ScrollHandle, cx: &Context<Self>) -> Option<AnyElement> {
         Some(Self::render_tab_reveal(self.detail_tab_reveal.clone()?, scroll, RevealScope::Detail, cx))
     }

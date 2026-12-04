@@ -24,6 +24,7 @@ use super::{
 use crate::icons::{IconName, compact};
 
 use crate::{
+    a11y::Control,
     activity::TabMark,
     settings::{
         CHARACTER_SPACING_PCT, CHARACTER_SPACING_PX, CharacterSpacingUnit, FONT_SIZE_STEP, FONT_SIZES, FontFace,
@@ -42,16 +43,25 @@ use crate::{
 
 const STARTUP_COMMAND_APPLY: &str = "term-startup-command-apply";
 
+/// The Remove button of the fallback font at `idx`, in the order it is shown.
+fn fallback_remove_id(idx: usize) -> SharedString {
+    SharedString::from(format!("adv-fb-del-{idx}"))
+}
+
 impl SettingsWindow {
     fn sidebar_text_slider(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         const RESET: &str = "Use system text size";
+        const RESET_ID: &str = "if-sidebar-text-reset";
+        const SLIDER_ID: &str = "if-sidebar-text";
         let current = self.data.sidebar_text_size;
         let reset = div().size(px(22.0)).flex_shrink_0();
         let reset = if current == SidebarTextSize::System {
             reset.into_any_element()
         } else {
+            let gone = self.control_focus(RESET_ID, cx);
+            let slider = self.control_focus(SLIDER_ID, cx);
             let reset = reset
-                .id("if-sidebar-text-reset")
+                .id(RESET_ID)
                 .role(Role::Button)
                 .aria_label(RESET)
                 .flex()
@@ -61,13 +71,17 @@ impl SettingsWindow {
                 .cursor_pointer()
                 .hover(|s| s.bg(kit::control_hover(theme)))
                 .tooltip(kit::text_tooltip(RESET.into(), theme))
-                .on_click(cx.listener(|sw, _, _, cx| sw.set_sidebar_text_size(SidebarTextSize::System, cx)))
+                .on_click(cx.listener(move |sw, _, window, cx| {
+                    // The reset becomes a spacer here; leave the keyboard on the slider beside it.
+                    sw.focus_after_removal(&gone, slider.clone(), window, cx);
+                    sw.set_sidebar_text_size(SidebarTextSize::System, cx);
+                }))
                 .child(compact(IconName::RotateCcw));
-            crate::bounds::watching(self.secondary_element(reset, cx), "if-sidebar-text-reset").into_any_element()
+            crate::bounds::watching(self.secondary_element(reset, cx), RESET_ID).into_any_element()
         };
         div().flex().items_center().gap(px(8.0)).child(reset).child(
             kit::slider(
-                "if-sidebar-text",
+                SLIDER_ID,
                 "Sidebar text size",
                 SidebarTextSize::STOPS.len(),
                 current.stop(),
@@ -2286,28 +2300,8 @@ impl SettingsWindow {
         rows.extend(self.text_style_rows(theme, cx));
         let mut fallback_rows: Vec<AnyElement> = Vec::new();
         for (idx, fb) in self.data.font_fallbacks.iter().enumerate() {
-            fallback_rows.push(
-                self.row(
-                    fb,
-                    None,
-                    self.secondary_button(
-                        SharedString::from(format!("adv-fb-del-{idx}")),
-                        "Remove",
-                        ButtonStyle::Danger,
-                        true,
-                        theme,
-                        cx,
-                        cx.listener(move |sw, _, _, cx| {
-                            if idx < sw.data.font_fallbacks.len() {
-                                sw.data.font_fallbacks.remove(idx);
-                                sw.save_and_notify(cx);
-                            }
-                        }),
-                    ),
-                    theme,
-                )
-                .into_any_element(),
-            );
+            fallback_rows
+                .push(self.row(fb, None, self.fallback_remove_button(idx, theme, cx), theme).into_any_element());
         }
         let picker_open =
             self.menu_is_open("font-picker") && self.font_picker_target == super::FontPickerTarget::Fallback;
@@ -2343,6 +2337,36 @@ impl SettingsWindow {
             .child(kit::card(theme, rows))
             .child(kit::footnote("Used in order for characters the terminal font doesn't have.", theme))
             .into_any_element()
+    }
+
+    pub(super) fn fallback_remove_button(&self, idx: usize, theme: &Theme, cx: &mut Context<Self>) -> Control {
+        let id = fallback_remove_id(idx);
+        let gone = self.control_focus(id.clone(), cx);
+        // Keep focus in the list: the next row takes this ID, or the
+        // last row hands focus to the one above. A sole row hands off to Add.
+        let next = if idx + 1 < self.data.font_fallbacks.len() {
+            gone.clone()
+        } else if idx > 0 {
+            self.control_focus(fallback_remove_id(idx - 1), cx)
+        } else {
+            self.control_focus("adv-fb-add-btn", cx)
+        };
+        self.secondary_button(
+            id,
+            "Remove",
+            ButtonStyle::Danger,
+            true,
+            theme,
+            cx,
+            cx.listener(move |sw, _, window, cx| {
+                sw.focus_after_removal(&gone, next.clone(), window, cx);
+                if idx < sw.data.font_fallbacks.len() {
+                    sw.data.font_fallbacks.remove(idx);
+                    sw.save_and_notify(cx);
+                }
+            }),
+        )
+        .description(self.data.font_fallbacks[idx].clone())
     }
 
     fn text_style_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -11,6 +11,7 @@ use super::{
     pages_core::{EnumLabel, enum_dropdown},
 };
 use crate::{
+    a11y::Control,
     icons::IconName,
     links::CustomUri,
     selection_paint::SelectionPaint,
@@ -22,6 +23,10 @@ use crate::{
     themes,
     trusted_links::TrustedLinks,
 };
+
+pub(super) fn trusted_link_remove_id(uri: &str) -> ElementId {
+    (ElementId::from("trusted-link-remove"), uri.to_owned()).into()
+}
 
 impl EnumLabel for PanePaddingColor {
     fn label_str(self) -> &'static str {
@@ -451,7 +456,6 @@ impl SettingsWindow {
             .iter()
             .enumerate()
             .map(|(i, uri)| {
-                let remove = uri.clone();
                 div()
                     .min_h(px(40.0))
                     .px(px(14.0))
@@ -468,15 +472,7 @@ impl SettingsWindow {
                             .text_color(color(theme.text))
                             .child(uri.as_str().to_owned()),
                     )
-                    .child(self.secondary_button(
-                        ("trusted-link-remove", i),
-                        "Remove",
-                        ButtonStyle::Neutral,
-                        true,
-                        theme,
-                        cx,
-                        cx.listener(move |sw, _, _, cx| sw.remove_trusted_link(&remove, cx)),
-                    ))
+                    .child(self.trusted_link_remove_button(entries, i, theme, cx))
                     .into_any_element()
             })
             .collect();
@@ -484,6 +480,39 @@ impl SettingsWindow {
             kit::section_heading("Trusted links", true, theme).into_any_element(),
             kit::card(theme, rows).into_any_element(),
         ]
+    }
+
+    pub(super) fn trusted_link_remove_button(
+        &self,
+        entries: &[CustomUri],
+        i: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Control {
+        let uri = &entries[i];
+        let remove = uri.clone();
+        // Orca announces the next font when only the description changes, but
+        // not the next link. Use per-link IDs so Orca gets a focus change.
+        let id = trusted_link_remove_id(uri.as_str());
+        let gone = self.control_focus(id.clone(), cx);
+        let next = entries
+            .get(i + 1)
+            .or_else(|| i.checked_sub(1).and_then(|previous| entries.get(previous)))
+            .map_or_else(|| "term-link-btn".into(), |uri| trusted_link_remove_id(uri.as_str()));
+        let next = self.control_focus(next, cx);
+        self.secondary_button(
+            id,
+            "Remove",
+            ButtonStyle::Neutral,
+            true,
+            theme,
+            cx,
+            cx.listener(move |sw, _, window, cx| {
+                sw.focus_after_removal(&gone, next.clone(), window, cx);
+                sw.remove_trusted_link(&remove, cx);
+            }),
+        )
+        .description(uri.as_str().to_owned())
     }
 
     pub(super) fn reload_trusted_links(&mut self) {

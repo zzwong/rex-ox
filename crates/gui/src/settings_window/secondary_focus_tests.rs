@@ -133,3 +133,258 @@ fn general_tab_cycle_reaches_changelog_and_label_save() {
         },
     );
 }
+
+/// Writes `settings` the way a user's saved settings are on disk, so the
+/// window reads them back instead of only holding an unsaved copy.
+fn seed_settings(settings: &Settings) {
+    let path = Settings::settings_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    settings.save_to_path(&path).unwrap();
+}
+
+/// Opens Settings at `page` with `settings`, at the test's own socket.
+fn open_at(page: Page, settings: Settings, cx: &mut App) -> WindowHandle<SettingsWindow> {
+    let socket = Settings::settings_path().unwrap().with_file_name("local.sock");
+    let local = format!("unix://{}", socket.display());
+    open_with(
+        page,
+        false,
+        settings,
+        None,
+        local.clone(),
+        Default::default(),
+        crate::diagnostics::local(&local, false, true),
+        None,
+        cx,
+    )
+    .unwrap()
+}
+
+/// Activates a focused Settings control the way a keyboard does.
+fn press_enter(settings: &WindowHandle<SettingsWindow>, cx: &mut App) {
+    use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+    let keystroke = Keystroke::parse("enter").unwrap();
+    // The activation redraws the window, so it must not hold the view's lease.
+    cx.update_window(**settings, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    })
+    .unwrap();
+}
+
+fn draw(settings: &WindowHandle<SettingsWindow>, cx: &mut App) {
+    // Rebuild the Tab order and let the removal take effect before focus is checked.
+    cx.update_window(**settings, |_, window, cx| {
+        let _ = window.draw(cx);
+    })
+    .unwrap();
+}
+
+/// Tabs from a focused Search field until `focus_reset`'s control is focused,
+/// and returns that control's handle.
+fn tab_to(
+    settings: &WindowHandle<SettingsWindow>,
+    app: &mut gpui_kit::TestApp,
+    focus_reset: impl FnOnce(&SettingsWindow, &App) -> FocusHandle,
+    what: &str,
+) -> FocusHandle {
+    let mut found = None;
+    app.update(|cx| {
+        let handle = settings
+            .update(cx, |sw, window, cx| {
+                let search = sw.search_input.read(cx).focus_handle(cx);
+                let target = focus_reset(sw, cx);
+                search.focus(window, cx);
+                for _ in 0..240 {
+                    window.focus_next(cx);
+                    if target.is_focused(window) {
+                        return Some(target);
+                    }
+                }
+                None
+            })
+            .unwrap();
+        found = handle;
+    });
+    found.unwrap_or_else(|| panic!("{what} is not a Tab stop"))
+}
+
+#[::core::prelude::v1::test]
+fn sidebar_text_reset_hands_focus_to_its_slider_when_it_disappears() {
+    use crate::settings::{SidebarTextSize, ToolbarLayout};
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "sidebar_text_reset_hands_focus_to_its_slider_when_it_disappears",
+        |_, app| {
+            let settings = app.update(|cx| {
+                seed_settings(&Settings {
+                    toolbar_layout: ToolbarLayout::Left,
+                    sidebar_text_size: SidebarTextSize::Fourteen,
+                    ..Settings::default()
+                });
+                open_at(Page::Section(Section::Interface), Settings::load(), cx)
+            });
+            app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| draw(&settings, cx));
+            tab_to(&settings, app, |sw, cx| sw.control_focus("if-sidebar-text-reset", cx), "the sidebar text reset");
+            app.update(|cx| press_enter(&settings, cx));
+            app.update(|cx| draw(&settings, cx));
+            app.update(|cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        assert_eq!(sw.data.sidebar_text_size, SidebarTextSize::System);
+                        assert!(
+                            !sw.control_focus("if-sidebar-text-reset", cx).is_focused(window),
+                            "the spacer is not a stop"
+                        );
+                        assert!(
+                            sw.control_focus("if-sidebar-text", cx).is_focused(window),
+                            "focus moves to the slider the reset sat beside"
+                        );
+                        window.focus_next(cx);
+                        assert!(
+                            sw.control_focus("if-preserve-width", cx).is_focused(window),
+                            "Tab carries on from the slider, not from the top of Settings"
+                        );
+                    })
+                    .unwrap();
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn remove_buttons_describe_each_fallback_font_and_trusted_link() {
+    use crate::links::CustomUri;
+
+    fn description_of(button: impl Element) -> Option<String> {
+        let mut node = accesskit::Node::new(button.a11y_role().expect("Remove exports a role"));
+        button.write_a11y_info(&mut node);
+        assert_eq!(node.role(), accesskit::Role::Button);
+        assert_eq!(node.label(), Some("Remove"));
+        node.description().map(str::to_owned)
+    }
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "remove_buttons_describe_each_fallback_font_and_trusted_link",
+        |_, app| {
+            let fonts = ["Synthetic Mono", "Synthetic Sans", "Synthetic Serif"];
+            let links = ["synthetic://lab-alpha", "synthetic://lab-bravo", "synthetic://lab-charlie"];
+            let entries = links.map(|link| CustomUri::parse(link).unwrap());
+            app.update(|cx| {
+                let data = Settings { font_fallbacks: fonts.map(str::to_owned).into(), ..Settings::default() };
+                let settings = open_at(Page::AdvancedFont, data, cx);
+                settings
+                    .update(cx, |sw, _, cx| {
+                        let theme = Theme::kiln();
+                        let mut descriptions: Vec<_> = (0..fonts.len())
+                            .map(|i| description_of(sw.fallback_remove_button(i, &theme, cx)))
+                            .collect();
+                        descriptions.extend(
+                            (0..links.len())
+                                .map(|i| description_of(sw.trusted_link_remove_button(&entries, i, &theme, cx))),
+                        );
+                        let expected: Vec<_> =
+                            fonts.into_iter().chain(links).map(|value| Some(value.to_owned())).collect();
+                        assert_eq!(descriptions, expected, "fallback font and trusted link Remove descriptions");
+                    })
+                    .unwrap();
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn removing_fallback_fonts_keeps_focus_near_the_removed_row() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "removing_fallback_fonts_keeps_focus_near_the_removed_row",
+        |_, app| {
+            let fonts = ["Synthetic Mono", "Synthetic Sans", "Synthetic Serif"];
+            let settings = app.update(|cx| {
+                seed_settings(&Settings { font_fallbacks: fonts.map(str::to_owned).into(), ..Settings::default() });
+                open_at(Page::AdvancedFont, Settings::load(), cx)
+            });
+            app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| draw(&settings, cx));
+            tab_to(&settings, app, |sw, cx| sw.control_focus("adv-fb-del-1", cx), "the middle font's Remove");
+            for (remaining, focused, why) in [
+                (&[fonts[0], fonts[2]][..], "adv-fb-del-1", "middle row leaves focus on the next Remove"),
+                (&[fonts[0]][..], "adv-fb-del-0", "last of several rows leaves focus on the Remove above"),
+                (&[][..], "adv-fb-add-btn", "sole row leaves focus on Add"),
+            ] {
+                app.update(|cx| press_enter(&settings, cx));
+                app.update(|cx| draw(&settings, cx));
+                app.update(|cx| {
+                    settings
+                        .update(cx, |sw, window, cx| {
+                            assert_eq!(sw.data.font_fallbacks, remaining);
+                            assert!(sw.control_focus(focused, cx).is_focused(window), "{why}");
+                        })
+                        .unwrap();
+                });
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn removing_trusted_links_keeps_focus_near_the_removed_row() {
+    use super::pages_more::trusted_link_remove_id;
+    use crate::links::CustomUri;
+    use crate::trusted_links::TrustedLinks;
+
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "removing_trusted_links_keeps_focus_near_the_removed_row",
+        |_, app| {
+            let links = ["synthetic://lab-alpha", "synthetic://lab-bravo", "synthetic://lab-charlie"];
+            for link in links {
+                TrustedLinks::remember(&CustomUri::parse(link).unwrap()).unwrap();
+            }
+            let settings = app.update(|cx| open_at(Page::Section(Section::Terminal), Settings::default(), cx));
+            app.update(|cx| settings.update(cx, |_, window, _| window.activate_window()).unwrap());
+            app.update(|cx| draw(&settings, cx));
+            tab_to(
+                &settings,
+                app,
+                |sw, cx| sw.control_focus(trusted_link_remove_id(links[1]), cx),
+                "the middle link's Remove",
+            );
+            for (remaining, focused, why) in [
+                (
+                    &[links[0], links[2]][..],
+                    trusted_link_remove_id(links[2]),
+                    "middle row leaves focus on the next Remove",
+                ),
+                (
+                    &[links[0]][..],
+                    trusted_link_remove_id(links[0]),
+                    "last of several rows leaves focus on the Remove above",
+                ),
+                (&[][..], "term-link-btn".into(), "sole row leaves focus on Link handling"),
+            ] {
+                app.update(|cx| press_enter(&settings, cx));
+                app.update(|cx| draw(&settings, cx));
+                app.update(|cx| {
+                    settings
+                        .update(cx, |sw, window, cx| {
+                            let links = sw.trusted_links.as_ref().unwrap();
+                            assert!(links.iter().map(CustomUri::as_str).eq(remaining.iter().copied()), "{links:?}");
+                            assert!(sw.control_focus(focused, cx).is_focused(window), "{why}");
+                        })
+                        .unwrap();
+                });
+            }
+        },
+    );
+}
