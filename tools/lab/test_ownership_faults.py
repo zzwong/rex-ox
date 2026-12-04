@@ -5,8 +5,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from ownership_faults import appeared, input_matches, sized, taken
+from ownership_audit import identity_tag
+from ownership_faults import LateReplies, appeared, input_matches, sized, take_for_session, taken
 from ownership_fixture import Fixture
 from ownership_probe import ProbeFailure
 
@@ -41,6 +44,33 @@ class LateReplyOracleTests(unittest.TestCase):
         self.assertFalse(taken(f"conn 4 control up request session.own_block session=abc blocks={other}", q))
         self.assertTrue(sized(f"conn 4 control up request block.method/resize block={q} grid=101x14", q))
         self.assertFalse(sized(f"conn 4 control up request block.method/resize block={other} grid=101x14", q))
+
+    def test_take_for_session_distinguishes_other_requests_and_sessions(self):
+        session = "synthetic-session"
+        tag = identity_tag(session)
+        self.assertTrue(take_for_session(f"session.own_block session={tag} blocks=abc,def", session))
+        self.assertFalse(take_for_session(f"session.own_block session={tag}x blocks=abc", session))
+        self.assertFalse(take_for_session(f"session.attach session={tag}", session))
+
+    def test_wanted_attach_rejects_a_take_before_release(self):
+        case = LateReplies.__new__(LateReplies)
+        case.a, case.b, case.peer = MagicMock(), MagicMock(), MagicMock()
+        case.sessions = {"S": "synthetic-session"}
+        case.blocks = {"U": "u"}
+        case.live = {"Q"}
+        case.revisions = {"S": 2}
+        case.attest_focus = MagicMock()
+        case.checkpoint = MagicMock(return_value={})
+        gate = case.arm = MagicMock()
+        gate.return_value.release.side_effect = ProbeFailure("release reached")
+        case.painted_tokens = {"Q": "token"}
+        tag = identity_tag(case.sessions["S"])
+        case.a.requests.return_value = [f"session.own_block session={tag} blocks=abc"]
+        with patch("ownership_faults.View.read", return_value=SimpleNamespace(revision=1)), \
+             patch("ownership_faults.shown", return_value=True):
+            with self.assertRaisesRegex(ProbeFailure, "A claimed S before accepting the switch"):
+                case.wanted_attach()
+        gate.return_value.release.assert_not_called()
 
     def test_a_transient_obsolete_pane_is_not_hidden_by_the_final_bounds(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as directory:

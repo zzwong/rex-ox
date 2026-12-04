@@ -84,6 +84,11 @@ def sized(line, block):
     return f"control up request block.method/resize block={block} grid=" in line
 
 
+def take_for_session(summary, session):
+    """Whether a request summary takes blocks in the given session."""
+    return summary.startswith(f"session.own_block session={identity_tag(session)} blocks=")
+
+
 def taken(line, block):
     """Whether an audit line takes ownership of one block."""
     if "control up request session.own_block " not in line:
@@ -225,7 +230,7 @@ new GLib.MainLoop(null, false).run();"""
         grid = self.checkpoint("wanted-peer-closes-Q", "S", [a, b], {"P": b}, "P", [b])
         require(self.revisions["S"] > before, "peer close did not advance the view")
         require(shown(a.bounds.read(), [self.blocks["U"]], self.blocks["U"]), "A stopped showing U before release")
-        require("session.own_block session=" + identity_tag(s) not in a.requests(),
+        require(not any(take_for_session(summary, s) for summary in a.requests()),
                 "A claimed S before accepting the switch")
         q_token = self.painted_tokens["Q"]
         offset, released_at = a.bounds.path.stat().st_size, time.monotonic_ns()
