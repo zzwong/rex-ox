@@ -31,9 +31,13 @@ Check behavior changes in the [lab kit](docs/lab.md), which runs its own Rex ser
 
 Search the [open issues](https://github.com/zzwong/rex-ox/issues) before filing a [Bug report or Feature request](https://github.com/zzwong/rex-ox/issues/new/choose). Include the client version from `rex-gui --version` or `rex-tui --version`. When relevant, add the display backend (Wayland or X11), the Rex server version and the negotiated Rex API revision. In rex-gui, **Copy Version Info** in the command palette copies the versions and API revisions without host names. For bugs, give the smallest reproduction you can, using synthetic data.
 
-Share only evidence you have permission to share, and scrub it first. Never post private sessions, live terminal content, hostnames or host lists, home paths, credentials or keys, or raw logs.
-
 For a suspected vulnerability, follow [SECURITY.md](SECURITY.md) and use GitHub's private vulnerability reporting. Do not report security issues in public issues or pull requests.
+
+## Public posts and attachments
+
+Treat pull request descriptions, review comments, issues and attachments as public. Don't name private machines, hostnames, tailnets or accounts, or disclose home paths. Don't link to private evidence paths or describe private infrastructure or coordination. Never post credentials, keys, host lists or raw logs.
+
+Share only evidence you have permission to share. Attach only screenshots and clips from isolated labs using synthetic content. Never show real sessions, prompts or account names. Review the whole image or clip, including any audio. If you're unsure about any part, crop it or leave it out.
 
 ## Third-party material
 
@@ -43,4 +47,4 @@ Before you add or change third-party code, assets, fonts, generated data or othe
 
 Use a short title such as “Fix …” or “Add …”. The description becomes the squash commit message. Say what changed, why, how you tested it, and what you did not cover. Use a closing issue reference only if the change fully addresses the issue. Add an `Unreleased` entry in [the changelog](CHANGELOG.md) for user-visible changes.
 
-For UI changes, attach scrubbed screenshots to a comment, not the description. Add a short clip in a comment if the change involves motion or interaction. The same privacy rules apply to pull requests as to issues.
+For UI changes, attach reviewed lab screenshots to a comment, not the description. Add a short lab clip in a comment if the change involves motion or interaction.
