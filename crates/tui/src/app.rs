@@ -2902,6 +2902,21 @@ impl App {
                     self.bindings.shortcut(Command::Sessions),
                 ),
             );
+        } else if self.current_input_view().is_some()
+            && !self.navigation.pending()
+            && !self.announced.newer_than(&self.session_id, self.revision)
+            && self.view["windows"].as_array().is_some_and(Vec::is_empty)
+        {
+            ui::placeholder(
+                &mut f,
+                area,
+                "No windows in this session",
+                &format!(
+                    "{} for a new window · {} for sessions",
+                    self.bindings.shortcut(Command::NewWindow),
+                    self.bindings.shortcut(Command::Sessions),
+                ),
+            );
         }
         let tabs = if h > 1 { self.draw_status(&mut f, h - 1) } else { StatusTabs::default() };
         let connection = self.accepts(self.connection).then_some(self.connection);
@@ -4107,6 +4122,50 @@ mod tests {
         let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (80, 24), data_tx, msg_tx);
         app.render_to(&mut Vec::new()).unwrap();
         (app, msgs, first, listener, events)
+    }
+
+    #[tokio::test]
+    async fn empty_live_session_shows_recovery_shortcuts() {
+        let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
+        let paint = |app: &mut App| {
+            app.render_to(&mut Vec::new()).unwrap();
+            let frame = app.prev.as_ref().unwrap();
+            (0..frame.rows)
+                .map(|y| (0..frame.cols).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let hint = "No windows in this session";
+        let painted = paint(&mut app);
+        assert!(painted.contains(hint));
+        assert!(painted.contains(&format!("{} for a new window", app.bindings.shortcut(Command::NewWindow))));
+        assert!(painted.contains(&format!("{} for sessions", app.bindings.shortcut(Command::Sessions))));
+
+        app.bindings = Bindings::parse_fixture(br#"{"prefix":"ctrl+a","bindings":{"new-window":["v"]}}"#).unwrap();
+        let painted = paint(&mut app);
+        assert!(painted.contains("^a v for a new window"));
+        assert!(painted.contains("^a s for sessions"));
+
+        app.view_connection = None;
+        assert!(!paint(&mut app).contains(hint), "unconfirmed view");
+        app.view_connection = Some(app.connection);
+        app.offline = Some("fixture disconnected".into());
+        assert!(!paint(&mut app).contains(hint), "retained offline view");
+        app.offline = None;
+        app.announced.note(&app.session_id, app.revision + 1);
+        assert!(!paint(&mut app).contains(hint), "newer view announced");
+        app.announced = Announced::default();
+
+        app.closing.closed = true;
+        let painted = paint(&mut app);
+        assert!(painted.contains("Session closed"));
+        assert!(!painted.contains(hint));
+        app.closing.closed = false;
+
+        app.view.as_object_mut().unwrap().remove("windows");
+        assert!(!paint(&mut app).contains(hint), "missing windows list");
+        app.view["windows"] = json!([{ "window_id": "w", "layers": [] }]);
+        assert!(!paint(&mut app).contains(hint), "window exists without an active ID");
     }
 
     #[tokio::test]

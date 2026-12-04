@@ -121,6 +121,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
 - Diagnostics keeps device pairing details out of API Console replies and directs you to the Rex command line to manage devices (#1315).
 - Headings and other emphasized text stay bold in rex-gui when IBM Plex Sans is not installed and the system has a suitable fallback font.
 - Onboarding keeps all Appearance choices reachable in narrow panes, shows hover feedback on selected choices, and distinguishes a partial Rex Agent Skill install from a complete one.

@@ -229,6 +229,11 @@ impl Bindings {
         .with_context(|| format!("Local key bindings in {}", path.display()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn parse_fixture(bytes: &[u8]) -> Result<Self> {
+        Self::parse(bytes)
+    }
+
     fn parse(bytes: &[u8]) -> Result<Self> {
         // Require an object even though serde can also decode a struct from a sequence.
         ensure!(bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{'), "Expected a JSON object");
