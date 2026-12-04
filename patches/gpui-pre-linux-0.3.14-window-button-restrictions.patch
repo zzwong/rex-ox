@@ -48,10 +48,11 @@ index 59e321c5..e5e498dc 100644
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
 diff --git a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
-index 93d04002..840c35ef 100644
+index 884b84ac..c98e7c6f 100644
 --- a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
 +++ b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
-@@ -109,5 +109,7 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+@@ -110,7 +110,9 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         let sender = sender.clone();
          listeners.push(Box::pin(async move {
              while let Some(layout) = button_layout_changed.next().await {
 -                sender.send(button_layout(&layout?))?;
@@ -60,7 +61,9 @@ index 93d04002..840c35ef 100644
 +                }
              }
              anyhow::Ok(())
-@@ -185,5 +187,10 @@ fn button_layout(raw: &str) -> Event {
+         }));
+@@ -186,7 +188,12 @@ impl EventSource for XDPEventSource {
+ fn button_layout(raw: &str) -> Event {
      // A supplied layout can contain only unsupported buttons, such as menu or spacer.
      let empty = [None; MAX_BUTTONS_PER_SIDE];
 -    Event::ButtonLayout(WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty }))
@@ -72,3 +75,4 @@ index 93d04002..840c35ef 100644
 +    Event::ButtonLayout(layout)
  }
  
+ fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {

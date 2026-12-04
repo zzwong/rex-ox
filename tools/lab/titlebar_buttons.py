@@ -36,10 +36,16 @@ class Fixture(Lab):
         temp.write_text(value)
         temp.replace(path)
 
-    def start_portal(self, env):
-        self.spawn("portal", [sys.executable, "-I", "-B", str(Path(__file__).with_name("titlebar_portal.py")),
-                              str(self.dir / "button-layout")], env)
-        wait(lambda: "READY" in (self.dir / "logs/portal.log").read_text(), "private settings portal")
+    def env(self, **extra):
+        return super().env(FLATPAK_USER_DIR=self.dir / "flatpak", **extra)
+
+    def start_portal(self, env, *, role="portal", replace=False):
+        log = self.dir / "logs" / f"{role}.log"
+        ready = log.read_text().count("READY\n") if log.exists() else 0
+        path = self.dir / ("button-layout" if role == "portal" else role)
+        self.spawn(role, [sys.executable, "-I", "-B", str(Path(__file__).with_name("titlebar_portal.py")),
+                          str(path), *(["--replace"] if replace else [])], env)
+        wait(lambda: log.read_text().count("READY\n") > ready, "private settings portal")
 
     def spawn(self, role, argv, env, **kw):
         if role == "gnome-shell":

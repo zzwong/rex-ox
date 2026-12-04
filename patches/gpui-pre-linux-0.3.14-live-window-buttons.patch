@@ -114,24 +114,35 @@ index f46575e6..59e321c5 100644
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
 diff --git a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
-index 9b068365..93d04002 100644
+index 9b068365..884b84ac 100644
 --- a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
 +++ b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
-@@ -9,5 +9,5 @@ use futures::future::BoxFuture;
+@@ -1,3 +1,5 @@
++// Modified by the rex-ox project; see patches/README.md.
++
+ //! Provides a [calloop] event source from [XDG Desktop Portal] events
+ //!
+ //! This module uses the [ashpd] crate
+@@ -8,7 +10,7 @@ use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
+ use futures::future::BoxFuture;
  use smol::stream::StreamExt;
  
 -use gpui::{BackgroundExecutor, Task, WindowAppearance};
 +use gpui::{BackgroundExecutor, MAX_BUTTONS_PER_SIDE, Task, WindowAppearance, WindowButtonLayout};
  
  pub enum Event {
-@@ -17,5 +17,5 @@ pub enum Event {
+     WindowAppearance(WindowAppearance),
+@@ -16,7 +18,7 @@ pub enum Event {
+     CursorTheme(String),
      #[cfg_attr(feature = "x11", allow(dead_code))]
      CursorSize(u32),
 -    ButtonLayout(String),
 +    ButtonLayout(WindowButtonLayout),
  }
  
-@@ -67,9 +67,10 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+ /// Forwards desktop settings from the portal to the event loop.
+@@ -66,11 +68,12 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         sender.send(Event::CursorSize(initial_size as u32))?;
      }
  
 -    if let Ok(initial_layout) = settings
@@ -147,7 +158,9 @@ index 9b068365..93d04002 100644
 +        sender.send(button_layout(&initial_layout))?;
      }
  
-@@ -104,12 +105,9 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+     // Each listener runs until its stream or the channel closes. They're joined rather than
+@@ -103,14 +106,11 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         }));
      }
  
 -    if let Ok(mut button_layout_changed) = settings
@@ -162,7 +175,9 @@ index 9b068365..93d04002 100644
 +                sender.send(button_layout(&layout?))?;
              }
              anyhow::Ok(())
-@@ -184,4 +182,10 @@ impl EventSource for XDPEventSource {
+         }));
+@@ -183,6 +183,12 @@ impl EventSource for XDPEventSource {
+     }
  }
  
 +fn button_layout(raw: &str) -> Event {
@@ -173,3 +188,4 @@ index 9b068365..93d04002 100644
 +
  fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {
      match cs {
+         ColorScheme::PreferDark => WindowAppearance::Dark,

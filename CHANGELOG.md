@@ -125,6 +125,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Changing the desktop’s title-bar buttons no longer resizes the terminal while the sidebar toolbar is hidden. Open windows keep their buttons while desktop settings restart, then pick up the new layout or use the default if none is set.
 - Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
 - Show a note when a script question in rex-tui leaves out an unsupported item icon.
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.

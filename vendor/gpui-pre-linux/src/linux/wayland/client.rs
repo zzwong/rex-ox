@@ -1226,7 +1226,7 @@ impl WaylandConnection {
                     XDPEvent::ButtonLayout(layout) => {
                         if let Some(client) = client.0.upgrade() {
                             let mut client = client.borrow_mut();
-                            client.common.borrow_mut().button_layout = Some(layout);
+                            client.common.borrow_mut().button_layout = layout;
 
                             for window in client.windows.values_mut() {
                                 window.set_button_layout();

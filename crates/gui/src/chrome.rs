@@ -192,9 +192,11 @@ impl Render for Workspace {
         if sidebar_shown {
             overlay_groups[usize::from(layout.is_right())] = ButtonGroup::default();
         }
-        // Reserve a strip only for groups over the stage. Reveal stays an overlay
-        // so a pointer move does not resize the terminal.
-        let title_strip = self.settings.pane_headers != crate::settings::HeaderMode::Always
+        // Buttons that fold with the sidebar row use the same overlay policy as
+        // the folding toolbar. Only persistent groups can take space from the panes.
+        let transient_buttons = sidebar_shown && folds;
+        let title_strip = !transient_buttons
+            && self.settings.pane_headers != crate::settings::HeaderMode::Always
             && overlay_groups.iter().any(|group| group.width() > 0.0);
         self.toolbar.chrome_title_strip = title_strip;
         let (top, height, shown) = if sidebar_shown {
@@ -222,7 +224,12 @@ impl Render for Workspace {
                 });
             }
             let clip = div().absolute().top(px(top)).h(px(height * shown)).overflow_hidden();
-            let row = div().h(px(height)).mt(px(-height * (1.0 - shown))).flex().items_center();
+            let row = div()
+                .h(px(height))
+                .mt(px(-height * (1.0 - shown)))
+                .flex()
+                .items_center()
+                .when(transient_buttons, |row| row.bg(alpha(interface.chrome, self.settings.opacity)));
             let row =
                 if side == 0 { row.children(buttons).children(toggle) } else { row.children(toggle).children(buttons) };
             overlays.push(if side == 0 { clip.left(pad) } else { clip.right(pad) }.child(row));

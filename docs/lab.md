@@ -1009,6 +1009,18 @@ Close Pane and Close Window separately, checks Split Right beside Toggle
 Sidebar, and follows the selected tab as the buttons change width. Pass
 `--shots DIR` to keep the screenshots.
 
+Use `tools/lab/titlebar_followups.py` on X11 and GNOME Wayland with
+`--case folded` and `--case restart` in separate labs. The folded case checks
+that the terminal grid stays fixed through layout changes, reveal, and refold
+with a 180 px Right sidebar and hidden pane headers. The restart case checks
+that an open window keeps its buttons and PTY grid while the portal is
+absent, then follows the replacement's layout or uses the default if the
+replacement has no preference. It also releases a held reply from a former
+owner and checks that the buttons do not move. Pass `--revision` for the
+expected revision and `--cap` only to lower the offer. Pass `--shots DIR` to
+keep screenshots, and `--record FILE` for a short X11
+clip of reveal and refold.
+
 ## Accessibility tree
 
 GPUI exports an AT-SPI node only for an element with a role, so a control

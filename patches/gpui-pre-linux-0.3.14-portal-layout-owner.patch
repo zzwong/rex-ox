@@ -1,0 +1,201 @@
+diff --git a/vendor/gpui-pre-linux/src/linux/wayland/client.rs b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+index 1266922f..63abebdd 100644
+--- a/vendor/gpui-pre-linux/src/linux/wayland/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -1226,7 +1226,7 @@ impl WaylandConnection {
+                     XDPEvent::ButtonLayout(layout) => {
+                         if let Some(client) = client.0.upgrade() {
+                             let mut client = client.borrow_mut();
+-                            client.common.borrow_mut().button_layout = Some(layout);
++                            client.common.borrow_mut().button_layout = layout;
+
+                             for window in client.windows.values_mut() {
+                                 window.set_button_layout();
+diff --git a/vendor/gpui-pre-linux/src/linux/x11/client.rs b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+index 063a4ba4..885de3c2 100644
+--- a/vendor/gpui-pre-linux/src/linux/x11/client.rs
++++ b/vendor/gpui-pre-linux/src/linux/x11/client.rs
+@@ -687,7 +687,7 @@ impl X11Client {
+                             }
+                         }
+                         XDPEvent::ButtonLayout(layout) => {
+-                            client.with_common(|common| common.button_layout = Some(layout));
++                            client.with_common(|common| common.button_layout = layout);
+                             for window in client.0.borrow_mut().windows.values_mut() {
+                                 window.window.set_button_layout();
+                             }
+diff --git a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+index c98e7c6f..2d43cff8 100644
+--- a/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
++++ b/vendor/gpui-pre-linux/src/linux/xdg_desktop_portal.rs
+@@ -4,10 +4,13 @@
+ //!
+ //! This module uses the [ashpd] crate
+
++use std::pin::pin;
++
+ use ashpd::desktop::settings::{ColorScheme, Settings};
++use ashpd::zbus::{Connection, Proxy, fdo, zvariant::OwnedValue};
+ use calloop::channel::{Channel, Sender};
+ use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
+-use futures::future::BoxFuture;
++use futures::future::{self, BoxFuture, Either};
+ use smol::stream::StreamExt;
+
+ use gpui::{BackgroundExecutor, MAX_BUTTONS_PER_SIDE, Task, WindowAppearance, WindowButtonLayout};
+@@ -18,7 +21,7 @@ pub enum Event {
+     CursorTheme(String),
+     #[cfg_attr(feature = "x11", allow(dead_code))]
+     CursorSize(u32),
+-    ButtonLayout(WindowButtonLayout),
++    ButtonLayout(Option<WindowButtonLayout>),
+ }
+
+ /// Forwards desktop settings from the portal to the event loop.
+@@ -46,7 +49,14 @@ impl XDPEventSource {
+ }
+
+ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+-    let settings = Settings::new().await?;
++    let connection = Connection::session().await?;
++    let (settings, layout) =
++        future::join(listen_settings(&connection, sender.clone()), listen_button_layout(&connection, sender)).await;
++    settings.and(layout)
++}
++
++async fn listen_settings(connection: &Connection, sender: Sender<Event>) -> anyhow::Result<()> {
++    let settings = Settings::with_connection(connection.clone()).await?;
+
+     if let Ok(initial_appearance) = settings.color_scheme().await {
+         sender.send(Event::WindowAppearance(
+@@ -68,14 +78,6 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         sender.send(Event::CursorSize(initial_size as u32))?;
+     }
+
+-    const NS: &str = "org.gnome.desktop.wm.preferences";
+-    const KEY: &str = "button-layout";
+-    // Queue changes during the read, then deliver them after the snapshot.
+-    let layout_changed = settings.receive_setting_changed_with_args::<String>(NS, KEY).await;
+-    if let Ok(initial_layout) = settings.read::<String>(NS, KEY).await {
+-        sender.send(button_layout(&initial_layout))?;
+-    }
+-
+     // Each listener runs until its stream or the channel closes. They're joined rather than
+     // spawned, so that cancelling this future cancels them all.
+     let mut listeners: Vec<BoxFuture<'_, anyhow::Result<()>>> = Vec::new();
+@@ -106,18 +108,6 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+         }));
+     }
+
+-    if let Ok(mut button_layout_changed) = layout_changed {
+-        let sender = sender.clone();
+-        listeners.push(Box::pin(async move {
+-            while let Some(layout) = button_layout_changed.next().await {
+-                if let Ok(layout) = layout {
+-                    sender.send(button_layout(&layout))?;
+-                }
+-            }
+-            anyhow::Ok(())
+-        }));
+-    }
+-
+     let mut appearance_changed = settings.receive_color_scheme_changed().await?;
+     listeners.push(Box::pin(async move {
+         while let Some(scheme) = appearance_changed.next().await {
+@@ -134,6 +124,78 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
+     Ok(())
+ }
+
++const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
++const SETTINGS_INTERFACE: &str = "org.freedesktop.portal.Settings";
++
++async fn listen_button_layout(connection: &Connection, sender: Sender<Event>) -> anyhow::Result<()> {
++    let portal = Proxy::new(connection, "org.freedesktop.portal.Desktop", PORTAL_PATH, SETTINGS_INTERFACE).await?;
++    let dbus = fdo::DBusProxy::new(connection).await?;
++    let mut owners = portal.receive_owner_changed().await?;
++    loop {
++        // Subscribe before resolving the first owner. Resolve again after each
++        // notification; the owner in a queued signal may already have left.
++        let owner = match dbus.get_name_owner(portal.destination().clone()).await {
++            Ok(owner) => Some(owner),
++            // A restart can leave the name unowned. Keep the current layout
++            // until the next owner can report whether it has a preference.
++            Err(fdo::Error::NameHasNoOwner(_)) => None,
++            Err(error) => return Err(error.into()),
++        };
++        let follow = async {
++            if let Some(owner) = owner {
++                follow_button_layout(&dbus, &portal, owner.as_str(), &sender).await?;
++            }
++            anyhow::Ok(())
++        };
++        // A new owner must not wait for a stalled Read on the old connection.
++        match future::select(owners.next(), pin!(follow)).await {
++            Either::Left((Some(_), _)) => continue,
++            Either::Left((None, _)) => break,
++            Either::Right((result, next)) => {
++                result?;
++                if next.await.is_none() {
++                    break;
++                }
++            }
++        }
++    }
++    Ok(())
++}
++
++async fn follow_button_layout(
++    dbus: &fdo::DBusProxy<'_>,
++    portal: &Proxy<'_>,
++    owner: &str,
++    sender: &Sender<Event>,
++) -> anyhow::Result<()> {
++    const NS: &str = "org.gnome.desktop.wm.preferences";
++    const KEY: &str = "button-layout";
++    let settings = Proxy::new(portal.connection(), owner, PORTAL_PATH, SETTINGS_INTERFACE).await?;
++    // Queue changes from this owner during Read, then apply them after its snapshot.
++    let mut changes = settings.receive_signal_with_args("SettingChanged", &[(0, NS), (1, KEY)]).await?;
++    let snapshot = settings.call::<_, _, OwnedValue>("Read", &(NS, KEY)).await;
++    let is_current = || async {
++        dbus.get_name_owner(portal.destination().clone()).await.is_ok_and(|current| current.as_str() == owner)
++    };
++    // The old service can still reply after releasing its well-known name.
++    if !is_current().await {
++        return Ok(());
++    }
++    let layout = snapshot.ok().and_then(|value| value.downcast_ref::<&str>().ok().map(button_layout));
++    sender.send(Event::ButtonLayout(layout))?;
++    while let Some(change) = changes.next().await {
++        if let Ok((_, _, value)) = change.body().deserialize::<(String, String, OwnedValue)>()
++            && let Ok(raw) = value.downcast_ref::<&str>()
++        {
++            if !is_current().await {
++                break;
++            }
++            sender.send(Event::ButtonLayout(Some(button_layout(raw))))?;
++        }
++    }
++    Ok(())
++}
++
+ impl EventSource for XDPEventSource {
+     type Event = Event;
+     type Metadata = ();
+@@ -185,7 +247,7 @@ impl EventSource for XDPEventSource {
+     }
+ }
+
+-fn button_layout(raw: &str) -> Event {
++fn button_layout(raw: &str) -> WindowButtonLayout {
+     // A supplied layout can contain only unsupported buttons, such as menu or spacer.
+     let empty = [None; MAX_BUTTONS_PER_SIDE];
+     let mut layout = WindowButtonLayout::parse(raw).unwrap_or(WindowButtonLayout { left: empty, right: empty });
+@@ -193,7 +255,7 @@ fn button_layout(raw: &str) -> Event {
+     if !raw.contains(':') {
+         std::mem::swap(&mut layout.left, &mut layout.right);
+     }
+-    Event::ButtonLayout(layout)
++    layout
+ }
+
+ fn window_appearance_from_color_scheme(cs: ColorScheme) -> WindowAppearance {
