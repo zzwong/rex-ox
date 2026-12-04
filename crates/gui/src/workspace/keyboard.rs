@@ -439,7 +439,7 @@ impl Workspace {
         if !composing
             && !k.modifiers.modified()
             && matches!(k.key.as_str(), "enter" | "space")
-            && self.welcome_action_has_focus(window)
+            && self.onboarding_footer_has_focus(window)
         {
             // The focused GPUI button owns this press and synthesizes its click on key-up.
             return;
@@ -751,7 +751,7 @@ impl Workspace {
             self.note_pane_key();
             return;
         }
-        if !self.overlay_has_keys(window, cx) && self.welcome_tab(back, window, cx) {
+        if !self.overlay_has_keys(window, cx) && self.onboarding_footer_tab(back, window, cx) {
             return;
         }
         let key = rex_core::keys::RexKey {

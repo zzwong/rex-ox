@@ -423,7 +423,7 @@ fn primary_with_focus(
         .when(arrow, |d| d.child(sized(IconName::ArrowRight, 16.0)));
     let button = match on_click {
         Some(on_click) => button
-            .when_some(focus, |d, focus| welcome_action_focus(d, focus, ink))
+            .when_some(focus, |d, focus| onboarding_action_focus(d, focus, ink))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(on_click),
@@ -460,14 +460,14 @@ fn link_with_focus(
         .text_size(px(13.0))
         .text_color(color(theme.accent))
         .hover(move |s| s.bg(hover))
-        .when_some(focus, |d, focus| welcome_action_focus(d, focus, color(Theme::ink_on(theme.bg))))
+        .when_some(focus, |d, focus| onboarding_action_focus(d, focus, color(Theme::ink_on(theme.bg))))
         .on_click(on_click)
         .when(back, |d| d.child(sized(IconName::ArrowLeft, 14.0)))
         .child(label);
     crate::bounds::watching(link, id).into_any_element()
 }
 
-fn welcome_action_focus(control: Stateful<Div>, focus: &FocusHandle, ink: Hsla) -> Stateful<Div> {
+fn onboarding_action_focus(control: Stateful<Div>, focus: &FocusHandle, ink: Hsla) -> Stateful<Div> {
     control
         .track_focus(focus)
         .border_2()
@@ -475,11 +475,18 @@ fn welcome_action_focus(control: Stateful<Div>, focus: &FocusHandle, ink: Hsla) 
         .focus_visible(move |style| style.border_color(ink))
 }
 
-pub(crate) struct WelcomeFocus {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FooterPage {
+    Welcome,
+    Appearance,
+}
+
+pub(crate) struct OnboardingFooterFocus {
     session: String,
     block: String,
-    advance: FocusHandle,
-    skip: FocusHandle,
+    page: FooterPage,
+    first: FocusHandle,
+    second: FocusHandle,
 }
 
 /// A Settings button inside a card, reported under `id` for the lab.
@@ -757,11 +764,11 @@ impl Workspace {
             .filter_map(|b| b["block_id"].as_str())
             .find_map(|b| self.painted_bounds(b).map(|r| (b.to_owned(), r)))
         else {
-            self.onboarding_welcome_focus = None;
+            self.onboarding_footer_focus = None;
             return None;
         };
-        if !self.is_welcome_block(&block) {
-            self.onboarding_welcome_focus = None;
+        if self.footer_page(&block).is_none() {
+            self.onboarding_footer_focus = None;
         }
         let inset = self.pane_inset(&block, pane);
         let rect = Bounds {
@@ -836,33 +843,37 @@ impl Workspace {
         }
     }
 
-    fn is_welcome_block(&self, block: &str) -> bool {
-        self.onboarding_steps.get(block).is_none_or(|step| step.is_empty())
+    fn footer_page(&self, block: &str) -> Option<FooterPage> {
+        match self.onboarding_steps.get(block).map(String::as_str).unwrap_or_default() {
+            "" => Some(FooterPage::Welcome),
+            "appearance" => Some(FooterPage::Appearance),
+            _ => None,
+        }
     }
 
-    fn current_welcome_focus(&self) -> Option<&WelcomeFocus> {
-        let focus = self.onboarding_welcome_focus.as_ref()?;
+    fn current_footer_focus(&self) -> Option<&OnboardingFooterFocus> {
+        let focus = self.onboarding_footer_focus.as_ref()?;
         (focus.session == self.session_id
             && self.chosen_pane() == Some(focus.block.as_str())
-            && self.is_welcome_block(&focus.block)
+            && self.footer_page(&focus.block) == Some(focus.page)
             && self.painted_bounds(&focus.block).is_some()
             && session::blocks(&self.view).any(|block| block["block_id"] == focus.block && is_onboarding(block)))
         .then_some(focus)
     }
 
-    pub(crate) fn welcome_action_has_focus(&self, window: &Window) -> bool {
-        self.current_welcome_focus()
-            .is_some_and(|focus| focus.advance.is_focused(window) || focus.skip.is_focused(window))
+    pub(crate) fn onboarding_footer_has_focus(&self, window: &Window) -> bool {
+        self.current_footer_focus()
+            .is_some_and(|focus| focus.first.is_focused(window) || focus.second.is_focused(window))
     }
 
-    pub(crate) fn welcome_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(focus) = self.current_welcome_focus() else { return false };
-        let next = if focus.advance.is_focused(window) {
-            &focus.skip
-        } else if focus.skip.is_focused(window) {
-            &focus.advance
+    pub(crate) fn onboarding_footer_tab(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(focus) = self.current_footer_focus() else { return false };
+        let next = if focus.first.is_focused(window) {
+            &focus.second
+        } else if focus.second.is_focused(window) {
+            &focus.first
         } else if self.focus.is_focused(window) {
-            if back { &focus.skip } else { &focus.advance }
+            if back { &focus.second } else { &focus.first }
         } else {
             return false;
         };
@@ -870,27 +881,43 @@ impl Workspace {
         true
     }
 
+    fn onboarding_footer_handles(
+        &mut self,
+        block: &str,
+        page: FooterPage,
+        cx: &mut Context<Self>,
+    ) -> Option<(FocusHandle, FocusHandle)> {
+        if self.footer_page(block) != Some(page) || self.chosen_pane() != Some(block) {
+            self.onboarding_footer_focus = None;
+            return None;
+        }
+        if self
+            .onboarding_footer_focus
+            .as_ref()
+            .is_none_or(|focus| focus.session != self.session_id || focus.block != block || focus.page != page)
+        {
+            self.onboarding_footer_focus = Some(OnboardingFooterFocus {
+                session: self.session_id.clone(),
+                block: block.into(),
+                page,
+                first: cx.focus_handle().tab_stop(true),
+                second: cx.focus_handle().tab_stop(true),
+            });
+        }
+        let focus = self.onboarding_footer_focus.as_ref()?;
+        Some((focus.first.clone(), focus.second.clone()))
+    }
+
+    fn accepts_footer_click(&self, event: &ClickEvent, page: FooterPage, first: bool, window: &Window) -> bool {
+        !matches!(event, ClickEvent::Keyboard(_))
+            || self
+                .current_footer_focus()
+                .filter(|focus| focus.page == page)
+                .is_some_and(|focus| (if first { &focus.first } else { &focus.second }).is_focused(window))
+    }
+
     fn welcome_page(&mut self, block: &str, theme: &Theme, cx: &mut Context<Self>) -> Page {
-        let active = self.is_welcome_block(block) && self.chosen_pane() == Some(block);
-        let (advance, skip) = if active {
-            if self
-                .onboarding_welcome_focus
-                .as_ref()
-                .is_none_or(|focus| focus.session != self.session_id || focus.block != block)
-            {
-                self.onboarding_welcome_focus = Some(WelcomeFocus {
-                    session: self.session_id.clone(),
-                    block: block.into(),
-                    advance: cx.focus_handle().tab_stop(true),
-                    skip: cx.focus_handle().tab_stop(true),
-                });
-            }
-            let focus = self.onboarding_welcome_focus.as_ref().unwrap();
-            (Some(focus.advance.clone()), Some(focus.skip.clone()))
-        } else {
-            self.onboarding_welcome_focus = None;
-            (None, None)
-        };
+        let handles = self.onboarding_footer_handles(block, FooterPage::Welcome, cx);
         let block = block.to_owned();
         let footer = div()
             .flex()
@@ -904,11 +931,14 @@ impl Workspace {
                 true,
                 theme,
                 Some(Box::new(cx.listener(move |ws, event, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) || ws.welcome_action_has_focus(window) {
+                    if ws.accepts_footer_click(event, FooterPage::Welcome, true, window) {
                         ws.set_onboarding_step(&block, "appearance", cx);
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            ws.focus.focus(window, cx);
+                        }
                     }
                 }))),
-                advance.as_ref(),
+                handles.as_ref().map(|(first, _)| first),
             ))
             .child(link_with_focus(
                 "onboarding-welcome-skip",
@@ -916,11 +946,11 @@ impl Workspace {
                 "Skip for now",
                 theme,
                 Box::new(cx.listener(|ws, event, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) || ws.welcome_action_has_focus(window) {
+                    if ws.accepts_footer_click(event, FooterPage::Welcome, false, window) {
                         ws.finish_onboarding(window, cx);
                     }
                 })),
-                skip.as_ref(),
+                handles.as_ref().map(|(_, second)| second),
             ));
         Page {
             hero: None,
@@ -1363,6 +1393,8 @@ impl Workspace {
         let next_to = next(&step);
         let back = block.to_owned();
         let ahead = block.to_owned();
+        let appearance = step == "appearance";
+        let handles = if appearance { self.onboarding_footer_handles(block, FooterPage::Appearance, cx) } else { None };
         let migration = (step == "migrate").then(|| self.onboarding_migration.get(block)).flatten();
         let launching = migration.is_some_and(|m| m.launching);
         let hover = alpha(theme.accent, 0.24);
@@ -1382,9 +1414,19 @@ impl Workspace {
             previous.opacity(0.55)
         } else {
             previous
+                .when_some(handles.as_ref().map(|(first, _)| first), |d, focus| {
+                    onboarding_action_focus(d, focus, color(Theme::ink_on(theme.bg)))
+                })
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&back, back_to, cx)))
+                .on_click(cx.listener(move |ws, event, window, cx| {
+                    if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, true, window) {
+                        ws.set_onboarding_step(&back, back_to, cx);
+                        if appearance && matches!(event, ClickEvent::Keyboard(_)) {
+                            ws.focus.focus(window, cx);
+                        }
+                    }
+                }))
         };
         let forward = if step == "migrate" {
             let enabled = !launching && self.migration_page_state().can_continue(migration.and_then(|m| m.choice));
@@ -1392,14 +1434,29 @@ impl Workspace {
                 .then(|| -> Click { Box::new(cx.listener(move |ws, _, _, cx| ws.continue_migration(&ahead, cx))) });
             primary("onboarding-continue", if launching { "Starting…" } else { "Continue" }, !launching, theme, click)
         } else {
-            let click: Click = Box::new(cx.listener(move |ws, _, _, cx| ws.set_onboarding_step(&ahead, next_to, cx)));
-            primary("onboarding-continue", "Continue", true, theme, Some(click))
+            let click: Click = Box::new(cx.listener(move |ws, event, window, cx| {
+                if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, false, window) {
+                    ws.set_onboarding_step(&ahead, next_to, cx);
+                    if appearance && matches!(event, ClickEvent::Keyboard(_)) {
+                        ws.focus.focus(window, cx);
+                    }
+                }
+            }));
+            primary_with_focus(
+                "onboarding-continue",
+                "Continue",
+                true,
+                theme,
+                Some(click),
+                handles.as_ref().map(|(_, second)| second),
+            )
         };
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap(px(10.0))
+            .when(handles.is_some(), |d| d.tab_group())
             .child(Control::new(crate::bounds::watching(previous, "onboarding-previous"), !launching))
             .child(forward)
             .into_any_element()
@@ -1485,10 +1542,10 @@ mod tests {
             for _ in 0..2 {
                 app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
             }
-            let (advance, skip) = workspace
+            let (advance, skip, pane) = workspace
                 .update(app, |ws, _, _| {
-                    let focus = ws.current_welcome_focus().expect("the tiled Welcome pane and its footer rendered");
-                    (focus.advance.clone(), focus.skip.clone())
+                    let focus = ws.current_footer_focus().expect("the tiled Welcome pane and its footer rendered");
+                    (focus.first.clone(), focus.second.clone(), ws.focus.clone())
                 })
                 .unwrap();
             let stroke = |app: &mut App, key: &'static str, expected: &FocusHandle| {
@@ -1512,9 +1569,118 @@ mod tests {
             stroke(app, "tab", &skip);
             stroke(app, "shift-tab", &advance);
             stroke(app, "escape", &advance);
-            assert!(workspace.read(app).unwrap().is_welcome_block("b1"));
-            stroke(app, "enter", &advance);
+            assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+            stroke(app, "enter", &pane);
             assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("appearance"));
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn appearance_footer_routes_keyboard_and_rejects_a_stale_release() {
+        use crate::workspace::{
+            Link, bind_keys,
+            tests::{focused_pane_view, with_test_workspace},
+        };
+
+        let name = "appearance_footer_routes_keyboard_and_rejects_a_stale_release";
+        with_test_workspace(module_path!(), name, |workspace, app| {
+            bind_keys(app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    ws.session_id = "appearance-fixture".into();
+                    ws.view = focused_pane_view(FLAVOR);
+                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    layer["kind"] = json!("tiled");
+                    layer["layout"] = json!({"block_id": "b1"});
+                    ws.link = Link::Up;
+                    ws.onboarding_steps.insert("b1".into(), "appearance".into());
+                    ws.focus.focus(window, cx);
+                })
+                .unwrap();
+
+            let draw = |app: &mut App| {
+                app.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            };
+            let handles = |app: &App| {
+                let focus = workspace.read(app).unwrap().current_footer_focus().expect("a placed footer");
+                assert!(focus.page == FooterPage::Appearance);
+                (focus.first.clone(), focus.second.clone())
+            };
+            let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
+                app.update_window(workspace.into(), |_, window, cx| {
+                    let keystroke = Keystroke::parse(key).unwrap();
+                    if down {
+                        window.dispatch_event(
+                            PlatformInput::KeyDown(KeyDownEvent {
+                                keystroke: keystroke.clone(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            }),
+                            cx,
+                        );
+                    }
+                    if up {
+                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                    }
+                })
+                .unwrap();
+            };
+            let stroke = |app: &mut App, key, expected: &FocusHandle| {
+                draw(app);
+                send(app, key, true, true);
+                app.update_window(workspace.into(), |_, window, _| assert!(expected.is_focused(window))).unwrap();
+            };
+            draw(app);
+            draw(app);
+            let (back, advance) = handles(app);
+            stroke(app, "tab", &back);
+            stroke(app, "tab", &advance);
+            stroke(app, "shift-tab", &back);
+            draw(app);
+            send(app, "space", true, true);
+            assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Welcome));
+            draw(app);
+
+            workspace
+                .update(app, |ws, _, _| {
+                    ws.onboarding_steps.insert("b1".into(), "appearance".into());
+                })
+                .unwrap();
+            draw(app);
+            let (back, advance) = handles(app);
+            stroke(app, "tab", &back);
+            stroke(app, "tab", &advance);
+            draw(app);
+            send(app, "enter", true, false);
+            workspace
+                .update(app, |ws, _, _| {
+                    // The old frame may still dispatch key-up while another session has taken over.
+                    ws.session_id = "other-fixture".into();
+                })
+                .unwrap();
+            assert!(workspace.read(app).unwrap().current_footer_focus().is_none());
+            send(app, "enter", false, true);
+            assert!(workspace.read(app).unwrap().footer_page("b1") == Some(FooterPage::Appearance));
+
+            workspace
+                .update(app, |ws, window, cx| {
+                    ws.session_id = "appearance-fixture".into();
+                    ws.focus.focus(window, cx);
+                })
+                .unwrap();
+            draw(app);
+            let (back, advance) = handles(app);
+            stroke(app, "tab", &back);
+            stroke(app, "tab", &advance);
+            draw(app);
+            send(app, "enter", true, true);
+            // Check the result, then restore Appearance before teardown can render Agents and start its probe.
+            assert_eq!(workspace.read(app).unwrap().onboarding_steps.get("b1").map(String::as_str), Some("agents"));
+            workspace
+                .update(app, |ws, _, _| {
+                    ws.onboarding_steps.insert("b1".into(), "appearance".into());
+                })
+                .unwrap();
         });
     }
 

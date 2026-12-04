@@ -726,7 +726,7 @@ pub struct Workspace {
     pub onboarding_steps: HashMap<String, String>,
     pub(crate) onboarding_migration: HashMap<String, crate::onboarding::Migration>,
     pub(crate) onboarding_themes: crate::onboarding::ThemeStrip,
-    pub(crate) onboarding_welcome_focus: Option<crate::onboarding::WelcomeFocus>,
+    pub(crate) onboarding_footer_focus: Option<crate::onboarding::OnboardingFooterFocus>,
     /// The session the walkthrough was opened from, to return to.
     pub(crate) onboarding_return: Option<String>,
     /// The finished walkthrough's session, destroyed once the window has
@@ -1446,7 +1446,7 @@ impl Workspace {
             onboarding_steps: HashMap::new(),
             onboarding_migration: HashMap::new(),
             onboarding_themes: Default::default(),
-            onboarding_welcome_focus: None,
+            onboarding_footer_focus: None,
             onboarding_return: None,
             onboarding_done: None,
             first_run,
