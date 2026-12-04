@@ -623,6 +623,33 @@ mod tests {
         peer.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_listen_only_creator_cannot_start_a_tcp_forward() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            for _ in 0..2 {
+                let list = next_request(&mut ws).await;
+                assert_eq!(list["method"], "block_creator.list");
+                answer(
+                    &mut ws,
+                    &list,
+                    json!({"creators": [{"flavors": [{"flavor": "com.superlogical.tunnel.listen"}]}]}),
+                )
+                .await;
+            }
+            let barrier = next_request(&mut ws).await;
+            assert_eq!(barrier["method"], "fixture.barrier", "no tunnel create without the dial flavor");
+            answer(&mut ws, &barrier, json!({})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _) = Control::connect(&endpoint).await.unwrap();
+        assert!(start(ctl.clone(), ctl.connection(), endpoint, SESSION.into(), "localhost", 80, 0).await.is_err());
+        assert!(prepare_open(&ctl, ctl.connection()).await.is_err());
+        ctl.call("fixture.barrier", json!({})).await.unwrap();
+        ctl.close();
+        peer.await.unwrap();
+    }
+
     #[test]
     fn finds_the_dial_flavor_in_the_creator_list() {
         let list = json!({"creators": [

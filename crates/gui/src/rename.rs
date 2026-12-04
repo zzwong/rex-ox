@@ -54,8 +54,11 @@ pub(crate) enum SessionName<'a> {
     Generated(RestoreBinding),
 }
 
+// This range qualifies the empty-label reset, not the client's HELLO offer.
+const GENERATED_NAME_REVISIONS: std::ops::RangeInclusive<u64> = 20..=29;
+
 fn supports_generated_name(revision: u64) -> bool {
-    (20..=27).contains(&revision)
+    GENERATED_NAME_REVISIONS.contains(&revision)
 }
 
 pub struct Rename {
@@ -259,6 +262,16 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use crate::settings::ToolbarLayout;
+
+    #[test]
+    fn generated_name_reset_requires_a_qualified_revision() {
+        for revision in 20..=29 {
+            assert!(super::supports_generated_name(revision), "missing reset at r{revision}");
+        }
+        for revision in [19, 30, 31, u64::MAX] {
+            assert!(!super::supports_generated_name(revision), "unexpected reset at r{revision}");
+        }
+    }
 
     #[test]
     fn sidebar_editors_follow_title_size_but_toolbar_editors_stay_fixed() {

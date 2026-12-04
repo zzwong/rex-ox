@@ -84,8 +84,11 @@ sessions named at creation. The attached window refreshes its view when Rex
 announces the change. One selection sends one request; the app does not retry
 if Rex does not confirm it.
 
-The reset is offered on r20–r27. It was checked on preview.25 at r24,
-snapshot.2683 at r20 and r25, and snapshot.2742 at r21–r23, r26, and r27.
+The reset is qualified on r20–r29. It was checked on preview.25 at r24,
+snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
+1.0.1 at r28 and r29 with a private client build. The default offer stays
+r20–r27. A reset chosen before the connection changes is discarded; reopen
+Rename Session on the current connection to choose it again.
 
 Revisions 11 to 16 only add to what r10 sends. The clients offered them without
 new code when they were supported. A method added after r20 is gated on the
@@ -629,6 +632,83 @@ The desktop lab checked preview.25 r24 and snapshot.2683 r25 on X11 and
 snapshot.2683 r20 on Wayland. The open picker updated when a listener was
 removed and restored. The chosen forwards returned distinct service markers,
 listened only on local loopback, and closed on Stop.
+
+## Candidate revisions: tunnel compatibility
+
+Rex 1.0.1 (`fd6318a2`) advertises r0–r31. Private wire peers offered r20
+through r27, r28 or r29 and selected their exact maximum. Each WELCOME
+reported a 1,048,576-byte control message limit. The peers attached to the
+same session and read the same tunnel blocks before closing them.
+
+| Same block, read by each peer | r27 | r28 | r29 |
+| --- | --- | --- | --- |
+| Unix dial or listen | Resolved `target` or `address` | Also `requested_path` | Same as r28 |
+| SSH-agent listen | Server-chosen `address` | Same as r27 | Also `ssh_agent: true` |
+| TCP dial | `target`, no `requested_path` or `ssh_agent` | Same as r27 | Same as r27 |
+
+`requested_path` preserves the supplied spelling, including `~/` in an
+inert dial. It never appeared on the agent listener. The ordinary Unix
+listener never gained `ssh_agent`. The same r27 peer could create all these
+blocks on stable; snapshot.2742 at r27 rejected the new `path` and
+`ssh_agent` options as unknown. Stable accepting a create at a lower
+revision does not make that option part of the older contract.
+
+An actual Unix connection to the lab listener produced the same
+`connection_requested` event at all three pins. It had a `conn:<uuid>` ref,
+the creating client's ID, and an empty `peer`. Both directions of the Unix
+dial and listen streams carried fresh markers and closed after half-close.
+Closing each listener removed its socket and block. A marker-only fake
+agent reached one already-open terminal and a terminal opened later in the
+same session. An unrelated session never received the marker. Neither
+terminal could reach the fake agent after the listener closed. No key or
+real agent took part.
+
+The paired wire checks matched response keys for bootstrap, attach, list,
+view, status, keymap and terminal size; the help and creator catalogs also
+matched. An invalid block read returned the same error at all three pins.
+Terminal streams returned a 32-byte WELCOME and retained the same nonce on
+resume. The probe read the synthetic shell's prompt after the output marker
+before cutting the transport, and included those bytes in the resume offset.
+Each stream carried fresh output before and after resuming. Three fresh
+stable labs completed the comparison at all three pins. These are focused
+comparisons, not a replay of every session mutation or event.
+
+Both native clients ran the same Forward Port check with a private r29
+maximum on 1.0.1 pinned to r28 and r29, snapshot.2742 at r27, and
+snapshot.2683 at r20. The GUI also ran on headless GNOME Wayland at both
+candidate pins. Each client attached, resumed its control identity after a
+transport cut, and created one TCP dial with `host`, `port` and
+`client_address`. Two local connections used separate byte-stream tickets
+and carried markers before and after half-close. Stop removed the listener
+and detached block. After the app attached and resumed, a separate peer
+created a Unix listener at r28 or an agent listener at r29. The peer owned
+that listener, and both apps received its event without opening a stream
+for it. Neither app sent a listen create or an agent option during
+attachment, resume, forwarding or detach. An explicit SSH Agent setting in
+rex-gui remained a transport setting, not permission to forward an agent
+to a session.
+
+**Known limit: listeners created before attach.** Both apps send a
+session-wide ownership claim when attaching. At r27 on snapshot.2742 and
+1.0.1, a peer created a loopback TCP listener before the app attached. In
+all four runs, `session.list_blocks.owner` and `tunnel.info.last_owner`
+changed from the peer to the app. The next `connection_requested` named
+the app, which does not service the listener. The same takeover occurred
+with a Unix listener at r28 and a synthetic agent listener at r29 on
+1.0.1. The ownership problem predates the candidate revisions. These checks
+do not qualify listener ownership preservation during attachment.
+
+On X11 at r28 and r29, both clients also forwarded a loopback URL from
+`rex open` while the peer listener was present. Neither created the forward
+until the user approved it. The GUI handed the rewritten URL to a lab
+opener instead of launching a browser. Both apps passed the same byte and
+Stop checks.
+
+The five opt-in lifecycle probes below passed at r28 and r29 on 1.0.1 and
+on the r20, r24, r25, r26 and r27 fixture controls. The r20 filesystem probe
+checks refusal, not a round trip. TCP still depends on the dial flavor,
+not r28. There is no Unix-path or SSH-agent forwarding UI. The default
+connection range remains r20–r27.
 
 ## Byte streams the reference leaves out
 

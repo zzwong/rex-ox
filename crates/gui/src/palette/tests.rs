@@ -536,6 +536,36 @@ fn session_rename_offers_an_explicit_generated_name_reset() {
     });
 }
 
+#[::core::prelude::v1::test]
+fn generated_name_reset_cannot_cross_connections() {
+    use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+    use std::time::Duration;
+
+    with_test_workspace(module_path!(), "generated_name_reset_cannot_cross_connections", |workspace, cx| {
+        let (old, new) = workspace
+            .update(cx, |ws, window, cx| {
+                let old = install_test_terminal_peer(ws);
+                let id = ws.session_id.clone();
+                ws.sessions.entries.push(session::SessionEntry { id: id.clone(), label: "Named session".into() });
+                open_rename_for_test(ws, Target::Session(id), window, cx);
+                ws.palette.as_mut().unwrap().move_selection(1);
+                ws.palette_accept(window, cx);
+                assert!(matches!(ws.pending_action, Some(PendingAction::Run(Action::RestoreSessionName(..)))));
+
+                let new = install_test_terminal_peer(ws);
+                ws.run_pending(window, cx);
+                assert_eq!(ws.sessions.entries[0].label, "Named session");
+                (old, new)
+            })
+            .unwrap();
+        let (rt, mut peer) = new;
+        rt.block_on(async {
+            assert!(tokio::time::timeout(Duration::from_millis(100), rename_request(&mut peer)).await.is_err());
+        });
+        drop(old);
+    });
+}
+
 async fn rename_request(peer: &mut crate::workspace::tests::TestPeer) -> serde_json::Value {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
