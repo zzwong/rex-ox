@@ -656,9 +656,9 @@ In pick questions, known icon names draw their icons. Choices without a
 recognized icon keep their titles aligned with the other rows. When a server
 forwards a question item naming an icon Rex doesn't know, rex-gui says so
 under the list, naming the item and the name, once when it opens rather than
-on every redraw, and writes the same warning to its log. Servers up to r27
-drop such names before rex-gui sees them, so the notice appears only with a
-server that forwards them. The footer names the key that submits
+on every redraw, and writes the same warning to its log. No qualified Rex
+server sends unknown item icon names, so the notice appears only with a
+server that does. The footer names the key that submits
 by the question's `confirm` label: Enter for a single answer, and Ctrl+Enter
 for a question that takes several, where Enter ticks a row. Without
 `confirm` it reads Choose for a choice and Use for a text question, and a

@@ -141,7 +141,7 @@ launch is source only; older entries describe development before that launch.
 - In Welcome onboarding, Tab leaves focus in place while you use Compose. When you finish composing, Tab and Shift+Tab move between Continue and Skip for now (#1360).
 - In rex-tui, an arrow on the divider points to the split pane that receives input, even when both programs hide the cursor.
 - Find in rex-tui uses the current session's displayed window names while keeping raw labels and IDs searchable.
-- rex-tui names the item and the icon Rex doesn't know when a script question leaves out an unsupported icon, once when it opens (#1241).
+- If a server sends an unknown icon name with a script question, rex-tui and rex-gui name the item and icon when the question opens. rex-gui also logs the warning. No qualified Rex server sends unknown icon names, including Rex Server 1.0.1 (#1241).
 - Keep Restore Generated Name available in Rename Session on qualified connections, including API revisions 28, 29 and 30. The default connection range is unchanged.
 - Show the configured New Window and Sessions shortcuts when a live rex-tui session has no windows (#1232).
 - Port forwards from another client keep working when you open, switch, or reconnect to a session in rex-gui or rex-tui.
@@ -157,7 +157,6 @@ launch is source only; older entries describe development before that launch.
 - Tab and session menus keep their keys when the shown session closes, and local Compose started in a menu does not carry into the pane after dismissal, even if you hold the Compose key (#1198).
 - rex-gui follows and migrates Ghostty `config-file` and `theme` paths that start with `~/`, such as the include Omarchy writes, so Omarchy theme switches recolor open windows (#1251).
 - rex-gui names the key that answers a `rex.ui` question after its `confirm` label, so a single pick says what Enter does instead of Choose (#1238).
-- rex-gui warns when a server forwards a question item naming an icon Rex doesn't know, naming the item and the name once when it opens, and writes the warning to its log. Servers up to r27 drop such names before rex-gui sees them (#1241).
 - rex-tui answers an empty pick and lists up to 2,000 items, draws each item's icon in a column of its own,
   and shows how many rows are ticked beside the confirm label (#1239, #1240, #1242, #1243).
 - On X11, middle-click pastes selected text even when the selection also contains an image (#1217).
