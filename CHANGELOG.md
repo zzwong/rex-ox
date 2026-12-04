@@ -227,6 +227,7 @@ launch is source only; older entries describe development before that launch.
 - A lost reply during New Session on a host that stays offline, a file
   transfer, or `rex open` now shows a notice instead of a generic failure
   (#801).
+- Reclaim interrupted file transfers' detached blocks when rex-gui or rex-tui reconnects to the same server instance (#1149).
 - Forward Port keeps suggestions tied to the chosen pane, shows distinct listener addresses, and updates the open list without selecting a replacement when a listener disappears (#807).
 - Insert File stops when its target changes before sending, limits each
   selection to 16 files, and times out stalled writes (#804).

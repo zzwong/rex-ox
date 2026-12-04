@@ -41,6 +41,14 @@ impl Drop for TransferTask {
 const TICK: Duration = Duration::from_millis(100);
 
 impl Workspace {
+    pub(in crate::workspace) fn transfer_reconnect_ready(
+        ctl: &Control,
+        connection: u64,
+        sessions: &[session::SessionEntry],
+    ) {
+        fs_transfer::reconnect_ready(ctl, connection, sessions.iter().map(|session| session.id.clone()));
+    }
+
     /// Starts the confirmed job on the connection it was bound to. The
     /// window runs one at a time.
     pub(super) fn run_transfer(&mut self, offer: Offer, cx: &mut Context<Self>) {
@@ -189,8 +197,7 @@ impl Workspace {
         let Some(connection) = self.file_transfer.job.as_ref().filter(|j| j.id == id).map(|j| j.connection) else {
             return false;
         };
-        // A job never moves to another connection, and its block can only
-        // be closed on its own.
+        // Resuming control does not resume the job or its data stream.
         if !self.current_control(connection) {
             self.stop_transfer(true, cx);
             return false;

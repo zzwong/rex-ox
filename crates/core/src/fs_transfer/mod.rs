@@ -10,8 +10,9 @@
 //! recorded calls in `crates/core/tests/fixtures/fs_transfer/`.
 //!
 //! Dropping a job's future cancels it: the stream is dropped without its end
-//! message, the block is closed on its connection and a download's staging
-//! directory is removed. An upload dropped after its end message went out
+//! message, queues block cleanup and removes a download's staging directory.
+//! If cleanup could not be sent, a verified reconnect can reclaim the block.
+//! An upload dropped after its end message went out
 //! has an unknown outcome, like one whose result was lost.
 //!
 //! The tar code is this crate's own rather than the `tar` crate's: the
@@ -20,6 +21,7 @@
 //! Only plain files and directories are accepted, which keeps the reader
 //! small enough to check by eye.
 
+mod cleanup;
 pub mod local;
 pub mod tar;
 
@@ -39,6 +41,9 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
+use cleanup::DetachedBlock;
+pub(crate) use cleanup::Recovery;
+pub use cleanup::reconnect_ready;
 pub use local::UploadPlan;
 
 use crate::{
@@ -239,34 +244,6 @@ pub async fn check_support(ctl: &Control, connection: u64) -> Result<()> {
     Ok(())
 }
 
-struct DetachedBlock {
-    ctl: Control,
-    connection: u64,
-    session: String,
-    id: String,
-    cleanup: OnceLock<BlockCleanup>,
-}
-
-impl DetachedBlock {
-    fn close(&self) -> BlockCleanup {
-        self.cleanup
-            .get_or_init(|| {
-                let payload = json!({"session_id": self.session, "block_id": self.id});
-                let reply = self.ctl.request_on_connection(self.connection, "block.close", payload);
-                let ctl = self.ctl.clone();
-                let (done, wait) = watch::channel(());
-                tokio::spawn(async move {
-                    // The window or workspace may have moved to another connection.
-                    let _ = reply.await;
-                    drop(ctl);
-                    drop(done);
-                });
-                BlockCleanup(wait)
-            })
-            .clone()
-    }
-}
-
 /// The one close request for a detached block. Its task holds the original
 /// connection through the control request deadline.
 #[derive(Clone)]
@@ -292,6 +269,7 @@ struct Block(Arc<DetachedBlock>);
 
 impl Block {
     async fn new(t: &Target<'_>, commit: &TransferCommit) -> Result<Self> {
+        let instance = cleanup::original_instance(t.ctl, t.connection).await;
         if !commit.begin_block_creation() {
             bail!("transfer cancelled before creating its block");
         }
@@ -311,6 +289,7 @@ impl Block {
             connection: t.connection,
             session: t.session.to_owned(),
             id: made.block_id,
+            instance,
             cleanup: OnceLock::new(),
         }));
         let _ = commit.block.set(block.0.clone());

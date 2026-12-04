@@ -481,8 +481,11 @@ The 32-byte WELCOME (`81` prefix) is not archive data.
 Close the detached block with `block.close` on the original connection.
 On snapshot.2683 a detached fs block outlived the client that made it: it
 stayed in `session.list_blocks` until closed. `rex_core::fs_transfer` tries
-to close it when a job finishes, fails or is dropped. The block can stay
-behind if cleanup fails.
+to close it when a job finishes, fails or is dropped. If the close could
+not be sent, the clients can reclaim the acknowledged block after reconnecting
+to the same authenticated endpoint and server instance and verifying that the
+block is still detached in its original session. A close with a lost reply
+is never repeated.
 The two-root round trip ran at r23 on snapshot.2683. A single-file round
 trip also passed on preview.25 at r24 and snapshot.2683 at r25. The
 snapshot CLI's `rex cp -r` likewise copied the two roots out of the lab.

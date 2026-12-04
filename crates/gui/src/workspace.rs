@@ -2635,7 +2635,8 @@ impl Workspace {
             let sessions = session::attach_all_on_connection(&ctl, connection).await;
             // A replacement client can inherit detached dial blocks, but
             // block.close needs the session subscription restored first.
-            if sessions.is_ok() {
+            if let Ok((list, _)) = &sessions {
+                Self::transfer_reconnect_ready(&ctl, connection, list);
                 let _ = tx.send(Msg::ForwardCleanupReady(connection));
             }
             if !restore_cancelled {

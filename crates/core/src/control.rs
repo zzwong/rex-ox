@@ -537,6 +537,7 @@ pub struct Control {
     peer: watch::Receiver<(u64, ConnectionPeer)>,
     connections: Arc<AtomicU64>,
     program_resume: program_resume::Model,
+    pub(crate) transfer_recovery: crate::fs_transfer::Recovery,
     pub client_id: String,
     /// [`ANSWER_WITHIN`], which tests shorten.
     pub(crate) answer_within: Duration,
@@ -669,6 +670,7 @@ impl Control {
             info,
             peer,
             connections,
+            transfer_recovery: crate::fs_transfer::Recovery::new(server),
             program_resume,
             client_id,
             answer_within: ANSWER_WITHIN,

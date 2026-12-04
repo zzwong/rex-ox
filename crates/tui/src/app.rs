@@ -2406,6 +2406,7 @@ impl App {
         self.revision = SessionView::of(&view).revision();
         self.view = view;
         self.view_connection = Some(connection);
+        rex_core::fs_transfer::reconnect_ready(&self.ctl, connection, [self.session_id.clone()]);
         self.reopen_failed = false;
         self.displayed_connection = None;
         self.painted_input.clear();
@@ -2689,6 +2690,7 @@ impl App {
             self.check_resume();
             self.sync_activity(connection, recovered);
             if recovered {
+                rex_core::fs_transfer::reconnect_ready(&self.ctl, connection, [self.session_id.clone()]);
                 // Even an unchanged view must reach the screen before creates can use it.
                 self.prev = None;
             }
