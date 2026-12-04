@@ -52,7 +52,8 @@ impl Workspace {
 
     /// Pin close and undo to the socket the workspace has accepted.
     pub(crate) fn close_connection(&self) -> Option<u64> {
-        self.current_control(self.control_connection).then_some(self.control_connection)
+        let connection = self.accepted_epoch();
+        self.current_control(connection).then_some(connection)
     }
 
     pub(crate) fn queue_undoable_close(&self, connection: u64, method: &'static str, payload: Value) {

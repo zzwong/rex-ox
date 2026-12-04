@@ -114,9 +114,9 @@ impl Workspace {
                 if why == rex_core::data::BLOCK_CLOSED
                     && self.close_connection().is_some()
                     && let (Some(ctl), Some(stream)) =
-                        (self.ctl.clone(), self.streams.get(&block).map(|s| s.cancel.clone()))
+                        (self.installed_control().cloned(), self.streams.get(&block).map(|s| s.cancel.clone()))
                 {
-                    let (tx, id, session) = (self.msg_tx.clone(), block.clone(), self.session_id.clone());
+                    let (tx, id, session) = (self.msg_tx.clone(), block.clone(), self.shown_id().to_owned());
                     self.rt.spawn(async move {
                         if let Ok(view) = ctl.call("session.view", json!({"session_id": session})).await {
                             let view = session::unwrap_view(view);
@@ -140,14 +140,14 @@ impl Workspace {
         if self.streams.contains_key(block) || self.closed.contains(block) || !self.is_terminal_block(block) {
             return;
         }
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let _guard = self.rt.enter();
         let receipt = StreamBinding::default();
         self.connection_receipt.bind_stream(&receipt);
         let cancel = stream::spawn_observed(
             ctl,
-            self.server.clone(),
-            self.session_id.clone(),
+            self.endpoint().to_owned(),
+            self.shown_id().to_owned(),
             block.to_owned(),
             self.data_tx.clone(),
             Some(receipt.observer()),
@@ -205,14 +205,14 @@ impl Workspace {
         self.settling.remove(block);
         // A request made while the connection is down is dropped; this one
         // waits until it's back.
-        let Some(ctl) = self.ctl.as_ref().filter(|c| c.is_up()) else { return };
+        let Some(ctl) = self.installed_control().filter(|c| c.is_up()).cloned() else { return };
         if let Some(t) = self.terms.get_mut(block) {
             t.requested = Some((cols, rows));
         }
         ctl.send(
             "block.method",
             json!({
-                "session_id": self.session_id,
+                "session_id": self.shown_id(),
                 "block_id": block,
                 "method": "resize",
                 "args": {"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1},

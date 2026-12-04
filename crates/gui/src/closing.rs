@@ -266,8 +266,8 @@ impl Workspace {
 
     /// How many tabs `session` has, as far as this window knows.
     pub fn session_tab_count(&self, session: &str) -> Option<usize> {
-        if session == self.session_id {
-            Some(session::windows(&self.view).count())
+        if session == self.shown_id() {
+            Some(self.snapshot().windows().count())
         } else {
             self.sidebar_state.tab_count(session)
         }
@@ -303,12 +303,12 @@ impl Workspace {
 
     /// Makes a tab in `session` and shows it there.
     pub fn new_tab_in(&mut self, session: String, cx: &mut Context<Self>) {
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.command(Command::NewTab, cx);
             return;
         }
         let navigation = self.choose_switch_target();
-        let connected = self.ctl.clone().and_then(|ctl| {
+        let connected = self.installed_control().cloned().and_then(|ctl| {
             let connection = ctl.connection();
             self.current_control(connection).then_some((ctl, connection))
         });
@@ -317,8 +317,8 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let (tx, control_id) = (self.msg_tx.clone(), self.control_incarnation);
-        let argv = self.startup_argv(&self.server);
+        let (tx, control_id) = (self.msg_tx.clone(), self.incarnation());
+        let argv = self.startup_argv(self.endpoint());
         self.rt.spawn(async move {
             let result = session::new_tab_in(&ctl, connection, &session, argv.as_deref()).await.map_err(|e| {
                 use session::create::{Create, NewWindow};
@@ -336,10 +336,10 @@ impl Workspace {
     /// leave it.
     pub fn shows_empty_session(&self) -> bool {
         !self.is_switching()
-            && !self.session_id.is_empty()
-            && self.view["session_id"].as_str() == Some(self.session_id.as_str())
-            && session::windows(&self.view).next().is_none()
-            && !self.ending.contains(&self.session_id)
+            && !self.shown_id().is_empty()
+            && self.snapshot().session_id() == Some(self.shown_id())
+            && self.snapshot().windows().next().is_none()
+            && !self.ending.contains(self.shown_id())
     }
 
     /// The stage of a session with no tabs: it says so, and offers a tab or

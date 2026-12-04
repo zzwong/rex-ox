@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use gpui_kit::prelude::*;
-use rex_core::{control, session, view::SessionView};
+use rex_core::{control, session};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -54,11 +54,10 @@ impl Workspace {
     }
 
     pub(crate) fn go_to_anything_tab(&mut self, session: String, tab: String, cx: &mut Context<Self>) {
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.leader = None;
         }
-        if self.tab_pick_blocked() || (session == self.session_id && SessionView::of(&self.view).window(&tab).is_none())
-        {
+        if self.tab_pick_blocked() || (session == self.shown_id() && self.snapshot().window(&tab).is_none()) {
             self.toast(TAB_PICK_FAILED, true);
             cx.notify();
             return;
@@ -74,7 +73,7 @@ impl Workspace {
 
     pub(super) fn tab_target_awaits_destination(&self) -> bool {
         let queued_destination = self.switches.next.as_ref().is_some_and(|(id, target)| {
-            id != &self.session_id || self.shown_destroyed || matches!(target, SessionTarget::Restored)
+            id != self.shown_id() || self.was_destroyed() || matches!(target, SessionTarget::Restored)
         });
         self.is_switching() && (self.switches.navigation == self.navigation || queued_destination)
     }
@@ -87,7 +86,7 @@ impl Workspace {
             (TabTarget::Number(_) | TabTarget::Last, false) => tab
                 .in_shown_order(&self.shown_tab_order())
                 .map_or(TabChoice::Ignore, |window| TabChoice::Focus(window.to_owned())),
-            (_, switching) => tab_choice(&tab, switching, &self.view),
+            (_, switching) => tab_choice(&tab, switching, self.snapshot().raw()),
         };
         match choice {
             TabChoice::Defer => {
@@ -107,7 +106,7 @@ impl Workspace {
                 if intent == SwitchIntent::Chosen {
                     self.choose_switch_target();
                 }
-                self.request_session_switch(self.session_id.clone(), Some(crate::anything::Aim::Tab(window)));
+                self.request_session_switch(self.shown_id().to_owned(), Some(crate::anything::Aim::Tab(window)));
             }
             TabChoice::Ignore => {}
         }
@@ -122,7 +121,9 @@ impl Workspace {
     }
 
     pub(super) fn continue_session_switch(&mut self, succeeded: bool) {
-        let step = self.switches.settle(succeeded, &self.session_id, self.shown_destroyed);
+        let shown = self.switches.next.as_ref().map(|_| self.shown_id().to_owned());
+        let destroyed = self.was_destroyed();
+        let step = self.switches.settle(succeeded, shown.as_deref().unwrap_or_default(), destroyed);
         if let Some((id, target)) = step.next {
             self.show_session(id, target);
         }
@@ -144,7 +145,7 @@ impl Workspace {
             self.switches.queue(id, target);
             return;
         }
-        if id == self.session_id && !self.shown_destroyed {
+        if id == self.shown_id() && !self.was_destroyed() {
             match target {
                 SessionTarget::Show(aim) => {
                     if let Some((method, payload)) = aim.map(|a| a.focus(&id)) {
@@ -169,10 +170,10 @@ impl Workspace {
                 SessionTarget::Restored => {}
             }
         }
-        if id == self.session_id {
+        if id == self.shown_id() {
             self.probing = None;
-            if self.shown_destroyed {
-                self.switches.restore = RestoreAttach::Switch(self.control_connection);
+            if self.was_destroyed() {
+                self.switches.restore = RestoreAttach::Switch(self.accepted_epoch());
             }
         }
         self.spawn_session_switch_to(target, |_| async move { Ok(id) });
@@ -194,11 +195,11 @@ impl Workspace {
     {
         let Some(attachments) = self.attachments.clone() else { return };
         let Some(seq) = self.switches.begin_session(self.navigation) else { return };
-        let (connection, tx) = (self.control_connection, self.msg_tx.clone());
+        let (connection, tx) = (self.accepted_epoch(), self.msg_tx.clone());
         self.retire_file_choice_if_moved();
         self.switches.tab = None;
         let sessions_epoch = self.sessions.epoch();
-        let control_id = self.control_incarnation;
+        let control_id = self.incarnation();
         self.connection_receipt.start_attempt(AttemptKey::Session { seq, control_id });
         self.rt.spawn(async move {
             let mut failed_target = None;

@@ -98,8 +98,7 @@ pub(super) enum ReconnectInput {
 
 impl Workspace {
     pub(super) fn switch_input_waiting(&self) -> bool {
-        self.switches.reconnect_input.is_some()
-            || (self.is_switching() && !self.current_control(self.control_connection))
+        self.switches.reconnect_input.is_some() || (self.is_switching() && !self.current_control(self.accepted_epoch()))
     }
 
     pub(super) fn hold_switch_input(&mut self, input: ReconnectInput) {
@@ -116,7 +115,7 @@ impl Workspace {
         let Some(input) = self.switches.reconnect_input.take() else { return };
         let Some(target) = ready.then(|| self.pane_paste_target(None)).flatten() else {
             if input.iter().any(|event| !matches!(event, ReconnectInput::Release(..))) {
-                self.connection_receipt.input.note_failure(self.control_connection, InputFailure::WaitingDiscarded);
+                self.connection_receipt.input.note_failure(self.accepted_epoch(), InputFailure::WaitingDiscarded);
             }
             self.toast("Couldn't send the input you entered while reconnecting. Check the pane and try again.", true);
             return;
@@ -492,7 +491,7 @@ impl Workspace {
     }
 
     pub(super) fn tab_pick_blocked(&self) -> bool {
-        self.shown_destroyed || self.switches.restore != RestoreAttach::Idle
+        self.was_destroyed() || self.switches.restore != RestoreAttach::Idle
     }
 }
 

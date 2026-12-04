@@ -56,20 +56,20 @@ impl CreatedThing {
 
 impl Workspace {
     pub(crate) fn notice_unconfirmed_create(&mut self, control_id: u64, text: String) {
-        if control_id != self.control_incarnation || self.ctl.is_none() {
+        if control_id != self.incarnation() || self.installed_control().is_none() {
             return;
         }
         self.pending_create_notices.push(text);
         // A reconnecting workspace may be offline longer than a toast lives.
         // A permanently closed connection will not deliver Back at all.
-        if self.current_control(self.control_connection) || matches!(self.link, Link::Failed(_)) {
+        if self.current_control(self.accepted_epoch()) || matches!(self.status(), Link::Failed(_)) {
             self.show_pending_create_notices();
         }
     }
 
     pub(super) fn notice_unconfirmed_create_now(&mut self, control_id: u64, text: String) {
         // A remote host can keep reconnecting without ever delivering Back or Gone.
-        if control_id == self.control_incarnation && self.ctl.is_some() {
+        if control_id == self.incarnation() && self.installed_control().is_some() {
             self.toast_unconfirmed_create(text);
         }
     }
@@ -86,7 +86,7 @@ impl Workspace {
     }
 
     pub(super) fn notice_session_create_unconfirmed(&mut self, control_id: u64, text: String) {
-        if rex_core::server::is_local(&self.server) {
+        if rex_core::server::is_local(self.endpoint()) {
             self.notice_unconfirmed_create(control_id, text);
         } else {
             self.notice_unconfirmed_create_now(control_id, text);

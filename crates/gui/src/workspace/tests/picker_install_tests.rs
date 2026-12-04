@@ -8,7 +8,7 @@ fn switched_view_drops_only_a_closing_picker_from_another_session() {
         |workspace, cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    let source = ws.session_id.clone();
+                    let source = ws.shown_id().to_owned();
                     ws.open_switcher(window, cx);
                     ws.close_switcher(window, cx);
                     assert!(ws.switcher.as_ref().unwrap().reveal.closing);

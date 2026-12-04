@@ -13,13 +13,13 @@ impl Workspace {
             self.tab_reorder.queue(session, movement);
             return;
         }
-        let (control_id, connection) = (self.control_incarnation, self.control_connection);
+        let (control_id, connection) = (self.incarnation(), self.accepted_epoch());
         if !self.current_control(connection) {
             return;
         }
-        let Some(ctl) = self.ctl.clone() else { return };
-        let ids: Vec<&str> = if session == self.session_id {
-            SessionView::of(&self.view).windows().filter_map(|w| w.id()).collect()
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let ids: Vec<&str> = if session == self.shown_id() {
+            self.snapshot().windows().filter_map(|w| w.id()).collect()
         } else if let Some(crate::sidebar::SessionTabsState::Loaded { tabs, .. }) = self.sidebar_state.tabs_of(&session)
         {
             tabs.iter().map(|t| t.id.as_str()).collect()
@@ -61,14 +61,14 @@ impl Workspace {
     /// The shown session's tab ids in the order the window draws, including a
     /// drop the server has not echoed back yet.
     pub(super) fn shown_tab_order(&self) -> Vec<&str> {
-        let mut ids: Vec<&str> = session::windows(&self.view).filter_map(|w| w["window_id"].as_str()).collect();
-        self.tab_reorder.project(&self.session_id, &mut ids, |id| id);
+        let mut ids: Vec<&str> = self.snapshot().windows().filter_map(|w| w.id()).collect();
+        self.tab_reorder.project(self.shown_id(), &mut ids, |id| id);
         ids
     }
 
     pub(super) fn observe_tab_order(&mut self, session: &str) {
-        if session == self.session_id {
-            self.tab_reorder.observe(session, self.revision);
+        if session == self.shown_id() {
+            self.tab_reorder.observe(session, self.view_floor());
         } else if let Some(crate::sidebar::SessionTabsState::Loaded { revision, .. }) =
             self.sidebar_state.tabs_of(session)
         {
@@ -79,7 +79,7 @@ impl Workspace {
 
     /// Reads a tab mutation's session again, through the path any other view takes.
     pub(super) fn refresh_tab_session(&mut self, session: &str, revision: u64) {
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.refresh_view();
         } else {
             self.request_session_view(session, revision);
@@ -110,7 +110,7 @@ impl Workspace {
     pub(super) fn finish_tab_order_view(&mut self, live: bool, session: String, token: u64, view: Option<Value>) {
         let view = view.filter(|view| !self.older_than_tab_transfer(&session, view));
         match self.tab_reorder.confirm(live, &session, token, view) {
-            Confirmed::View(view) if session == self.session_id => self.on_view(view),
+            Confirmed::View(view) if session == self.shown_id() => self.on_view(view),
             Confirmed::View(view) if !self.sessions.is_loaded() || self.sessions.position(&session).is_some() => {
                 self.note_badge_session_view(&session, &view);
                 self.sidebar_state.cache_view(&session, &view);

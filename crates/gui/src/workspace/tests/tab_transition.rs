@@ -1,5 +1,8 @@
 use super::script_question_keys::dispatch_key;
-use super::{TestPeer, test_control_peer, with_test_clipboard_workspace, with_test_workspace};
+use super::{
+    TestPeer, destroy_test_shown, install_test_switch, test_control_peer, with_test_clipboard_workspace,
+    with_test_workspace,
+};
 use crate::{settings::Settings, workspace::*};
 use futures::{SinkExt, StreamExt};
 use gpui_kit::EntityInputHandler;
@@ -40,7 +43,7 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
     with_test_workspace(module_path!(), "tab_menu_keeps_keys_through_shown_session_destruction", |handle, app| {
         let blink = handle
             .update(app, |ws, window, cx| {
-                ws.session_id = "source".into();
+                assert!(install_test_switch(ws, "source", Value::Null, cx));
                 ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
                 ws.focus_sidebar_filter(window, cx);
                 assert!(ws.sidebar_filter_focused(window, cx));
@@ -53,8 +56,7 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
         handle
             .update(app, |ws, window, cx| {
                 ws.assert_tab_menu_state(Some(crate::tab_menu::Item::NewTab), true, true);
-                let destroyed = json!({"type":"session_destroyed", "payload":{"session_id":"source"}});
-                ws.on_server_event(1, &destroyed, (ws.control_connection, Instant::now(), window), cx);
+                destroy_test_shown(ws, window, cx);
                 ws.assert_tab_menu_state(None, false, false);
                 let mut shell = super::focused_pane_view("com.superlogical.terminal.shell");
                 shell["session_id"] = json!("destination");
@@ -87,7 +89,7 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
         let (ctl, _, _peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, window, cx| {
-                let _rx = fixture(ws, &rt, &ctl);
+                let _rx = fixture(ws, &rt, &ctl, 0);
                 let pos = point(px(50.), px(55.));
                 ws.open_session_menu("source", pos, window, cx);
                 let open = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -176,7 +178,7 @@ fn assert_next_source_frame(
 
     draw(handle, app);
     let ws = handle.read(app).unwrap();
-    assert_eq!(ws.session_id, "source");
+    assert_eq!(ws.shown_id(), "source");
     assert_eq!(ws.focused_block().as_deref(), Some("right"));
     assert_eq!(motion_targets(ws), old_targets, "drawing must not retarget tab motion");
     if old_motion == old_targets {
@@ -191,9 +193,10 @@ fn assert_next_source_frame(
     }
 }
 
-fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control) -> mpsc::UnboundedReceiver<Msg> {
+fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control, incarnation: u64) -> mpsc::UnboundedReceiver<Msg> {
     ws.rt = rt.handle().clone();
     ws.link = Link::Up;
+    ws.control_incarnation = incarnation;
     ws.control_connection = ctl.connection();
     ws.attachment_connection = ctl.connection();
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "source".into()));
@@ -234,16 +237,16 @@ fn assert_destination_frames(handle: WindowHandle<Workspace>, app: &mut App) {
     for _ in 0..2 {
         draw(handle, app);
         let ws = handle.read(app).unwrap();
-        assert_eq!(ws.session_id, "destination");
+        assert_eq!(ws.shown_id(), "destination");
         assert_eq!(ws.focused_block().as_deref(), Some("target"));
         assert_stationary(ws, "target");
     }
 }
 
 fn assert_source_attachment(ws: &Workspace, rt: &Runtime, connection: u64) {
-    assert_eq!(ws.session_id, "source");
-    assert_eq!(SessionView::of(&ws.view).active_window_id(), Some("left"));
-    assert_eq!(ws.attachment_connection, connection);
+    assert_eq!(ws.shown_id(), "source");
+    assert_eq!(ws.snapshot().active_window_id(), Some("left"));
+    assert_eq!(ws.last_direct_epoch(), connection);
     let attachments = ws.attachments.as_ref().unwrap();
     let lease = rt.block_on(attachments.begin(connection)).unwrap();
     assert_eq!(lease.recovered_attachment(), ("source", ShownLease::Confirmed));
@@ -272,13 +275,15 @@ fn late_reply(
 fn rejects_reply(name: &str, cancel: bool, exact: Option<ExactSwitch>) {
     with_test_workspace(module_path!(), name, move |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, _, cx| {
-                let _rx = fixture(ws, &rt, &ctl);
-                ws.on_view(source("left", 1));
+                let _rx = fixture(ws, &rt, &ctl, 0);
+                let before = source("left", 1);
+                ws.on_view(before.clone());
+                let progress = ws.view_progress();
                 let seq = ws.switches.begin_session(ws.navigation).unwrap();
-                let (msg, mut receipt) = late_reply(ws.control_incarnation, ctl.connection(), seq, exact);
+                let (msg, mut receipt) = late_reply(ws.incarnation(), ctl.connection(), seq, exact);
                 if cancel {
                     ws.switches.cancel_session();
                 }
@@ -286,8 +291,12 @@ fn rejects_reply(name: &str, cancel: bool, exact: Option<ExactSwitch>) {
                 assert!(matches!(receipt.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
                 assert!(!ws.is_switching());
                 assert_source_attachment(ws, &rt, ctl.connection());
+                assert_eq!(ws.snapshot().raw(), &before);
+                assert_eq!(ws.view_floor(), 1);
+                assert!(progress.same_channel(&ws.view_progress()));
             })
             .unwrap();
+        assert!(rt.block_on(async { tokio::time::timeout(Duration::from_millis(100), peer.next()).await }).is_err());
         ctl.close();
     });
 }
@@ -324,15 +333,13 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
             let (old_tx, seq, old_control_id) = app.update(|cx| {
                 handle
                     .update(cx, |ws, _, cx| {
-                        let rx = fixture(ws, &rt, &a);
-                        ws.control_incarnation = 1;
+                        let rx = fixture(ws, &rt, &a, 1);
                         Workspace::pump_msgs(handle.into(), rx, cx);
                         ws.on_view(source("left", 1));
                         ws.local_server = host.into();
                         ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
                         let seq = ws.switches.begin_session(ws.navigation).unwrap();
-                        ws.connection_receipt
-                            .start_attempt(AttemptKey::Session { seq, control_id: ws.control_incarnation });
+                        ws.connection_receipt.start_attempt(AttemptKey::Session { seq, control_id: ws.incarnation() });
                         let tx = ws.msg_tx.clone();
                         ws.switches.host = Some(PendingHostSwitch {
                             seq,
@@ -364,20 +371,19 @@ fn host_switch_ignores_late_completion_with_colliding_ids() {
                             },
                             cx,
                         );
-                        (tx, seq, ws.control_incarnation)
+                        (tx, seq, ws.incarnation())
                     })
                     .unwrap()
             });
             app.update(|cx| {
                 handle
                     .update(cx, |ws, _, cx| {
-                        assert_eq!(ws.server, host);
+                        assert_eq!(ws.endpoint(), host);
                         assert!(ws.copy_receipt().is_none());
-                        assert_eq!(ws.control_incarnation, old_control_id);
+                        assert_eq!(ws.incarnation(), old_control_id);
                         ws.start_receipt(ws.receipt_destination(handle.window_id(), cx.entity_id()), cx).unwrap();
                         assert_eq!(ws.switches.begin_session(ws.navigation), Some(seq));
-                        ws.connection_receipt
-                            .start_attempt(AttemptKey::Session { seq, control_id: ws.control_incarnation });
+                        ws.connection_receipt.start_attempt(AttemptKey::Session { seq, control_id: ws.incarnation() });
                     })
                     .unwrap()
             });
@@ -410,7 +416,7 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
     with_test_workspace(module_path!(), "picker_switch_resets_tab_motion_only_after_attach", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
-        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl, 0)).unwrap();
         initial_source_frame(handle, app, Style::Natural);
 
         for (i, target) in ["unanswered", "refused", "destination"].into_iter().enumerate() {
@@ -423,12 +429,18 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
             let old_targets = motion_targets(ws);
             handle
                 .update(app, |ws, window, cx| {
-                    // The session list is already supplied by the fixture.
-                    let control = ws.ctl.take();
-                    ws.open_palette(crate::palette::Mode::Sessions, window, cx);
-                    ws.ctl = control;
+                    // Activate a row from the fixture inventory without refreshing it from the peer.
+                    ws.palette = Some(crate::palette::Palette::new(
+                        crate::palette::Mode::Sessions,
+                        Vec::new(),
+                        0,
+                        "Sessions".into(),
+                        crate::chrome::frame_viewport(window),
+                        window,
+                        cx,
+                    ));
                     let key = crate::switcher::SelectionKey::Session {
-                        host_canonical: rex_core::server::canonical_address(&ws.server),
+                        host_canonical: rex_core::server::canonical_address(ws.endpoint()),
                         id: target.into(),
                     };
                     ws.palette_session_activate(&key, window, cx);
@@ -461,7 +473,7 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
             if target != "destination" {
                 let ws = handle.read(app).unwrap();
                 assert!(!ws.is_switching());
-                assert!(!ws.shown_destroyed);
+                assert!(!ws.was_destroyed());
                 assert_next_source_frame(handle, app, old_motion, old_targets);
                 source_frame(handle, app, "left", revision + 1);
             }
@@ -476,7 +488,7 @@ fn history_switch_resets_in_flight_tab_motion() {
     with_test_workspace(module_path!(), "history_switch_resets_in_flight_tab_motion", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
-        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
+        let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl, 0)).unwrap();
         initial_source_frame(handle, app, Style::Snappy);
         source_frame(handle, app, "right", 2);
         assert_transition(handle.read(app).unwrap(), "right", 1.0);
@@ -515,7 +527,7 @@ fn history_switch_resets_in_flight_tab_motion() {
 #[::core::prelude::v1::test]
 fn same_session_tabs_keep_their_slide_and_fade() {
     with_test_workspace(module_path!(), "same_session_tabs_keep_their_slide_and_fade", |handle, app| {
-        handle.update(app, |ws, _, _| ws.session_id = "source".into()).unwrap();
+        handle.update(app, |ws, _, cx| assert!(install_test_switch(ws, "source", Value::Null, cx))).unwrap();
         source_frame(handle, app, "left", 1);
         for (i, style) in [Style::Natural, Style::Snappy, Style::Off].into_iter().enumerate() {
             let revision = 2 + i as u64 * 3;

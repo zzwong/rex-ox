@@ -16,6 +16,22 @@ fn view(session: &str, tab: &str, pane: &str, revision: u64) -> Value {
             "blocks":[{"block_id":pane, "owner":"client", "flavor":"fixture.nonterminal"}]}]}]})
 }
 
+enum DirectAttachment {
+    Confirmed,
+    AwaitingRecovery,
+}
+
+fn install_navigation_peer(ws: &mut Workspace, ctl: &control::Control, snapshot: Value, direct: DirectAttachment) {
+    ws.ctl = Some(ctl.clone());
+    ws.control_connection = ctl.connection();
+    ws.attachment_connection = match direct {
+        DirectAttachment::Confirmed => ctl.connection(),
+        DirectAttachment::AwaitingRecovery => 0,
+    };
+    ws.session_id = "s".into();
+    ws.view = snapshot;
+}
+
 fn reverse_reply(cursor: u64, place: &Location) -> Value {
     json!({"reversed":true, "cursor":cursor, "session_id":place.session, "window_id":place.tab, "block_id":place.pane})
 }
@@ -179,11 +195,7 @@ fn rapid_directions_wait_for_the_handoff_and_a_deliberate_visit_invalidates_it()
             let (tx, mut worker) = crate::workspace::ordered_queue::channel();
             handle
                 .update(cx, |ws, _, cx| {
-                    ws.control_connection = ctl.connection();
-                    ws.attachment_connection = ctl.connection();
-                    ws.ctl = Some(ctl.clone());
-                    ws.session_id = "s".into();
-                    ws.view = view("s", "t2", "c", 1);
+                    install_navigation_peer(ws, &ctl, view("s", "t2", "c", 1), DirectAttachment::Confirmed);
                     ws.ordered_tx = Some(tx);
                     assert!(ws.can_navigate(false));
                     assert!(!ws.can_navigate(true));

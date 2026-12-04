@@ -1,5 +1,5 @@
 use gpui_kit::Context;
-use rex_core::{session, view::SessionView};
+use rex_core::session;
 use serde_json::json;
 
 use super::{Ordered, Workspace, shell_creation_error};
@@ -43,7 +43,7 @@ impl Workspace {
         input: session::create::CreateSession,
     ) -> Option<impl Future<Output = anyhow::Result<String>> + Send + use<>> {
         let attachments = self.attachments.as_ref().filter(|_| !self.is_switching())?;
-        Some(attachments.socket_on(self.control_connection).create(input))
+        Some(attachments.socket_on(self.accepted_epoch()).create(input))
     }
 
     pub(crate) fn spawn_session_creation(&mut self, input: session::create::CreateSession, has_command: bool) {
@@ -69,7 +69,7 @@ impl Workspace {
             return;
         }
         self.choose_switch_target();
-        let argv = self.startup_argv(&self.server);
+        let argv = self.startup_argv(self.endpoint());
         let input = session::create::CreateSession::shell(label.as_deref(), argv.as_deref());
         self.spawn_session_creation(input, argv.is_some());
     }
@@ -85,9 +85,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.selecting_focus();
-        let connection = self.control_connection;
+        let connection = self.accepted_epoch();
         let Some((tx, ctl)) =
-            self.ordered_tx.clone().zip(self.ctl.as_ref()).filter(|_| self.current_control(connection))
+            self.ordered_tx.clone().zip(self.installed_control()).filter(|_| self.current_control(connection))
         else {
             self.toast(format!("Not connected to {}", self.current_host_name()), true);
             cx.notify();
@@ -95,8 +95,8 @@ impl Workspace {
         };
         let source = self
             .target_block()
-            .filter(|id| SessionView::of(&self.view).block(id).is_some_and(|block| session::is_terminal(block.raw())));
-        let argv = self.startup_argv(&self.server);
+            .filter(|id| self.snapshot().block(id).is_some_and(|block| session::is_terminal(block.raw())));
+        let argv = self.startup_argv(self.endpoint());
         let has_command = argv.is_some();
         let session = input.session_id().to_owned();
         let create = ctl.prepare_creation(connection).map(|action| action.with(input));
@@ -115,7 +115,7 @@ impl Workspace {
     }
 
     pub(super) fn refresh_unconfirmed_tab(&mut self, session: &str) {
-        if session == self.session_id {
+        if session == self.shown_id() {
             self.refresh_view();
         } else {
             self.sidebar_state.prepare_retry(session);

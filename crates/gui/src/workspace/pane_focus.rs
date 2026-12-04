@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use rex_core::{
     control::{self, Control},
     session,
-    view::SessionView,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -158,22 +157,22 @@ pub(super) fn focus_direction_payload(session_id: &str, direction: &str, command
 
 impl Workspace {
     pub fn focused_block(&self) -> Option<String> {
-        session::focused_block(&self.view)
+        session::focused_block(self.snapshot().raw())
     }
 
     pub(super) fn pane_focus_pending_at(&self, focus: &LocalPaneFocus, revision: u64) -> bool {
         // A view can arrive before the worker sends keys queued behind relative focus.
-        focus.unseen_at(revision) || (focus.block.is_none() && self.focus_order.pending(self.control_connection))
+        focus.unseen_at(revision) || (focus.block.is_none() && self.focus_order.pending(self.accepted_epoch()))
     }
 
     pub(super) fn pending_pane_focus(&self) -> Option<&LocalPaneFocus> {
-        self.local_pane_focus.as_ref().filter(|focus| self.pane_focus_pending_at(focus, self.revision))
+        self.local_pane_focus.as_ref().filter(|focus| self.pane_focus_pending_at(focus, self.view_floor()))
     }
 
     pub(crate) fn chosen_pane(&self) -> Option<&str> {
         self.pending_pane_focus()
             .and_then(|focus| focus.block.as_deref())
-            .or_else(|| SessionView::of(&self.view).active_window()?.focused_block_id())
+            .or_else(|| self.snapshot().active_window()?.focused_block_id())
     }
 
     pub(crate) fn should_focus_pane(&self, block: &str) -> bool {
@@ -184,10 +183,10 @@ impl Workspace {
     /// Where the user is: this session, its active tab and that tab's
     /// focused pane.
     pub(super) fn location(&self) -> Option<crate::history::Location> {
-        let w = session::active_window(&self.view)?;
+        let w = session::active_window(self.snapshot().raw())?;
         let tab = w["window_id"].as_str()?;
         let pane = w["focused_block_id"].as_str()?;
-        Some(crate::history::Location::new(self.session_id.clone(), tab, pane))
+        Some(crate::history::Location::new(self.shown_id(), tab, pane))
     }
 
     pub(super) fn submit_focus(&mut self, method: &'static str, payload: Value) {
@@ -198,17 +197,17 @@ impl Workspace {
     pub(super) fn submit_selected_focus(&mut self, method: &'static str, payload: Value, errors: FocusErrors) {
         self.expect_focus_change();
         let navigation = self.navigation;
-        let connection = self.control_connection;
-        let Some(ctl) = self.ctl.clone().filter(|_| self.current_control(connection)) else { return };
+        let connection = self.accepted_epoch();
+        let Some(ctl) = self.installed_control().cloned().filter(|_| self.current_control(connection)) else { return };
         let block = (method == "session.focus_block")
             .then(|| payload["block_id"].as_str())
             .flatten()
-            .filter(|block| SessionView::of(&self.view).block(block).is_some())
+            .filter(|block| self.snapshot().block(block).is_some())
             .map(str::to_owned);
         let mut completed = self.expect_pane_focus(block, None);
         let ignore_missing = matches!(errors, FocusErrors::IgnoreMissing);
         if let FocusErrors::AnythingTab(tab) = errors {
-            completed.tab_pick = Some((connection, navigation, self.session_id.clone(), tab));
+            completed.tab_pick = Some((connection, navigation, self.shown_id().to_owned(), tab));
         }
         if let Some(tx) = &self.ordered_tx
             && self.focus_order.pending(connection)
@@ -242,7 +241,7 @@ impl Workspace {
     ) -> FocusCompletion {
         let (reply, revision) = watch::channel(None);
         self.local_pane_focus = Some(LocalPaneFocus { block, revision });
-        FocusCompletion { reply, from_revision: self.revision, may_focus, tab_pick: None }
+        FocusCompletion { reply, from_revision: self.view_floor(), may_focus, tab_pick: None }
     }
 }
 

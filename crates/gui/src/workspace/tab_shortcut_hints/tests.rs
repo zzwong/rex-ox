@@ -223,7 +223,20 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::Message;
 
-    use crate::workspace::{Link, tests::test_control_peer};
+    use crate::workspace::{
+        Link, Workspace,
+        tests::{accept_test_terminal_generation, test_control_peer},
+    };
+
+    fn install_peer_before_back(ws: &mut Workspace, ctl: &rex_core::control::Control, rt: &tokio::runtime::Runtime) {
+        ws.rt = rt.handle().clone();
+        ws.ctl = Some(ctl.clone());
+        ws.session_id = "s".into();
+        ws.link = Link::Up;
+        ws.view = json!({"session_id":"s", "active_window_id":"front", "windows":[
+            {"window_id":"front"}, {"window_id":"new-second"}, {"window_id":"old-second"}
+        ]});
+    }
 
     with_test_workspace(
         module_path!(),
@@ -233,13 +246,7 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
             let (ctl, _, mut peer) = rt.block_on(test_control_peer());
             handle
                 .update(app, |ws, window, cx| {
-                    ws.rt = rt.handle().clone();
-                    ws.ctl = Some(ctl.clone());
-                    ws.session_id = "s".into();
-                    ws.link = Link::Up;
-                    ws.view = json!({"session_id":"s", "active_window_id":"front", "windows":[
-                        {"window_id":"front"}, {"window_id":"new-second"}, {"window_id":"old-second"}
-                    ]});
+                    install_peer_before_back(ws, &ctl, &rt);
                     ws.take_keymap(&json!({"bindings":[
                         {"keys":["ctrl+shift+1"], "action":"client.tab.goto", "args":{"index":2}},
                         {"keys":["ctrl+shift+9"], "action":"client.tab.goto", "args":{"index":-1}}
@@ -247,9 +254,9 @@ fn advertised_chord_reaches_the_same_tab_through_workspace_dispatch() {
                     let presses = us();
                     // The control can reconnect before the workspace processes its new welcome.
                     assert!(ws.is_connected());
-                    assert_ne!(ws.control_connection, ctl.connection());
+                    assert_ne!(ws.accepted_epoch(), ctl.connection());
                     assert!(ws.tab_hints_for_keys(&presses).is_empty());
-                    ws.control_connection = ctl.connection();
+                    accept_test_terminal_generation(ws, false);
                     assert_eq!(ws.tab_hints_for_keys(&presses), expected(&[("new-second", "1"), ("old-second", "9")]));
 
                     let event = |key: &str| KeyDownEvent {

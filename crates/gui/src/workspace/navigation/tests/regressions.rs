@@ -1,5 +1,8 @@
 use super::*;
-use crate::workspace::{AttemptKey, Command, Link, RestoreAttach, SessionTarget, ShownLease, ordered_queue};
+use crate::workspace::{
+    AttemptKey, Command, Link, RestoreAttach, SessionTarget, ShownLease, ordered_queue,
+    tests::{destroy_test_shown, install_test_switch},
+};
 use tokio::runtime::{Builder, Runtime};
 
 fn runtime() -> Runtime {
@@ -11,12 +14,18 @@ fn install(
     rt: &Runtime,
     ctl: &control::Control,
 ) -> (ordered_queue::OrderedRx, mpsc::UnboundedReceiver<Msg>) {
+    install_at(ws, rt, ctl, view("s", "t2", "c", 1), DirectAttachment::Confirmed)
+}
+
+fn install_at(
+    ws: &mut Workspace,
+    rt: &Runtime,
+    ctl: &control::Control,
+    snapshot: Value,
+    direct: DirectAttachment,
+) -> (ordered_queue::OrderedRx, mpsc::UnboundedReceiver<Msg>) {
+    install_navigation_peer(ws, ctl, snapshot, direct);
     ws.rt = rt.handle().clone();
-    ws.control_connection = ctl.connection();
-    ws.attachment_connection = ctl.connection();
-    ws.ctl = Some(ctl.clone());
-    ws.session_id = "s".into();
-    ws.view = view("s", "t2", "c", 1);
     ws.link = Link::Up;
     let (tx, worker) = ordered_queue::channel();
     ws.ordered_tx = Some(tx);
@@ -96,13 +105,7 @@ fn dispatched_back_and_forward_reach_the_peer() {
             .update(app, |ws, window, cx| {
                 let (worker, mut rx) = install(ws, &rt, &ctl);
                 let gate = Attachments::new(ctl.clone(), ctl.connection(), "s".into());
-                rt.spawn(ordered_queue::run_ordered(
-                    worker,
-                    ctl.clone(),
-                    gate,
-                    ws.msg_tx.clone(),
-                    ws.control_incarnation,
-                ));
+                rt.spawn(ordered_queue::run_ordered(worker, ctl.clone(), gate, ws.msg_tx.clone(), ws.incarnation()));
                 let (c, b) = (place("s", "t2", "c"), place("s", "t1", "b"));
                 ws.command_in(Command::NavigateBack, window, cx);
                 let update = rt.block_on(async {
@@ -188,7 +191,7 @@ fn back_supersedes_a_new_tab_reply_in_another_session() {
                 land(ws, &step, place("s", "t1", "b"), 12, 2, cx);
                 ws.on_msg(
                     Msg::NewTabIn {
-                        control_id: ws.control_incarnation,
+                        control_id: ws.incarnation(),
                         connection: ctl.connection(),
                         navigation: older,
                         session: "other".into(),
@@ -309,16 +312,16 @@ fn back_requires_confirmed_recovery_not_just_a_view() {
         let (ctl, _, _peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, window, cx| {
-                let (mut worker, _) = install(ws, &rt, &ctl);
-                ws.attachment_connection = 0;
+                let (mut worker, _) =
+                    install_at(ws, &rt, &ctl, view("s", "t2", "c", 1), DirectAttachment::AwaitingRecovery);
                 ws.start_receipt(ws.receipt_destination(window.window_handle().window_id(), cx.entity_id()), cx)
                     .unwrap();
-                let attempt = AttemptKey::Recovery { connection: ctl.connection(), control_id: ws.control_incarnation };
+                let attempt = AttemptKey::Recovery { connection: ctl.connection(), control_id: ws.incarnation() };
                 for lease in [ShownLease::NeedsAttach, ShownLease::Unanswered] {
                     ws.connection_receipt.start_attempt(attempt);
                     ws.on_msg(
                         Msg::RecoveredView {
-                            control_id: ws.control_incarnation,
+                            control_id: ws.incarnation(),
                             attach_outcome: None,
                             connection: ctl.connection(),
                             session: "s".into(),
@@ -335,7 +338,7 @@ fn back_requires_confirmed_recovery_not_just_a_view() {
                 ws.connection_receipt.start_attempt(attempt);
                 ws.on_msg(
                     Msg::RecoveredView {
-                        control_id: ws.control_incarnation,
+                        control_id: ws.incarnation(),
                         attach_outcome: None,
                         connection: ctl.connection(),
                         session: "s".into(),
@@ -404,7 +407,7 @@ fn fallback_after_destroy_cancels_back_but_keeps_surviving_forward() {
                     let (shown, _receipt) = oneshot::channel();
                     ws.on_msg(
                         Msg::Switched {
-                            control_id: ws.control_incarnation,
+                            control_id: ws.incarnation(),
                             attach_outcome: None,
                             connection: ctl.connection(),
                             seq: ws.switches.attempt.unwrap(),
@@ -527,9 +530,10 @@ fn tab_number_targets_the_current_session_after_a_switch_is_cancelled() {
             let (ctl, _, _peer) = rt.block_on(test_control_peer());
             handle
                 .update(app, |ws, window, cx| {
-                    let _fixture = install(ws, &rt, &ctl);
-                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({"block_id":"d"}));
-                    ws.view["windows"].as_array_mut().unwrap().push(view("s", "t1", "b", 1)["windows"][0].clone());
+                    let mut snapshot = view("s", "t2", "c", 1);
+                    snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({"block_id":"d"}));
+                    snapshot["windows"].as_array_mut().unwrap().push(view("s", "t1", "b", 1)["windows"][0].clone());
+                    let _fixture = install_at(ws, &rt, &ctl, snapshot, DirectAttachment::Confirmed);
                     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "s".into()));
                     ws.switch_to("other".into());
                     ws.focus_pane("d", cx);
@@ -574,9 +578,10 @@ fn anything_tab_reports_absence_only_after_confirmation() {
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, _, cx| {
-                let (_, mut rx) = install(ws, &rt, &ctl);
+                let mut snapshot = view("s", "t2", "c", 1);
+                snapshot["windows"].as_array_mut().unwrap().push(view("s", "chosen", "y", 1)["windows"][0].clone());
+                let (_, mut rx) = install_at(ws, &rt, &ctl, snapshot, DirectAttachment::Confirmed);
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "s".into()));
-                ws.view["windows"].as_array_mut().unwrap().push(view("s", "chosen", "y", 1)["windows"][0].clone());
                 for (session, code, present, notice) in [
                     ("s", Some("busy"), true, "Could not select that tab. Try again."),
                     ("s", Some("window_not_found"), false, "That tab has closed or moved."),
@@ -620,10 +625,9 @@ fn anything_tab_reports_absence_only_after_confirmation() {
 fn anything_tab_does_not_take_over_restore() {
     with_test_workspace(module_path!(), "anything_tab_does_not_take_over_restore", |handle, app| {
         handle
-            .update(app, |ws, _, cx| {
-                ws.session_id = "s".into();
-                ws.view = view("s", "chosen", "y", 1);
-                ws.shown_destroyed = true;
+            .update(app, |ws, window, cx| {
+                assert!(install_test_switch(ws, "s", view("s", "chosen", "y", 1), cx));
+                destroy_test_shown(ws, window, cx);
                 let restore = RestoreAttach::Recovery(1);
                 ws.switches.restore = restore;
                 ws.switches.attempt = Some(7);
@@ -632,7 +636,7 @@ fn anything_tab_does_not_take_over_restore() {
                 assert_eq!(ws.navigation, navigation);
                 assert_eq!(ws.switches.attempt, Some(7));
                 assert!(ws.switches.next.is_none());
-                assert!(ws.shown_destroyed && ws.switches.restore == restore);
+                assert!(ws.was_destroyed() && ws.switches.restore == restore);
                 assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Could not select that tab. Try again.");
             })
             .unwrap();
@@ -645,9 +649,11 @@ fn anything_tab_confirms_after_two_unrelated_changes() {
         let rt = runtime();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
         handle
-            .update(app, |ws, _, cx| {
+            .update(app, |ws, window, cx| {
                 let (_, mut rx) = install(ws, &rt, &ctl);
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "s".into()));
+                // An in-flight sidebar refresh coalesces these notifications separately from the exact-tab read.
+                assert!(ws.sidebar_state.schedule_refresh("other", u64::MAX));
                 ws.go_to_anything_tab("other".into(), "chosen".into(), cx);
                 let args = json!({"session_id":"other"});
                 rt.block_on(answer_pick(&mut peer, "other", None));
@@ -656,9 +662,16 @@ fn anything_tab_confirms_after_two_unrelated_changes() {
                         reply(&mut peer, "session.view", args.clone(), view("other", "chosen", "y", revision)).await;
                         next_msg(&mut rx).await
                     });
-                    ws.view_revisions.note("other", (revision + 1).min(4));
+                    ws.on_server_event(
+                        revision,
+                        &json!({"type":"session_event", "payload":{"session_id":"other", "event":{
+                            "type":"session_view_changed", "payload":{"revision": (revision + 1).min(4)}
+                        }}}),
+                        (ctl.connection(), std::time::Instant::now(), window),
+                        cx,
+                    );
                     ws.on_msg(msg, cx);
-                    assert_eq!(ws.session_id, if revision < 4 { "s" } else { "other" });
+                    assert_eq!(ws.shown_id(), if revision < 4 { "s" } else { "other" });
                 }
                 assert!(!ws.is_switching());
                 assert_eq!(ws.location(), Some(place("other", "chosen", "y")));

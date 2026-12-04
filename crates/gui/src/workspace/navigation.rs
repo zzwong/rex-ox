@@ -53,9 +53,7 @@ pub struct Stamp {
 
 impl Stamp {
     fn current(self, ws: &Workspace) -> bool {
-        self.ticket == ws.navigation
-            && self.incarnation == ws.control_incarnation
-            && ws.current_control(self.connection)
+        self.ticket == ws.navigation && self.incarnation == ws.incarnation() && ws.current_control(self.connection)
     }
 }
 
@@ -95,7 +93,7 @@ impl Navigate {
     #[cfg(test)]
     pub(super) fn test_land(&self, ws: &mut Workspace, view: Value, cursor: Option<u64>, cx: &mut Context<Workspace>) {
         let target = SessionView::of(&view).active_window().unwrap();
-        let target = Location::new(&ws.session_id, target.id().unwrap(), target.focused_block_id().unwrap());
+        let target = Location::new(ws.shown_id(), target.id().unwrap(), target.focused_block_id().unwrap());
         let (shown, mut receipt) = oneshot::channel();
         ws.navigation_finished(self.stamp, Update::View { target, cursor, view, shown }, cx);
         assert!(matches!(receipt.try_recv(), Ok(SwitchHandoff::Shown(None))));
@@ -359,11 +357,11 @@ impl Workspace {
 
     fn navigation_origin(&self) -> Option<Location> {
         let here = self.location()?;
-        (!self.shown_destroyed
-            && self.attachment_connection == self.control_connection
-            && self.current_control(self.control_connection)
+        (!self.was_destroyed()
+            && self.last_direct_epoch() == self.accepted_epoch()
+            && self.current_control(self.accepted_epoch())
             && !self.closed.contains(&here.pane)
-            && SessionView::of(&self.view).block(&here.pane).is_some())
+            && self.snapshot().block(&here.pane).is_some())
         .then_some(here)
     }
 
@@ -427,8 +425,8 @@ impl Workspace {
             let stamp = Stamp {
                 ticket: self.navigation,
                 sequence: self.focus_navigation.sequence,
-                incarnation: self.control_incarnation,
-                connection: self.control_connection,
+                incarnation: self.incarnation(),
+                connection: self.accepted_epoch(),
             };
             // If the user chose a place just before Back, let that ordered
             // selection settle before deciding which pane the walk is leaving.
@@ -488,10 +486,10 @@ impl Workspace {
             }
             Update::View { target, cursor, view, shown } => {
                 let rev = SessionView::of(&view).revision();
-                let here = target.session == self.session_id;
-                let landed = if (here && self.shown_destroyed) || self.sessions.lost(&target.session, false) {
+                let here = target.session == self.shown_id();
+                let landed = if (here && self.was_destroyed()) || self.sessions.lost(&target.session, false) {
                     Ok(Landing::Gone)
-                } else if self.view_revisions.newer_than(&target.session, rev) || (here && rev < self.revision) {
+                } else if self.announced_after(&target.session, rev) || (here && rev < self.view_floor()) {
                     let _ = shown.send(SwitchHandoff::ReadAgain);
                     return;
                 } else {

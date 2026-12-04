@@ -631,7 +631,7 @@ impl Workspace {
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows as a toast.
     pub fn call(&self, method: &str, payload: Value) {
-        let Some(ctl) = self.ctl.clone() else { return };
+        let Some(ctl) = self.installed_control().cloned() else { return };
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         // Keep menu and keyboard reorders on their usual RPC path while making
         // an in-flight reorder visible to the transfer eligibility check.

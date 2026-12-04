@@ -53,7 +53,7 @@ impl Workspace {
     }
 
     fn tab_hints_for_keys(&self, presses: &[PreviewKey]) -> Hints {
-        if !self.current_control(self.control_connection)
+        if !self.current_control(self.accepted_epoch())
             || self.tab_pick_blocked()
             || self.tab_target_awaits_destination()
             || self.has_chosen_host_switch()

@@ -25,7 +25,7 @@ fn pane_write_overflow_records_one_failure_episode_and_keeps_one_toast() {
                 ws.ordered_tx = Some(queue.clone());
                 let (tx, mut notices) = tokio::sync::mpsc::unbounded_channel();
                 ws.msg_tx = tx;
-                let _earlier_paste = ws.focus_order.track_pane_input(ws.control_connection);
+                let _earlier_paste = ws.focus_order.track_pane_input(ws.accepted_epoch());
                 let arm = ws.receipt_destination(workspace.window_id(), cx.entity_id());
                 ws.start_receipt(arm, cx).unwrap();
 
