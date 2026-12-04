@@ -1,4 +1,8 @@
-use super::{test_peer::Peer, tests::no_request, *};
+use super::{
+    test_peer::Peer,
+    tests::{answer_program_status, no_request},
+    *,
+};
 use tokio::net::TcpListener;
 
 async fn connect(kitty: bool) -> (App, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
@@ -8,8 +12,8 @@ async fn connect(kitty: bool) -> (App, Peer, TcpListener, mpsc::UnboundedReceive
     let view = json!({
         "session_id":"s", "revision":1, "active_window_id":"w",
         "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{"blocks":[
-            {"block_id":"a", "flavor":"com.superlogical.terminal.shell"},
-            {"block_id":"b", "flavor":"com.superlogical.terminal.shell"}
+            {"block_id":"a", "flavor":"com.superlogical.terminal.shell", "owner":"fixture"},
+            {"block_id":"b", "flavor":"com.superlogical.terminal.shell", "owner":"fixture"}
         ]}]}]
     });
     let mut app = App::new(
@@ -54,7 +58,7 @@ async fn a_closed_stream_ends_a_kitty_hold_before_undo_close() {
     });
     let read = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
     assert_eq!(read["method"], "session.view");
-    peer.answer(&read, app.view.clone()).await;
+    peer.answer(&read, app.attachment.raw_view().clone()).await;
     type_bytes(&mut app, b"\x1b[97;1:2u\x1b[97;1:3u");
     no_request(&mut peer).await;
 }
@@ -76,7 +80,10 @@ async fn kitty_repeats_and_release_keep_the_press_pane_and_identity() {
     let (mut app, mut peer, _, _) = connect(true).await;
     type_bytes(&mut app, b"\x1b[49:33;2;33u");
     let press = expect_key(&mut peer, Some("a"), "digit_1", "press", "shift", "!").await;
-    app.view["windows"][0]["focused_block_id"] = json!("b");
+    let mut incoming = app.attachment.raw_view().clone();
+    incoming["windows"][0]["focused_block_id"] = json!("b");
+    app.on_view(1, incoming);
+    answer_program_status(&mut peer, "s", &["a", "b"]).await;
     type_bytes(&mut app, b"\x1b[49;1:2;49u\x1b[49;1:3u");
     let repeat = expect_key(&mut peer, Some("a"), "digit_1", "repeat", "", "1").await;
     no_request(&mut peer).await;
@@ -151,7 +158,7 @@ async fn an_unanswered_kitty_press_does_not_cross_a_reconnect() {
         assert!(app.on_control(back).is_none());
         let read = next.next().await;
         assert_eq!(read["method"], "session.view");
-        next.answer(&read, app.view.clone()).await;
+        next.answer(&read, app.attachment.raw_view().clone()).await;
         publish(&mut app, 2);
         type_bytes(&mut app, b"\x1b[9;1:2u\x1b[9;1:3u\x1b[9u\x1b[9;1:3u");
         let press = expect_key(&mut next, Some("a"), "tab", "press", "", "\t").await;

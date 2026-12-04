@@ -17,7 +17,7 @@ impl App {
             return;
         };
         let epoch = self.layout_epoch;
-        if context.layout_epoch != Some(epoch) || self.announced.newer_than(&self.session_id, self.revision) {
+        if context.layout_epoch != Some(epoch) || self.attachment.shown_has_newer_announcement() {
             self.status = Some(LAYOUT_CHANGED.into());
             return;
         }
@@ -34,7 +34,7 @@ impl App {
         let reply = self.attachment.control().request_on_connection(
             connection,
             "session.resize_pane",
-            border.resize_payload(&self.session_id, ratio),
+            border.resize_payload(self.attachment.session(), ratio),
         );
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {

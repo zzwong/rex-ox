@@ -5,7 +5,6 @@ use ghostty_vt::{key::Mods, mouse};
 use rex_core::{
     input::{MouseHold, MouseRelease, PasteReservation},
     pane::{MouseMode, Wheel},
-    view::SessionView,
 };
 use serde_json::{Value, json};
 
@@ -106,7 +105,7 @@ impl App {
                         && let Some(ratio) = border.ratio_at(pos)
                     {
                         *sent = Some(pos);
-                        let payload = border.resize_payload(&self.session_id, ratio);
+                        let payload = border.resize_payload(self.attachment.session(), ratio);
                         self.call("session.resize_pane", payload);
                     }
                 }
@@ -220,7 +219,7 @@ impl App {
             && !self.pointer.mode_checks.contains_key(block)
             && self.order_after_pastes(block)
         {
-            self.input.write_on_connection(self.attachment.generation(), &self.session_id, block, bytes);
+            self.input.write_on_connection(self.attachment.generation(), self.attachment.session(), block, bytes);
         }
     }
 
@@ -263,7 +262,7 @@ impl App {
         if bytes.is_empty() || !self.order_after_pastes(&block) {
             return;
         }
-        if let Some(hold) = self.input.mouse_press(connection, &self.session_id, &block, bytes) {
+        if let Some(hold) = self.input.mouse_press(connection, self.attachment.session(), &block, bytes) {
             let press_id = self.pointer.next_id();
             let capture = self.pointer.capture.get_or_insert_with(|| Capture { block, mode, held: Default::default() });
             capture.held[index] = Some(Held { hold, cell, press_id, recovery_mode: Some(mode) });
@@ -405,8 +404,8 @@ impl App {
     pub(super) fn check_recovered_mouse_modes(&mut self) {
         let connection = self.attachment.generation();
         if !self.accepts(connection)
-            || self.view_connection != Some(connection)
-            || self.announced.newer_than(&self.session_id, self.revision)
+            || !self.attachment.accepted_on(connection)
+            || self.attachment.shown_has_newer_announcement()
         {
             return;
         }
@@ -433,7 +432,7 @@ impl App {
             let request = self.attachment.control().request_on_connection(
                 connection,
                 "block.method",
-                json!({"session_id": self.session_id, "block_id": block, "method": "modes", "args": {}}),
+                json!({"session_id": self.attachment.session(), "block_id": block, "method": "modes", "args": {}}),
             );
             let tx = self.msg_tx.clone();
             self.tasks.spawn(async move {
@@ -448,10 +447,10 @@ impl App {
             return;
         }
         self.pointer.mode_checks.remove(&block);
-        if self.announced.newer_than(&self.session_id, self.revision) {
+        if self.attachment.shown_has_newer_announcement() {
             return;
         }
-        let valid = self.view_connection == Some(connection)
+        let valid = self.attachment.accepted_on(connection)
             && self.pointer.pastes.is_empty()
             && self.is_terminal(&block)
             && mode.is_some()
@@ -486,20 +485,20 @@ impl App {
             self.request_pointer_focus(
                 block.to_owned(),
                 "session.focus_block",
-                json!({"session_id": self.session_id, "block_id": block}),
+                json!({"session_id": self.attachment.session(), "block_id": block}),
             );
         }
     }
 
     pub(super) fn focus_pointer_window(&mut self, window: String) {
-        if let Some(block) = SessionView::of(&self.view).window(&window).and_then(|w| w.focused_block_id()) {
+        if let Some(block) = self.attachment.view().window(&window).and_then(|w| w.focused_block_id()) {
             self.request_pointer_focus(
                 block.to_owned(),
                 "session.focus_window",
-                json!({"session_id": self.session_id, "window_id": window}),
+                json!({"session_id": self.attachment.session(), "window_id": window}),
             );
         } else {
-            self.call("session.focus_window", json!({"session_id": self.session_id, "window_id": window}));
+            self.call("session.focus_window", json!({"session_id": self.attachment.session(), "window_id": window}));
         }
     }
 
@@ -518,7 +517,8 @@ impl App {
         self.pointer.focus_id = id;
         self.pointer.focus.insert(id, Focus { block, pastes: Vec::new() });
         let request = self.attachment.control().request_on_connection(connection, method, payload);
-        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session) =
+            (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         self.tasks.spawn(async move {
             let result = match request.await {
                 Ok(_) => Ok(read_view(&ctl, connection, &session).await.ok()),
@@ -573,9 +573,12 @@ impl App {
         if !self.order_after_pastes(&block) {
             return;
         }
-        let Some(mut slot) =
-            self.input.reserve_paste_on_connection(self.attachment.generation(), &self.session_id, &block, bracketed)
-        else {
+        let Some(mut slot) = self.input.reserve_paste_on_connection(
+            self.attachment.generation(),
+            self.attachment.session(),
+            &block,
+            bracketed,
+        ) else {
             return;
         };
         let done = slot.completion();
@@ -609,9 +612,12 @@ impl App {
             {
                 continue;
             }
-            let Some(slot) =
-                self.input.reserve_paste_on_connection(self.attachment.generation(), &self.session_id, block, false)
-            else {
+            let Some(slot) = self.input.reserve_paste_on_connection(
+                self.attachment.generation(),
+                self.attachment.session(),
+                block,
+                false,
+            ) else {
                 return false;
             };
             paste.other_panes.insert(block.to_owned(), slot);

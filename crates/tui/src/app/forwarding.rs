@@ -106,7 +106,7 @@ impl App {
 
     fn show_ports(&mut self, connection: u64, forwards: bool) {
         let block = self.focused_block();
-        let session = self.session_id.clone();
+        let session = self.attachment.session().to_owned();
         self.forwarding.next_picker = self.forwarding.next_picker.wrapping_add(1);
         let id = self.forwarding.next_picker;
         self.overlay = Some(Overlay::Ports(Picker {
@@ -131,8 +131,8 @@ impl App {
 
     fn ports_current(&self, picker: &Picker) -> bool {
         self.accepts(picker.connection)
-            && self.view_connection == Some(picker.connection)
-            && picker.session == self.session_id
+            && self.attachment.accepted_on(picker.connection)
+            && picker.session == self.attachment.session()
             && self.focused_block() == picker.block
     }
 
@@ -214,7 +214,7 @@ impl App {
                     return;
                 }
                 self.update_ports(picker, |app, view| match result {
-                    Ok((prepared, row, revision)) if !app.announced.newer_than(&view.session, revision) => {
+                    Ok((prepared, row, revision)) if !app.attachment.newer_announced(&view.session, revision) => {
                         let (ctl, server) = (app.attachment.control().clone(), app.attachment.endpoint().to_owned());
                         let (connection, session) = (view.connection, view.session.clone());
                         let task = tokio::spawn(async move {

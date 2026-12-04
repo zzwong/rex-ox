@@ -565,7 +565,7 @@ impl App {
             self.status = Some("Focus a terminal pane to upload.".into());
             return;
         }
-        let binding = Binding { connection, session: self.session_id.clone(), pane };
+        let binding = Binding { connection, session: self.attachment.session().to_owned(), pane };
         let draft = Draft { direction, binding, local: None, text: String::new(), error: None };
         self.overlay = Some(Overlay::Transfer(Panel::Paths(draft)));
     }
@@ -577,7 +577,7 @@ impl App {
 
     fn binding_current(&self, binding: &Binding) -> bool {
         self.accepts(binding.connection)
-            && self.session_id == binding.session
+            && self.attachment.session() == binding.session
             && !self.switches.in_flight
             && binding.pane.as_ref().is_none_or(|pane| self.is_terminal(pane))
     }

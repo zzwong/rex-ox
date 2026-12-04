@@ -255,7 +255,7 @@ impl App {
                     id: self.open_offer_id,
                     call_id: call_id.to_owned(),
                     connection,
-                    session: self.session_id.clone(),
+                    session: self.attachment.session().to_owned(),
                     block,
                     deadline,
                     target,
@@ -286,7 +286,7 @@ impl App {
         if server::is_local(self.attachment.endpoint()) && request.peer_uid != u64::from(unsafe { libc::getuid() }) {
             return Err(Decline::refused("Run rex open as the user running rex-tui."));
         }
-        if !self.open_context_current(connection, request.session.unwrap_or(&self.session_id), request.block) {
+        if !self.open_context_current(connection, request.session.unwrap_or(self.attachment.session()), request.block) {
             return Err(CONTEXT_CHANGED);
         }
         let mut block = request.block.map(str::to_owned);
@@ -319,7 +319,7 @@ impl App {
     fn open_context_current(&self, connection: u64, session: &str, block: Option<&str>) -> bool {
         self.accepts(connection)
             && self.displayed_connection == Some(connection)
-            && self.session_id == session
+            && self.attachment.session() == session
             && !self.switches.in_flight
             && self.host_picker.is_none()
             && block.is_none_or(|block| self.is_terminal(block))
@@ -1055,7 +1055,7 @@ mod tests {
         peer.answer(&reply, json!({})).await;
         let msg = tokio::time::timeout(Duration::from_secs(1), inbox.messages.recv()).await.unwrap().unwrap();
         assert!(matches!(msg, AppMsg::OpenAccepted { accepted: true, .. }));
-        app.session_id = "next".into();
+        app.attachment.show_opened(1, "next".into(), json!({"session_id":"next"}));
         app.status = None;
         app.on_msg(msg);
         assert!(app.status.is_none(), "an acknowledged URL must not copy in a different session");
@@ -1065,10 +1065,15 @@ mod tests {
     #[tokio::test]
     async fn file_confirmation_is_fresh_and_download_failure_replies_once() {
         let (mut app, mut inbox, mut peer) = setup(25).await;
-        app.view["windows"] = json!([{"window_id":"w","focused_block_id":"b","layers":[{"blocks":[
-            {"block_id":"b","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"}
-        ]}]}]);
-        app.view["active_window_id"] = json!("w");
+        app.on_view(1, json!({"revision":1, "active_window_id":"w", "windows":[{
+            "window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[
+                {"block_id":"b","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","owner":"fixture"}
+            ]}]
+        }]}));
+        crate::app::tests::answer_program_status(&mut peer, "s", &["b"]).await;
+        let sampled = tokio::time::timeout(Duration::from_secs(2), inbox.messages.recv()).await.unwrap().unwrap();
+        assert!(matches!(&sampled, AppMsg::ProgramStatus { connection: 1, block, .. } if block == "b"));
+        app.on_msg(sampled);
         let url = "file:///fixture/build%20report.txt";
         let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
         let stale = app.painted_input.get();

@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::{
-    app::test_peer::Peer,
+    app::{test_peer::Peer, tests::answer_program_status},
     input::{Input, KeyInfo, Received},
 };
 
@@ -253,8 +253,8 @@ async fn confirmation() -> (App, Peer) {
     let (msg_tx, _msgs) = mpsc::unbounded_channel();
     let view = json!({"session_id":"alloc", "label":"fixture", "active_window_id":"win",
     "windows":[{"window_id":"win","focused_block_id":"left","layers":[{"blocks":[
-        {"block_id":"left","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"},
-        {"block_id":"right","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell"}
+        {"block_id":"left","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","owner":"fixture"},
+        {"block_id":"right","creator_name":"com.superlogical.terminal","flavor":"com.superlogical.terminal.shell","owner":"fixture"}
     ]}]}]});
     let mut app = App::new(endpoint, ctl, "alloc".into(), (1, view), (88, 24), data_tx, msg_tx);
     app.render_to(&mut Vec::new()).unwrap();
@@ -263,7 +263,10 @@ async fn confirmation() -> (App, Peer) {
     paste(&mut app, "/local/downloads");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     // A view update may move focus even while the path form is open.
-    app.view["windows"][0]["focused_block_id"] = json!("right");
+    let mut incoming = app.attachment.raw_view().clone();
+    incoming["windows"][0]["focused_block_id"] = json!("right");
+    app.on_view(1, incoming);
+    answer_program_status(&mut peer, "alloc", &["left", "right"]).await;
     paste(&mut app, "build/item");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
 

@@ -68,12 +68,12 @@ impl Clipboard {
 impl App {
     fn clipboard_target(&self, connection: u64, block: &str) -> bool {
         self.accepts(connection)
-            && self.view_connection == Some(connection)
+            && self.attachment.accepted_on(connection)
             && self.displayed_connection == Some(connection)
             && self.clipboard.painted_block.as_deref() == Some(block)
             && self.clipboard.closed_block.as_deref() != Some(block)
             && self.active_window().and_then(|win| win["focused_block_id"].as_str()) == Some(block)
-            && !self.announced.newer_than(&self.session_id, self.revision)
+            && !self.attachment.shown_has_newer_announcement()
             && self.overlay.is_none()
             && self.host_picker.is_none()
             && self.copy_mode.is_none()
@@ -83,7 +83,7 @@ impl App {
 
     fn clipboard_current(&self, source: &Source) -> bool {
         self.workspace == source.workspace
-            && self.session_id == source.session
+            && self.attachment.session() == source.session
             && self.clipboard.generation == source.generation
             && self.clipboard_target(source.connection, &source.block)
             && self.painted_input.clipboard_focus() == Some(source.host_focus_losses)
@@ -109,7 +109,7 @@ impl App {
                 let source = Source {
                     workspace: self.workspace,
                     connection,
-                    session: self.session_id.clone(),
+                    session: self.attachment.session().to_owned(),
                     block: block.to_owned(),
                     generation: self.clipboard.generation,
                     host_focus_losses,
@@ -167,7 +167,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        app::{TerminalStream, test_peer::Peer, tests::no_request},
+        app::{
+            TerminalStream,
+            test_peer::Peer,
+            tests::{answer_program_status, no_request},
+        },
         input::{self, Input, PaintedConnection},
     };
 
@@ -249,7 +253,8 @@ mod tests {
         assert!(app.on_control(events.recv().await.unwrap()).is_none());
         app.on_clipboard_written(1, &write("back", json!({"id":2, "bytes":8})));
 
-        app.view["windows"][0]["focused_block_id"] = json!("back");
+        app.on_view(1, focused_on(&app, "back"));
+        answer_program_status(&mut peer, "shown", &["front", "back"]).await;
         assert_eq!(app.on_clipboard_written(1, &front), None);
         assert_eq!(app.on_clipboard_written(1, &write("back", json!({"text":"waiting for paint"}))), None);
         no_request(&mut peer).await;
@@ -323,11 +328,18 @@ mod tests {
         no_request(&mut peer).await;
     }
 
+    fn focused_on(app: &App, block: &str) -> Value {
+        let mut incoming = app.attachment.raw_view().clone();
+        incoming["windows"][0]["focused_block_id"] = json!(block);
+        incoming["revision"] = json!(2);
+        incoming
+    }
+
     #[tokio::test]
     async fn stale_replies_cannot_read_more_or_publish() {
-        let (mut app, mut peer, listener, mut events) = fixture().await;
         let large = write("front", json!({"id":7, "bytes":8}));
         for invalidation in ["pane", "session", "workspace", "announced", "inline", "large", "disconnect"] {
+            let (mut app, mut peer, listener, mut events) = fixture().await;
             app.on_clipboard_written(1, &large);
             let req = request(&mut peer, 7, 0).await;
             let data = if matches!(invalidation, "pane" | "inline" | "disconnect") {
@@ -337,10 +349,19 @@ mod tests {
             };
             let (copy, chunk) = reply(&mut app, &mut peer, &req, data).await;
             match invalidation {
-                "pane" => app.view["windows"][0]["focused_block_id"] = json!("back"),
-                "session" => app.session_id = "elsewhere".into(),
+                "pane" => {
+                    app.on_view(1, focused_on(&app, "back"));
+                    answer_program_status(&mut peer, "shown", &["front", "back"]).await;
+                }
+                "session" => {
+                    let mut view = app.attachment.raw_view().clone();
+                    view["session_id"] = json!("elsewhere");
+                    app.attachment.show_opened(1, "elsewhere".into(), view);
+                }
                 "workspace" => app.workspace += 1,
-                "announced" => app.announced.note("shown", 2),
+                "announced" => {
+                    app.attachment.note_change(1, "shown", 2);
+                }
                 "inline" => {
                     let newer = write("front", json!({"text":"newer inline copy"}));
                     assert_eq!(app.on_clipboard_written(1, &newer), Some("newer inline copy"));
@@ -368,10 +389,6 @@ mod tests {
             }
             assert!(app.clipboard.pending.is_none());
             no_request(&mut peer).await;
-            app.view["windows"][0]["focused_block_id"] = json!("front");
-            app.session_id = "shown".into();
-            app.workspace = 0;
-            app.announced.forget("shown");
         }
     }
 }

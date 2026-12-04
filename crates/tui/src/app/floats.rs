@@ -27,7 +27,7 @@ impl App {
             self.connection_changed();
             return None;
         };
-        if self.float_pending || self.announced.newer_than(&self.session_id, self.revision) {
+        if self.float_pending || self.attachment.shown_has_newer_announcement() {
             self.status = Some("Waiting for Rex layout".into());
             return None;
         }
@@ -54,7 +54,7 @@ impl App {
         self.create_in_session(
             context,
             NewLayer {
-                session_id: self.session_id.clone(),
+                session_id: self.attachment.session().to_owned(),
                 window_id: Some(window.to_owned()),
                 layout: session::shell_layout(None),
                 bounds: [0.15, 0.12, 0.7, 0.72],
@@ -74,7 +74,7 @@ impl App {
         let (layer, block) = (layer.to_owned(), block.to_owned());
         self.supersede_pointer_focus();
         self.reset_navigation();
-        let session = self.session_id.clone();
+        let session = self.attachment.session().to_owned();
         let ctl = self.attachment.control().clone();
         let raise = raise.then(|| {
             ctl.request_on_connection(
@@ -152,7 +152,7 @@ impl App {
         let request = self.attachment.control().request_on_connection(
             connection,
             "session.resize_layer",
-            json!({"session_id": self.session_id, "layer_id": adjust.layer, "bounds": bounds}),
+            json!({"session_id": self.attachment.session(), "layer_id": adjust.layer, "bounds": bounds}),
         );
         self.submit_float(connection, "Rex refused the float adjustment", request);
     }
@@ -164,7 +164,8 @@ impl App {
         request: impl Future<Output = Result<Value>> + Send + 'static,
     ) {
         self.float_pending = true;
-        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session) =
+            (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         self.tasks.spawn(async move {
             let status = request
                 .await
@@ -179,7 +180,8 @@ impl App {
 
     pub(super) fn float_done(&mut self, reply: Reply) {
         self.float_pending = false;
-        if reply.session != self.session_id || self.closing.closed || !self.accepts(reply.connection) {
+        if reply.session != self.attachment.session() || self.attachment.is_closed() || !self.accepts(reply.connection)
+        {
             return;
         }
         if (reply.view.is_none() || reply.status == Some(CHANGE_UNCONFIRMED))

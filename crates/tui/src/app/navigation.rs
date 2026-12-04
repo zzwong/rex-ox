@@ -105,7 +105,7 @@ impl App {
             self.transfer_details();
             return;
         }
-        let Some(origin) = location(SessionView::of(&self.view), &self.session_id) else { return };
+        let Some(origin) = location(self.attachment.view(), self.attachment.session()) else { return };
         self.advance_navigation(connection, direction, origin, 0);
     }
 
@@ -155,7 +155,7 @@ impl App {
 
     fn open_navigation_target(&mut self, connection: u64, seq: u64, target: Target) {
         let session_id = &target.location.session;
-        if *session_id == self.session_id {
+        if *session_id == self.attachment.session() {
             let phase =
                 if target.cursor.is_some() { Phase::Landing { may_refresh: true } } else { Phase::BeforeReplay };
             self.read_navigation_view(connection, seq, target, phase);
@@ -249,7 +249,7 @@ impl App {
     }
 
     fn refresh_deferred_navigation_view(&mut self, connection: u64) {
-        if self.accepts(connection) && self.announced.newer_than(&self.session_id, self.revision) {
+        if self.accepts(connection) && self.attachment.shown_has_newer_announcement() {
             self.refresh_view(connection);
         }
     }
@@ -283,8 +283,9 @@ impl App {
         let session_id = &target.location.session;
         let arriving = SessionView::of(&view);
         let revision = arriving.revision();
-        let switching = *session_id != self.session_id;
-        let stale = self.announced.newer_than(session_id, revision) || (!switching && revision < self.revision);
+        let switching = *session_id != self.attachment.session();
+        let stale = self.attachment.newer_announced(session_id, revision)
+            || (!switching && revision < self.attachment.revision());
         match phase {
             Phase::Attached if target.cursor.is_some() => {
                 // Reverse already selected the destination. Attaching must not replay the focus.
@@ -355,7 +356,7 @@ impl App {
             self.navigation.walk.replayed(pending.direction, false);
         }
         self.navigation.awaiting_paint = true;
-        if target.location.session == self.session_id {
+        if target.location.session == self.attachment.session() {
             self.on_view(connection, view);
         } else {
             self.opening.remove(&seq);

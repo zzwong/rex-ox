@@ -47,6 +47,35 @@ async fn fixture() -> (App, mpsc::UnboundedReceiver<AppMsg>, Peer) {
 }
 
 #[tokio::test]
+async fn a_pending_navigation_defers_the_shown_view_but_keeps_its_watermark() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut app, mut msgs, mut peer) = fixture().await;
+        select_history(&mut app, '<');
+        request(&mut peer, "focus_history.reverse", json!({})).await;
+        let epoch = app.layout_epoch;
+        let mut newer = view("s", "changed", "changed-pane");
+        newer["revision"] = json!(7);
+        app.on_msg(AppMsg::View { connection: 1, session_id: "s".into(), view: Some(newer.clone()) });
+        assert_eq!(app.attachment.session(), "s");
+        assert!(app.attachment.accepted_on(1));
+        assert_eq!(app.attachment.revision(), 5);
+        assert_eq!(app.layout_epoch, epoch);
+        assert_eq!(app.focused_block().as_deref(), Some("start-pane"));
+        assert!(app.attachment.newer_announced("s", 5));
+        no_request(&mut peer).await;
+        app.reset_navigation();
+        answer(&mut peer, "session.view", json!({"session_id":"s"}), newer).await;
+        deliver(&mut app, &mut msgs).await;
+        assert_eq!(app.attachment.revision(), 7);
+        assert_eq!(app.layout_epoch, epoch + 1);
+        assert_eq!(app.focused_block().as_deref(), Some("changed-pane"));
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn back_adopts_the_server_destination_and_forward_replays_the_exact_pane() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (mut app, mut msgs, mut peer) = fixture().await;
@@ -66,7 +95,7 @@ async fn back_adopts_the_server_destination_and_forward_replays_the_exact_pane()
         deliver(&mut app, &mut msgs).await;
         answer(&mut peer, "session.view", json!({"session_id":"other"}), old).await;
         deliver(&mut app, &mut msgs).await;
-        assert_eq!(app.session_id, "other");
+        assert_eq!(app.attachment.session(), "other");
         assert_eq!(app.focused_block().as_deref(), Some("old-pane"));
         answer(&mut peer, "session.own_block", json!({"session_id":"other","mode":"take"}), json!({})).await;
         answer(&mut peer, "session.detach", json!({"session_id":"s"}), json!({})).await;
@@ -80,7 +109,7 @@ async fn back_adopts_the_server_destination_and_forward_replays_the_exact_pane()
         answer(&mut peer, "session.focus_block", json!({"session_id":"s","block_id":"start-pane"}), json!({})).await;
         answer(&mut peer, "session.view", json!({"session_id":"s"}), start).await;
         deliver(&mut app, &mut msgs).await;
-        assert_eq!(app.session_id, "s");
+        assert_eq!(app.attachment.session(), "s");
         assert_eq!(app.focused_block().as_deref(), Some("start-pane"));
         app.attachment.control().close();
     })
@@ -97,7 +126,7 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
         let mut changed = landing.clone();
         changed["revision"] = json!(6);
         changed["active_window_id"] = json!("start");
-        changed["windows"].as_array_mut().unwrap().push(app.view["windows"][0].clone());
+        changed["windows"].as_array_mut().unwrap().push(app.attachment.raw_view()["windows"][0].clone());
         changed["windows"][1]["layers"][0]["blocks"][0]["flavor"] = json!("com.superlogical.terminal.shell");
 
         select_history(&mut app, '<');
@@ -219,7 +248,7 @@ async fn delayed_back_cannot_override_a_newer_session_choice() {
                 peer.answer(&delayed, reverse_reply(7, "other", "older", "old-pane")).await;
                 deliver(&mut app, &mut msgs).await;
             }
-            assert_eq!(app.session_id, "chosen");
+            assert_eq!(app.attachment.session(), "chosen");
             assert_eq!(app.focused_block().as_deref(), Some("chosen-pane"));
             assert!(!app.navigation.walk.can_forward());
             no_request(&mut peer).await;

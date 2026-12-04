@@ -107,7 +107,11 @@ async fn confirmed_session_close_keeps_the_tui_open_and_undo_attaches_by_reply_i
         assert!(app.on_server_event(1, 1, &destroyed).is_none());
         peer.answer(&close, json!({})).await;
         app.deliver_msg(msgs.recv().await.unwrap(), &mut events);
-        assert!(app.closing.closed);
+        assert!(app.attachment.is_closed());
+        assert_eq!(app.attachment.session(), "s");
+        assert!(!app.attachment.has_view_stamp());
+        assert!(app.attachment.raw_view().is_null());
+        assert_eq!(app.attachment.revision(), 0);
         command(&mut app, 'c');
         no_request(&mut peer).await;
 
@@ -124,11 +128,46 @@ async fn confirmed_session_close_keeps_the_tui_open_and_undo_attaches_by_reply_i
         assert_eq!(own["method"], "session.own_block");
         peer.answer(&own, json!({})).await;
         app.on_msg(msgs.recv().await.unwrap());
-        assert_eq!(app.session_id, "restored");
-        assert_eq!(app.view["label"], "restored view");
-        assert_eq!(app.revision, 8);
-        assert!(!app.closing.closed);
+        assert_eq!(app.attachment.session(), "restored");
+        assert_eq!(app.attachment.raw_view()["label"], "restored view");
+        assert_eq!(app.attachment.revision(), 8);
+        assert!(!app.attachment.is_closed());
         no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn local_destruction_on_the_superseded_request_socket_keeps_the_session_closed() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        use crate::app::test_peer::Peer;
+        let (mut app, _, mut first, listener, mut events) = recovery_fixture().await;
+        command(&mut app, 'S');
+        app.render_to(&mut Vec::new()).unwrap();
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let close = first.next().await;
+        assert_eq!(close["method"], "session.destroy");
+        assert_eq!(close["payload"], json!({"session_id":"s", "undoable":true}));
+        first.send(json!({"type":"event", "payload":{"type":"session_destroyed", "payload":{"session_id":"s"}}})).await;
+        let Some(destroyed @ control::Event::Server { connection: 1, .. }) = events.recv().await else {
+            panic!("expected destruction on 1");
+        };
+        drop(first);
+        let mut second = Peer::accept(&listener, 27, true).await;
+        assert!(!app.accepts(1));
+        assert!(app.on_control(destroyed).is_none());
+        assert!(app.attachment.is_closed());
+        assert_eq!(app.attachment.session(), "s");
+        assert!(!app.attachment.has_view_stamp());
+        assert!(app.attachment.raw_view().is_null());
+        let Some(lost @ control::Event::Lost(_)) = events.recv().await else { panic!("expected Lost") };
+        app.on_control(lost);
+        assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+        app.on_back(2, true);
+        assert!(app.accepts(2));
+        assert!(!app.attachment.has_view_stamp());
+        no_request(&mut second).await;
     })
     .await
     .unwrap();

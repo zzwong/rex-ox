@@ -122,7 +122,7 @@ async fn a_paste_reserves_the_clicked_pane_while_focus_is_unanswered() {
     peer.answer(&focus, json!({})).await;
     let call = peer.next().await;
     assert_eq!(call["method"], "session.view");
-    let mut view = app.view.clone();
+    let mut view = app.attachment.raw_view().clone();
     view["revision"] = json!(2);
     view["windows"][0]["focused_block_id"] = json!("right");
     peer.answer(&call, view).await;
@@ -160,7 +160,7 @@ async fn a_kitty_key_pair_uses_the_clicked_pane_and_waits_for_its_paste() {
     peer.answer(&focus, json!({})).await;
     let call = peer.next().await;
     assert_eq!(call["method"], "session.view");
-    peer.answer(&call, app.view.clone()).await;
+    peer.answer(&call, app.attachment.raw_view().clone()).await;
     deliver(&mut app, &mut inbox, &mut events).await;
     expect_write(&mut peer, "right", "\x1b[200~sample\x1b[201~").await;
     for action in ["press", "repeat", "release"] {
@@ -199,7 +199,7 @@ async fn a_click_in_another_pane_waits_for_the_paste_to_finish() {
     peer.answer(&focus, json!({})).await;
     let call = peer.next().await;
     assert_eq!(call["method"], "session.view");
-    peer.answer(&call, app.view.clone()).await;
+    peer.answer(&call, app.attachment.raw_view().clone()).await;
     deliver(&mut app, &mut inbox, &mut events).await;
     let paste = write(&mut peer, "right", "\x1b[200~sample\x1b[201~").await;
     no_input(&mut peer).await;
@@ -229,7 +229,7 @@ async fn replacing_a_stream_cancels_a_paste_and_the_click_waiting_behind_it() {
     peer.answer(&focus, json!({})).await;
     let view = peer.next().await;
     assert_eq!(view["method"], "session.view");
-    peer.answer(&view, app.view.clone()).await;
+    peer.answer(&view, app.attachment.raw_view().clone()).await;
     deliver(&mut app, &mut inbox, &mut events).await;
     no_input(&mut peer).await;
 }
@@ -301,7 +301,7 @@ async fn reconnect(case: Recovery) {
         // A read request orders its response after the middle press response.
         let sent = app.attachment.control().request_on_connection(1, "session.view", json!({"session_id":"s"}));
         let call = first.next().await;
-        first.answer(&call, app.view.clone()).await;
+        first.answer(&call, app.attachment.raw_view().clone()).await;
         sent.await.unwrap();
     }
     drop(first);
@@ -329,7 +329,7 @@ async fn reconnect(case: Recovery) {
         return;
     }
     assert_eq!(view["method"], "session.view");
-    next.answer(&view, app.view.clone()).await;
+    next.answer(&view, app.attachment.raw_view().clone()).await;
     deliver(&mut app, &mut inbox, &mut events).await;
     if matches!(case, Recovery::Replaced | Recovery::Unanswered) {
         assert!(app.pointer.releases.is_empty());

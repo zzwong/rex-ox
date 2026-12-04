@@ -373,12 +373,11 @@ impl App {
             self.status = Some(PENDING.into());
             return;
         }
-        if context.layout_epoch != Some(self.layout_epoch) || self.announced.newer_than(&self.session_id, self.revision)
-        {
+        if context.layout_epoch != Some(self.layout_epoch) || self.attachment.shown_has_newer_announcement() {
             self.status = Some(STALE.into());
             return;
         }
-        let view = SessionView::of(&self.view);
+        let view = self.attachment.view();
         let Some(window) = view.active_window().filter(|&w| layout(w).is_some()) else {
             self.status = Some("No tiled layout.".into());
             return;
@@ -388,7 +387,10 @@ impl App {
             return;
         }
         if action == Action::Balance {
-            self.start_rearrangement(connection, Plan { action, shown: self.view.clone(), destination: None });
+            self.start_rearrangement(
+                connection,
+                Plan { action, shown: self.attachment.raw_view().clone(), destination: None },
+            );
             return;
         }
         let Some(source) = window.focused_block_id().filter(|b| tiled(window, b)) else {
@@ -406,7 +408,7 @@ impl App {
             id: self.rearrangement_serial,
             action,
             connection,
-            view: self.view.clone(),
+            view: self.attachment.raw_view().clone(),
             rows,
             query: String::new(),
             selected: 0,
@@ -454,7 +456,8 @@ impl App {
     fn start_rearrangement(&mut self, connection: u64, plan: Plan) {
         self.rearrangement_serial = self.rearrangement_serial.wrapping_add(1);
         let id = self.rearrangement_serial;
-        let (ctl, tx, session) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session) =
+            (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         let task = self.tasks.spawn(async move {
             let (view, status) = run(&ctl, connection, &session, plan).await;
             let _ = tx.send(AppMsg::Rearranged(Completion { id, connection, session, view, status }));
@@ -468,7 +471,7 @@ impl App {
             return;
         }
         self.rearrangement = None;
-        if self.session_id == completion.session && self.accepts(completion.connection) {
+        if self.attachment.session() == completion.session && self.accepts(completion.connection) {
             self.on_view_reply(completion.connection, completion.view);
             self.status = Some(completion.status.into());
             self.dirty = true;

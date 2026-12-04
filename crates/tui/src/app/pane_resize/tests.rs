@@ -73,7 +73,7 @@ async fn resize_targets_the_exact_nested_split_and_keeps_the_server_view() {
             peer.answer(&request, json!({})).await;
             app.on_msg(inbox.messages.recv().await.unwrap());
             assert!(app.status.is_none());
-            assert_eq!(app.view, view());
+            assert_eq!(app.attachment.raw_view(), &view());
         }
         app.attachment.control().close();
     })
@@ -101,7 +101,7 @@ async fn refused_resize_reports_and_reads_the_layout_without_retrying() {
         assert_eq!(read["payload"], json!({"session_id":"s"}));
         peer.answer(&read, view()).await;
         app.on_msg(inbox.messages.recv().await.unwrap());
-        assert_eq!(app.view, view());
+        assert_eq!(app.attachment.raw_view(), &view());
         no_request(&mut peer).await;
         app.attachment.control().close();
     })
@@ -113,7 +113,7 @@ async fn refused_resize_reports_and_reads_the_layout_without_retrying() {
 async fn resize_rejects_announced_changes_and_keys_from_an_older_paint() {
     let (mut app, _inbox, mut peer) = fixture(view()).await;
     let old_target = app.painted_input.get();
-    app.announced.note("s", 2);
+    app.attachment.note_change(1, "s", 2);
     prefix(&mut app);
     key(&mut app, KeyCode::Char('H'), KeyModifiers::NONE);
     assert_eq!(app.status.as_deref(), Some(LAYOUT_CHANGED));

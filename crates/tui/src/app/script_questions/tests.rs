@@ -112,7 +112,7 @@ async fn waiting_notice_is_visible_under_command_help_and_blocks_clicks_on_hidde
         let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;
         approve(&mut app);
         app.on_resize(32, 24);
-        app.view["label"] = json!("long-session-name");
+        app.on_view(1, json!({"revision":5, "label":"long-session-name", "windows":[]}));
         prefix(&mut app);
         key(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
         request(&mut app, &mut peer, &mut events, "waiting", json!({"kind": INPUT})).await;
@@ -140,9 +140,12 @@ async fn waiting_question_shares_space_with_status_notice() {
         let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;
         approve(&mut app);
         request(&mut app, &mut peer, &mut events, "waiting", json!({"kind": INPUT})).await;
-        app.view["label"] = json!("long-session-name");
-        app.view["active_window_id"] = json!("a");
-        app.view["windows"] = json!([{"window_id": "a", "label": "build"}]);
+        app.on_view(
+            1,
+            json!({"revision":5, "label":"long-session-name", "active_window_id":"a",
+                "windows":[{"window_id":"a", "label":"build"}]
+            }),
+        );
         app.status = Some("Notice 作業".into());
         for (width, show_question, show_tab) in
             [(120, true, true), (54, true, true), (40, true, false), (32, false, true)]
@@ -356,7 +359,7 @@ async fn a_replacement_connection_cannot_receive_the_old_answer() {
         app.on_control(back);
         let view = peer.next().await;
         assert_eq!(view["method"], "session.view");
-        peer.answer(&view, app.view.clone()).await;
+        peer.answer(&view, app.attachment.raw_view().clone()).await;
         app.on_msg(msgs.recv().await.unwrap());
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         app.render_to(&mut Vec::new()).unwrap();

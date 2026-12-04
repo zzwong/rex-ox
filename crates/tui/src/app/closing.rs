@@ -9,7 +9,6 @@ pub(super) struct Closing {
     pub(super) pending: bool,
     ending: Option<(u64, String)>,
     confirmation: u64,
-    pub(super) closed: bool,
     pub(super) painted_revision: u64,
 }
 
@@ -34,8 +33,8 @@ pub(super) enum Action {
 impl App {
     pub(super) fn close_target(&mut self, target: CloseTarget, context: CommandContext) {
         let Some(connection) = self.close_connection(context) else { return };
-        let session = &self.session_id;
-        if !matches!(target, CloseTarget::Session) && self.closing.painted_revision != self.revision {
+        let session = self.attachment.session();
+        if !matches!(target, CloseTarget::Session) && self.closing.painted_revision != self.attachment.revision() {
             self.status = Some("View changed. Check the target and try again.".into());
             return;
         }
@@ -47,7 +46,7 @@ impl App {
                 }
             }
             CloseTarget::Window => {
-                if let Some(window) = SessionView::of(&self.view).active_window_id() {
+                if let Some(window) = self.attachment.view().active_window_id() {
                     let payload = json!({"session_id": session, "window_id": window});
                     self.submit_close(connection, "session.close_window", payload, false);
                 }
@@ -61,8 +60,11 @@ impl App {
                 self.overlay = Some(Overlay::CloseSession(ConfirmSession {
                     id: self.closing.confirmation,
                     connection,
-                    session: session.clone(),
-                    label: self.view["label"].as_str().unwrap_or(session).replace(char::is_control, " "),
+                    session: session.to_owned(),
+                    label: self.attachment.raw_view()["label"]
+                        .as_str()
+                        .unwrap_or(session)
+                        .replace(char::is_control, " "),
                 }));
             }
         }
@@ -92,7 +94,7 @@ impl App {
                     && input == InputTarget::CloseSession(confirm.id) =>
             {
                 let context = CommandContext { connection: Some(confirm.connection), layout_epoch: None };
-                if self.session_id != confirm.session || self.closing.closed {
+                if self.attachment.session() != confirm.session || self.attachment.is_closed() {
                     self.status = Some("Session changed. Choose Close Session again.".into());
                 } else if let Some(connection) = self.close_connection(context) {
                     self.submit_close(connection, "session.destroy", json!({"session_id": confirm.session}), true);
@@ -103,7 +105,7 @@ impl App {
     }
 
     fn submit_close(&mut self, connection: u64, method: &str, payload: Value, whole_session: bool) {
-        let session = self.session_id.clone();
+        let session = self.attachment.session().to_owned();
         if whole_session {
             self.closing.ending = Some((connection, session.clone()));
         }
@@ -144,7 +146,7 @@ impl App {
         self.closing.pending = false;
         match action {
             Action::Close { session, whole_session } => {
-                if whole_session && reply.is_ok() && session == self.session_id {
+                if whole_session && reply.is_ok() && session == self.attachment.session() {
                     self.show_closed_session();
                 }
                 let unknown = reply.as_ref().is_err_and(control::is_outcome_unknown);
@@ -157,7 +159,7 @@ impl App {
                     Err(_) if unknown => CLOSE_UNCONFIRMED.into(),
                     Err(_) => connection_status(self.attachment.control(), connection, "Rex refused the close."),
                 });
-                if session == self.session_id && !self.closing.closed && self.accepts(connection) {
+                if session == self.attachment.session() && !self.attachment.is_closed() && self.accepts(connection) {
                     self.refresh_view(connection);
                 }
             }
@@ -165,11 +167,13 @@ impl App {
                 Ok(Some(close::Restored { session, window, block })) => {
                     self.status = Some("Reopened".into());
                     if self.accepts(connection) && navigation == self.switches.latest {
-                        if session == self.session_id && !self.closing.closed {
+                        if session == self.attachment.session() && !self.attachment.is_closed() {
                             match (block, window) {
                                 (Some(block), _) => self.forget_pane(&block),
                                 (None, Some(window)) => {
-                                    let blocks: Vec<_> = SessionView::of(&self.view)
+                                    let blocks: Vec<_> = self
+                                        .attachment
+                                        .view()
                                         .window(&window)
                                         .into_iter()
                                         .flat_map(|window| window.blocks())
@@ -184,7 +188,7 @@ impl App {
                                     self.show_closed_session();
                                 }
                             }
-                            if !self.closing.closed {
+                            if !self.attachment.is_closed() {
                                 self.refresh_view(connection);
                                 return;
                             }
@@ -200,7 +204,7 @@ impl App {
                 Ok(None) => self.status = Some("Nothing to reopen".into()),
                 Err(error) if control::is_outcome_unknown(&error) => {
                     self.status = Some(UNDO_UNCONFIRMED.into());
-                    if !self.closing.closed && self.accepts(connection) {
+                    if !self.attachment.is_closed() && self.accepts(connection) {
                         self.refresh_view(connection);
                     }
                 }
@@ -216,11 +220,11 @@ impl App {
     }
 
     pub(super) fn locally_destroyed(&mut self, connection: u64) -> bool {
-        if self.closing.closed {
+        if self.attachment.is_closed() {
             return true;
         }
         let local = self.closing.ending.as_ref().is_some_and(|(sent, session)| {
-            session == &self.session_id
+            session == self.attachment.session()
                 && (*sent == connection || self.attachment.control().same_client_on_connection(*sent, connection))
         });
         if local {
@@ -230,15 +234,14 @@ impl App {
         local
     }
 
-    fn show_closed_session(&mut self) {
-        if self.closing.closed {
+    pub(super) fn show_closed_session(&mut self) {
+        if self.attachment.is_closed() {
             return;
         }
-        self.closing.closed = true;
-        self.announced.forget(&self.session_id);
-        self.extra_attachments.remove(&self.session_id);
+        let session = self.attachment.session();
+        self.extra_attachments.remove(session);
         for open in self.opening.values_mut() {
-            if open.session_id == self.session_id {
+            if open.session_id == session {
                 open.destroyed = true;
             }
         }
@@ -248,13 +251,11 @@ impl App {
         self.clean_retired_forwards();
         self.overlay = None;
         self.reset_panes();
-        self.view = Value::Null;
-        self.view_connection = None;
+        self.attachment.close_shown();
         self.displayed_connection = None;
         self.painted_input.clear();
         self.workspace += 1;
         self.prefix = None;
-        self.revision = 0;
         self.dirty = true;
     }
 }

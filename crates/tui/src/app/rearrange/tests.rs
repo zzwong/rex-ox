@@ -181,7 +181,7 @@ async fn balance_targets_nested_splits_and_stops_if_the_layout_changes() {
             if concurrent { "Layout changed while balancing. Check the layout." } else { "Splits balanced." }
         );
         app.finish_rearrangement(result);
-        assert_eq!(app.view, fresh);
+        assert_eq!(app.attachment.raw_view(), &fresh);
         no_request(&mut peer).await;
     }
 }
@@ -200,7 +200,9 @@ async fn targets_exclude_the_source_floats_and_zoomed_windows() {
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     enter(&mut app);
     no_request(&mut peer).await;
-    app.view["windows"][0]["tiled_zoomed_block_id"] = json!("a");
+    let mut incoming = view();
+    incoming["windows"][0]["tiled_zoomed_block_id"] = json!("a");
+    app.on_view(1, incoming);
     paint(&mut app);
     command(&mut app, 'B');
     assert!(app.status.as_deref().unwrap().contains("Restore"));

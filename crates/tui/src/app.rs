@@ -34,7 +34,7 @@ use rex_core::{
         create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
     },
     stream::{self, DataMsg, QueuedData},
-    view::{Announced, SessionView},
+    view::SessionView,
 };
 
 use crate::{
@@ -312,14 +312,9 @@ struct App {
     tasks: JoinSet<()>,
     attachment: AcceptedAttachment,
     input: TerminalInput,
-    session_id: String,
-    view: Value,
-    revision: u64,
     /// Changes to either the session view or the host grid invalidate the paint stamp.
     layout_epoch: u64,
     resize_pending: Option<u64>,
-    view_connection: Option<u64>,
-    reopen_failed: bool,
     displayed_connection: Option<u64>,
     rearrangement_serial: u64,
     rearrangement: Option<(u64, tokio::task::AbortHandle)>,
@@ -329,9 +324,6 @@ struct App {
     navigation: navigation::Navigation,
     opening: HashMap<u64, Opening>,
     extra_attachments: HashMap<String, AttachmentCleanup>,
-    /// The newest revision each attached session has announced, which the
-    /// view a switch brings may already be behind.
-    announced: Announced,
     panes: HashMap<String, Pane>,
     /// One per block being followed; dropping the sender ends its stream.
     streams: HashMap<String, TerminalStream>,
@@ -480,7 +472,7 @@ async fn drive(
     app.send_theme();
     app.sync_activity(app.attachment.generation(), false);
     let mut input = app.start_input(terminal, rich_output, synchronized)?;
-    let initial_session = app.session_id.clone();
+    let initial_session = app.attachment.session().to_owned();
     let initial_connection = app.attachment.generation();
     let initial_focus = app.focused_block();
     let mut first_snapshot = true;
@@ -491,7 +483,7 @@ async fn drive(
     autoscroll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     'run: loop {
-        if app.session_id != initial_session
+        if app.attachment.session() != initial_session
             || app.attachment.generation() != initial_connection
             || app.focused_block() != initial_focus
             || app.overlay.is_some()
@@ -556,17 +548,17 @@ async fn drive(
                     break Ok(reason);
                 }
                 let connection = app.attachment.generation();
-                if app.view_connection == Some(connection) && app.accepts(connection) {
+                if app.attachment.accepted_on(connection) && app.accepts(connection) {
                     // Input after resume must use the current pane, even if the
                     // server's view changes took effect while we were stopped.
-                    let view = read_view(app.attachment.control(), connection, &app.session_id).await;
+                    let view = read_view(app.attachment.control(), connection, app.attachment.session()).await;
                     if let Some(reason) = app.drain_control(events) {
                         break Ok(reason);
                     }
                     if app.accepts(connection) {
                         let view = session::unwrap_view(view.context("refreshing the Rex session after resume")?);
                         anyhow::ensure!(
-                            view.is_object() && SessionView::of(&view).supersedes(&app.session_id, app.revision),
+                            view.is_object() && SessionView::of(&view).supersedes(app.attachment.session(), app.attachment.revision()),
                             "Could not refresh the Rex session after resume."
                         );
                         app.on_view(connection, view);
@@ -590,7 +582,7 @@ async fn drive(
                         if let Ok(data) = inbox.data.try_recv() { app.on_data(data); }
                     }
                     if let Some(reason) = app.drain_control(events) { break Ok(reason) }
-                    if app.session_id != initial_session || app.attachment.generation() != initial_connection
+                    if app.attachment.session() != initial_session || app.attachment.generation() != initial_connection
                         || app.focused_block() != initial_focus
                         || app.overlay.is_some() || app.host_picker.is_some()
                     {
@@ -757,7 +749,7 @@ impl App {
     fn first_snapshot_ready(&self) -> bool {
         let Some(block) = self.focused_block() else { return false };
         self.displayed_connection == Some(self.attachment.generation())
-            && !self.announced.newer_than(&self.session_id, self.revision)
+            && !self.attachment.shown_has_newer_announcement()
             && !self.navigation.pending()
             && self.overlay.is_none()
             && self.host_picker.is_none()
@@ -797,15 +789,10 @@ impl App {
             host_picker: None,
             retired: RetiredControls::default(),
             tasks: JoinSet::new(),
-            attachment: AcceptedAttachment::from_attached(server, ctl, connection),
+            attachment: AcceptedAttachment::from_attached(server, ctl, session_id, (connection, view)),
             input,
-            session_id,
-            revision: SessionView::of(&view).revision(),
             layout_epoch: 0,
             resize_pending: None,
-            view,
-            view_connection: Some(connection),
-            reopen_failed: false,
             displayed_connection: None,
             rearrangement_serial: 0,
             rearrangement: None,
@@ -815,7 +802,6 @@ impl App {
             navigation: navigation::Navigation::default(),
             opening: HashMap::new(),
             extra_attachments: HashMap::new(),
-            announced: Announced::default(),
             panes: HashMap::new(),
             streams: HashMap::new(),
             next_stream: 0,
@@ -907,11 +893,11 @@ impl App {
     }
 
     fn active_window(&self) -> Option<&Value> {
-        session::active_window(&self.view)
+        session::active_window(self.attachment.raw_view())
     }
 
     fn focused_block(&self) -> Option<String> {
-        session::focused_block(&self.view)
+        session::focused_block(self.attachment.raw_view())
     }
 
     fn pane_area(&self) -> Rect {
@@ -1378,7 +1364,7 @@ impl App {
     }
 
     fn submit_prompt(&mut self, kind: PromptKind, text: String, received: Option<u64>) {
-        let s = self.session_id.clone();
+        let s = self.attachment.session().to_owned();
         match kind {
             // An empty label restores the one Rex made up, which is a fine way to clear a name.
             PromptKind::WindowLabel(window) => {
@@ -1522,7 +1508,9 @@ impl App {
             block.to_owned()
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
-            if target.session != self.session_id || !self.displayed_connection.is_some_and(|c| self.accepts(c)) {
+            if target.session != self.attachment.session()
+                || !self.displayed_connection.is_some_and(|c| self.accepts(c))
+            {
                 return None;
             }
             target.pane.clone()
@@ -1542,15 +1530,15 @@ impl App {
         let Some(block) = self.terminal_input_block() else { return };
         if let Some(code) = self.kitty_code(info) {
             if let Some(hold) =
-                self.input.hold_key_on_connection(connection, &self.session_id, &block, key.to_json(), code)
+                self.input.hold_key_on_connection(connection, self.attachment.session(), &block, key.to_json(), code)
             {
                 self.held_keys
                     .insert(code, KeyPress::Terminal { hold, block, name: key.key, unshifted: key.unshifted });
             }
         } else if self.pending_pointer_focus().is_some() || self.navigation.painted_target.is_some() {
-            self.input.key_to_block_on_connection(connection, &self.session_id, &block, key.to_json(), &[]);
+            self.input.key_to_block_on_connection(connection, self.attachment.session(), &block, key.to_json(), &[]);
         } else {
-            self.input.focused_key_on_connection(connection, &self.session_id, &block, key.to_json(), &[]);
+            self.input.focused_key_on_connection(connection, self.attachment.session(), &block, key.to_json(), &[]);
         }
     }
 
@@ -1563,7 +1551,7 @@ impl App {
     }
 
     fn current_input_view(&self) -> Option<u64> {
-        self.view_connection.filter(|&connection| self.accepts(connection))
+        self.attachment.live_view_connection()
     }
 
     fn connection_changed(&mut self) {
@@ -1607,7 +1595,8 @@ impl App {
         };
         let Some(action) = self.prepare_creation(connection, failed) else { return };
         self.reset_navigation();
-        let (ctl, tx, session_id) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, session_id) =
+            (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         let create = action.with(input);
         self.tasks.spawn(async move {
             if let Err(error) = create.acknowledge().await {
@@ -1623,7 +1612,7 @@ impl App {
     }
 
     fn command(&mut self, command: Command, context: CommandContext, kind: KeyEventKind) -> Option<String> {
-        if self.closing.closed
+        if self.attachment.is_closed()
             && !matches!(
                 command,
                 Command::Detach
@@ -1641,7 +1630,7 @@ impl App {
             ));
             return None;
         }
-        let s = json!(self.session_id);
+        let s = json!(self.attachment.session());
         let dir = |d: &str| json!({"session_id": s, "direction": d, "wrap": true});
         let (method, payload) = match command {
             Command::Detach => {
@@ -1711,7 +1700,7 @@ impl App {
             Command::NextWindow => ("session.focus_next_window", json!({"session_id": s, "wrap": true})),
             Command::PreviousWindow => ("session.focus_previous_window", json!({"session_id": s, "wrap": true})),
             Command::Window(index) => {
-                let windows = self.view["windows"].as_array()?;
+                let windows = self.attachment.raw_view()["windows"].as_array()?;
                 let id = windows.get(index)?["window_id"].as_str()?;
                 self.focus_pointer_window(id.to_owned());
                 return None;
@@ -1719,7 +1708,7 @@ impl App {
             Command::NewWindow => {
                 self.create_in_session(
                     context,
-                    NewWindow::new(&self.session_id, session::shell_layout(None)),
+                    NewWindow::new(self.attachment.session(), session::shell_layout(None)),
                     "Window not confirmed. Check the window list.",
                     "Could not open a window. Check the session and try again.",
                 );
@@ -1728,7 +1717,8 @@ impl App {
             Command::SplitRight | Command::SplitDown => {
                 let direction =
                     if command == Command::SplitRight { Direction::Horizontal } else { Direction::Vertical };
-                let mut split = NewSplit::new(&self.session_id, session::shell_layout(None), direction, Side::After);
+                let mut split =
+                    NewSplit::new(self.attachment.session(), session::shell_layout(None), direction, Side::After);
                 split.focus = Some(true);
                 self.create_in_session(
                     context,
@@ -1764,7 +1754,7 @@ impl App {
                 return None;
             }
             Command::NameSession => {
-                let text = self.view["label"].as_str().unwrap_or_default().to_owned();
+                let text = self.attachment.raw_view()["label"].as_str().unwrap_or_default().to_owned();
                 self.overlay = Some(Overlay::Prompt { kind: PromptKind::SessionLabel, text });
                 return None;
             }
@@ -1819,7 +1809,7 @@ impl App {
         let Some(block) = self.focused_block() else { return };
         self.resume_id = self.resume_id.wrapping_add(1);
         let id = self.resume_id;
-        let session = self.session_id.clone();
+        let session = self.attachment.session().to_owned();
         let model = self.attachment.control().program_resume();
         let unsupported = matches!(model.state(&session, &block), State::Unsupported);
         let inspection = (!unsupported).then(|| model.inspect(&session, &block));
@@ -1845,7 +1835,7 @@ impl App {
         let invalid = match &self.overlay {
             Some(Overlay::Resume(r)) => {
                 !self.accepts(r.connection)
-                    || self.session_id != r.session
+                    || self.attachment.session() != r.session
                     || self.focused_block().as_deref() != Some(&r.block)
                     || r.inspection.as_ref().is_some_and(|i| !i.is_current())
             }
@@ -1877,15 +1867,15 @@ impl App {
     }
 
     fn poll_session_picker(&mut self) {
-        let view = SessionView::of(&self.view);
+        let view = self.attachment.view();
         let names = match &self.overlay {
             Some(Overlay::Sessions(picker))
                 if picker.searching()
                     && self.current_input_view() == Some(picker.connection)
-                    && !self.closing.closed
+                    && !self.attachment.is_closed()
                     && !self.navigation.pending()
-                    && view.session_id() == Some(self.session_id.as_str())
-                    && !self.announced.newer_than(&self.session_id, view.revision()) =>
+                    && view.session_id() == Some(self.attachment.session())
+                    && !self.attachment.newer_announced(self.attachment.session(), view.revision()) =>
             {
                 Some((
                     view.revision(),
@@ -1898,9 +1888,9 @@ impl App {
             _ => None,
         };
         if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
-            let view = (self.view_connection == Some(picker.connection)).then_some(view);
-            let changed = picker.poll(&self.session_id, view, &self.announced);
-            self.dirty |= changed | picker.decorate_current(&self.session_id, names, changed);
+            let view = self.attachment.accepted_on(picker.connection).then_some(view);
+            let changed = picker.poll(self.attachment.session(), view, self.attachment.announced());
+            self.dirty |= changed | picker.decorate_current(self.attachment.session(), names, changed);
         }
     }
 
@@ -1916,7 +1906,7 @@ impl App {
         if picker.searching() {
             if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
                 match key.code {
-                    KeyCode::Esc => picker.stop_search(&self.session_id),
+                    KeyCode::Esc => picker.stop_search(self.attachment.session()),
                     KeyCode::Enter if confirm => {
                         if let Some(choice) = picker.chosen() {
                             let id = choice.target.session.clone();
@@ -1973,7 +1963,7 @@ impl App {
     fn open_activity(&mut self) {
         self.overlay = Some(Overlay::Activity(ActivityPicker::new(
             self.attachment.endpoint().to_owned(),
-            self.session_id.clone(),
+            self.attachment.session().to_owned(),
         )));
     }
 
@@ -1987,7 +1977,7 @@ impl App {
         {
             return;
         }
-        if self.transfer.running() && id != self.session_id {
+        if self.transfer.running() && id != self.attachment.session() {
             self.transfer_details();
             return;
         }
@@ -1996,7 +1986,10 @@ impl App {
 
     fn switch_to_session(&mut self, id: String, choice: Option<OpenTarget>, connection: u64) {
         self.reset_navigation();
-        if choice.is_none() && id == self.session_id && self.view_connection == Some(connection) && !self.closing.closed
+        if choice.is_none()
+            && id == self.attachment.session()
+            && self.attachment.accepted_on(connection)
+            && !self.attachment.is_closed()
         {
             self.switches.cancel();
             return;
@@ -2040,7 +2033,7 @@ impl App {
         choice: Option<OpenTarget>,
     ) {
         self.opening.insert(seq, Opening { connection, session_id: id.clone(), destroyed: false });
-        let attach = id != self.session_id || self.view_connection != Some(connection);
+        let attach = id != self.attachment.session() || !self.attachment.accepted_on(connection);
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
             let view = match choice {
@@ -2100,7 +2093,8 @@ impl App {
         {
             return;
         }
-        let in_use = id == self.session_id || self.switches.target() == Some(id.as_str()) || self.opening_session(&id);
+        let in_use =
+            id == self.attachment.session() || self.switches.target() == Some(id.as_str()) || self.opening_session(&id);
         if in_use && !uncertain {
             return;
         }
@@ -2158,7 +2152,7 @@ impl App {
             return;
         };
         cleanup.checking_on = None;
-        if opening || session_id == self.session_id || self.switches.target() == Some(&session_id) {
+        if opening || session_id == self.attachment.session() || self.switches.target() == Some(&session_id) {
             return;
         }
         if cleanup.check_started_on != Some(connection) {
@@ -2250,7 +2244,7 @@ impl App {
                 }
             }
             AppMsg::View { connection, session_id, view } => {
-                if session_id != self.session_id || self.closing.closed || !self.accepts(connection) {
+                if session_id != self.attachment.session() || self.attachment.is_closed() || !self.accepts(connection) {
                     return;
                 }
                 self.on_view_reply(connection, view);
@@ -2260,7 +2254,7 @@ impl App {
                     return;
                 }
                 let view = session::unwrap_view(view);
-                if view.is_object() && SessionView::of(&view).session_id().is_none_or(|id| id == self.session_id) {
+                if view.is_object() && SessionView::of(&view).session_id().is_none_or(|id| id == self.attachment.session()) {
                     self.on_view(connection, view);
                     // A view can skip the removal if Undo Close has already restored the pane.
                     if self.is_current_stream(&block, stream) {
@@ -2306,14 +2300,14 @@ impl App {
                 let uncertain = view.as_ref().is_err_and(control::is_outcome_unknown);
                 let view = view.ok().filter(Value::is_object).filter(|view| {
                     !matches!(target, Some(OpeningKind::Search(_)))
-                        || !self.announced.newer_than(&session_id, SessionView::of(view).revision())
+                        || !self.attachment.newer_announced(&session_id, SessionView::of(view).revision())
                 });
                 let current = self.accepts(connection);
                 // The reply may reach the UI before Lost. End this switch
                 // either way so its own target cannot suppress reconciliation.
                 let wanted = self.switches.finish(seq);
                 let interrupted = self.switches.finish_interrupted(seq);
-                if session_id == self.session_id && !created && !self.closing.closed {
+                if session_id == self.attachment.session() && !created && !self.attachment.is_closed() {
                     if uncertain {
                         self.track_unopened_session(connection, seq, session_id, true);
                     }
@@ -2410,27 +2404,26 @@ impl App {
             context.connection = None;
         }
         self.extra_attachments.remove(&session_id);
-        let previous = std::mem::replace(&mut self.session_id, session_id);
-        if previous != self.session_id {
+        let previous = self.attachment.show_opened(connection, session_id, view);
+        if previous.id != self.attachment.session() {
             self.retire_active_forwards();
             self.clean_retired_forwards();
-        }
-        let previous_closed = std::mem::take(&mut self.closing.closed);
-        // Rex doesn't cancel a pending attach when it handles a detach.
-        // The last open reply reconciles the previous session in that case.
-        if !previous_closed && previous != self.session_id && !self.opening_session(&previous) {
-            if self.extra_attachments.get(&previous).is_some_and(|cleanup| cleanup.awaiting_join) {
-                self.track_unopened_session(connection, seq, previous, true);
-            } else {
-                self.detach_extra_session(connection, seq, previous);
+            // Rex doesn't cancel a pending attach when it handles a detach.
+            // The last open reply reconciles the previous session in that case.
+            if !previous.closed && !self.opening_session(&previous.id) {
+                if self.extra_attachments.get(&previous.id).is_some_and(|cleanup| cleanup.awaiting_join) {
+                    self.track_unopened_session(connection, seq, previous.id, true);
+                } else {
+                    self.detach_extra_session(connection, seq, previous.id);
+                }
             }
         }
         self.reset_panes();
-        self.revision = SessionView::of(&view).revision();
-        self.view = view;
-        self.view_connection = Some(connection);
-        rex_core::fs_transfer::reconnect_ready(self.attachment.control(), connection, [self.session_id.clone()]);
-        self.reopen_failed = false;
+        rex_core::fs_transfer::reconnect_ready(
+            self.attachment.control(),
+            connection,
+            [self.attachment.session().to_owned()],
+        );
         self.displayed_connection = None;
         self.painted_input.clear();
         self.workspace += 1;
@@ -2438,7 +2431,7 @@ impl App {
         self.prev = None;
         self.sync_activity(connection, false);
         self.send_theme();
-        if self.announced.newer_than(&self.session_id, self.revision) {
+        if self.attachment.shown_has_newer_announcement() {
             self.refresh_view(connection);
         }
     }
@@ -2480,7 +2473,7 @@ impl App {
         // before we could use it. Destruction still ends the displayed session.
         if connection >= self.attachment.generation()
             && ev["type"] == "session_destroyed"
-            && ev["payload"]["session_id"] == self.session_id.as_str()
+            && ev["payload"]["session_id"] == self.attachment.session()
         {
             return (!self.locally_destroyed(connection)).then(|| "the session was destroyed".into());
         }
@@ -2511,7 +2504,7 @@ impl App {
             }
             Some("session_destroyed") => {
                 if let Some(id) = ev["payload"]["session_id"].as_str() {
-                    self.announced.forget(id);
+                    self.attachment.forget_destroyed(id);
                     if let Some(Overlay::Sessions(picker)) = &mut self.overlay {
                         self.dirty |= picker.remove_session(id);
                     }
@@ -2527,11 +2520,7 @@ impl App {
             Some("session_event") if ev["payload"]["event"]["type"] == "session_view_changed" => {
                 let session = ev["payload"]["session_id"].as_str().unwrap_or_default();
                 let rev = ev["payload"]["event"]["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
-                self.announced.note(session, rev);
-                if session == self.session_id
-                    && !self.closing.closed
-                    && (self.view_connection != Some(connection) || rev > self.revision)
-                {
+                if self.attachment.note_change(connection, session, rev) {
                     self.clipboard.cancel();
                     if matches!(self.overlay, Some(Overlay::Resume(_))) {
                         self.dirty = true;
@@ -2541,7 +2530,7 @@ impl App {
                     }
                 }
             }
-            Some("session_event") if ev["payload"]["session_id"] == self.session_id.as_str() => {
+            Some("session_event") if ev["payload"]["session_id"] == self.attachment.session() => {
                 let inner = &ev["payload"]["event"];
                 match inner["type"].as_str() {
                     Some("block_event") => self.on_block_event(connection, seq, &inner["payload"]),
@@ -2570,7 +2559,7 @@ impl App {
                 }
             }
             Some(name @ ("program_status_changed" | "program_status_removed")) => {
-                if self.view_connection == Some(connection)
+                if self.attachment.accepted_on(connection)
                     && let Some(block) = ev["block_id"].as_str()
                 {
                     self.dirty |= self.activity.event(block, name, fields, seq);
@@ -2578,8 +2567,8 @@ impl App {
             }
             Some("bell") => {
                 let Some(block) = ev["block_id"].as_str() else { return };
-                let active = self.view["active_window_id"].as_str().unwrap_or_default();
-                if let Some(id) = SessionView::of(&self.view).window_of(block).and_then(|w| w.id())
+                let active = self.attachment.raw_view()["active_window_id"].as_str().unwrap_or_default();
+                if let Some(id) = self.attachment.view().window_of(block).and_then(|w| w.id())
                     && id != active
                 {
                     self.bells.insert(id.to_owned());
@@ -2607,13 +2596,10 @@ impl App {
             self.overlay = None;
             self.connection_changed();
         }
-        self.view_connection = None;
-        self.reopen_failed = false;
         self.displayed_connection = None;
         self.clear_pending_resize();
         self.painted_input.clear();
         self.check_float();
-        self.announced = Announced::default();
         self.reset_navigation();
         self.switches.interrupt();
         self.dirty = true;
@@ -2640,16 +2626,17 @@ impl App {
             self.connection_changed();
         }
         if let Some(Overlay::Activity(picker)) = &mut self.overlay {
-            picker.restart(self.attachment.endpoint().to_owned(), self.session_id.clone());
+            picker.restart(self.attachment.endpoint().to_owned(), self.attachment.session().to_owned());
         }
         self.reconcile_extra_attachments();
         self.dirty = true;
-        if self.closing.closed {
-            return;
-        }
-        if recovery == Recovery::RefreshView {
-            self.refresh_view(connection);
-            return;
+        match recovery {
+            Recovery::Closed => return,
+            Recovery::RefreshView => {
+                self.refresh_view(connection);
+                return;
+            }
+            Recovery::Reattach => {}
         }
         // A fresh client cannot establish that its panes are the ones that
         // received the presses, even if their IDs also exist on this server.
@@ -2657,12 +2644,13 @@ impl App {
         // What the old client asked of each terminal went with it.
         self.requested_size.clear();
         self.themed.clear();
-        let seq = self.switches.start(Some(&self.session_id));
-        self.open_session(connection, seq, self.session_id.clone(), false);
+        let seq = self.switches.start(Some(self.attachment.session()));
+        self.open_session(connection, seq, self.attachment.session().to_owned(), false);
     }
 
     fn refresh_view(&mut self, connection: u64) {
-        let (ctl, tx, s) = (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+        let (ctl, tx, s) =
+            (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         self.tasks.spawn(async move {
             let view = read_view(&ctl, connection, &s).await.ok();
             let _ = tx.send(AppMsg::View { connection, session_id: s, view });
@@ -2672,68 +2660,58 @@ impl App {
     fn on_view_reply(&mut self, connection: u64, view: Option<Value>) {
         if let Some(view) = view.map(session::unwrap_view).filter(Value::is_object) {
             self.on_view(connection, view);
-        } else if self.view_connection != Some(connection) {
-            self.reopen_failed = true;
+        } else if self.attachment.view_reply_failed(connection) {
             self.dirty = true;
         }
     }
 
     fn on_view(&mut self, connection: u64, view: Value) {
-        let arriving = SessionView::of(&view);
-        // Reverse can change Rex focus before confirming which pane to display.
-        if self.navigation.pending() {
-            if arriving.supersedes(&self.session_id, self.revision) {
-                self.announced.note(&self.session_id, arriving.revision());
-            }
+        let attachment::ViewDecision::Apply(update) =
+            self.attachment.consider_view(connection, view, self.navigation.pending())
+        else {
             return;
+        };
+        let terminals: HashSet<_> = session::blocks(update.raw_view())
+            .filter(|block| session::is_terminal(block))
+            .filter_map(|block| block["block_id"].as_str())
+            .collect();
+        self.streams.retain(|block, _| terminals.contains(block.as_str()));
+        self.panes.retain(|block, _| terminals.contains(block.as_str()));
+        self.held_keys.retain(
+            |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
+        );
+        self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
+        self.themed.retain(|block| terminals.contains(block.as_str()));
+        if update.layout_changed() {
+            self.layout_epoch += 1;
         }
-        let recovered = self.view_connection != Some(connection);
-        if arriving.supersedes(&self.session_id, if recovered { 0 } else { self.revision }) {
-            let terminals: HashSet<_> = session::blocks(&view)
-                .filter(|block| session::is_terminal(block))
-                .filter_map(|block| block["block_id"].as_str())
-                .collect();
-            self.streams.retain(|block, _| terminals.contains(block.as_str()));
-            self.panes.retain(|block, _| terminals.contains(block.as_str()));
-            self.held_keys.retain(
-                |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
+        self.forget_pointer_targets(|block| !terminals.contains(block));
+        let effects = self.attachment.apply_view(update);
+        self.cancel_ineligible_clipboard();
+        self.check_recovered_mouse_modes();
+        self.check_resume();
+        self.sync_activity(connection, effects.recovered);
+        if effects.recovered {
+            rex_core::fs_transfer::reconnect_ready(
+                self.attachment.control(),
+                connection,
+                [self.attachment.session().to_owned()],
             );
-            self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
-            self.themed.retain(|block| terminals.contains(block.as_str()));
-            if recovered || arriving.revision() != self.revision {
-                self.layout_epoch += 1;
-            }
-            self.revision = arriving.revision();
-            self.forget_pointer_targets(|block| !terminals.contains(block));
-            self.view = view;
-            self.view_connection = Some(connection);
-            self.reopen_failed = false;
-            self.cancel_ineligible_clipboard();
-            self.check_recovered_mouse_modes();
-            self.check_resume();
-            self.sync_activity(connection, recovered);
-            if recovered {
-                rex_core::fs_transfer::reconnect_ready(
-                    self.attachment.control(),
-                    connection,
-                    [self.session_id.clone()],
-                );
-                // Even an unchanged view must reach the screen before creates can use it.
-                self.prev = None;
-            }
-            self.claim_unowned();
-            self.send_theme();
-            self.dirty = true;
-            if self.announced.newer_than(&self.session_id, self.revision) {
-                self.refresh_view(connection);
-            }
+            // Even an unchanged view must reach the screen before creates can use it.
+            self.prev = None;
+        }
+        self.claim_unowned();
+        self.send_theme();
+        self.dirty = true;
+        if effects.reread {
+            self.refresh_view(connection);
         }
     }
 
     fn sync_activity(&mut self, connection: u64, recovered: bool) {
-        for (block, read) in self.activity.sync(SessionView::of(&self.view), recovered) {
+        for (block, read) in self.activity.sync(self.attachment.view(), recovered) {
             let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
-            let session = self.session_id.clone();
+            let session = self.attachment.session().to_owned();
             self.tasks.spawn(async move {
                 let sample = activity::read_status(&ctl, connection, &session, &block, Duration::from_secs(15)).await;
                 let _ = tx.send(AppMsg::ProgramStatus { connection, block, read, sample });
@@ -2742,15 +2720,16 @@ impl App {
     }
 
     fn blocks(&self) -> impl Iterator<Item = &Value> {
-        session::blocks(&self.view)
+        session::blocks(self.attachment.raw_view())
     }
 
     fn claim_unowned(&self) {
-        let ids = session::unowned_blocks(&self.view);
+        let ids = session::unowned_blocks(self.attachment.raw_view());
         if !ids.is_empty() {
-            self.attachment
-                .control()
-                .send("session.own_block", json!({"session_id": self.session_id, "block_ids": ids, "mode": "take"}));
+            self.attachment.control().send(
+                "session.own_block",
+                json!({"session_id": self.attachment.session(), "block_ids": ids, "mode": "take"}),
+            );
         }
     }
 
@@ -2797,7 +2776,7 @@ impl App {
         for block in new {
             self.attachment.control().send(
                 "block.method",
-                json!({"session_id": self.session_id, "block_id": block, "method": "set_theme", "args": theme}),
+                json!({"session_id": self.attachment.session(), "block_id": block, "method": "set_theme", "args": theme}),
             );
             self.themed.insert(block);
         }
@@ -2844,7 +2823,7 @@ impl App {
                     // Undo Close can restore the same pane ID before the next view arrives.
                     self.forget_held_keys(&block);
                     let (ctl, tx, session) =
-                        (self.attachment.control().clone(), self.msg_tx.clone(), self.session_id.clone());
+                        (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
                     let (connection, block) = (self.attachment.generation(), block.clone());
                     self.tasks.spawn(async move {
                         if let Ok(view) = read_view(&ctl, connection, &session).await {
@@ -2868,7 +2847,7 @@ impl App {
     }
 
     fn is_terminal(&self, block: &str) -> bool {
-        SessionView::of(&self.view).block(block).is_some_and(|b| session::is_terminal(b.raw()))
+        self.attachment.view().block(block).is_some_and(|b| session::is_terminal(b.raw()))
     }
 
     /// Starts following a block's output. Keep ended streams until the view
@@ -2882,7 +2861,7 @@ impl App {
         let cancel = stream::spawn_bounded(
             self.attachment.control().clone(),
             self.attachment.endpoint().to_owned(),
-            self.session_id.clone(),
+            self.attachment.session().to_owned(),
             block.to_owned(),
             stream,
             self.data_tx.clone(),
@@ -2909,7 +2888,7 @@ impl App {
             self.clipboard.clear_view();
             return Ok(());
         }
-        if let Some(active) = self.view["active_window_id"].as_str() {
+        if let Some(active) = self.attachment.raw_view()["active_window_id"].as_str() {
             self.bells.remove(active);
         }
         let mut f = Frame::new(w, h);
@@ -2920,7 +2899,7 @@ impl App {
         draw_window(&mut f, &placement, area, focused.as_deref(), |block, rect, f| {
             self.render_pane(block, rect, f, focused.as_deref() == Some(block), rich_output);
         });
-        if self.closing.closed {
+        if self.attachment.is_closed() {
             ui::placeholder(
                 &mut f,
                 area,
@@ -2933,8 +2912,8 @@ impl App {
             );
         } else if self.current_input_view().is_some()
             && !self.navigation.pending()
-            && !self.announced.newer_than(&self.session_id, self.revision)
-            && self.view["windows"].as_array().is_some_and(Vec::is_empty)
+            && !self.attachment.shown_has_newer_announcement()
+            && self.attachment.raw_view()["windows"].as_array().is_some_and(Vec::is_empty)
         {
             ui::placeholder(
                 &mut f,
@@ -2957,10 +2936,12 @@ impl App {
             Some(Overlay::CloseSession(confirm)) => {
                 confirm_visible = closing::draw_confirm_session(&mut f, area, confirm)
             }
-            Some(Overlay::Sessions(picker)) => picker.draw(&mut f, area, SessionView::of(&self.view), &self.session_id),
+            Some(Overlay::Sessions(picker)) => {
+                picker.draw(&mut f, area, self.attachment.view(), self.attachment.session())
+            }
             Some(Overlay::Activity(picker)) => {
                 f.cursor = None;
-                picker.draw(&mut f, area, connection, &self.session_id);
+                picker.draw(&mut f, area, connection, self.attachment.session());
             }
             Some(Overlay::Ports(picker)) => {
                 if picker.draw(&mut f, area, &self.forwarding) {
@@ -2969,7 +2950,7 @@ impl App {
             }
             Some(Overlay::Resume(view)) => {
                 // A newer session view may have moved focus while the lookup was in flight.
-                let awaiting_view = self.announced.newer_than(&view.session, self.revision);
+                let awaiting_view = self.attachment.newer_announced(&view.session, self.attachment.revision());
                 draw_resume(&mut f, area, view, awaiting_view);
             }
             Some(Overlay::Transfer(panel)) => panel.draw(&mut f, area, &self.transfer, self.attachment.endpoint()),
@@ -2988,15 +2969,15 @@ impl App {
         self.painted_tabs = tabs;
         self.prev = Some(f);
         self.placement = placement;
-        self.navigation.painted(&self.view, &self.session_id);
-        self.displayed_connection = if self.closing.closed { connection } else { self.current_input_view() };
-        self.closing.painted_revision = self.revision;
+        self.navigation.painted(self.attachment.raw_view(), self.attachment.session());
+        self.displayed_connection = if self.attachment.is_closed() { connection } else { self.current_input_view() };
+        self.closing.painted_revision = self.attachment.revision();
         self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
         self.cancel_ineligible_clipboard();
         if self.displayed_connection.is_some()
             && self.overlay.is_none()
             && self.host_picker.is_none()
-            && let Some(active) = SessionView::of(&self.view).active_window()
+            && let Some(active) = self.attachment.view().active_window()
         {
             self.activity.see(active);
         }
@@ -3025,7 +3006,7 @@ impl App {
         } else if let (Some(connection), Some(offer)) = (connection, open_offer) {
             InputTarget::OpenReview { connection, offer }
         } else if let Some(connection) = connection.filter(|_| {
-            !self.closing.closed
+            !self.attachment.is_closed()
                 && matches!(self.overlay, None | Some(Overlay::Open | Overlay::Commands { .. }))
                 && self.host_picker.is_none()
                 && self.copy_mode.is_none()
@@ -3039,11 +3020,14 @@ impl App {
     }
 
     fn render_pane(&mut self, block: &str, rect: Rect, f: &mut Frame, focused: bool, forward_links: bool) {
-        if let Some(b) = SessionView::of(&self.view).block(block)
+        if let Some(b) = self.attachment.view().block(block)
             && !session::is_terminal(b.raw())
         {
             let kind = b.raw()["flavor"].as_str().unwrap_or_default();
-            let p = rex_core::block_view::presentation(Some(kind), session::custom_block_label(&self.view, block));
+            let p = rex_core::block_view::presentation(
+                Some(kind),
+                session::custom_block_label(self.attachment.raw_view(), block),
+            );
             let text = p.placeholder.unwrap_or_else(|| rex_core::block_view::unavailable(kind));
             ui::placeholder(f, rect, &p.title, &text);
             return;
@@ -3101,7 +3085,7 @@ impl App {
         self.attachment.control().send(
             "block.method",
             json!({
-                "session_id": self.session_id,
+                "session_id": self.attachment.session(),
                 "block_id": block,
                 "method": "resize",
                 "args": {"columns": r.w, "rows": r.h},
@@ -3126,8 +3110,8 @@ impl App {
 
     /// Lays out the status line's session name and window tabs.
     fn status_tabs(&self, width: u16) -> StatusTabs {
-        let label = self.view["label"].as_str().unwrap_or("rex");
-        let view = SessionView::of(&self.view);
+        let label = self.attachment.raw_view()["label"].as_str().unwrap_or("rex");
+        let view = self.attachment.view();
         let active = view.active_window_id();
         let windows = view.windows().enumerate().map(|(i, window)| {
             let id = window.id().unwrap_or_default();
@@ -3135,7 +3119,7 @@ impl App {
                 id,
                 name: self.window_name(window.raw(), i),
                 bell: self.bells.contains(id),
-                status: if self.view_connection.is_some() {
+                status: if self.attachment.has_view_stamp() {
                     self.activity.window_status(window, Some(id) == active)
                 } else {
                     Default::default()
@@ -3164,7 +3148,7 @@ impl App {
         };
         let status = match self.status.as_deref() {
             Some(status) if actionable(status) => Some(status),
-            _ if self.reopen_failed => Some(SESSION_NOT_REOPENED),
+            _ if self.attachment.reopen_failed() => Some(SESSION_NOT_REOPENED),
             status => status,
         };
         let status = status.filter(|status| {
@@ -3172,9 +3156,9 @@ impl App {
                 && self.prefix.is_none()
                 && !self.copy_leader
         })?;
-        Some(if status == KEY_NOT_SENT && self.reopen_failed {
+        Some(if status == KEY_NOT_SENT && self.attachment.reopen_failed() {
             KEY_SESSION_NOT_REOPENED
-        } else if status == KEY_NOT_SENT && !self.closing.closed && self.current_input_view().is_some() {
+        } else if status == KEY_NOT_SENT && !self.attachment.is_closed() && self.current_input_view().is_some() {
             KEY_INPUT_RESTORED
         } else {
             status
@@ -3646,7 +3630,7 @@ mod tests {
             }
             peer.answer(&read, view).await;
             app.on_msg(tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap());
-            assert_eq!(app.revision, 3);
+            assert_eq!(app.attachment.revision(), 3);
             let restored = app.streams["b"].id;
             assert_ne!(old, restored);
             let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
@@ -3704,7 +3688,12 @@ mod tests {
                 assert!(app.overlay.is_none());
                 app.open_resume(CommandContext { connection: Some(1), layout_epoch: None });
                 let request = peer.next().await;
-                app.view["windows"][0]["focused_block_id"] = json!("other");
+                app.on_view(
+                    1,
+                    json!({"revision":2, "active_window_id":"w", "windows":[{
+                        "window_id":"w", "focused_block_id":"other"
+                    }]}),
+                );
                 peer.answer(&request, json!({"records":[]})).await;
                 let msg = msgs.recv().await.unwrap();
                 app.on_msg(msg);
@@ -3920,7 +3909,7 @@ mod tests {
     fn install_picker(app: &mut App, connection: u64, list: Vec<session::SessionEntry>) {
         app.picker_request += 1;
         let mut picker = SessionPicker::new(app.picker_request, connection);
-        picker.set_sessions(list, &app.session_id);
+        picker.set_sessions(list, app.attachment.session());
         app.overlay = Some(Overlay::Sessions(Box::new(picker)));
     }
 
@@ -3934,17 +3923,19 @@ mod tests {
 
     #[tokio::test]
     async fn picker_ignores_enter_painted_before_a_same_revision_title_change() {
-        let (mut app, _msgs, mut peer, _listener, _events) = recovery_fixture().await;
-        app.view["active_window_id"] = json!("window-a");
-        app.view["windows"] = json!([
-            { "window_id": "window-a", "focused_block_id": "a", "layers": [] },
-            { "window_id": "window-b", "label": "Explicit", "focused_block_id": "a", "layers": [] }
-        ]);
+        let (mut app, _msgs, mut peer, _listener, _events) = recovery_fixture_with_view(json!({
+            "session_id": "s", "revision": 4, "label": "main", "active_window_id": "window-a",
+            "windows": [
+                { "window_id": "window-a", "focused_block_id": "a", "layers": [] },
+                { "window_id": "window-b", "label": "Explicit", "focused_block_id": "a", "layers": [] }
+            ]
+        }))
+        .await;
         let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
         let mut pane = Pane::for_terminal(terminal).unwrap();
         pane.feed_local(b"\x1b]2;build-old\x07");
         app.panes.insert("a".into(), pane);
-        assert_eq!(app.window_name(&app.view["windows"][1], 1), "Explicit");
+        assert_eq!(app.window_name(&app.attachment.raw_view()["windows"][1].clone(), 1), "Explicit");
 
         let connection = app.attachment.generation();
         install_picker(&mut app, connection, vec![session::SessionEntry { id: "s".into(), label: "Main".into() }]);
@@ -4003,6 +3994,21 @@ mod tests {
     pub(super) async fn no_request(peer: &mut Peer) {
         if let Ok(req) = tokio::time::timeout(Duration::from_millis(75), peer.next()).await {
             panic!("unexpected request: {}", req["method"]);
+        }
+    }
+
+    pub(super) async fn answer_program_status(peer: &mut Peer, session: &str, blocks: &[&str]) {
+        let mut remaining: HashSet<_> = blocks.iter().copied().collect();
+        for _ in blocks {
+            let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+            assert_eq!(request["method"], "block.method");
+            let block = request["payload"]["block_id"].as_str().unwrap();
+            assert!(remaining.remove(block), "unexpected status read: {request}");
+            assert_eq!(
+                request["payload"],
+                json!({"session_id":session, "block_id":block, "method":"program_status", "args":{}})
+            );
+            peer.answer(&request, json!({"records":[]})).await;
         }
     }
 
@@ -4068,8 +4074,8 @@ mod tests {
                 view: Ok(old_view),
                 created: false,
             });
-            assert_eq!(app.view, view);
-            assert_eq!(app.session_id, "s");
+            assert_eq!(app.attachment.raw_view(), &view);
+            assert_eq!(app.attachment.session(), "s");
             if resumed {
                 let inventory = next.next().await;
                 assert_eq!(inventory["method"], "client.list");
@@ -4094,7 +4100,7 @@ mod tests {
                 next.answer(&own, json!({})).await;
             }
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.view_connection, Some(2));
+            assert!(app.attachment.accepted_on(2));
             prefix(&mut app);
             key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
             assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
@@ -4157,11 +4163,11 @@ mod tests {
             assert_eq!(own["method"], "session.own_block");
             next.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.session_id, "created");
+            assert_eq!(app.attachment.session(), "created");
             assert_eq!(app.displayed_connection, None);
             // A delayed read of the previous session may omit its ID in the reply.
             app.on_msg(AppMsg::View { connection: 2, session_id: "s".into(), view: Some(json!({"revision":99})) });
-            assert_eq!(app.view, new_view);
+            assert_eq!(app.attachment.raw_view(), &new_view);
             let detach = next.next().await;
             assert_eq!(detach["method"], "session.detach");
             assert_eq!(detach["payload"]["session_id"], "s");
@@ -4263,7 +4269,7 @@ mod tests {
             assert!(matches!(inbox.data.try_recv(), Err(TryRecvError::Empty)));
             assert_eq!(app.attachment.endpoint(), endpoint_b);
             assert!(app.accepts(1));
-            assert_eq!(app.view, view);
+            assert_eq!(app.attachment.raw_view(), &view);
             assert_ne!(app.workspace, stale.workspace);
             let status = peer_b.next().await;
             assert_eq!(status["method"], "block.method");
@@ -4292,23 +4298,140 @@ mod tests {
         .unwrap();
     }
 
-    pub(super) async fn recovery_fixture()
-    -> (App, mpsc::UnboundedReceiver<AppMsg>, Peer, tokio::net::TcpListener, mpsc::UnboundedReceiver<control::Event>)
-    {
+    type RecoveryFixture =
+        (App, mpsc::UnboundedReceiver<AppMsg>, Peer, tokio::net::TcpListener, mpsc::UnboundedReceiver<control::Event>);
+
+    pub(super) async fn recovery_fixture() -> RecoveryFixture {
+        recovery_fixture_with_view(json!({"session_id":"s", "revision":4, "label":"main", "windows":[]})).await
+    }
+
+    async fn recovery_fixture_with_view(view: Value) -> RecoveryFixture {
         let (listener, endpoint) = Peer::listen().await;
         let (connected, first) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
         let (ctl, events) = connected.unwrap();
         let (data_tx, _data) = stream::bounded_channel();
         let (msg_tx, msgs) = mpsc::unbounded_channel();
-        let view = json!({"session_id":"s", "revision":4, "label":"main", "windows":[]});
         let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (80, 24), data_tx, msg_tx);
         app.render_to(&mut Vec::new()).unwrap();
         (app, msgs, first, listener, events)
     }
 
     #[tokio::test]
+    async fn shown_view_updates_only_for_the_current_session_at_its_revision_floor() {
+        let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+        let original = app.attachment.raw_view().clone();
+        for (source, session, view) in [
+            (1, "s", json!({"session_id":"s", "revision":3})),
+            (1, "s", json!({"session_id":"other", "revision":99})),
+            (1, "other", json!({"revision":99})),
+            (0, "s", json!({"revision":99})),
+        ] {
+            let epoch = app.layout_epoch;
+            app.on_msg(AppMsg::View { connection: source, session_id: session.into(), view: Some(view) });
+            assert_eq!(app.attachment.raw_view(), &original);
+            assert!(app.attachment.accepted_on(1));
+            assert_eq!(app.layout_epoch, epoch);
+        }
+        let epoch = app.layout_epoch;
+        let equal = json!({"session_id":"s", "revision":4, "label":"equal"});
+        app.on_view(1, equal.clone());
+        assert_eq!(app.attachment.raw_view(), &equal);
+        assert_eq!(app.layout_epoch, epoch);
+        assert!(app.prev.is_some());
+        let newer = json!({"revision":5, "label":"omitted ID"});
+        app.on_view(1, newer.clone());
+        assert_eq!(app.attachment.session(), "s");
+        assert_eq!(app.attachment.raw_view(), &newer);
+        assert!(app.attachment.accepted_on(1));
+        assert_eq!(app.layout_epoch, epoch + 1);
+        assert!(app.prev.is_some());
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn shown_view_retained_until_a_recovered_reply_even_at_a_lower_or_equal_revision() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for revision in [2, 4] {
+                let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
+                let original = app.attachment.raw_view().clone();
+                drop(first);
+                let mut next = Peer::accept(&listener, 27, true).await;
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                app.on_lost(why);
+                assert_eq!(app.attachment.session(), "s");
+                assert_eq!(app.attachment.raw_view(), &original);
+                assert!(!app.attachment.has_view_stamp());
+                assert!(app.prev.is_some());
+                assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+                app.on_back(2, true);
+                assert_eq!(app.attachment.raw_view(), &original);
+                assert!(!app.attachment.has_view_stamp());
+                assert!(!app.attachment.reopen_failed());
+                let read = next.next().await;
+                assert_eq!(read["method"], "session.view");
+                assert_eq!(read["payload"], json!({"session_id":"s"}));
+                no_request(&mut next).await;
+                let epoch = app.layout_epoch;
+                let recovered = json!({"revision":revision, "label":"recovered"});
+                next.answer(&read, recovered.clone()).await;
+                app.on_msg(msgs.recv().await.unwrap());
+                assert_eq!(app.attachment.raw_view(), &recovered);
+                assert_eq!(app.attachment.session(), "s");
+                assert!(app.attachment.accepted_on(2));
+                assert_eq!(app.layout_epoch, epoch + 1);
+                assert!(app.prev.is_none());
+                assert_eq!(app.displayed_connection, None);
+                no_request(&mut next).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shown_view_rereads_an_announced_revision_for_the_new_session_only_after_open() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
+            app.on_server_event(
+                1,
+                1,
+                &json!({"type":"session_event", "payload":{"session_id":"other", "event":{
+                    "type":"session_view_changed", "payload":{"revision":8}
+                }}}),
+            );
+            assert_eq!(app.attachment.session(), "s");
+            assert_eq!(app.attachment.revision(), 4);
+            no_request(&mut peer).await;
+            let seq = app.switches.begin(Some("other"));
+            app.on_msg(AppMsg::SessionOpened {
+                connection: 1,
+                seq,
+                session_id: "other".into(),
+                created: false,
+                view: Ok(json!({"session_id":"other", "revision":3})),
+            });
+            assert_eq!(app.attachment.session(), "other");
+            assert!(app.attachment.accepted_on(1));
+            let detach = peer.next().await;
+            assert_eq!(detach["method"], "session.detach");
+            assert_eq!(detach["payload"], json!({"session_id":"s"}));
+            let read = peer.next().await;
+            assert_eq!(read["method"], "session.view");
+            assert_eq!(read["payload"], json!({"session_id":"other"}));
+            peer.answer(&detach, json!({})).await;
+            peer.answer(&read, json!({"session_id":"other", "revision":8})).await;
+            app.on_msg(msgs.recv().await.unwrap());
+            app.on_msg(msgs.recv().await.unwrap());
+            assert_eq!(app.attachment.revision(), 8);
+            no_request(&mut peer).await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn empty_live_session_shows_recovery_shortcuts() {
-        let (mut app, _msgs, peer, _listener, mut events) = recovery_fixture().await;
+        let (mut app, _msgs, peer, listener, mut events) = recovery_fixture().await;
         let paint = |app: &mut App| {
             app.render_to(&mut Vec::new()).unwrap();
             let frame = app.prev.as_ref().unwrap();
@@ -4328,39 +4451,35 @@ mod tests {
         assert!(painted.contains("^a v for a new window"));
         assert!(painted.contains("^a s for sessions"));
 
-        app.view_connection = None;
-        assert!(!paint(&mut app).contains(hint), "unconfirmed view");
-        app.view_connection = Some(app.attachment.generation());
         drop(peer);
         let Ok(Some(control::Event::Lost(why))) = tokio::time::timeout(Duration::from_secs(5), events.recv()).await
         else {
             panic!("expected Lost");
         };
         app.on_lost(why);
-        assert!(app.view["windows"].as_array().is_some_and(Vec::is_empty));
+        assert!(app.attachment.raw_view()["windows"].as_array().is_some_and(Vec::is_empty));
         assert!(!paint(&mut app).contains(hint), "retained offline view");
+        let _resumed = tokio::time::timeout(Duration::from_secs(5), Peer::accept(&listener, 27, true)).await.unwrap();
+        assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+        app.on_back(2, true);
+        assert!(!paint(&mut app).contains(hint), "unconfirmed view");
 
         let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
-        app.announced.note(&app.session_id, app.revision + 1);
+        app.attachment.note_change(1, "s", 5);
         assert!(!paint(&mut app).contains(hint), "newer view announced");
-        app.announced = Announced::default();
-
-        app.closing.closed = true;
+        app.on_view(1, json!({"revision":5}));
+        assert!(!paint(&mut app).contains(hint), "missing windows list");
+        app.on_view(1, json!({"revision":6, "windows":[{"window_id":"w", "layers":[]}]}));
+        assert!(!paint(&mut app).contains(hint), "window exists without an active ID");
+        app.show_closed_session();
         let painted = paint(&mut app);
         assert!(painted.contains("Session closed"));
-        assert!(!painted.contains(hint));
-        app.closing.closed = false;
-
-        app.view.as_object_mut().unwrap().remove("windows");
-        assert!(!paint(&mut app).contains(hint), "missing windows list");
-        app.view["windows"] = json!([{ "window_id": "w", "layers": [] }]);
-        assert!(!paint(&mut app).contains(hint), "window exists without an active ID");
+        assert!(!paint(&mut app).contains(hint));
     }
 
     #[tokio::test]
     async fn first_snapshot_waits_for_a_visible_focused_pane_and_synchronized_output() {
-        let (mut app, ..) = recovery_fixture().await;
-        app.view = json!({
+        let view = json!({
             "session_id":"s", "revision":4, "active_window_id":"w",
             "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{
                 "kind":"tiled", "layout":{"split":{"direction":"horizontal", "ratio":0.5,
@@ -4369,7 +4488,7 @@ mod tests {
                           {"block_id":"b", "flavor":"fixture.placeholder"}]
             }]}]
         });
-        app.render_to(&mut Vec::new()).unwrap();
+        let (mut app, ..) = recovery_fixture_with_view(view).await;
         assert!(!app.first_snapshot_ready());
         let terminal = || ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
         app.panes.insert("a".into(), Pane::for_terminal(terminal()).unwrap());
@@ -4380,10 +4499,11 @@ mod tests {
         assert!(!app.first_snapshot_ready());
         app.panes.get_mut("b").unwrap().feed_local(b"\x1b[?2026l");
         assert!(app.first_snapshot_ready());
-        app.announced.note("s", 5);
-        assert!(!app.first_snapshot_ready());
-        app.announced = Announced::default();
         app.displayed_connection = None;
+        assert!(!app.first_snapshot_ready());
+        app.displayed_connection = Some(1);
+        assert!(app.first_snapshot_ready());
+        app.attachment.note_change(1, "s", 5);
         assert!(!app.first_snapshot_ready());
     }
 
@@ -4435,7 +4555,8 @@ mod tests {
     async fn failed_session_recovery_outweighs_an_unrelated_status_at_80_columns() {
         let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
         app.on_msg(AppMsg::Status("Unknown command · ^] ? help".into()));
-        app.reopen_failed = true;
+        app.attachment.lost("fixture loss".into());
+        app.on_view_reply(1, None);
         app.render_to(&mut Vec::new()).unwrap();
         let row = rendered_status(&app);
         assert!(row.contains(SESSION_NOT_REOPENED) && row.contains(&app.bindings.shortcut(Command::Sessions)), "{row}");
@@ -4446,7 +4567,8 @@ mod tests {
     async fn failed_session_recovery_does_not_hide_an_attachment_warning() {
         let (mut app, _msgs, _peer, _listener, _events) = recovery_fixture().await;
         app.on_msg(AppMsg::Status(ATTACHMENT_UNCONFIRMED.into()));
-        app.reopen_failed = true;
+        app.attachment.lost("fixture loss".into());
+        app.on_view_reply(1, None);
         app.render_to(&mut Vec::new()).unwrap();
         let row = rendered_status(&app);
         assert!(row.contains(ATTACHMENT_UNCONFIRMED), "{row}");
@@ -4455,8 +4577,7 @@ mod tests {
     #[tokio::test]
     async fn typing_after_output_returns_but_before_control_returns_shows_a_refusal() {
         tokio::time::timeout(Duration::from_secs(5), async {
-            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture().await;
-            app.view = json!({
+            let view = json!({
                 "session_id":"s", "revision":4, "active_window_id":"w",
                 "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{
                     "kind":"tiled", "layout":{"block_id":"a"},
@@ -4465,7 +4586,7 @@ mod tests {
             });
             let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
             let mut pane = Pane::for_terminal(terminal).unwrap();
-            app.render_to(&mut Vec::new()).unwrap();
+            let (mut app, mut msgs, first, listener, mut events) = recovery_fixture_with_view(view).await;
             drop(first);
             let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
             app.on_lost(why);
@@ -4505,7 +4626,7 @@ mod tests {
             loop {
                 let request = next.next().await;
                 if request["method"] == "session.view" {
-                    next.answer(&request, app.view.clone()).await;
+                    next.answer(&request, app.attachment.raw_view().clone()).await;
                     break;
                 }
                 assert_eq!(request["method"], "data.connect", "unexpected request: {request}");
@@ -4540,9 +4661,9 @@ mod tests {
 
     #[tokio::test]
     async fn retired_stream_events_cannot_change_a_replacement_pane() {
-        let (mut app, ..) = recovery_fixture().await;
         let block = String::from("same-block");
-        app.view = json!({"windows":[{"layers":[{"blocks":[{"block_id":block,"flavor":session::SHELL_FLAVOR}]}]}]});
+        let view = json!({"windows":[{"layers":[{"blocks":[{"block_id":block,"flavor":session::SHELL_FLAVOR}]}]}]});
+        let (mut app, ..) = recovery_fixture_with_view(view).await;
         app.ensure_stream(&block);
         let retired = app.streams[&block].id;
         app.streams.clear();
@@ -4622,7 +4743,7 @@ mod tests {
             assert_eq!(own["method"], "session.own_block");
             next.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.session_id, "other");
+            assert_eq!(app.attachment.session(), "other");
             app.render_to(&mut Vec::new()).unwrap();
             assert_eq!(app.displayed_connection, Some(2));
             app.attachment.control().close();
@@ -4655,7 +4776,7 @@ mod tests {
             );
             let read = next.next().await;
             assert_eq!(read["method"], "session.view");
-            next.answer(&read, app.view.clone()).await;
+            next.answer(&read, app.attachment.raw_view().clone()).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert_eq!(app.displayed_connection, None);
             app.render_to(&mut Vec::new()).unwrap();
@@ -4750,7 +4871,7 @@ mod tests {
             assert_eq!(own["method"], "session.own_block");
             peer.answer(&own, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
-            assert_eq!(app.session_id, "other");
+            assert_eq!(app.attachment.session(), "other");
             no_request(&mut peer).await;
 
             peer.answer(&recover, json!({"view":{"session_id":"s", "windows":[]}})).await;
@@ -4766,7 +4887,7 @@ mod tests {
             peer.answer(&detach, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert!(app.extra_attachments.is_empty());
-            assert_eq!(app.session_id, "other");
+            assert_eq!(app.attachment.session(), "other");
             app.attachment.control().close();
         })
         .await
@@ -4788,7 +4909,7 @@ mod tests {
             // Let the reply win the select while destruction is still queued.
             let opened = msgs.recv().await.unwrap();
             assert!(app.deliver_msg(opened, &mut events).is_none());
-            assert_eq!(app.session_id, "s");
+            assert_eq!(app.attachment.session(), "s");
             assert_eq!(app.priority_notice(), Some(SESSION_NOT_OPENED));
             no_request(&mut peer).await;
             app.attachment.control().close();
@@ -4827,7 +4948,7 @@ mod tests {
                 if !lost_first {
                     app.on_lost(why);
                 }
-                assert_eq!(app.session_id, "s");
+                assert_eq!(app.attachment.session(), "s");
                 assert_eq!(app.status.as_deref(), Some(if created { SESSION_CREATED_NOT_OPENED } else { SESSION_NOT_OPENED }));
 
                 let mut next = Peer::accept(&listener, 27, resumed).await;
@@ -4904,7 +5025,7 @@ mod tests {
                         app.on_msg(msgs.recv().await.unwrap());
                     }
                 }
-                assert_eq!(app.session_id, "gamma");
+                assert_eq!(app.attachment.session(), "gamma");
                 let detach = first.next().await;
                 assert_eq!(detach["method"], "session.detach");
                 assert_eq!(detach["payload"]["session_id"], "s");
@@ -4946,7 +5067,7 @@ mod tests {
                 next.answer(&detach, json!({})).await;
                 app.on_msg(msgs.recv().await.unwrap());
                 assert!(!app.extra_attachments.contains_key("beta"));
-                assert_eq!(app.session_id, "gamma");
+                assert_eq!(app.attachment.session(), "gamma");
                 assert!(app.status.is_none());
                 no_request(&mut next).await;
                 app.attachment.control().close();
@@ -5085,7 +5206,7 @@ mod tests {
             next.answer(&detach, json!({})).await;
             app.on_msg(msgs.recv().await.unwrap());
             assert!(app.extra_attachments.is_empty());
-            assert_eq!(app.session_id, "other");
+            assert_eq!(app.attachment.session(), "other");
             no_request(&mut next).await;
             app.attachment.control().close();
         })
