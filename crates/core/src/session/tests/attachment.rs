@@ -1,5 +1,7 @@
 //! Exercises target resolution and attachment handoff with scripted control peers.
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::control::ProbeError;
 
@@ -993,6 +995,131 @@ async fn an_unanswered_take_reads_the_peer_owner_and_is_never_replayed() {
         "session.view",
         "block.method",
     ]);
+}
+
+fn sizing_view(other_tab: &[(&str, Option<&str>)]) -> Value {
+    let terminal = |id: &str, owner| json!({"block_id": id, "flavor": SHELL_FLAVOR, "owner": owner});
+    let other_blocks: Vec<_> = other_tab.iter().map(|&(id, owner)| terminal(id, owner)).collect();
+    json!({
+        "session_id": "s2", "active_window_id": "w1",
+        "windows": [
+            {"window_id": "w1", "layers": [{"blocks": [terminal("main", Some("peer"))]}]},
+            {"window_id": "w2", "layers": [{"blocks": other_blocks}]}
+        ]
+    })
+}
+
+#[tokio::test]
+async fn presented_sizing_uses_block_membership_and_preserves_history() {
+    let tmp = TempSockDir::new("presented-sizing");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(tokio::net::UnixListener::bind(&sock).unwrap(), MockScript::default());
+    let (ctl, _events) = Control::connect(&sock).await.unwrap();
+    let mut sizing = PaneSizing::default();
+    let client = Some("c-mock");
+    let size = json!({"columns": 88, "rows": 23});
+    let peer = Some("peer");
+    let entry = sizing_view(&[("other", peer)]);
+    let arrived_shown = sizing_view(&[("other", peer), ("shown", peer)]);
+    let arrived_hidden = sizing_view(&[("other", peer), ("shown", peer), ("sibling", peer)]);
+    let vacant = sizing_view(&[("other", peer), ("shown", peer), ("sibling", None)]);
+    let both_tabs = ["main", "other"].as_slice();
+    let whole_other_tab = ["other", "shown", "sibling"].as_slice();
+    let sibling = ["sibling"].as_slice();
+    // Each row gives a view, presented IDs, expected takes, and the panes to size.
+    let steps = [
+        ("entry in two tabs at once", &entry, both_tabs, both_tabs, both_tabs),
+        ("arrival already presented", &arrived_shown, &["main", "shown"], &[], &["shown"]),
+        ("sibling arrives in partly presented tab", &arrived_hidden, &["shown"], &[], &[]),
+        ("show the whole tab", &arrived_hidden, whole_other_tab, sibling, whole_other_tab),
+        ("close the sibling", &arrived_shown, &["main", "shown"], &[], &[]),
+        ("Undo Close while hidden", &arrived_hidden, &["shown"], &[], &[]),
+        ("show the restored sibling", &arrived_hidden, whole_other_tab, &[], sibling),
+        ("vacant but hidden", &vacant, &["shown"], &[], sibling),
+        ("fill vacancy", &vacant, whole_other_tab, sibling, sibling),
+        ("same vacancy after take", &vacant, whole_other_tab, &[], sibling),
+    ];
+    let mut expected: Vec<(String, Value)> = Vec::new();
+    for (case, raw, presented, claims, resizes) in steps {
+        let presented = presented.iter().copied().collect();
+        let view = SessionView::of(raw);
+        sizing.observe_presented(client, view, &presented);
+        for block in view.blocks().filter_map(|b| b.id()) {
+            assert_eq!(
+                sizing.needs_claim_presented(client, view, &presented, block),
+                claims.contains(&block),
+                "{case}: {block}"
+            );
+        }
+        for &block in resizes {
+            let take = sizing.resize_presented(&ctl, ctl.connection(), view, &presented, "s2", block, size.clone());
+            assert_eq!(take.is_some(), claims.contains(&block), "{case}: {block}");
+            if let Some(take) = take {
+                assert!(take.await.is_none(), "{case}: {block}");
+                expected.push((
+                    "session.own_block".into(),
+                    json!({"session_id": "s2", "block_ids": [block], "mode": "take"}),
+                ));
+            }
+            expected.push((
+                "block.method".into(),
+                json!({"session_id": "s2", "block_id": block, "method": "resize", "args": size}),
+            ));
+        }
+    }
+    ctl.close();
+    let log = srv.await.unwrap();
+    assert!(log.saw_close);
+    assert_eq!(log.calls, expected);
+}
+
+#[tokio::test]
+async fn an_unanswered_presented_take_is_not_replayed_when_the_pane_is_shown_again() {
+    let tmp = TempSockDir::new("presented-unanswered");
+    let sock = tmp.sock();
+    let srv = spawn_mock_server(
+        tokio::net::UnixListener::bind(&sock).unwrap(),
+        MockScript {
+            windows: vec!["w1", "w2"],
+            pane_window: Some("w2"),
+            ownership: MockOwnership::PeerRetakesBeforeDeadline,
+            ..Default::default()
+        },
+    );
+    let (mut ctl, _events) = Control::connect(&sock).await.unwrap();
+    ctl.answer_within = std::time::Duration::from_millis(250);
+    let connection = ctl.connection();
+    let vacant = attach(&ctl, "s2").await.unwrap();
+    let vacant = SessionView::of(&vacant);
+    let pane = "dest-terminal";
+    let presented = HashSet::from([pane]);
+    let mut sizing = PaneSizing::default();
+    let client = Some("c-mock");
+    let size = json!({"columns": 88, "rows": 23});
+    sizing.observe_presented(client, vacant, &presented);
+    let take = sizing.resize_presented(&ctl, connection, vacant, &presented, "s2", pane, size.clone()).unwrap();
+    let fresh = take.await.unwrap();
+    let fresh = SessionView::of(&fresh);
+    assert_eq!(fresh.block(pane).unwrap().owner(), Some("peer"));
+    sizing.observe_presented(client, fresh, &HashSet::new());
+    // Even resetting first-size history for this client does not clear the unanswered take.
+    sizing.new_attachment();
+    sizing.observe_presented(client, fresh, &presented);
+    for view in [fresh, vacant] {
+        assert!(!sizing.needs_claim_presented(client, view, &presented, pane));
+        assert!(sizing.resize_presented(&ctl, connection, view, &presented, "s2", pane, size.clone()).is_none());
+    }
+    ctl.close();
+    let log = srv.await.unwrap();
+    log.assert_closed_after(&[
+        "session.attach",
+        "session.own_block",
+        "block.method",
+        "session.view",
+        "block.method",
+        "block.method",
+    ]);
+    assert_eq!(log.calls[1].1["block_ids"], json!([pane]));
 }
 
 #[tokio::test]
