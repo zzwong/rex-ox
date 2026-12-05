@@ -281,7 +281,9 @@ The GUI selected its revision without a cap on both builds.
 | Shown tab from the palette and a shortcut | Lands on the last visited tab and floats the same pane | Same |
 | Rex refuses the float | Pane stays tiled; the window reports the refusal | Same |
 | Float reply held past the deadline | Pane is already floating; the window reports an unknown outcome | Same |
-| Split tab and only tab | Menu and palette explain why Float Tab is disabled | Same |
+| Source with a floating layer, or the only tab | Menu and palette explain why Float Tab is disabled | Same |
+| Two- and three-pane tabs, from the background tab menu and shown tab palette | One float with the original pane IDs, tree, directions and ratios | Same |
+| Third placement reply held past the deadline | Two panes already float, one stays in the source; the notice reports two of three | Same |
 | Minimize, restore, move, resize, dock, and Undo Close | Pass | Pass |
 
 The remaining tabs kept their order when the source left the strip. The
@@ -292,9 +294,19 @@ No session, client, direct attachment, or data stream was added. The
 refusal and missed reply each sent one move and one float, with no retry or
 reversal. Releasing the late reply did not change the layout.
 
-The palette and shortcut also passed on both backends with snapshot.2683
-at r20 and r25, and snapshot.2742 at r27. These runs used headless displays,
-not physical hardware, and did not exercise concurrent layout edits.
+The split-tab runs also checked fresh markers from every PTY, the pane
+inventory, ownership, and the direct attachment list. A two-pane tab took
+three placement requests and a three-pane tab took four. Holding the third
+reply for 17.8 seconds left the applied layout intact: Rex's view events
+still arrived, and releasing the reply sent no further placement. The view
+checks protect against changes the client has observed. Rex does not make
+the checks and writes atomic.
+
+On snapshot.2683 at r20 and r25, and snapshot.2742 at r27, the single-pane
+palette and shortcut checks passed on both backends. The two-pane menu and
+three-pane palette also passed on both backends at those revisions. These
+runs used headless displays, not physical hardware. Concurrent layout edits
+between steps were checked with fake peers, not in the GUI lab.
 
 ### Two GUI workspaces
 

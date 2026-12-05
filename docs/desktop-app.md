@@ -672,19 +672,26 @@ pane into a card over the layout. Drag the header or hold Alt and drag
 inside the card to move it. Drag any edge or corner to resize it without
 moving the opposite side.
 
-Right-click a tab and choose **Float Tab** to move its terminal into a
+Right-click a tab and choose **Float Tab** to move its panes into one
 floating card over the shown tab. The palette's **Float Tab** acts on
 the shown tab. It shows the last tab you visited in that session first, or
 uses a neighboring tab if there is no visit history. You can assign a key to
 **Float Tab** in Shortcuts, or bind `client.tab.float` in Rex.
 
-The action needs another tab and a source tab with just one tiled terminal.
-The row explains why it is disabled. The original program stays running,
-and the empty tab leaves the tab strip. Nothing is added to Undo Close.
-Another client can briefly see the pane tiled before it floats. If Rex
-refuses the float, look for the pane as a tile in the destination tab. If
-Rex doesn't answer, check that tab: the pane may already be floating. The
-window shows what Rex reports without retrying or undoing the move.
+The action needs another tab and a source tab that contains only tiled
+terminals. Dock any floating panes in the source tab first, including
+minimized ones. Unzoom the destination tab if necessary.
+
+The card keeps the panes, split directions and proportions, but not the
+original split identifiers, tab title or zoom. Focus ends on the last pane
+that had focus in the source at the time it moved. Programs keep running,
+the empty tab leaves the tab strip, and nothing is added to Undo Close.
+
+Another client can briefly see the first pane tiled in the destination.
+Then the float grows one pane at a time as the source tab shrinks. If the
+move stops partway, check both tabs. The notice says how many panes moved
+or what the app last saw. A pane may already have moved even if Rex didn't
+reply. The window shows what Rex reports without retrying or undoing a move.
 
 Tabs in the sidebar can be dragged into a new order; a line shows where one
 will land, and the space that opens under the last tab takes it to the end.

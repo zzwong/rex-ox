@@ -949,7 +949,8 @@ Splits on and checks minimize, restore, move, resize, and dock. The palette
 and shortcut checks visit a non-adjacent destination before the source to
 check the visit history. The palette check closes a pane beforehand and
 confirms Undo Close brings it back afterward. The disabled checks click
-both rows without changing the layout, for a split tab and a sole tab.
+both rows without changing the layout, for a tab with a floating layer
+and for a sole tab.
 
 The refusal check changes one float request to use invalid bounds and
 forwards Rex's refusal. The lost-reply check holds Rex's reply past the
@@ -960,6 +961,15 @@ window's painted float is measured against the bounds Rex reported, and
 the pane supplies a fresh marker and the grid measured inside its PTY.
 The relay counts all terminal stream opens, including a replacement of an
 old stream. The lab tears down and checks that no processes remain.
+
+Repeat `menu` and `palette` with `--source split2` and `--source split3`.
+The reader compares the full tree before and after, checks the layout and
+focus, and reads fresh markers from the running PTYs. Run `--case hold-third
+--source split3` to hold the third placement reply past the GUI's deadline.
+The reader checks that two panes are already floating and the remaining
+pane is still in the source tab. The lab saves the GUI notice with
+`--shots DIR` and checks that releasing the reply neither changes the
+layout nor sends another move.
 
 ## Fonts
 

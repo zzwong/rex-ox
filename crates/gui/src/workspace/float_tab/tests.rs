@@ -34,6 +34,10 @@ fn split(before: Value, after: Value, ratio: f64) -> Value {
     json!({"split":{"direction":"horizontal","before":before,"after":after,"ratio":ratio}})
 }
 
+fn vertical(before: Value, after: Value, ratio: f64) -> Value {
+    json!({"split":{"direction":"vertical","before":before,"after":after,"ratio":ratio}})
+}
+
 fn tiled(panes: &[&str], layout: Value) -> Value {
     json!({"layer_id":"tiles","kind":"tiled","blocks":panes.iter().map(|id| block(id)).collect::<Vec<_>>(),"layout":layout})
 }
@@ -105,15 +109,10 @@ fn destination_prefers_the_shown_tab_then_local_history_then_neighbours() {
 #[test]
 fn eligibility_counts_all_source_layers_and_chooses_a_tiled_anchor() {
     type Alter = fn(&mut Value);
-    let cases: [(Alter, &str); 8] = [
-        (
-            |v| tab(v, "source")["layers"][0] = tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5)),
-            "single-pane",
-        ),
-        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "minimized")), "single-pane"),
-        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "normal")), "single-pane"),
-        (|v| tab(v, "source")["layers"] = json!([floating("pane", "normal")]), "tiled terminal"),
-        (|v| tab(v, "source")["tiled_zoomed_block_id"] = "pane".into(), "Unzoom"),
+    let cases: [(Alter, &str); 6] = [
+        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "minimized")), "Dock or close"),
+        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "normal")), "Dock or close"),
+        (|v| tab(v, "source")["layers"] = json!([floating("pane", "normal")]), "Dock or close"),
         (|v| tab(v, "dest")["zoomed_block_id"] = "anchor".into(), "Unzoom"),
         (|v| tab(v, "dest")["layers"][0] = floating("anchor", "normal"), "no tiled pane"),
         (|v| tab(v, "source")["layers"][0]["blocks"][0]["flavor"] = "fixture.placeholder".into(), "tiled terminal"),
@@ -129,6 +128,67 @@ fn eligibility_counts_all_source_layers_and_chooses_a_tiled_anchor() {
     dest["layers"].as_array_mut().unwrap().push(floating("extra", "normal"));
     dest["focused_block_id"] = "extra".into();
     assert_eq!(Targets::eligible(SessionView::of(&raw), "source", "dest").unwrap().anchor, "keeper");
+}
+
+fn test_plan(raw: &Value) -> Plan {
+    let view = SessionView::of(raw);
+    let targets = Targets::eligible(view, "source", "dest").expect("a tiled split can be floated");
+    let ticket = Ticket {
+        endpoint: String::new(),
+        incarnation: 1,
+        accepted: 1,
+        direct: 1,
+        session: SESSION.into(),
+        navigation: 0,
+        floor: 10,
+        targets,
+    };
+    Plan::new(ticket, view).unwrap()
+}
+
+fn move_payload(pane: &str, anchor: &str, direction: &str, ratio: f64) -> Value {
+    json!({"session_id":SESSION,"block_id":pane,"anchor_block_id":anchor,"direction":direction,"side":"after","ratio":ratio})
+}
+
+#[test]
+fn a_two_pane_tab_plans_one_float_and_two_moves() {
+    let mut raw = start_view("dest");
+    tab(&mut raw, "source")["layers"][0] = tiled(&["pane", "extra"], vertical(leaf("pane"), leaf("extra"), 0.3));
+    let plan = test_plan(&raw);
+    let writes: Vec<_> = plan.steps.iter().filter(|step| matches!(step.action, Action::Write(_))).collect();
+    assert_eq!(writes.iter().map(|step| step.method).collect::<Vec<_>>(), [MOVE, FLOAT, MOVE]);
+    assert_eq!(writes[2].payload, move_payload("extra", "pane", "vertical", 0.3));
+}
+
+#[test]
+fn split_plan_expands_each_parent_before_its_children() {
+    let left = split(leaf("pane"), leaf("extra"), 0.6);
+    let right = split(vertical(leaf("third"), leaf("fourth"), 0.42), leaf("fifth"), 0.72);
+    for (deep, tree) in [(false, vertical(left.clone(), leaf("third"), 0.3)), (true, vertical(left, right, 0.31))] {
+        let mut raw = start_view("dest");
+        let panes = if deep { &["pane", "extra", "third", "fourth", "fifth"][..] } else { &["pane", "extra", "third"] };
+        tab(&mut raw, "source")["layers"][0] = tiled(panes, tree);
+        let plan = test_plan(&raw);
+        let requests: Vec<_> = plan
+            .steps
+            .iter()
+            .filter(|step| !matches!(step.action, Action::Read))
+            .map(|step| (step.method, step.payload.clone()))
+            .collect();
+        let mut expected = vec![
+            (MOVE, move_payload("pane", "anchor", "horizontal", 0.5)),
+            (FLOAT, json!({"session_id":SESSION,"block_id":"pane","bounds":FLOAT_BOUNDS})),
+            (MOVE, move_payload("third", "pane", "vertical", if deep { 0.31 } else { 0.3 })),
+            (MOVE, move_payload("extra", "pane", "horizontal", 0.6)),
+        ];
+        if deep {
+            expected.extend([
+                (MOVE, move_payload("fifth", "third", "horizontal", 0.72)),
+                (MOVE, move_payload("fourth", "third", "vertical", 0.42)),
+            ]);
+        }
+        assert_eq!(requests, expected);
+    }
 }
 
 struct Fixture {
@@ -188,7 +248,7 @@ impl Fixture {
                 ws.ordered_tx = Some(queue);
                 ws.settings.autobalance_splits = true;
                 ws.autobalance = Default::default();
-                for pane in ["pane", "anchor", "keeper", "elsewhere", "extra", "previously-closed"] {
+                for pane in ["pane", "anchor", "keeper", "elsewhere", "extra", "third", "previously-closed"] {
                     ws.streams.insert(pane.into(), watch::channel(()).0.into());
                 }
                 ws.autobalance_view();
@@ -344,6 +404,207 @@ fn successful_step(f: &mut Fixture, app: &mut App, step: usize, shown: bool) {
     }
 }
 
+// Rex's views after selection and each placement, independently of Plan.
+fn split_view_after(writes: usize) -> Value {
+    let mut raw = start_view(if writes == 0 { "source" } else { "dest" });
+    raw["revision"] = (10 + writes).into();
+    if writes == 5 {
+        raw["windows"].as_array_mut().unwrap().remove(0);
+    } else {
+        let source = tab(&mut raw, "source");
+        source["focused_block_id"] = if writes < 4 { "third" } else { "extra" }.into();
+        if writes < 4 {
+            source["tiled_zoomed_block_id"] = "third".into();
+        }
+        source["layers"][0] = match writes {
+            0 | 1 => tiled(
+                &["pane", "extra", "third"],
+                vertical(split(leaf("pane"), leaf("extra"), 0.6), leaf("third"), 0.3),
+            ),
+            2 | 3 => tiled(&["extra", "third"], vertical(leaf("extra"), leaf("third"), 0.3)),
+            4 => tiled(&["extra"], leaf("extra")),
+            _ => unreachable!(),
+        };
+    }
+    let dest = tab(&mut raw, "dest");
+    if writes == 2 {
+        dest["layers"][0] =
+            tiled(&["keeper", "anchor", "pane"], split(leaf("keeper"), split(leaf("anchor"), leaf("pane"), 0.5), 0.6));
+    }
+    if writes >= 3 {
+        let mut card = floating("pane", "normal");
+        if writes >= 4 {
+            let before = if writes == 5 { split(leaf("pane"), leaf("extra"), 0.6) } else { leaf("pane") };
+            card["layout"] = vertical(before, leaf("third"), 0.3);
+            card["blocks"] = if writes == 5 {
+                json!([block("pane"), block("third"), block("extra")])
+            } else {
+                json!([block("pane"), block("third")])
+            };
+            dest["focused_block_id"] = if writes == 5 { "extra" } else { "third" }.into();
+        }
+        dest["layers"].as_array_mut().unwrap().push(card);
+    }
+    raw
+}
+
+fn split_request(f: &mut Fixture, app: &mut App, step: usize) -> Value {
+    f.submit(app, step);
+    match step {
+        2 => f.request(MOVE, move_payload("pane", "anchor", "horizontal", 0.5)),
+        6 => f.request(MOVE, move_payload("third", "pane", "vertical", 0.3)),
+        8 => f.request(MOVE, move_payload("extra", "pane", "horizontal", 0.6)),
+        _ => f.rpc(step, true),
+    }
+}
+
+fn split_step(f: &mut Fixture, app: &mut App, step: usize) {
+    let id = split_request(f, app, step);
+    let writes = 1 + step / 2;
+    if step.is_multiple_of(2) {
+        f.reply(id, json!({"revision":10+writes}));
+    } else {
+        f.reply(id, split_view_after(writes));
+        let msg = f.next();
+        assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Read { step: n, .. }, .. }) if n == step));
+        f.apply(app, msg);
+    }
+}
+
+fn start_split(f: &Fixture, app: &mut App) {
+    f.ws.update(app, |ws, _, _| show_test_snapshot(ws, split_view_after(0))).unwrap();
+    f.start(app);
+}
+
+#[test]
+fn split_float_finishes_with_rexs_focus_and_no_zoom() {
+    with_test_workspace(module_path!(), "split_float_finishes_with_rexs_focus_and_no_zoom", |ws, app| {
+        let mut f = Fixture::new(ws, app, "source");
+        start_split(&f, app);
+        for step in 0..10 {
+            split_step(&mut f, app, step);
+        }
+        f.finish(app).unwrap();
+        ws.update(app, |ws, _, _| assert_eq!(ws.snapshot().raw(), &split_view_after(5))).unwrap();
+        f.quiet();
+        f.close(app);
+    });
+}
+
+#[test]
+fn split_faults_stop_at_every_write_and_report_the_observed_prefix() {
+    with_test_workspace(
+        module_path!(),
+        "split_faults_stop_at_every_write_and_report_the_observed_prefix",
+        |ws, app| {
+            for stage in [0, 2, 4, 6, 8] {
+                for (failure, applied) in [
+                    (Failure::Refused, false),
+                    (Failure::Deadline, false),
+                    (Failure::Deadline, true),
+                    (Failure::Lost, false),
+                    (Failure::Lost, true),
+                ] {
+                    let mut f = Fixture::with_control(ws, app, "source", |ctl| {
+                        if failure == Failure::Deadline { ctl.with_short_reply_deadline() } else { ctl }
+                    });
+                    start_split(&f, app);
+                    for step in 0..stage {
+                        split_step(&mut f, app, step);
+                    }
+                    let id = split_request(&mut f, app, stage);
+                    let writes = stage / 2 + usize::from(applied);
+                    let visible = split_view_after(writes);
+                    if applied {
+                        f.peer_view(app, visible.clone());
+                    }
+                    match failure {
+                        Failure::Refused => f.refuse(id.clone()),
+                        Failure::Deadline => (),
+                        Failure::Lost => {
+                            drop(f.peer.take());
+                            let event = f.runtime.block_on(bounded(f.events.recv())).unwrap();
+                            assert!(matches!(event, control::Event::Lost(_)));
+                            ws.update(app, |ws, window, cx| ws.on_event(event, window, cx)).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(f.finish(app).unwrap_err().failure, failure);
+                    let moved = [0, 0, 1, 1, 2, 3][writes];
+                    ws.update(app, |ws, _, _| {
+                    assert_eq!(ws.snapshot().raw(), &visible);
+                    let notice = ws.toast.as_ref().unwrap().text.as_ref();
+                    if failure == Failure::Refused || applied {
+                        assert!(notice.starts_with(&format!("Moved {moved} of 3 panes.")), "{notice}");
+                        assert_eq!(notice.contains("The rest are still in their tab."), (1..3).contains(&moved));
+                        assert_eq!(notice.contains("All are still in their tab."), moved == 0);
+                    } else {
+                        assert!(notice.starts_with(&format!("Last seen: {moved} of 3 panes")), "{notice}");
+                        assert!(notice.contains("Check the tabs before trying again."));
+                    }
+                    if stage == 6 && applied && failure == Failure::Deadline {
+                        assert_eq!(notice, "Moved 2 of 3 panes. The rest are still in their tab. Rex didn't reply in time. Check the tabs before trying again.");
+                    }
+                }).unwrap();
+                    if failure == Failure::Deadline {
+                        f.reply(id, json!({"revision":11+stage/2}));
+                    } else if failure == Failure::Lost {
+                        f.peer = Some(f.runtime.block_on(async {
+                            let peer = bounded(accept_test_peer(&f.listener, true)).await;
+                            bounded(f.ctl.wait_up()).await;
+                            peer
+                        }));
+                    }
+                    f.quiet();
+                    f.close(app);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_peer_edit_to_the_source_or_float_stops_the_next_split_move() {
+    with_test_workspace(module_path!(), "a_peer_edit_to_the_source_or_float_stops_the_next_split_move", |ws, app| {
+        for change in ["add", "move", "replace-float"] {
+            let mut f = Fixture::new(ws, app, "source");
+            start_split(&f, app);
+            for step in 0..6 {
+                split_step(&mut f, app, step);
+            }
+            let queued = f.next();
+            let mut changed = split_view_after(3);
+            changed["revision"] = 14.into();
+            match change {
+                "add" => {
+                    ws.update(app, |ws, _, _| {
+                        ws.streams.insert("previously-closed".into(), watch::channel(()).0.into());
+                    })
+                    .unwrap();
+                    let tiles = &mut tab(&mut changed, "source")["layers"][0];
+                    *tiles = tiled(
+                        &["extra", "third", "previously-closed"],
+                        split(tiles["layout"].clone(), leaf("previously-closed"), 0.5),
+                    );
+                }
+                "move" => {
+                    tab(&mut changed, "source")["layers"][0] = tiled(&["third"], leaf("third"));
+                    tab(&mut changed, "spare")["layers"][0] =
+                        tiled(&["elsewhere", "extra"], split(leaf("elsewhere"), leaf("extra"), 0.5));
+                }
+                "replace-float" => tab(&mut changed, "dest")["layers"][1]["layer_id"] = "another-float".into(),
+                _ => unreachable!(),
+            }
+            f.peer_view(app, changed.clone());
+            f.apply(app, queued);
+            assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict);
+            ws.update(app, |ws, _, _| assert_eq!(ws.snapshot().raw(), &changed)).unwrap();
+            f.quiet();
+            f.close(app);
+        }
+    });
+}
+
 #[test]
 fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
     with_test_workspace(
@@ -405,7 +666,10 @@ fn disabled_float_rows_do_not_send_requests() {
     with_test_workspace(module_path!(), "disabled_float_rows_do_not_send_requests", |ws, app| {
         let mut f = Fixture::new(ws, app, "dest");
         ws.update(app, |ws, window, cx| {
-            assert!(ws.can_float_tab(None).unwrap_err().contains("single-pane"));
+            let mut mixed = start_view("dest");
+            tab(&mut mixed, "dest")["layers"].as_array_mut().unwrap().push(floating("extra", "minimized"));
+            show_test_snapshot(ws, mixed);
+            assert!(ws.can_float_tab(None).unwrap_err().contains("Dock or close"));
             ws.open_tab_menu("dest", crate::tab_menu::Place::Toolbar, point(px(50.), px(55.)), window, cx);
             ws.run_tab_item(crate::tab_menu::Item::Float, window, cx);
             assert!(ws.tab_menu_has_keys(), "the disabled menu row did not run");
@@ -816,14 +1080,14 @@ fn a_request_rejected_before_submission_does_not_claim_an_unreadable_reply() {
 }
 
 #[test]
-fn split_and_unadvertised_tabs_send_nothing() {
-    with_test_workspace(module_path!(), "split_and_unadvertised_tabs_send_nothing", |ws, app| {
+fn mixed_and_unadvertised_tabs_send_nothing() {
+    with_test_workspace(module_path!(), "mixed_and_unadvertised_tabs_send_nothing", |ws, app| {
         let mut f = Fixture::new(ws, app, "dest");
         ws.update(app, |ws, _, cx| {
             let mut raw = start_view("dest");
-            tab(&mut raw, "source")["layers"][0] = tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5));
+            tab(&mut raw, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "normal"));
             show_test_snapshot(ws, raw);
-            assert!(ws.can_float_tab(Some("source")).unwrap_err().contains("single-pane"));
+            assert!(ws.can_float_tab(Some("source")).unwrap_err().contains("Dock or close"));
             ws.float_tab(Some("source"), cx);
             show_test_snapshot(ws, start_view("dest"));
             ws.pane_drop_methods = None;

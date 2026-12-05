@@ -15,7 +15,7 @@ POLL = 0.02
 MARKERS = (b"j", b"k")
 ORDER_MARKERS = b"jkJK"
 ORDER_LIMIT = 32
-SLOTS = ("1", "2", "3")
+SLOTS = ("1", "2", "3", "4", "5", "6")
 
 
 @dataclass(frozen=True)

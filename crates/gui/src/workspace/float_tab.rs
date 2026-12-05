@@ -1,7 +1,7 @@
 //! A Float Tab job authorizes each request on the UI thread and holds its
 //! place in the ordered queue until it has stopped or shown Rex's final view.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc};
 
 use rex_core::{
     control, session,
@@ -10,7 +10,7 @@ use rex_core::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{Msg, Ordered, Workspace};
+use super::{Msg, Ordered, Workspace, notifications::Toast};
 use crate::history::Location;
 use gpui_kit::Context;
 
@@ -47,7 +47,7 @@ fn destination<'v>(view: SessionView<'v>, source: &str, recent: impl Iterator<It
 #[derive(Debug)]
 struct Targets {
     source: String,
-    pane: String,
+    panes: Vec<String>,
     destination: String,
     anchor: String,
 }
@@ -56,25 +56,26 @@ impl Targets {
     fn eligible(view: SessionView<'_>, source: &str, destination: &str) -> Result<Self, &'static str> {
         let origin = view.window(source).ok_or("The source tab is no longer available.")?;
         let target = view.window(destination).ok_or("The destination tab is no longer available.")?;
-        if zoomed(origin) || zoomed(target) {
-            return Err("Unzoom both tabs before floating a tab.");
+        if target.tiled_zoomed_block_id().is_some() || target.fullscreen_zoomed_block_id().is_some() {
+            return Err("Unzoom the destination tab before floating this tab.");
         }
-        let mut blocks = origin.blocks();
-        let pane = blocks.next();
-        if blocks.next().is_some() {
-            return Err("Only single-pane tabs can be floated. The tab hasn't moved.");
+        let [layer] = origin.raw()["layers"].as_array().map(Vec::as_slice).unwrap_or_default() else {
+            return Err("Dock or close the source tab's floating panes first, including any minimized panes.");
+        };
+        if layer["kind"] != "tiled" || !matches!(layer["state"].as_str(), None | Some("normal")) {
+            return Err("Dock or close the source tab's floating panes first, including any minimized panes.");
         }
-        let pane = pane
-            .filter(|pane| session::is_terminal(pane.raw()))
-            .and_then(|pane| pane.id())
-            .filter(|id| {
-                origin.raw()["layers"].as_array().is_some_and(|layers| {
-                    layers.len() == 1 && layers[0]["kind"] == "tiled" && layers[0]["layout"]["block_id"] == *id
-                })
-            })
-            .ok_or("Float a tab with one tiled terminal and no other panes.")?;
+        let mut panes = Vec::new();
+        Tree::read(&layer["layout"], &mut panes).ok_or("The source tab has no tiled panes.")?;
+        if !origin.blocks().all(|pane| session::is_terminal(pane.raw())) {
+            return Err("Float a tab that contains only tiled terminals.");
+        }
         let anchor = session::tab_anchor(target.raw()).ok_or("The destination tab has no tiled pane.")?;
-        Ok(Self { source: source.to_owned(), pane: pane.to_owned(), destination: destination.to_owned(), anchor })
+        Ok(Self { source: source.to_owned(), panes, destination: destination.to_owned(), anchor })
+    }
+
+    fn seed(&self) -> &str {
+        &self.panes[0]
     }
 
     fn has_tab(&self, tab: &str) -> bool {
@@ -82,12 +83,8 @@ impl Targets {
     }
 
     fn pane_closed(&self, ws: &Workspace) -> bool {
-        ws.pane_is_closed(&self.pane) || ws.pane_is_closed(&self.anchor)
+        ws.pane_is_closed(&self.anchor) || self.panes.iter().any(|pane| ws.pane_is_closed(pane))
     }
-}
-
-fn zoomed(tab: Window<'_>) -> bool {
-    tab.tiled_zoomed_block_id().is_some() || tab.fullscreen_zoomed_block_id().is_some()
 }
 
 // Keep only layout and focus, not terminal metadata or split IDs. The
@@ -117,25 +114,70 @@ impl Tree {
         })
     }
 
-    fn insert_after(&mut self, anchor: &str, pane: &str) -> bool {
+    fn first(&self) -> &str {
         match self {
-            Self::Pane(id) if id == anchor => {
+            Self::Pane(id) => id,
+            Self::Split { before, .. } => before.first(),
+        }
+    }
+
+    fn contains(&self, pane: &str) -> bool {
+        match self {
+            Self::Pane(id) => id == pane,
+            Self::Split { before, after, .. } => before.contains(pane) || after.contains(pane),
+        }
+    }
+
+    fn insert_after(&mut self, split: &Insert) -> bool {
+        match self {
+            Self::Pane(id) if id == &split.anchor => {
                 *self = Self::Split {
-                    direction: "horizontal".into(),
-                    ratio: 0.5,
-                    before: Box::new(Self::Pane(anchor.to_owned())),
-                    after: Box::new(Self::Pane(pane.to_owned())),
+                    direction: split.direction.clone(),
+                    ratio: split.ratio,
+                    before: Box::new(Self::Pane(split.anchor.clone())),
+                    after: Box::new(Self::Pane(split.pane.clone())),
                 };
                 true
             }
-            Self::Split { before, after, .. } => before.insert_after(anchor, pane) || after.insert_after(anchor, pane),
+            Self::Split { before, after, .. } => before.insert_after(split) || after.insert_after(split),
             Self::Pane(_) => false,
+        }
+    }
+
+    fn without(self, pane: &str) -> Option<Self> {
+        match self {
+            Self::Pane(id) => (id != pane).then_some(Self::Pane(id)),
+            Self::Split { direction, ratio, before, after } => match (before.without(pane), after.without(pane)) {
+                (Some(before), Some(after)) => {
+                    Some(Self::Split { direction, ratio, before: Box::new(before), after: Box::new(after) })
+                }
+                (before, after) => before.or(after),
+            },
+        }
+    }
+
+    fn rebuild(&self, steps: &mut Vec<Step>, session: &str) {
+        if let Self::Split { direction, ratio, before, after } = self {
+            // Install this split before expanding either half. The first leaf of
+            // each half is its anchor until that half gets its own splits.
+            steps.push(Step::moving(
+                session,
+                Insert {
+                    anchor: before.first().to_owned(),
+                    pane: after.first().to_owned(),
+                    direction: direction.clone(),
+                    ratio: *ratio,
+                },
+            ));
+            before.rebuild(steps, session);
+            after.rebuild(steps, session);
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Layer {
+    id: Option<String>,
     kind: String,
     state: String,
     bounds: Option<[i64; 4]>,
@@ -167,14 +209,32 @@ impl Layer {
             None
         };
         let state = if layer["state"].is_null() { "normal" } else { layer["state"].as_str()? };
-        Some(Self { kind: kind.to_owned(), state: state.to_owned(), bounds, tree })
+        Some(Self {
+            id: Some(layer["layer_id"].as_str()?.to_owned()),
+            kind: kind.to_owned(),
+            state: state.to_owned(),
+            bounds,
+            tree,
+        })
+    }
+
+    fn matches(&self, actual: &Self) -> bool {
+        (self.id.is_none() || self.id == actual.id)
+            && self.kind == actual.kind
+            && self.state == actual.state
+            && self.bounds == actual.bounds
+            && self.tree == actual.tree
+    }
+
+    fn contains(&self, pane: &str) -> bool {
+        self.tree.as_ref().is_some_and(|tree| tree.contains(pane))
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Tab {
     focus: Option<String>,
-    zoomed: bool,
+    zoom: [Option<String>; 2],
     layers: Vec<Layer>,
 }
 
@@ -184,11 +244,27 @@ impl Tab {
         if layers.iter().filter(|layer| layer.kind == "tiled").count() > 1 {
             return None;
         }
-        Some(Self { focus: tab.focused_block_id().map(str::to_owned), zoomed: zoomed(tab), layers })
+        let focus = tab.focused_block_id().map(str::to_owned);
+        if focus.as_ref().is_some_and(|id| !layers.iter().any(|layer| layer.contains(id))) {
+            return None;
+        }
+        let zoom = [tab.tiled_zoomed_block_id(), tab.fullscreen_zoomed_block_id()].map(|id| id.map(str::to_owned));
+        Some(Self { focus, zoom, layers })
     }
 
     fn tiled(&self) -> Option<&Tree> {
         self.layers.iter().find(|layer| layer.kind == "tiled")?.tree.as_ref()
+    }
+
+    fn tiled_mut(&mut self) -> Option<&mut Layer> {
+        self.layers.iter_mut().find(|layer| layer.kind == "tiled")
+    }
+
+    fn matches(&self, actual: &Self, focus_may_change: bool) -> bool {
+        (focus_may_change || self.focus == actual.focus)
+            && self.zoom == actual.zoom
+            && self.layers.len() == actual.layers.len()
+            && self.layers.iter().zip(&actual.layers).all(|(want, got)| want.matches(got))
     }
 }
 
@@ -208,6 +284,69 @@ impl Layout {
             source: if let Some(tab) = source { Some(Tab::read(tab)?) } else { None },
             destination: if let Some(tab) = destination { Some(Tab::read(tab)?) } else { None },
         })
+    }
+
+    fn matches(&self, actual: &Self, source_focus_may_change: bool) -> bool {
+        self.active == actual.active
+            && match (&self.source, &actual.source) {
+                (Some(want), Some(got)) => want.matches(got, source_focus_may_change),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.destination, &actual.destination) {
+                (Some(want), Some(got)) => want.matches(got, false),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
+    fn after(&self, mutation: &Mutation, targets: &Targets) -> Option<Projection> {
+        let mut layout = self.clone();
+        let mut source_focus_may_change = false;
+        match mutation {
+            Mutation::Select => layout.active = Some(targets.destination.clone()),
+            Mutation::Move(split) => {
+                let source = layout.source.as_mut()?;
+                let pane = split.pane.as_str();
+                let layer = source.tiled_mut()?;
+                let tree = layer.tree.take()?;
+                if !tree.contains(pane) {
+                    return None;
+                }
+                layer.tree = tree.without(pane);
+                let empty = layer.tree.is_none();
+                source_focus_may_change = source.focus.as_deref() == Some(pane);
+                for zoom in &mut source.zoom {
+                    if zoom.as_deref() == Some(pane) {
+                        *zoom = None;
+                    }
+                }
+                if empty {
+                    layout.source = None;
+                }
+                let dest = layout.destination.as_mut()?;
+                let to = dest.layers.iter_mut().find(|layer| layer.contains(&split.anchor))?;
+                if !to.tree.as_mut()?.insert_after(split) {
+                    return None;
+                }
+                if source_focus_may_change {
+                    dest.focus = Some(split.pane.clone());
+                }
+            }
+            Mutation::Float => {
+                let dest = layout.destination.as_mut()?;
+                let tiles = dest.tiled_mut()?;
+                tiles.tree = tiles.tree.take()?.without(targets.seed());
+                dest.layers.push(Layer {
+                    id: None,
+                    kind: "floating".into(),
+                    state: "normal".into(),
+                    bounds: Some(FLOAT_BOUNDS.map(bounds_key)),
+                    tree: Some(Tree::Pane(targets.seed().to_owned())),
+                });
+            }
+        }
+        Some(Projection { layout: Arc::new(layout), source_focus_may_change })
     }
 
     fn same_tiles(&self, other: &Self) -> bool {
@@ -260,15 +399,54 @@ enum Write {
     Float,
 }
 
+struct Insert {
+    pane: String,
+    anchor: String,
+    direction: String,
+    ratio: f64,
+}
+
 struct Step {
     method: &'static str,
     payload: Value,
     action: Action,
 }
 
+impl Step {
+    fn moving(session: &str, split: Insert) -> Self {
+        Self {
+            method: MOVE,
+            payload: json!({"session_id":session,"block_id":split.pane,"anchor_block_id":split.anchor,
+                "direction":split.direction,"side":"after","ratio":split.ratio}),
+            action: Action::Write(Mutation::Move(split)),
+        }
+    }
+}
+
 enum Action {
-    Read(Arc<Layout>),
-    Write { kind: Write, before: Arc<Layout>, after: Arc<Layout> },
+    Read,
+    Write(Mutation),
+}
+
+enum Mutation {
+    Select,
+    Move(Insert),
+    Float,
+}
+
+impl Mutation {
+    fn kind(&self) -> Write {
+        match self {
+            Self::Select => Write::Select,
+            Self::Move(_) => Write::Move,
+            Self::Float => Write::Float,
+        }
+    }
+}
+
+struct Projection {
+    layout: Arc<Layout>,
+    source_focus_may_change: bool,
 }
 
 struct Plan {
@@ -283,69 +461,61 @@ impl Plan {
         let targets = &ticket.targets;
         let initial = Arc::new(Layout::read(view, targets)?);
         let selects = initial.active.as_deref() == Some(targets.source.as_str());
-        let selected = if selects {
-            Arc::new(Layout { active: Some(targets.destination.clone()), ..(*initial).clone() })
-        } else {
-            initial.clone()
-        };
-        let mut moved = (*selected).clone();
-        let focused = moved.source.take()?.focus.as_ref() == Some(&targets.pane);
-        let tile = moved.destination.as_mut()?;
-        let tree = tile.layers.iter_mut().find(|layer| layer.kind == "tiled")?.tree.as_mut()?;
-        if !tree.insert_after(&targets.anchor, &targets.pane) {
-            return None;
-        }
-        if focused {
-            tile.focus = Some(targets.pane.clone());
-        }
-        let moved = Arc::new(moved);
-        let mut floated = (*selected).clone();
-        floated.source = None;
-        let dest = floated.destination.as_mut()?;
-        dest.focus = moved.destination.as_ref()?.focus.clone();
-        dest.layers.push(Layer {
-            kind: "floating".into(),
-            state: "normal".into(),
-            bounds: Some(FLOAT_BOUNDS.map(bounds_key)),
-            tree: Some(Tree::Pane(targets.pane.clone())),
-        });
-        let floated = Arc::new(floated);
-        let read =
-            |layout| Step { method: VIEW, payload: json!({"session_id":ticket.session}), action: Action::Read(layout) };
-        let mut steps = Vec::new();
+        let source = initial.source.as_ref()?.tiled()?;
+        let mut writes = Vec::new();
         if selects {
-            steps.push(Step {
+            writes.push(Step {
                 method: SELECT,
                 payload: json!({"session_id":ticket.session,"window_id":targets.destination}),
-                action: Action::Write { kind: Write::Select, before: initial.clone(), after: selected.clone() },
+                action: Action::Write(Mutation::Select),
             });
         }
-        steps.extend([
-            read(selected.clone()),
-            Step {
-                method: MOVE,
-                payload: json!({"session_id":ticket.session,"block_id":targets.pane,"anchor_block_id":targets.anchor,
-                    "direction":"horizontal","side":"after","ratio":0.5}),
-                action: Action::Write { kind: Write::Move, before: selected, after: moved.clone() },
+        writes.push(Step::moving(
+            &ticket.session,
+            Insert {
+                pane: targets.seed().to_owned(),
+                anchor: targets.anchor.clone(),
+                direction: "horizontal".into(),
+                ratio: 0.5,
             },
-            read(moved.clone()),
-            Step {
-                method: FLOAT,
-                payload: json!({"session_id":ticket.session,"block_id":targets.pane,"bounds":FLOAT_BOUNDS}),
-                action: Action::Write { kind: Write::Float, before: moved, after: floated.clone() },
-            },
-            read(floated),
-        ]);
+        ));
+        writes.push(Step {
+            method: FLOAT,
+            payload: json!({"session_id":ticket.session,"block_id":targets.seed(),"bounds":FLOAT_BOUNDS}),
+            action: Action::Write(Mutation::Float),
+        });
+        source.rebuild(&mut writes, &ticket.session);
+        let read = || Step { method: VIEW, payload: json!({"session_id":ticket.session}), action: Action::Read };
+        let mut steps = Vec::new();
+        if !selects {
+            steps.push(read());
+        }
+        steps.extend(writes.into_iter().flat_map(|write| [write, read()]));
         Some(Self { ticket, selects, initial, steps })
     }
 
-    fn matches(&self, view: SessionView<'_>, expected: &Layout) -> bool {
+    fn valid_panes(&self, view: SessionView<'_>) -> bool {
         let targets = &self.ticket.targets;
-        Layout::read(view, targets).as_ref() == Some(expected)
-            && view.block(&targets.pane).is_some_and(|pane| session::is_terminal(pane.raw()))
-            && [&targets.pane, &targets.anchor]
-                .into_iter()
-                .all(|id| view.blocks().filter(|block| block.id() == Some(id)).count() == 1)
+        let mut unseen: HashSet<_> = targets.panes.iter().map(String::as_str).collect();
+        let mut seen = HashSet::new();
+        let mut anchor_seen = false;
+        for block in view.blocks() {
+            let Some(id) = block.id() else { continue };
+            if id == targets.anchor {
+                if anchor_seen {
+                    return false;
+                }
+                anchor_seen = true;
+            } else if unseen.remove(id) {
+                if !session::is_terminal(block.raw()) {
+                    return false;
+                }
+                seen.insert(id);
+            } else if seen.contains(id) {
+                return false;
+            }
+        }
+        anchor_seen && unseen.is_empty()
     }
 }
 
@@ -414,6 +584,47 @@ struct Stop {
 }
 
 impl Stop {
+    fn split_notice(&self, targets: &Targets, view: SessionView<'_>, write_unobserved: bool) -> String {
+        let total = targets.panes.len();
+        let source = view.window(&targets.source);
+        let dest = view.window(&targets.destination);
+        let contains =
+            |tab: Option<Window<'_>>, pane: &str| tab.is_some_and(|tab| tab.blocks().any(|b| b.id() == Some(pane)));
+        let left = targets.panes.iter().filter(|pane| contains(source, pane)).count();
+        let moved = targets.panes.iter().filter(|pane| contains(dest, pane)).count();
+        let uncertain = write_unobserved
+            && (self.pending.is_none() || !matches!(self.failure, Failure::Refused | Failure::NotSent));
+        let mut text = if uncertain {
+            format!("Last seen: {moved} of {total} panes in the destination tab.")
+        } else {
+            let mut text = format!("Moved {moved} of {total} panes.");
+            if left == total {
+                text.push_str(" All are still in their tab.");
+            } else if left > 0 && left + moved == total {
+                text.push_str(" The rest are still in their tab.");
+            }
+            if moved > 0
+                && dest.and_then(Window::tiled_layer).is_some_and(|tiles| {
+                    tiles["blocks"]
+                        .as_array()
+                        .is_some_and(|blocks| blocks.iter().any(|b| b["block_id"] == targets.seed()))
+                })
+            {
+                text.push_str(" The first pane is tiled in the destination tab.");
+            }
+            text
+        };
+        text.push_str(match self.failure {
+            Failure::Deadline => " Rex didn't reply in time.",
+            Failure::Lost | Failure::NotSent => " The connection to Rex changed.",
+            Failure::Conflict => " The tabs or focus changed.",
+            Failure::Refused => " Rex didn't accept the change.",
+            Failure::Stale | Failure::Unreadable => " Couldn't verify the latest layout.",
+        });
+        text.push_str(" Check the tabs before trying again.");
+        text
+    }
+
     fn notice(&self) -> String {
         let text = match (self.confirmed, self.pending, self.failure) {
             (_, Some(Write::Select), Failure::Refused | Failure::NotSent) => {
@@ -469,9 +680,9 @@ impl Job {
         for (step, request) in self.0.steps.iter().enumerate() {
             let stop = |failure| Stop { confirmed, pending: None, failure };
             let submission = self.ui(replies, |ready| Phase::Submit { step, ready }).await.map_err(stop)?;
-            let pending = match request.action {
-                Action::Read(_) => None,
-                Action::Write { kind, .. } => Some(kind),
+            let pending = match &request.action {
+                Action::Read => None,
+                Action::Write(mutation) => Some(mutation.kind()),
             };
             let stop_request = |failure| Stop { confirmed, pending, failure };
             let raw = submission.answer.await.map_err(|error| stop_request(Failure::rpc(&error)))?;
@@ -506,6 +717,7 @@ struct Running {
     plan: Arc<Plan>,
     expected: Arc<Layout>,
     before_write: Option<Arc<Layout>>,
+    source_focus_may_change: bool,
     conflict: bool,
 }
 
@@ -564,9 +776,7 @@ impl Workspace {
             floor: self.view_floor(),
             targets,
         };
-        Plan::new(ticket, view)
-            .filter(|plan| plan.matches(view, &plan.initial))
-            .ok_or("The tab layout couldn't be read.")
+        Plan::new(ticket, view).filter(|plan| plan.valid_panes(view)).ok_or("The tab layout couldn't be read.")
     }
 
     pub(crate) fn can_float_tab(&self, source: Option<&str>) -> Result<(), &'static str> {
@@ -584,7 +794,8 @@ impl Workspace {
         };
         let expected = plan.initial.clone();
         if self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::FloatTab(Job(plan.clone()))).is_ok()) {
-            self.float_tab.running = Some(Running { plan, expected, before_write: None, conflict: false });
+            self.float_tab.running =
+                Some(Running { plan, expected, before_write: None, source_focus_may_change: false, conflict: false });
         } else {
             self.toast("The connection to Rex changed. The tab hasn't moved.", true);
         }
@@ -600,9 +811,9 @@ impl Workspace {
 
     pub(super) fn on_float_tab_update(&mut self, update: Update, cx: &mut Context<Self>) {
         let Update { plan, phase } = update;
-        let Some(running) = self.float_tab.running.as_ref().filter(|running| Arc::ptr_eq(&running.plan, &plan)) else {
+        if !self.float_tab.running.as_ref().is_some_and(|running| Arc::ptr_eq(&running.plan, &plan)) {
             return;
-        };
+        }
         match phase {
             Phase::Submit { step, ready } => {
                 if !ready.is_closed() {
@@ -611,23 +822,31 @@ impl Workspace {
             }
             Phase::Read { step, minimum, raw, ready } => {
                 if !ready.is_closed() {
-                    let conflicted = running.conflict;
-                    let Action::Read(expected) = &plan.steps[step].action else { unreachable!() };
-                    let result = self.admit_float_tab_view(&plan, expected, conflicted, minimum, raw, cx);
+                    assert!(matches!(plan.steps[step].action, Action::Read));
+                    let result = self.admit_float_tab_view(&plan, minimum, raw, cx);
                     let _ = ready.send(result);
                 }
             }
             Phase::Finished(outcome) => {
                 let running = self.float_tab.running.take().unwrap();
                 if let Err(stop) = outcome {
+                    // A tab click or Link::Lost can invalidate writes without replacing the attachment.
+                    if plan.ticket.same_attachment(self) {
+                        if plan.ticket.targets.panes.len() == 1 {
+                            self.toast(stop.notice(), true);
+                        } else {
+                            let notice = stop.split_notice(
+                                &plan.ticket.targets,
+                                self.snapshot(),
+                                running.before_write.is_some(),
+                            );
+                            self.toast = Some(Toast { wrap: true, ..Toast::message(notice, true) });
+                        }
+                    }
                     // A late mutation can still change the tiled tree. Do not
                     // auto-resize that change, even when the job can't read it.
                     if stop.pending.is_none() || !matches!(stop.failure, Failure::Refused | Failure::NotSent) {
                         self.keep_float_balance_hold(running);
-                    }
-                    // A tab click or Link::Lost can invalidate writes without replacing the attachment.
-                    if plan.ticket.same_attachment(self) {
-                        self.toast(stop.notice(), true);
                     }
                 }
                 cx.notify();
@@ -643,14 +862,21 @@ impl Workspace {
             return Err(Failure::Conflict);
         }
         let floor = self.view_floor();
-        if let Action::Write { before, after, .. } = &step.action {
-            if self.announced_after(&plan.ticket.session, floor) || !plan.matches(self.snapshot(), before) {
+        if let Action::Write(mutation) = &step.action {
+            let running = self.float_tab.running.as_ref().unwrap();
+            let before = &running.expected;
+            let view = self.snapshot();
+            if self.announced_after(&plan.ticket.session, floor)
+                || Layout::read(view, &plan.ticket.targets).as_ref() != Some(before)
+                || !plan.valid_panes(view)
+            {
                 return Err(Failure::Conflict);
             }
+            let after = before.after(mutation, &plan.ticket.targets).ok_or(Failure::Conflict)?;
             self.expect_focus_change();
             let running = self.float_tab.running.as_mut().unwrap();
-            running.before_write = Some(before.clone());
-            running.expected = after.clone();
+            running.before_write = Some(std::mem::replace(&mut running.expected, after.layout));
+            running.source_focus_may_change = after.source_focus_may_change;
         }
         // request_on_connection submits synchronously, on the turn that
         // checked the scope and layout, not when the ordered worker wakes up.
@@ -662,8 +888,6 @@ impl Workspace {
     fn admit_float_tab_view(
         &mut self,
         plan: &Plan,
-        expected: &Arc<Layout>,
-        conflicted: bool,
         minimum: u64,
         raw: Value,
         cx: &mut Context<Self>,
@@ -685,10 +909,11 @@ impl Workspace {
             Some(Value::Array(_) | Value::Null) => raw["active_window_id"].is_null(),
             _ => false,
         };
-        if !valid_active || Layout::read(view, &plan.ticket.targets).is_none() {
-            return Err(Failure::Unreadable);
-        }
-        let accepted = !conflicted && plan.matches(view, expected);
+        let actual = Layout::read(view, &plan.ticket.targets).filter(|_| valid_active).ok_or(Failure::Unreadable)?;
+        let running = self.float_tab.running.as_ref().unwrap();
+        let accepted = !running.conflict
+            && running.expected.matches(&actual, running.source_focus_may_change)
+            && plan.valid_panes(view);
         if !self.apply_view(raw) {
             return Err(Failure::Stale);
         }
@@ -697,8 +922,9 @@ impl Workspace {
             return Err(Failure::Conflict);
         }
         let running = self.float_tab.running.as_mut().unwrap();
-        running.expected = expected.clone();
+        running.expected = Arc::new(actual);
         running.before_write = None;
+        running.source_focus_may_change = false;
         Ok(())
     }
 
@@ -727,15 +953,18 @@ impl Workspace {
             && running.plan.ticket.in_scope(self)
         {
             let plan = &running.plan;
-            let matches = plan.matches(self.snapshot(), &running.expected);
-            let still_before =
-                running.before_write.as_ref().is_some_and(|before| plan.matches(self.snapshot(), before));
+            let view = self.snapshot();
+            let actual = Layout::read(view, &plan.ticket.targets).filter(|_| plan.valid_panes(view));
+            let still_before = actual.as_ref().is_some_and(|actual| running.before_write.as_deref() == Some(actual));
+            let matched = actual.filter(|actual| running.expected.matches(actual, running.source_focus_may_change));
             let running = self.float_tab.running.as_mut().unwrap();
-            running.conflict |= !matches && !still_before;
-            if matches {
-                // A later conflicting view cannot go unnoticed just by
-                // returning from the new layout to the old one.
+            running.conflict |= matched.is_none() && !still_before;
+            if let Some(actual) = matched {
+                // Rex chooses the remaining source focus and the new float ID.
+                // Once observed, both must stay put until the next write.
+                running.expected = Arc::new(actual);
                 running.before_write = None;
+                running.source_focus_may_change = false;
             }
         }
         if self.float_tab.late_balance.as_ref().is_some_and(|(plan, before)| {
