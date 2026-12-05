@@ -821,6 +821,8 @@ impl Workspace {
                 if let Some(next) = t.tick_images(now_ms) {
                     images_next = Some(images_next.map_or(next, |n| n.min(next)));
                 }
+            } else if let Some(next) = self.terminals.get(block).and_then(|t| t.display_images_next) {
+                images_next = Some(images_next.map_or(next, |n| n.min(next)));
             }
             // A locally moved card can differ in size if it started clipped.
             let (cols, rows) = grid_for(&placement, block, *rect);
@@ -1127,7 +1129,7 @@ impl Workspace {
                 painted_cell_px: cell_px,
                 fraction: stamp.map_or(0.0, ViewStamp::fraction),
                 stamp,
-                link_view: t.frame_link_view().filter(|_| !projected),
+                link_view: t.frame_link_view().filter(|_| interactive && !projected),
                 projected,
             };
             if let Some(previous) = self.surface.painted_grids.get_mut(block) {

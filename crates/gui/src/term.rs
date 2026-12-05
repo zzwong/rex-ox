@@ -157,6 +157,8 @@ pub struct Term {
     frame_link_view: Option<PaintedLinkView>,
     frame_link_anchor: Option<TrackedGridRef>,
     frame_link_rows: Vec<Option<links::LinkRowFingerprint>>,
+    link_rows_pending: bool,
+    pub(crate) display_images_next: Option<u64>,
     #[cfg(feature = "terminal-a11y-lab")]
     pub(crate) a11y_cursor: Option<crate::stage::terminal_a11y::CursorSample>,
 }
@@ -233,6 +235,8 @@ pub(crate) struct PaintedLinkView {
     revision: LinkViewRevision,
     alternate: bool,
     active_top: u64,
+    cols: u16,
+    rows: usize,
 }
 
 impl PaintedLinkView {
@@ -248,8 +252,8 @@ impl PaintedLinkView {
         // A viewport pin survives history renumbering, but output can also
         // change the grid size without a server resize.
         if t.active_screen().ok() != Some(if self.alternate { Screen::Alternate } else { Screen::Primary })
-            || t.cols().ok() != Some(term.frame.cols)
-            || t.rows().ok().map(usize::from) != Some(term.frame.rows.len())
+            || t.cols().ok() != Some(self.cols)
+            || t.rows().ok().map(usize::from) != Some(self.rows)
             || !term.frame_anchor_is_at_top()
         {
             return false;
@@ -257,7 +261,7 @@ impl PaintedLinkView {
         // An active row can be edited before entering history. Editing the
         // first active row can also change a wide-wrap spacer just above it.
         let immutable_before = self.active_top.min(active_top(t, self.alternate)).saturating_sub(1);
-        term.same_link_rows(t, y, immutable_before).is_some()
+        term.same_link_rows(t, y, immutable_before, self.cols).is_some()
     }
 
     pub(crate) fn same_local_viewport(self, term: &Term) -> bool {
@@ -300,6 +304,8 @@ impl Term {
             frame_link_view: None,
             frame_link_anchor: None,
             frame_link_rows: Vec::new(),
+            link_rows_pending: false,
+            display_images_next: None,
             #[cfg(feature = "terminal-a11y-lab")]
             a11y_cursor: None,
         }
@@ -440,7 +446,7 @@ impl Term {
             .is_some_and(|anchor| anchor.point(PointSpace::Viewport).ok().flatten() == Some(TOP_CELL))
     }
 
-    fn same_link_rows(&self, term: &Terminal, at: u16, immutable_before: u64) -> Option<()> {
+    fn same_link_rows(&self, term: &Terminal, at: u16, immutable_before: u64, cols: u16) -> Option<()> {
         let saved = |y| self.frame_link_rows.get(usize::from(y)).copied().flatten();
         let mut y = at;
         while y > 0 && saved(y - 1)?.wraps {
@@ -462,8 +468,7 @@ impl Term {
         }
         loop {
             let painted = saved(y)?;
-            if u64::from(y) >= immutable_before && links::LinkRowFingerprint::live(term, y, self.frame.cols)? != painted
-            {
+            if u64::from(y) >= immutable_before && links::LinkRowFingerprint::live(term, y, cols)? != painted {
                 return None;
             }
             y += 1;
@@ -499,14 +504,21 @@ impl Term {
     /// can't be drawn, keep the integer base and use the ordinary frame.
     pub fn refresh(&mut self) {
         let fractional = self.validate_fraction() > 0.0;
-        if !self.refresh_frame(fractional) && fractional {
+        if !self.refresh_frame(fractional, true) && fractional {
             self.clear_fraction();
             // Don't repeatedly turn sub-row deltas into whole steps when
             // the base still has no usable edge. Retry after output or a
             // real viewport change supplies a fresh snapshot.
             self.edge_unavailable = self.view_stamp();
-            self.refresh_frame(false);
+            self.refresh_frame(false, true);
         }
+    }
+
+    pub(crate) fn refresh_display_frame(&mut self, now_ms: u64) {
+        self.display_images_next = self.pane.tick_images(now_ms);
+        // A display-only window uses aligned rows. Do not alter Main's fraction
+        // or the row fingerprints and anchor used by its last-painted hits.
+        self.refresh_frame(false, false);
     }
 
     #[cfg(feature = "terminal-a11y-lab")]
@@ -514,9 +526,9 @@ impl Term {
         (self.view_id, self.output_revision)
     }
 
-    fn refresh_frame(&mut self, fractional: bool) -> bool {
+    fn refresh_frame(&mut self, fractional: bool, interactive: bool) -> bool {
         #[cfg(feature = "terminal-a11y-lab")]
-        {
+        if interactive {
             self.a11y_cursor = None;
         }
         let frame = &mut self.frame;
@@ -539,7 +551,7 @@ impl Term {
                 }
                 let Ok(snap) = render.update(term) else { return false };
                 #[cfg(feature = "terminal-a11y-lab")]
-                {
+                if interactive {
                     // Cursor paint can be absent even when the snapshot reports password input.
                     self.a11y_cursor = snap.cursor().ok().map(|c| crate::stage::terminal_a11y::CursorSample {
                         password: c.password_input,
@@ -556,7 +568,9 @@ impl Term {
                 } else {
                     self.placements.collect(term, &snap, &mut frame.images);
                 }
-                let full = self.frame_dirty || snap.dirty().map_or(true, |d| d == Dirty::Full);
+                let full = self.frame_dirty
+                    || (interactive && self.link_rows_pending)
+                    || snap.dirty().map_or(true, |d| d == Dirty::Full);
                 let mut recolored = false;
                 if let Ok(colors) = snap.colors() {
                     // OSC 10/11 overrides live on the terminal; the snapshot supplies fallbacks.
@@ -576,7 +590,9 @@ impl Term {
                 frame.selection.resize(height, None);
                 frame.selection.fill(None);
                 self.row_ids.resize(height, RowId::default());
-                self.frame_link_rows.resize(height, None);
+                if interactive {
+                    self.frame_link_rows.resize(height, None);
+                }
                 let Ok(mut it) = rows.update(&snap) else { return false };
                 let mut saw_edge = false;
                 while let Some(row) = it.next() {
@@ -589,8 +605,15 @@ impl Term {
                         frame.selection[y] = selection();
                         if changed(self.row_ids[y]) {
                             rows_changed = true;
-                            (frame.rows[y], self.frame_link_rows[y]) =
-                                build_row(row, cells, frame.fg, frame.bg, Some((term, y as u32))).unwrap_or_default();
+                            let (paint, link) =
+                                build_row(row, cells, frame.fg, frame.bg, interactive.then_some((term, y as u32)))
+                                    .unwrap_or_default();
+                            frame.rows[y] = paint;
+                            if interactive {
+                                self.frame_link_rows[y] = link;
+                            } else {
+                                self.link_rows_pending = true;
+                            }
                             self.row_ids[y] = id;
                             let _ = row.set_dirty(false);
                         }
@@ -645,15 +668,20 @@ impl Term {
                         wide,
                     })
                 });
-                if rows_changed {
-                    self.painted_rows_revision = self.painted_rows_revision.wrapping_add(1);
+                if interactive {
+                    if rows_changed {
+                        self.painted_rows_revision = self.painted_rows_revision.wrapping_add(1);
+                    }
+                    self.link_rows_pending = false;
                 }
                 let _ = snap.set_dirty(Dirty::Clean);
                 true
             })
             .unwrap_or(false);
         self.frame_dirty = !rebuilt;
-        self.update_frame_link_view(rebuilt);
+        if interactive {
+            self.update_frame_link_view(rebuilt);
+        }
         rebuilt
     }
 
@@ -666,7 +694,13 @@ impl Term {
         let revision = self.link_view_revision();
         let alternate = self.frame.alternate_screen;
         let active_top = self.pane.terminal().map_or(0, |t| active_top(t, alternate));
-        let previous = self.frame_link_view.replace(PaintedLinkView { revision, alternate, active_top });
+        let previous = self.frame_link_view.replace(PaintedLinkView {
+            revision,
+            alternate,
+            active_top,
+            cols: self.frame.cols,
+            rows: self.frame.rows.len(),
+        });
         if self.frame_link_anchor.is_none()
             || previous.is_none_or(|view| {
                 view.alternate != alternate

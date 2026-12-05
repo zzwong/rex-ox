@@ -28,6 +28,7 @@ use crate::{
 
 mod display_only;
 mod input;
+mod live_presenter;
 
 fn view() -> Value {
     json!({"revision": 1, "active_window_id": "main", "windows": [
@@ -532,8 +533,8 @@ fn a_parked_redraw_timer_cannot_wake_a_removed_or_replacement_surface() {
         module_path!(),
         "a_parked_redraw_timer_cannot_wake_a_removed_or_replacement_surface",
         |main, app| {
-            let wakeups = Rc::new(Cell::new(0));
-            let (workspace, key, other, _observer) = app.update(|cx| {
+            let frames = Rc::new(Cell::new(0));
+            let (workspace, key, other) = app.update(|cx| {
                 let workspace = main
                     .update(cx, |ws, _, cx| {
                         show_test_snapshot(ws, view());
@@ -547,16 +548,20 @@ fn a_parked_redraw_timer_cannot_wake_a_removed_or_replacement_surface() {
                     ws.surface.images_due = Some(due);
                     ws.with_surface(key, |ws| ws.redraw_images_at(due, cx)).unwrap();
                 });
-                // Keep the first surface alive through one timer to prove where it writes.
-                let seen = wakeups.clone();
-                let observer = cx.observe(&workspace, move |_, _| seen.set(seen.get() + 1));
-                (workspace, key, second, observer)
+                second
+                    .update(cx, |window, _, _| {
+                        let frames = frames.clone();
+                        window.probe = Some(Rc::new(move |_, _| frames.set(frames.get() + 1)));
+                    })
+                    .unwrap();
+                draw_second(second, cx);
+                (workspace, key, second)
             });
             app.run_until_parked();
-            let initial = wakeups.get();
+            let first = frames.get();
             app.advance_clock(Duration::from_secs(2));
             app.run_until_parked();
-            assert!(wakeups.get() > initial);
+            assert_eq!(frames.get(), first + 1);
             let replacement = app.update(|cx| {
                 let due = std::time::Instant::now() + Duration::from_secs(1);
                 workspace.update(cx, |ws, cx| {
@@ -574,13 +579,14 @@ fn a_parked_redraw_timer_cannot_wake_a_removed_or_replacement_surface() {
                     assert!(ws.with_surface(key, |_| panic!("removed surface entered")).is_none());
                     ws.with_surface(replacement, |ws| ws.surface.images_due = Some(due)).unwrap();
                 });
+                draw_second(other, cx);
                 replacement
             });
             app.run_until_parked();
-            let before_stale = wakeups.get();
+            let after_retiring = frames.get();
             app.advance_clock(Duration::from_secs(2));
             app.run_until_parked();
-            assert_eq!(wakeups.get(), before_stale);
+            assert_eq!(frames.get(), after_retiring);
             app.update(|cx| {
                 workspace.update(cx, |ws, _| {
                     assert!(ws.surface.images_due.is_some());

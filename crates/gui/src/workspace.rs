@@ -96,6 +96,7 @@ pub(crate) mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;
+mod presenter_frames;
 mod presenter_window;
 mod presenters;
 pub(crate) use presenters::Token as PresenterToken;
@@ -1351,15 +1352,16 @@ impl Workspace {
                     let deadline = Instant::now() + DRAIN_BUDGET;
                     let mut next = Some(first);
                     let mut spent = false;
+                    let mut touched = HashSet::new();
                     while let Some(m) = next.take() {
-                        ws.on_data(m, |m| join_chunks(m, &mut rx, &mut held));
+                        touched.extend(ws.on_data(m, |m| join_chunks(m, &mut rx, &mut held)));
                         spent = Instant::now() >= deadline;
                         if spent {
                             break;
                         }
                         next = held.take().or_else(|| rx.try_recv().ok());
                     }
-                    cx.notify();
+                    ws.finish_data_batch(&touched, cx);
                     Some(spent)
                 });
                 match fed {
@@ -1508,7 +1510,7 @@ impl Workspace {
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             #[cfg(any(test, feature = "terminal-bench"))]
-            Msg::ReconcilePresenters(retire) => self.presenter_windows.reconcile(retire, &self.presenters, cx),
+            Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();

@@ -206,7 +206,9 @@ impl Workspace {
             for (_, mut t) in self.terminals.present_each() {
                 t.set_display_theme(&self.display_defaults.args);
             }
+            self.refresh_parked_frames();
         }
+        self.sync_presenter_theme(cx);
         cx.notify();
     }
 

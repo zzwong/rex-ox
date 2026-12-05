@@ -9,7 +9,7 @@ use gpui_kit::{prelude::*, *};
 
 #[cfg(any(test, feature = "terminal-bench"))]
 use super::{
-    Msg,
+    Msg, SurfaceKey,
     image_paste::PasteContent,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token},
@@ -87,10 +87,14 @@ impl Windows {
                         presenter.clear_input();
                     }
                     window.set_window_title(&presenter.label());
-                    cx.notify();
                 }
+                cx.notify();
             });
         }
+    }
+
+    pub(super) fn notify(&self, token: Token, cx: &mut App) -> bool {
+        self.handles.get(&token).is_some_and(|handle| handle.update(cx, |_, _, cx| cx.notify()).is_ok())
     }
 
     pub(super) fn retire_all(&mut self, cx: &mut App) {
@@ -152,7 +156,8 @@ impl Workspace {
         {
             let retire = self.presenters.on_window_closed_or_restored(token);
             if !retire.is_empty() {
-                self.presenter_windows.reconcile(retire, &self.presenters, cx);
+                self.reconcile_presenter_windows(retire, cx);
+                self.refresh_parked_frames();
                 cx.notify();
             }
         }
@@ -247,9 +252,8 @@ impl Workspace {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             let identity = self.presenter_identity();
-            let active = self.presenters.is_active();
             let retire = self.presenters.on_view_admitted(&identity, &self.displayed);
-            if !retire.is_empty() || active != self.presenters.is_active() {
+            if !retire.is_empty() || !self.presenter_windows.handles.is_empty() {
                 // Some view installs have no GPUI context. Keep admission synchronous and hand off native effects.
                 let _ = self.msg_tx.send(Msg::ReconcilePresenters(retire));
             }
@@ -272,13 +276,34 @@ impl Workspace {
                 Transition::Lost => self.presenters.on_connection_lost(),
                 Transition::AcceptedBack { continuous: true } => self.presenters.on_same_client_resumed(),
             };
-            self.presenter_windows.reconcile(retire, &self.presenters, cx);
+            self.reconcile_presenter_windows(retire, cx);
+        }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn reconcile_presenter_windows(&mut self, retire: Vec<Token>, cx: &mut App) {
+        for &token in &retire {
+            self.remove_surface(SurfaceKey::Presenter(token), cx);
+        }
+        self.presenter_windows.reconcile(retire, &self.presenters, cx);
+    }
+
+    pub(super) fn sync_presenter_theme(&self, cx: &mut App) {
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        let _ = cx;
+        #[cfg(any(test, feature = "terminal-bench"))]
+        for handle in self.presenter_windows.handles.values() {
+            let _ = handle.update(cx, |presenter, _, cx| {
+                presenter.theme = self.theme.clone();
+                cx.notify();
+            });
         }
     }
 
     pub(crate) fn retire_presenters(&mut self, cx: &mut App) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = cx;
+        for key in self.parked_surfaces.keys().copied().collect::<Vec<_>>() {
+            self.remove_surface(key, cx);
+        }
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             self.presenters.on_shown_session_changed();
@@ -294,6 +319,17 @@ impl Workspace {
 
 #[cfg(any(test, feature = "terminal-bench"))]
 impl Workspace {
+    fn presenter_window_closed(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
+        self.remove_surface(SurfaceKey::Presenter(token), cx);
+        if self.presenter_windows.window_closed(&mut self.presenters, token) {
+            self.refresh_parked_frames();
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn active_presenter_token(&self, cx: &App) -> Option<Token> {
         let active = cx.active_window()?.window_id();
         self.presenter_windows
@@ -339,11 +375,18 @@ impl Workspace {
                     .ok()
             },
         );
-        if handle.is_some() {
-            self.retire_lent_size_candidates();
-            cx.notify();
-        }
-        handle
+        let handle = handle?;
+        let _ = handle.update(cx, |presenter, window, cx| {
+            if presenter.stage.is_none() {
+                // The first native draw runs before the assignment commits and
+                // while Workspace is still borrowed by this open.
+                presenter.stage = self.park_surface(presenter.token, presenter.focus.clone(), window);
+                cx.notify();
+            }
+        });
+        self.retire_lent_size_candidates();
+        cx.notify();
+        Some(handle)
     }
 
     #[cfg(test)]
@@ -428,6 +471,7 @@ pub(super) struct PresenterWindow {
     theme: Theme,
     focus: FocusHandle,
     suspended: bool,
+    stage: Option<SurfaceKey>,
     held: HeldKeys,
     typed: Option<(Option<SurfaceTarget>, TypedBy)>,
     composition: Option<Option<SurfaceTarget>>,
@@ -475,11 +519,7 @@ impl PresenterWindow {
                         let owner = closed_owner.clone();
                         // Retirement can close this window from inside an update of the workspace.
                         cx.defer(move |cx| {
-                            let _ = owner.update(cx, |ws, cx| {
-                                if ws.presenter_windows.window_closed(&mut ws.presenters, token) {
-                                    cx.notify();
-                                }
-                            });
+                            let _ = owner.update(cx, |ws, cx| ws.presenter_window_closed(token, cx));
                         });
                     }
                 });
@@ -509,6 +549,7 @@ impl PresenterWindow {
                     theme,
                     focus,
                     suspended: false,
+                    stage: None,
                     held: HeldKeys::new(),
                     typed: None,
                     composition: None,
@@ -618,12 +659,8 @@ impl PresenterWindow {
 
     pub(super) fn restore(&self, window: &mut Window, cx: &mut App) {
         if let Some(owner) = self.owner.upgrade() {
-            let target = owner.update(cx, |ws, cx| {
-                ws.presenter_windows.window_closed(&mut ws.presenters, self.token).then(|| {
-                    cx.notify();
-                    ws.surface.window_handle
-                })
-            });
+            let target = owner
+                .update(cx, |ws, cx| ws.presenter_window_closed(self.token, cx).then_some(ws.surface.window_handle));
             if let Some(target) = target {
                 let _ = target.update(cx, |_, window, cx| super::raise_window(window, None, cx));
             }
@@ -647,6 +684,13 @@ impl Render for PresenterWindow {
             &prefix,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );
+        let mut stage = div().relative().flex_1().w_full().min_h_0();
+        if !self.suspended
+            && let Some(key) = self.stage
+            && let Some(owner) = self.owner.upgrade()
+        {
+            stage = stage.child(crate::stage::stage_for_surface(owner, key, false));
+        }
         let content = div()
             .id("presenter")
             .track_focus(&self.focus)
@@ -665,15 +709,17 @@ impl Render for PresenterWindow {
             .capture_key_up(cx.listener(Self::key_up))
             .child(bar)
             .child(
-                canvas(|_, _, _| (), {
-                    let focus = self.focus.clone();
-                    let entity = cx.entity();
-                    move |bounds, _, window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-                    }
-                })
-                .flex_1()
-                .w_full(),
+                stage.child(
+                    canvas(|_, _, _| (), {
+                        let focus = self.focus.clone();
+                        let entity = cx.entity();
+                        move |bounds, _, window, cx| {
+                            window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                        }
+                    })
+                    .absolute()
+                    .size_full(),
+                ),
             );
         #[cfg(feature = "terminal-bench")]
         let content = content.child(

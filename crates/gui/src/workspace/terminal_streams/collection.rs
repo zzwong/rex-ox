@@ -196,13 +196,9 @@ impl TerminalStreams {
         }
     }
 
-    pub(super) fn refresh_display_frame(&mut self, block: &str) {
-        if let Some(term) = self.terms.get_mut(block)
-            && term.pane.ready()
-            // Only the interactive draw can refresh a fractional viewport.
-            && term.fraction_bits() == 0
-        {
-            term.refresh();
+    pub(in crate::workspace) fn refresh_display_frame(&mut self, block: &str, now_ms: u64) {
+        if let Some(term) = self.terms.get_mut(block).filter(|term| term.pane.ready()) {
+            term.refresh_display_frame(now_ms);
         }
     }
 

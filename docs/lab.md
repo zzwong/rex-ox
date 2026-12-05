@@ -27,7 +27,7 @@ NAME picks a lab, and several can run side by side.
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
 | `tab_drag_out.py` | window-local tab drag events and request comparison on X11 and Wayland |
 | `float_drag_out.py` | window-local float-header drag events, server bounds and PTY input on X11 and Wayland |
-| `presenter_window.py` | presenter window lifetime and one-window resource comparison on X11 and native Wayland |
+| `presenter_window.py` | live presenter output, window lifetime and resource comparison on X11 and native Wayland |
 | `down`, `check` | stop everything; list anything still running |
 
 `lab.py` uses Python's standard library, run with `python3 -I`. The lab is
@@ -1161,7 +1161,7 @@ the private server and display on exit.
 
 ## Check the presenter window shell
 
-The marker build accepts **Ctrl+Shift+F8** on a workspace to open a shell for its active tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build, and the shell does not draw a terminal.
+The marker build accepts **Ctrl+Shift+F8** on a workspace to open a presenter window for its active tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build.
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench
@@ -1176,6 +1176,33 @@ Repeat both pins on both backends. X11 needs a compositing window manager that a
 The driver first runs with just the workspace, then repeats with the presenter enabled. It checks restore, title-bar close, minimum frame and controls, session switch, connection loss and resume through the relay, a fresh client after a private server restart, workspace close, and warm and cold relaunch. X11 must raise both independent windows on warm relaunch. A Wayland launch token activates one surface, so the GNOME report records `compositor-limited` if the workspace raises without its presenter; in either case, relaunch must not create another client.
 
 The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
+
+### Check live output in two windows
+
+Use `--case live` with the same marker build. Run preview.25 at r24 and
+stable 1.0.1 at its default r30 on both X11 and native GNOME Wayland. Omit
+`--api-revision` to test the default negotiation; `--revision` checks the
+handshake. For example:
+
+```sh
+tools/lab/presenter_window.py live-w30 --case live --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/live-w30"
+```
+
+The lab opens tab T in a presenter and selects tab U in the workspace with
+native key events. Distinct PTY markers must paint in their own windows
+while inactive and in the presenter while the workspace is minimized. The
+workspace stage is blank while its selected tab is presented elsewhere.
+The presenter stage does not accept pane clicks or report sizes. Ten quiet
+seconds must produce no frames with cursor blinking turned off.
+
+The driver compares clients, direct attachments, owners, PTY grids, relay
+streams, tickets and resize requests with the one-window baseline, then
+opens and closes the presenter twenty more times. It saves screenshots of
+the blank workspace stage, both tabs live and the presenter alone. Add
+`--clip` on X11 for a recording or run `--case live-before` with the earlier
+build to capture the missing live stage. The driver stops the lab and
+removes its scratch files on exit.
 
 ### Restore a floating pane from the shelf
 

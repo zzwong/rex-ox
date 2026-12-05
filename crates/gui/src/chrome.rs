@@ -254,7 +254,12 @@ impl Render for Workspace {
             Link::StartupFailed(_) => self.startup_failure_stage(&interface, cx),
             _ if self.shows_empty_session() => self.empty_stage(&interface, cx),
             _ => match &presented {
-                Some((tab, token)) => self.presented_stage(tab, *token, &interface, cx),
+                Some((tab, token)) => {
+                    self.surface.painted.clear();
+                    self.surface.painted_grids.clear();
+                    crate::images::release_window_textures(std::mem::take(&mut self.surface.images), window);
+                    self.presented_stage(tab, *token, &interface, cx)
+                }
                 None => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
             },
         };

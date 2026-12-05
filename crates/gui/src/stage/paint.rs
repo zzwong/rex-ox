@@ -172,12 +172,7 @@ impl Workspace {
         let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
-            let _ = key.update(&this, cx, |ws, cx| {
-                if ws.surface.images_due == Some(due) {
-                    ws.surface.images_due = None;
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |ws, cx| ws.redraw_surface_images(key, due, cx));
         })
         .detach();
     }
@@ -387,9 +382,12 @@ impl Workspace {
                 }
             }
             _ => {
-                let note = self.term_error(block).map(str::to_owned);
+                let interactive = self.surface.key.allows_stage_input();
+                let note = self
+                    .term_error(block)
+                    .map(|why| if interactive { why } else { "No output. Restore the tab to check it." }.to_owned());
                 paint_waiting(note, target, r, now, theme, m, window, cx);
-                *moving = true;
+                *moving |= interactive;
             }
         });
         if let Some(delay) = blink_delay {
@@ -403,7 +401,7 @@ impl Workspace {
                         if ws.surface.cursor_blink_gen == blink_gen && ws.surface.cursor_blink_armed == Some(blink_gen)
                         {
                             ws.surface.cursor_blink_armed = None;
-                            cx.notify();
+                            ws.redraw_entered_stage(cx);
                         }
                     });
                 })

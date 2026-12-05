@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -B
-"""Check presenter window lifetime, input and shelf restore in isolated labs."""
+"""Check live presenter output, window lifetime, input and shelf restore in isolated labs."""
 
 import argparse
 from contextlib import ExitStack
@@ -52,6 +52,14 @@ def read_frames(text):
     """A GPUI paint ID is process-local and is not a compositor window ID."""
     return [(int(ts), role, int(window), state or None) for ts, role, window, state in re.findall(
         r"^(\d+) (workspace|presenter)-frame (\d+)(?: (ready|reconnecting))?$", text, re.M)]
+
+
+def marker_windows(events, token, start):
+    events.read()
+    trace_token = f"RXBENCH{token:08d}".encode()
+    paints = [stamp for stamp in events.marker_history.get(trace_token, ()) if stamp >= start]
+    require(all(stamp in events.workspace_frames for stamp in paints), "a marker has no paint window ID")
+    return {events.workspace_frames[stamp] for stamp in paints}
 
 
 def compare(baseline, presented):
@@ -192,7 +200,8 @@ class PresenterLab(Trial):
         sample = fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt, action="paint")
         time.sleep(0.3)
         require(sample.counts == (0, 0, 0), "the chrome controls sent bytes to the terminal")
-        require(not self.events.painted_after([fixture.paint_token], start), "the blank stage painted a PTY marker")
+        require(self.workspace_paint_id not in marker_windows(self.events, fixture.paint_token, start),
+                "the blank stage painted a PTY marker")
         return sample.grid, self.workspace_paint_id
 
     def paint(self, label):
@@ -478,6 +487,15 @@ class PresenterLab(Trial):
                 self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray.visible)"),
                           "GNOME notification banner to hide")
             shutil.copyfile(kit.shot(self.lab, name, deadline=time.monotonic() + WAIT), self.args.out / f"{name}.png")
+
+    def start_clip(self):
+        clip, progress = self.lab.dir / "presenter-clip.mp4", self.lab.dir / "record-progress"
+        child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
+            str(progress), "-f", "x11grab", "-framerate", "15", "-video_size", "1440x900",
+            "-i", self.env["DISPLAY"], "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", str(clip)], self.env)
+        self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
+        return child, clip
 
     def chrome_case(self):
         label = LABELS[0]
@@ -1012,7 +1030,7 @@ class ShelfLab(KeysLab):
             child, clip = record
             require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
             self.lab.forget("record", child.pid)
-            shutil.copyfile(clip, self.args.out / clip.name)
+            shutil.copyfile(clip, self.args.out / "show-and-restore.mp4")
         self.display.run(["text:restored"])
         self.delivery("returned-pane-keeps-its-program", F=b"restored")
         emit("capsule-restore", status="pass", requests=len(requests), inventory_reads=inventory_reads, grid=list(grid),
@@ -1041,14 +1059,161 @@ class ShelfLab(KeysLab):
         return (self.peer.call("session.view", session_id=self.sid), self.attached(self.sid), self.gui_clients(),
                 self.streams.read(), self.streams.opened.copy())
 
-    def start_clip(self):
-        clip, progress = self.lab.dir / "show-and-restore.mp4", self.lab.dir / "record-progress"
-        child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
-            str(progress), "-f", "x11grab", "-framerate", "15", "-video_size", "1440x900",
-            "-i", self.env["DISPLAY"], "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast",
-            "-pix_fmt", "yuv420p", str(clip)], self.env)
-        self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
-        return child, clip
+
+class LiveLab(PresenterLab):
+    request_audit = "--audit-requests"
+
+    def fixtures(self):
+        self.fixtures_by_name = {tab: Fixture(self.lab.dir, str(index), secrets.token_hex(12))
+                                 for index, tab in enumerate(("T", "U"), 1)}
+        created = self.peer.call("session.create", label=LABELS[0], initial_windows=[
+            {"window_label": tab, "layout": fixture.layout(self.lab.home)}
+            for tab, fixture in self.fixtures_by_name.items()
+        ])
+        self.sid = created["session_id"]
+        self.sessions = {LABELS[0]: self.sid}
+        self.tabs = dict(zip(("T", "U"), (w["window_id"] for w in created["initial_windows"]), strict=True))
+        self.blocks = dict(zip(("T", "U"), map(single_block, created["initial_windows"]), strict=True))
+        self.observe_sessions()
+        self.peer.call("session.focus_window", session_id=self.sid, window_id=self.tabs["T"])
+
+    def workspace_ready(self):
+        (self.identity,) = self.wait(lambda: self.attached(self.sid), "one direct GUI attachment")
+        welcomes = self.wait(lambda: [row for row in workspace_welcomes(self.audit.read_text())
+                                      if row[2:4] == (identity_tag(self.identity), self.child.pid)], "GUI WELCOME")
+        require({row[1] for row in welcomes} == {self.args.revision}, "GUI negotiated the wrong revision")
+        emit("welcome", revision=welcomes[-1][1], native="wayland" if self.wayland else "x11")
+        self.wait(lambda: list(self.streams.read().values()).count("data") == 2, "one stream for each PTY")
+
+    def select(self, tab):
+        self.focus(self.workspace)
+        if View.read(self.peer, self.sid).active != self.tabs[tab]:
+            self.display.run(["ctrl+pagedown" if tab == "U" else "ctrl+pageup"])
+        self.wait(lambda: View.read(self.peer, self.sid).active == self.tabs[tab], f"tab {tab} selected on the server")
+        self.bounds.wait_for("pane-split-right:" + self.blocks[tab], timeout=WAIT)
+
+    def sample(self, tab, *, paint=False):
+        return self.fixtures_by_name[tab].sample(time.monotonic() + WAIT, self.lab.check_interrupt,
+                                                action="paint" if paint else None)
+
+    def check_marker(self, tab, window=None):
+        start = time.monotonic_ns()
+        sample = self.sample(tab, paint=True)
+        require(sample.counts == (0, 0, 0), "window controls reached a fixture PTY")
+        token = self.fixtures_by_name[tab].paint_token
+        windows = self.wait(lambda: marker_windows(self.events, token, start), f"tab {tab} marker painted")
+        require(len(windows) == 1 and (window is None or windows == {window}),
+                f"tab {tab} painted in the wrong window: {sorted(windows)}")
+        return next(iter(windows)), token
+
+    def resources(self):
+        wire = self.audit.read_text()
+        connections = self.streams.read()
+        return {
+            "clients": self.gui_clients(), "attachments": self.attached(self.sid),
+            "streams": {conn for conn, kind in connections.items() if kind == "data"},
+            "opened": self.streams.opened["data"], "tickets": wire.count("request-name data.connect\n"),
+            "resizes": wire.count("request-name block.method/resize\n"),
+            "owners": View.read(self.peer, self.sid).owners,
+            "grids": {tab: self.sample(tab).grid for tab in self.tabs},
+        }
+
+    def assert_resources(self, case, baseline):
+        actual = self.resources()
+        changed = [name for name, value in actual.items() if baseline[name] != value]
+        require(not changed, f"{case}: changed since baseline: {', '.join(changed)}")
+        emit(case, status="pass", clients=len(actual["clients"]), attachments=len(actual["attachments"]),
+             streams=len(actual["streams"]), opened=actual["opened"], tickets=actual["tickets"],
+             resizes=actual["resizes"], grids=actual["grids"],
+             owners={tab: "workspace" if actual["owners"][block] == self.identity else "other"
+                     for tab, block in self.blocks.items()})
+
+    def arrange(self):
+        self.open()
+        self.move_resize(self.presenter, 820, 160, 570, 320)
+        self.focus(self.workspace)
+
+    def run_live(self):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 35, 160, 760, 560)
+        self.workspace_ready()
+        self.select("U")
+        main, _ = self.check_marker("U")
+        self.select("T")
+        self.check_marker("T", main)
+        self.wait(lambda: all(owner == self.identity for owner in View.read(self.peer, self.sid).owners.values()),
+                  "workspace ownership of both panes")
+        time.sleep(0.6)  # Let the last ordinary Main size settle before recording the baseline.
+        baseline = self.resources()
+        require(baseline["clients"] == {self.identity: "connected"} and baseline["attachments"] == {self.identity}
+                and baseline["tickets"] == baseline["opened"] == 2
+                and baseline["owners"] == dict.fromkeys(self.blocks.values(), self.identity),
+                "the baseline did not have one attached GUI and one ticket and owner per block")
+        self.assert_resources("one-window-baseline", baseline)
+        self.arrange()
+        self.bounds.wait_for("presented-close-tab", timeout=WAIT)
+        if self.args.case == "live-before":
+            self.select("U")
+            self.check_marker("U", main)
+            start = time.monotonic_ns()
+            self.sample("T", paint=True)
+            time.sleep(0.6)
+            require(not marker_windows(self.events, self.fixtures_by_name["T"].paint_token, start),
+                    "the original presenter already paints fresh PTY output")
+            self.capture("live-before")
+            emit("missing-live-stage", status="reproduced", main=main, presenter=self.surface)
+            return
+
+        self.check_marker("T", self.surface)
+        self.capture("blank-main")
+        record = self.start_clip() if self.args.clip and not self.wayland else None
+        self.select("U")
+        for active, tab, target in [(self.workspace, "T", self.surface), (self.presenter, "U", main)]:
+            self.focus(active)
+            _, token = self.check_marker(tab, target)
+            require(self.focused() == active, "output changed which window was active")
+            emit("inactive-output", status="pass", tab=tab, token=token, window=target)
+        self.capture("live-after")
+        if record:
+            child, clip = record
+            require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", child.pid)
+            shutil.copyfile(clip, self.args.out / "live-stage.mp4")
+        self.assert_resources("during-presentation", baseline)
+        start = time.monotonic_ns()
+        time.sleep(10)
+        idle = [(role, window) for stamp, role, window, _ in read_frames(self.trace.read_text()) if stamp >= start]
+        require(not idle, f"idle windows painted {len(idle)} frames")
+        emit("idle", status="pass", seconds=10, frames={"main": 0, "presenter": 0})
+
+        if self.wayland:
+            require(self.wid_eval(self.workspace, "(w.minimize(), true)"), "missing main window")
+        else:
+            iconify = self.display.x.XIconifyWindow
+            iconify.argtypes = [*self.display.x.XFlush.argtypes, XID, INT]
+            require(iconify(self.display.dpy, self.workspace, 0), "X11 did not send the minimize request")
+            self.display.x.XFlush(self.display.dpy)
+        self.wait(lambda: any(row[0] == self.workspace and row[3] for row in self.windows()), "Main minimized")
+        _, token = self.check_marker("T", self.surface)
+        self.capture("minimized-main")
+        emit("minimized-output", status="pass", tab="T", token=token, window=self.surface)
+
+        self.close(self.presenter)
+        self.retired()
+        self.focus(self.workspace)
+        self.assert_resources("after-close", baseline)
+        cycles = 20
+        for _ in range(cycles):
+            self.select("T")
+            self.open()
+            self.check_marker("T", self.surface)
+            self.close(self.presenter)
+            self.retired()
+        self.select("U")
+        require([row[0] for row in self.windows() if row[1] == self.child.pid] == [self.workspace],
+                "a native presenter window leaked")
+        self.assert_resources("after-20-cycles", baseline)
+        emit("cycles", status="pass", opened=cycles, closed=cycles, windows=1)
 
 
 def trial(args, enabled):
@@ -1063,12 +1228,15 @@ def trial(args, enabled):
         path = lab.dir / "config/rex-gui/settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         settings = {"onboarded": True, "color_scheme": "light", "pane_headers": "always"}
+        if args.case in {"live", "live-before"}:
+            settings.update(blink_speed="off", toolbar_layout="above")
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
         path.write_text(json.dumps(settings))
         shelf = args.case in {"shelf", "shelf-before"}
-        keys = args.case != "lifetime"
-        app = (ShelfLab if shelf else KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
+        live = args.case in {"live", "live-before"}
+        keys = args.case in {"keys", "keys-before", "shelf", "shelf-before"}
+        app = (LiveLab if live else ShelfLab if shelf else KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
             with bus_log.open("wb") as output:
@@ -1087,6 +1255,8 @@ def trial(args, enabled):
              revision=app.peer.selected_revision)
         app.fixtures()
         app.relay_up()
+        if live:
+            return app.run_live()
         if shelf:
             return app.run_shelf()
         if keys:
@@ -1107,7 +1277,7 @@ def main():
     parser.add_argument("--api-revision", type=kit.api_revision, help="optional revision cap; omit for default negotiation")
     parser.add_argument("--clip", action="store_true", help="record the interaction on X11")
     parser.add_argument("--shelf-overflow", action="store_true", help="check the shelf's overflow list")
-    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before"),
+    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "live", "live-before"),
                         default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")

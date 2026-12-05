@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
-from presenter_window import PresenterLab, check_bytes, compare, raised_windows, read_frames
+from presenter_window import PresenterLab, check_bytes, compare, marker_windows, raised_windows, read_frames
+from terminal_bench import Events
 
 
 class PresenterWindowTests(unittest.TestCase):
@@ -20,6 +21,22 @@ class PresenterWindowTests(unittest.TestCase):
             (103, "presenter", 2, "reconnecting"), (104, "workspace", 1, None),
             (105, "presenter", 2, "ready"),
         ])
+
+    def test_live_marker_keeps_all_fresh_paint_window_ids(self):
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "paint"
+            trace.write_text("100 workspace-frame 1\n100 marker RXBENCH10000001\n"
+                             "101 workspace-frame 2\n101 marker RXBENCH10000001\n"
+                             "102 workspace-frame 1\n102 marker RXBENCH20000001\n")
+            events = Events(trace)
+            self.assertEqual(marker_windows(events, 10000001, 100), {1, 2})
+            self.assertEqual(marker_windows(events, 10000001, 101), {2})
+            self.assertEqual(marker_windows(events, 10000001, 102), set())
+            self.assertEqual(marker_windows(events, 20000001, 101), {1})
+            with trace.open("a") as output:
+                output.write("103 marker RXBENCH10000002\n")
+            with self.assertRaisesRegex(ProbeFailure, "no paint window ID"):
+                marker_windows(events, 10000002, 101)
 
     def test_compares_the_same_checkpoints_and_each_resource(self):
         resources = {"clients": ["connected"], "attachments": {"Lab Alpha": 1},

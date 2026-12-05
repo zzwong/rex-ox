@@ -230,7 +230,7 @@ impl Workspace {
         self.surface.key.allows_stage_input() && self.surface.window_handle == window.window_handle()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "The presenter stage is not wired to a native window yet."))]
+    #[cfg(any(test, feature = "terminal-bench"))]
     pub(crate) fn park_surface(&mut self, token: Token, focus: FocusHandle, window: &Window) -> Option<SurfaceKey> {
         let scope = self.presenters.scope(token)?.clone();
         let key = SurfaceKey::Presenter(token);
@@ -244,13 +244,23 @@ impl Workspace {
     }
 
     pub(crate) fn has_surface(&self, key: SurfaceKey) -> bool {
-        self.surface.key == key || self.parked_surfaces.contains_key(&key)
+        match key {
+            SurfaceKey::Main => self.surface.key == key,
+            SurfaceKey::Presenter(token) => {
+                // Admission revokes the assignment before the app can close its window.
+                self.presenters.scope(token).is_some()
+                    && (self.surface.key == key || self.parked_surfaces.contains_key(&key))
+            }
+        }
     }
 
     /// Enter at the callback boundary; stage methods then see the entered state.
     /// GPUI delivers callbacks serially. A synchronous helper can reenter the
     /// same surface, but must not dispatch another window's callback.
     pub(crate) fn with_surface<R>(&mut self, key: SurfaceKey, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if !self.has_surface(key) {
+            return None;
+        }
         if self.surface.key == key {
             return Some(f(self));
         }
@@ -284,7 +294,6 @@ impl Workspace {
             .flatten()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "The presenter stage is not wired to a native window yet."))]
     pub(crate) fn remove_surface(&mut self, key: SurfaceKey, cx: &mut App) {
         assert_eq!(self.surface.key, SurfaceKey::Main, "retire surfaces between callbacks");
         if key == SurfaceKey::Main {

@@ -8,7 +8,7 @@ use rex_core::{
 };
 use serde_json::json;
 
-use super::{Msg, SurfaceKey, Workspace, connection_receipt::StreamBinding, presenters::ResolvedScope};
+use super::{Msg, SurfaceKey, Workspace, connection_receipt::StreamBinding};
 
 mod collection;
 pub use collection::FollowerHandle;
@@ -65,11 +65,12 @@ impl Workspace {
     }
 
     /// Reject retired output before joining chunks or touching presentation.
-    pub(super) fn on_data(&mut self, data: StreamData, join: impl FnOnce(StreamData) -> StreamData) {
+    pub(super) fn on_data(&mut self, data: StreamData, join: impl FnOnce(StreamData) -> StreamData) -> Option<String> {
         if !self.terminals.sent_by_installed(&data) {
-            return;
+            return None;
         }
         let msg = join(data).message;
+        let touched = (!self.parked_surfaces.is_empty()).then(|| block_of(&msg).to_owned());
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
             let block = block_of(&msg);
             self.for_each_surface(|ws| {
@@ -110,15 +111,6 @@ impl Workspace {
                     }
                 });
                 self.terminals.feed_chunk(&block, &bytes);
-                let view = self.displayed.snapshot();
-                if self.parked_scopes(view).any(|scope| match scope {
-                    ResolvedScope::Tab(tab) => {
-                        view.window(tab).is_some_and(|w| w.blocks().any(|b| b.id() == Some(&block)))
-                    }
-                    ResolvedScope::Layer { block: pane, .. } => pane == block,
-                }) {
-                    self.terminals.refresh_display_frame(&block);
-                }
                 // One mirror feeds all stages. Each can hold a different gesture over it.
                 self.for_each_surface(|ws| ws.check_mouse_report_mode(&block));
                 if main_route.is_some() && main_route != self.scroll_route_for(&block) {
@@ -156,34 +148,7 @@ impl Workspace {
                 self.terminals.ended(block, why);
             }
         }
-    }
-
-    fn parked_scopes<'v>(&self, view: SessionView<'v>) -> impl Iterator<Item = ResolvedScope<'v>> {
-        self.parked_surfaces.values().filter_map(move |s| s.scope.as_ref()?.resolve_in(view))
-    }
-
-    /// Publish existing mirror frames when a display-only scope opens or its view changes.
-    pub(super) fn refresh_parked_frames(&mut self) {
-        if self.parked_surfaces.is_empty() {
-            return;
-        }
-        let view = self.displayed.snapshot();
-        let mut blocks = std::collections::HashSet::new();
-        for scope in self.parked_scopes(view) {
-            match scope {
-                ResolvedScope::Tab(tab) => {
-                    if let Some(tab) = view.window(tab) {
-                        blocks.extend(tab.blocks().filter_map(|block| block.id()));
-                    }
-                }
-                ResolvedScope::Layer { block, .. } => {
-                    blocks.insert(block);
-                }
-            }
-        }
-        for block in blocks {
-            self.terminals.refresh_display_frame(block);
-        }
+        touched
     }
 
     /// Starts following a terminal block's output, in any tab of the shown

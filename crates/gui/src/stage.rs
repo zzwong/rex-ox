@@ -105,6 +105,7 @@ struct StageFrame {
     moving: bool,
     pointer: Option<Point<Pixels>>,
     nodes: Vec<header::HeaderNode>,
+    panes: Vec<(String, accesskit::Node)>,
     actions: Vec<(accesskit::NodeId, header::HeaderAction)>,
     #[cfg(feature = "terminal-a11y-viewport-lab")]
     viewport_fixture: Option<AnyElement>,
@@ -168,6 +169,9 @@ impl Element for Stage {
 
     fn a11y_synthetic_children(&mut self, frame: &mut Self::PrepaintState, builder: &mut A11ySubtreeBuilder) {
         let Some(frame) = frame.as_mut() else { return };
+        for (block, node) in frame.panes.drain(..) {
+            builder.push_child(builder.synthetic_node_id(&block), node);
+        }
         for header in frame.nodes.drain(..) {
             let id = builder.synthetic_node_id(&header.key);
             if builder.push_child(id, header.node)
@@ -242,11 +246,15 @@ impl Workspace {
                 moving |= self.sample_tiled_header(block, now);
             }
         }
+        let interactive = self.surface.key.allows_stage_input();
         #[cfg(feature = "terminal-a11y-lab")]
-        terminal_a11y::observe_stage(self, &hits, window);
+        if interactive {
+            terminal_a11y::observe_stage(self, &hits, window);
+        }
         #[cfg(feature = "terminal-a11y-viewport-lab")]
-        let viewport_fixture = terminal_viewport_fixture::prepaint(self, &hits, window, cx);
-        let nodes = if window.is_a11y_active() {
+        let viewport_fixture =
+            interactive.then(|| terminal_viewport_fixture::prepaint(self, &hits, window, cx)).flatten();
+        let nodes = if interactive && window.is_a11y_active() {
             self.pane_header_nodes(&hits.drawn, hits.shift, pointer, window)
         } else {
             Vec::new()
@@ -257,10 +265,35 @@ impl Workspace {
             moving,
             pointer,
             nodes,
+            panes: if !interactive && window.is_a11y_active() { self.presenter_pane_nodes(window) } else { Vec::new() },
             actions: Vec::new(),
             #[cfg(feature = "terminal-a11y-viewport-lab")]
             viewport_fixture,
         }
+    }
+
+    fn presenter_pane_nodes(&self, window: &Window) -> Vec<(String, accesskit::Node)> {
+        let scale = window.scale_factor();
+        let px = |p: Pixels| f64::from(p.as_f32() * scale);
+        self.surface
+            .painted
+            .iter()
+            .filter_map(|(block, bounds)| {
+                let r = bounds.intersect(&window.content_mask().bounds);
+                if r.is_empty() {
+                    return None;
+                }
+                let mut node = accesskit::Node::new(Role::Group);
+                node.set_label(self.block_presentation(block).title);
+                node.set_bounds(accesskit::Rect {
+                    x0: px(r.left()),
+                    y0: px(r.top()),
+                    x1: px(r.right()),
+                    y1: px(r.bottom()),
+                });
+                Some((block.clone(), node))
+            })
+            .collect()
     }
 
     /// Paints again at `due`, when a resize preview ends or its copy may be

@@ -208,6 +208,7 @@ pub(crate) fn feed_test_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) 
         ws.terminals.install_test_follower(block)
     };
     ws.on_data(from.data(DataMsg::Chunk { block: block.to_owned(), bytes: bytes.to_vec() }), std::convert::identity);
+    ws.publish_test_parked_frame(block);
 }
 
 pub(crate) fn replace_test_terminal_stream(ws: &mut Workspace, block: &str, snapshot: Vec<u8>) {
