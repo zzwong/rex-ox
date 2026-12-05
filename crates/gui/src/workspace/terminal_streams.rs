@@ -12,23 +12,16 @@ use rex_core::{
     view::SessionView,
 };
 use serde_json::json;
-use tokio::sync::watch;
 
 use super::{Msg, Workspace, connection_receipt::StreamBinding};
 use crate::term::Term;
 
-pub(super) struct InstalledStream {
-    cancel: watch::Sender<()>,
-    install: InstallId,
-    pub(super) receipt: StreamBinding,
-}
-
+mod collection;
+pub use collection::FollowerHandle;
+use collection::Started;
+pub(super) use collection::TerminalStreams;
 #[cfg(test)]
-impl From<watch::Sender<()>> for InstalledStream {
-    fn from(cancel: watch::Sender<()>) -> Self {
-        Self { cancel, install: InstallId::next(), receipt: StreamBinding::default() }
-    }
-}
+pub(super) use collection::TestFollower;
 
 /// Names one follower of a block. A block can leave the view and come back
 /// with the same ID while the inbox still holds its old follower's output, so
@@ -47,17 +40,24 @@ impl InstallId {
     pub(super) fn for_test(id: u64) -> Self {
         Self(id)
     }
-
-    #[cfg(test)]
-    pub(super) fn of(ws: &Workspace, block: &str) -> Self {
-        ws.streams[block].install
-    }
 }
 
 /// A message on the terminal inbox, with the follower that sent it.
 pub(super) struct StreamData {
     pub(super) install: InstallId,
     pub(super) message: DataMsg,
+}
+
+impl StreamData {
+    fn block(&self) -> &str {
+        block_of(&self.message)
+    }
+}
+
+fn block_of(message: &DataMsg) -> &str {
+    match message {
+        DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
+    }
 }
 
 fn record_stream_close(term_errors: &mut HashMap<String, String>, block: String, why: String, pane: Option<&Pane>) {
@@ -73,36 +73,21 @@ fn record_stream_close(term_errors: &mut HashMap<String, String>, block: String,
 pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(90);
 
 impl Workspace {
-    pub(super) fn repair_closed_stream(&mut self, block: String, stream: watch::Sender<()>) {
-        if self.is_terminal_block(&block)
-            && self.streams.get(&block).is_some_and(|current| current.cancel.same_channel(&stream))
-        {
+    pub(super) fn repair_closed_stream(&mut self, block: String, stream: FollowerHandle) {
+        if self.is_terminal_block(&block) && self.terminals.holds(&block, &stream) {
             self.retire_pane_gestures(|b| b == block);
-            self.streams.remove(&block);
+            self.terminals.retire(&block);
             self.ensure_stream(&block);
         }
     }
 
-    /// Whether `data` came from the follower now installed for its block.
-    /// The inbox generation covers a fresh client or a switch; this covers a
-    /// block reinstalled within one inbox.
-    pub(super) fn sent_by_installed(&self, data: &StreamData) -> bool {
-        let block = match &data.message {
-            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
-        };
-        self.streams.get(block).is_some_and(|s| s.install == data.install)
-    }
-
+    /// Applies one message from the follower installed for its block. The
+    /// pump drops anything else first, with `TerminalStreams::sent_by_installed`:
+    /// a stream ended by a session switch or a closed block may still have
+    /// messages in flight.
     pub(super) fn on_data(&mut self, msg: DataMsg) {
-        let block = match &msg {
-            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
-        };
-        // A stream ended by a session switch or a closed block may still
-        // have messages in flight.
-        if !self.streams.contains_key(block) {
-            return;
-        }
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
+            let block = block_of(&msg);
             self.reset_pane_scroll(block);
             self.painted_grids.remove(block);
             self.retire_pane_gestures(|b| b == block);
@@ -159,7 +144,7 @@ impl Workspace {
                 if why == rex_core::data::BLOCK_CLOSED
                     && self.close_connection().is_some()
                     && let (Some(ctl), Some(stream)) =
-                        (self.installed_control().cloned(), self.streams.get(&block).map(|s| s.cancel.clone()))
+                        (self.installed_control().cloned(), self.terminals.repair_handle(&block))
                 {
                     let (tx, id, session) = (self.msg_tx.clone(), block.clone(), self.shown_id().to_owned());
                     self.rt.spawn(async move {
@@ -179,26 +164,31 @@ impl Workspace {
         }
     }
 
-    /// Starts following a block's output. A stream that ended stays in the
-    /// map, so its error shows instead of a reconnect loop.
+    /// Starts following a terminal block's output, in any tab of the shown
+    /// view, once a control is installed. A follower whose stream ended stays
+    /// installed, so its error shows instead of a reconnect loop.
     pub fn ensure_stream(&mut self, block: &str) {
-        if self.streams.contains_key(block) || self.closed.contains(block) || !self.is_terminal_block(block) {
-            return;
-        }
-        let Some(ctl) = self.installed_control().cloned() else { return };
-        let _guard = self.rt.enter();
-        let receipt = StreamBinding::default();
-        self.connection_receipt.bind_stream(&receipt);
-        let (install, tx) = (InstallId::next(), self.data_tx.clone());
-        let cancel = stream::spawn_with_sink(
-            ctl,
-            self.endpoint().to_owned(),
-            self.shown_id().to_owned(),
-            block.to_owned(),
-            move |message| tx.send(StreamData { install, message }).ok(),
-            Some(receipt.observer()),
-        );
-        self.streams.insert(block.to_owned(), InstalledStream { cancel, install, receipt });
+        let (displayed, control, receipts, rt) =
+            (&self.displayed, &self.control_state, &self.connection_receipt, &self.rt);
+        self.terminals.start_if_eligible(block, |follower| {
+            // The same test as `is_terminal_block`, borrowing only the displayed view.
+            if !displayed.snapshot().block(block).is_some_and(|b| session::is_terminal(b.raw())) {
+                return None;
+            }
+            let ctl = control.installed()?.clone();
+            let _guard = rt.enter();
+            let receipt = StreamBinding::default();
+            receipts.bind_stream(&receipt);
+            let cancel = stream::spawn_with_sink(
+                ctl,
+                control.endpoint().to_owned(),
+                displayed.shown_id().to_owned(),
+                block.to_owned(),
+                follower.sink(),
+                Some(receipt.observer()),
+            );
+            Some(Started { cancel, receipt })
+        });
     }
 
     pub fn can_resize_immediately(&self, block: &str) -> bool {

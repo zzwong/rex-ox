@@ -125,7 +125,7 @@ mod tab_shortcut_hints;
 mod target_queries;
 mod terminal_keys;
 mod terminal_streams;
-use terminal_streams::StreamData;
+use terminal_streams::{FollowerHandle, StreamData, TerminalStreams};
 pub(crate) mod tiled_drag;
 mod transfer_tab;
 mod undo_close;
@@ -244,7 +244,7 @@ pub enum Msg {
     /// A held block's stream ended, but the server still has the pane.
     RepairClosedStream {
         block: String,
-        stream: watch::Sender<()>,
+        stream: FollowerHandle,
     },
     /// A terminal's program status records, read when its stream opens or,
     /// in other sessions, after connecting.
@@ -469,18 +469,15 @@ pub struct Workspace {
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
     /// Errors for blocks whose stream ended or never started.
     pub term_errors: HashMap<String, String>,
-    streams: HashMap<String, terminal_streams::InstalledStream>,
+    /// The terminal inbox and the follower installed for each block.
+    terminals: TerminalStreams,
     theme_delivery: ThemeDelivery,
-    data_tx: mpsc::UnboundedSender<StreamData>,
     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
     /// Calls whose order matters, such as theme changes and a divider
     /// being dragged, go through one task: the server may run requests sent
     /// together at the same time, and the last one sent must win.
     ordered_tx: Option<OrderedTx>,
     focus_order: FocusOrder,
-    /// Blocks the server closed, which must not get a new stream from a
-    /// frame drawn before the view without them arrives.
-    closed: HashSet<String>,
     /// The colors drawn in this window, including any active preview.
     pub theme: Theme,
     /// The only theme sent to Rex; previews are local to the app.
@@ -678,7 +675,6 @@ pub struct Workspace {
     pub armed_close: Option<(String, Instant)>,
     /// Explicit choices, including same-session tabs and cross-host preflights.
     navigation: u64,
-    stream_gen: u64,
     /// The last thing searched for, offered again when find reopens.
     pub last_find: String,
     /// The desktop's appearance, which the app follows unless told otherwise.
@@ -1061,7 +1057,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (data_tx, data_rx) = mpsc::unbounded_channel();
+        let (terminals, (inbox, data_rx)) = TerminalStreams::new();
         let (msg_tx, msg_rx) = mpsc::unbounded_channel();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -1142,7 +1138,7 @@ impl Workspace {
         use_ssh_agent(&settings);
         Self::read_terminal_faces(terminal_family(&settings), cx);
         Self::pump_msgs(window.window_handle(), msg_rx, cx);
-        Self::pump_data(0, data_rx, cx);
+        Self::pump_data(inbox, data_rx, cx);
         // Settings > Remote Hosts connects to and disconnects from hosts the
         // window observes or shows, so a change there reaches every window.
         {
@@ -1264,16 +1260,14 @@ impl Workspace {
             #[cfg(test)]
             test_writes: Default::default(),
             term_errors: HashMap::new(),
-            streams: HashMap::new(),
+            terminals,
             theme_delivery: ThemeDelivery::default(),
-            data_tx,
             msg_tx,
             ordered_tx: None,
             focus_order: FocusOrder::default(),
             input: None,
             _close_window_sub: close_window_sub,
             _quit_sub: quit_sub,
-            closed: HashSet::new(),
             theme,
             saved_theme,
             saved_defaults,
@@ -1416,7 +1410,6 @@ impl Workspace {
             last_click: None,
             armed_close: None,
             navigation: 0,
-            stream_gen: 0,
             last_find: String::new(),
             system_dark: is_dark(window.appearance()),
             find_busy: false,
@@ -1520,7 +1513,7 @@ impl Workspace {
                     },
                 };
                 let fed = this.update(cx, |ws, cx| {
-                    if ws.stream_gen != generation {
+                    if !ws.terminals.accepts_inbox(generation) {
                         return None;
                     }
                     let deadline = Instant::now() + DRAIN_BUDGET;
@@ -1529,7 +1522,7 @@ impl Workspace {
                     while let Some(m) = next.take() {
                         // A retired follower's output is dropped before it can
                         // join or be applied to its block's replacement.
-                        if ws.sent_by_installed(&m) {
+                        if ws.terminals.sent_by_installed(&m) {
                             ws.on_data(join_chunks(m, &mut rx, &mut held).message);
                         }
                         spent = Instant::now() >= deadline;
@@ -2393,7 +2386,7 @@ impl Workspace {
             Some("block_event") => self.on_block_event(seq, &ev["payload"], source, cx),
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
-                    self.closed.insert(b.to_owned());
+                    self.terminals.control_closed(b);
                     self.retire_file_choice_if_moved();
                     self.retire_resume_if_moved();
                     self.terms.remove(b);
@@ -2404,7 +2397,7 @@ impl Workspace {
                     }
                     self.close_tiled_source(b);
                     self.retire_pane_gestures(|block| block == b);
-                    self.streams.remove(b);
+                    self.terminals.retire(b);
                     self.theme_delivery.forget(b);
                     self.settling.remove(b);
                 }
@@ -2568,13 +2561,9 @@ impl Workspace {
             self.retire_pane_gestures(|_| true);
             self.displayed.reset_fresh_client_admission();
             self.sidebar_state.reset_tab_transfer_floors();
-            self.closed.clear();
-            self.streams.clear();
+            let (inbox, data_rx) = self.terminals.fresh_client();
             self.term_errors.clear();
-            self.stream_gen += 1;
-            let (data_tx, data_rx) = mpsc::unbounded_channel();
-            self.data_tx = data_tx;
-            Self::pump_data(self.stream_gen, data_rx, cx);
+            Self::pump_data(inbox, data_rx, cx);
         }
         // On an unproven socket, install the keymap's process identity before subscribing.
         let (ready, proof) = (!self.resume_clipboard(&ctl, connection)).then(oneshot::channel).unzip();
@@ -2653,8 +2642,8 @@ impl Workspace {
             && self.pending_pane_focus().is_none()
             && self.snapshot().active_window().and_then(|tab| tab.focused_block_id()) == Some(block)
             && self.is_terminal_block(block)
-            && self.streams.contains_key(block)
-            && !self.closed.contains(block)
+            && self.terminals.follows(block)
+            && !self.terminals.is_suppressed(block)
             && !self.term_errors.contains_key(block)
             && self.resume_card.is_none()
     }
@@ -2761,7 +2750,7 @@ impl Workspace {
         let tabs: HashSet<&str> = self.displayed.snapshot().windows().filter_map(|w| w.id()).collect();
         self.attention.keep_tabs(self.displayed.shown_id(), &tabs);
         self.retire_pane_gestures(|b| !alive.contains(b));
-        self.streams.retain(|b, _| alive.contains(b.as_str()));
+        self.terminals.retain_in_view(&alive);
         self.terms.retain(|b, _| alive.contains(b.as_str()));
         self.term_errors.retain(|b, _| alive.contains(b.as_str()));
         self.theme_delivery.retain(&alive);
@@ -2821,7 +2810,7 @@ impl Workspace {
         self.switches.choose();
         self.held_terminal_keys.clear();
         self.retire_pane_gestures(|_| true);
-        self.streams.clear();
+        self.terminals.retire_all();
         self.terms.clear();
         self.term_errors.clear();
         self.theme_delivery.suspend();
@@ -2937,7 +2926,7 @@ impl Workspace {
         self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
         self.held_terminal_keys.clear();
         self.mouse_reports.forget(|_| true);
-        self.streams.clear();
+        self.terminals.retire_all();
         self.terms.clear();
         self.term_errors.clear();
         self.theme_delivery.attached();
@@ -2959,7 +2948,6 @@ impl Workspace {
         self.tiled_drop_presentation = tiled_drag::Presentation::default();
         self.dim.clear();
         self.settling.clear();
-        self.closed.clear();
         self.drag = None;
         self.tab_reorder.cancel();
         self.hovered_divider = None;
@@ -2969,10 +2957,9 @@ impl Workspace {
         self.typed_by = None;
         self.empty_preedit = EmptyPreedit::Idle;
         self.displayed.reset_switch_admission();
-        self.stream_gen += 1;
-        let (data_tx, data_rx) = mpsc::unbounded_channel();
-        self.data_tx = data_tx;
-        Self::pump_data(self.stream_gen, data_rx, cx);
+        // Lifts the closed blocks too, so a same-ID restore can follow them again.
+        let (inbox, data_rx) = self.terminals.renew_for_switch();
+        Self::pump_data(inbox, data_rx, cx);
         let installed = self.apply_view(view);
         self.take_outcomes();
         self.remember_shown();

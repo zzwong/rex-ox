@@ -241,18 +241,18 @@ impl PaneDrop {
             && ws.last_direct_epoch() == self.connection
             && ws.shown_id() == self.session
             && !ws.was_destroyed()
-            && !ws.closed.contains(&self.source)
+            && !ws.terminals.is_suppressed(&self.source)
             && self.matches_view(ws.snapshot())
     }
 
     fn supported(&self, ws: &Workspace, cross: Option<&CrossPlan>) -> bool {
         if let Some(cross) = cross {
             ws.pane_drop_method_cache().is_some_and(|cache| cache.supports(&cross.placement))
-                && cross.placement.anchor_block().is_none_or(|block| !ws.closed.contains(block))
+                && cross.placement.anchor_block().is_none_or(|block| !ws.terminals.is_suppressed(block))
         } else {
             !self.is_cross_tab()
                 && matches!(&self.route, Route::Tile { block, action, .. }
-                if !ws.closed.contains(block) && action.supported(ws.pane_drop_capabilities()))
+                if !ws.terminals.is_suppressed(block) && action.supported(ws.pane_drop_capabilities()))
         }
     }
 
@@ -416,7 +416,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn tab_drop_supported(&self, window: &str) -> bool {
         Placement::on_tab(self.snapshot(), window).is_some_and(|placement| {
-            placement.anchor_block().is_none_or(|block| !self.closed.contains(block))
+            placement.anchor_block().is_none_or(|block| !self.terminals.is_suppressed(block))
                 && self.pane_drop_method_cache().is_some_and(|cache| cache.supports(&placement))
         })
     }

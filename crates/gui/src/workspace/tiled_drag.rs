@@ -210,7 +210,7 @@ impl Workspace {
 
     pub(crate) fn can_drag_tiled(&self, block: &str) -> bool {
         let caps = self.pane_drop_capabilities();
-        if !(caps.move_block || caps.swap_blocks) || self.closed.contains(block) {
+        if !(caps.move_block || caps.swap_blocks) || self.terminals.is_suppressed(block) {
             return false;
         }
         let Some(window) = self.snapshot().active_window().filter(|w| !zoomed(*w)) else { return false };
@@ -266,7 +266,7 @@ impl Workspace {
             && capture.session == self.shown_id()
             && capture.area == self.stage_area
             && capture.navigation == self.navigation
-            && !self.closed.contains(&capture.source)
+            && !self.terminals.is_suppressed(&capture.source)
             && self.snapshot().window(&capture.window).is_some_and(|w| !zoomed(w) && tiled_contains(w, &capture.source))
     }
 
@@ -455,7 +455,7 @@ impl Workspace {
         let caps = self.pane_drop_capabilities();
         let swap = zone == Zone::Middle && active == capture.window;
         if block == capture.source
-            || self.closed.contains(block)
+            || self.terminals.is_suppressed(block)
             || (active != capture.window && !self.cross_tab_tile_drop_supported())
             || !(if swap { caps.swap_blocks } else { caps.move_block })
         {

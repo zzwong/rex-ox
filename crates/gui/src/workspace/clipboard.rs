@@ -166,7 +166,11 @@ impl Workspace {
             || self.has_waiting_question()
             || self.pending_terminal_link.is_some()
             || self.rename.is_some();
-        if !dialog_open && self.chosen_pane() == Some(block) && !self.was_destroyed() && !self.closed.contains(block) {
+        if !dialog_open
+            && self.chosen_pane() == Some(block)
+            && !self.was_destroyed()
+            && !self.terminals.is_suppressed(block)
+        {
             return true;
         }
         let now = cx.background_executor().now();

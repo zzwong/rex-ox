@@ -153,7 +153,9 @@ impl Workspace {
     /// `None` means we haven't loaded this session's tabs, not that the terminal is gone.
     pub(crate) fn terminal_presence(&self, session: &str, block: &str) -> Option<bool> {
         if session == self.shown_id() {
-            return Some(!self.was_destroyed() && !self.closed.contains(block) && self.is_terminal_block(block));
+            return Some(
+                !self.was_destroyed() && !self.terminals.is_suppressed(block) && self.is_terminal_block(block),
+            );
         }
         let crate::sidebar::SessionTabsState::Loaded { tabs, .. } = self.sidebar_state.tabs_of(session)? else {
             return None;

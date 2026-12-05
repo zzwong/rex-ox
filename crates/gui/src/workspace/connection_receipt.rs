@@ -440,9 +440,9 @@ impl InputObserver for InputBinding {
     }
 }
 
-// A binding belongs to one installed stream in one workspace and stream_gen.
+// A binding belongs to one installed follower in one workspace's inbox.
 // The supervisor holds only a weak probe. Repairing a pane retires its binding
-// even if the same block immediately reopens in the same stream_gen.
+// even if the same block immediately reopens in the same inbox.
 #[derive(Default)]
 pub(super) struct StreamBinding(Arc<Mutex<BoundCapture>>);
 
@@ -758,9 +758,7 @@ impl Workspace {
         self.connection_receipt.generation += 1;
         self.connection_receipt.observer = observer;
         if observer.is_none() {
-            for stream in self.streams.values() {
-                stream.receipt.bind(&rows);
-            }
+            self.terminals.bind_current_receipts(|receipt| receipt.bind(&rows));
             self.connection_receipt.input.bind(self.connection_receipt.generation, &rows);
         }
         recording.replace(Some((rows, expiry)));

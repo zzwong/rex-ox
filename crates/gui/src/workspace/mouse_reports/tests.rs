@@ -4,11 +4,7 @@ use futures::{SinkExt, StreamExt};
 use ghostty_vt::{Terminal, terminal::Options};
 use rex_core::{control::Event, input::TerminalInput, pane::Pane};
 use serde_json::json;
-use tokio::{
-    net::TcpListener,
-    sync::{mpsc, watch},
-    time::timeout,
-};
+use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
@@ -97,7 +93,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                     }
                     terminal.vt_write(b"\x1b[?1006h");
                     ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
-                    ws.streams.insert(block.into(), watch::channel(()).0.into());
+                    ws.terminals.install_test_follower(block);
                 }
                 ws.press_terminal_mouse("b1", PRESS.to_vec(), false).unwrap()
             })

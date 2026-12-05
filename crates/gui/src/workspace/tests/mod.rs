@@ -198,12 +198,14 @@ fn remote_send_key_requires_a_focused_terminal_with_or_without_a_target() {
 }
 
 pub(crate) fn feed_test_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) {
-    ws.streams.entry(block.to_owned()).or_insert_with(|| watch::channel(()).0.into());
+    if !ws.terminals.follows(block) {
+        ws.terminals.install_test_follower(block);
+    }
     ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: bytes.to_vec() });
 }
 
 pub(crate) fn replace_test_terminal_stream(ws: &mut Workspace, block: &str, snapshot: Vec<u8>) {
-    ws.streams.insert(block.to_owned(), watch::channel(()).0.into());
+    ws.terminals.install_test_follower(block);
     ws.on_data(DataMsg::Open { block: block.to_owned(), nonce: 1 });
     ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: snapshot });
 }
@@ -575,7 +577,7 @@ fn skipped_back_preserves_continuity_only_for_a_resumed_client() {
             ws.update(app, |ws, window, cx| {
                 let view = json!({"session_id":"fixture", "revision":7, "windows":[]});
                 assert!(ws.apply_view(view.clone()));
-                let before = ws.stream_gen;
+                let before = ws.terminals.inbox_generation();
                 for (connection, resumed, accepted) in [(2, middle_resumed, false), (3, true, true), (3, true, false)] {
                     let progress = ws.view_progress();
                     ws.on_event(control::Event::Back { connection, resumed }, window, cx);
@@ -586,7 +588,7 @@ fn skipped_back_preserves_continuity_only_for_a_resumed_client() {
                     assert_eq!(ws.snapshot().raw(), &view);
                     let expected_revision = if skipped || middle_resumed { 7 } else { 0 };
                     assert_eq!(ws.view_floor(), expected_revision);
-                    assert_eq!(ws.stream_gen, before + u64::from(!skipped && !middle_resumed));
+                    assert_eq!(ws.terminals.inbox_generation(), before + u64::from(!skipped && !middle_resumed));
                     let current_progress = ws.view_progress();
                     assert_eq!(progress.same_channel(&current_progress), !accepted);
                     assert_eq!(*current_progress.borrow(), expected_revision);
@@ -680,7 +682,7 @@ fn only_a_back_on_the_installed_socket_moves_the_accepted_epoch() {
                 .unwrap();
             let mut peer = Some(peer);
             let mut revision = 6;
-            let mut generation = ws.update(app, |ws, _, _| ws.stream_gen).unwrap();
+            let mut generation = ws.update(app, |ws, _, _| ws.terminals.inbox_generation()).unwrap();
             let steps: [BackStep<'_>; 5] = [
                 (&[true], &[(2, true)], 2, true, false),
                 (&[false], &[(3, false)], 3, false, true),
@@ -711,8 +713,8 @@ fn only_a_back_on_the_installed_socket_moves_the_accepted_epoch() {
                     assert_eq!(ws.incarnation(), incarnation, "step {step}: Back is not an installation");
                     assert_eq!(ws.last_direct_epoch(), 1, "step {step}");
                     assert_eq!(ws.view_floor(), if keeps_floor { revision } else { 0 }, "step {step}");
-                    assert_eq!(ws.stream_gen, generation + u64::from(rotates), "step {step}");
-                    generation = ws.stream_gen;
+                    assert_eq!(ws.terminals.inbox_generation(), generation + u64::from(rotates), "step {step}");
+                    generation = ws.terminals.inbox_generation();
                     assert_eq!(progress.same_channel(&ws.view_progress()), before == accepted, "step {step}");
                     if ws.accepted_epoch() == live {
                         let pinned = ctl.connection_info().map(|info| info.revision);
@@ -746,7 +748,7 @@ fn only_a_back_on_the_installed_socket_moves_the_accepted_epoch() {
             ws.update(app, |ws, window, cx| {
                 ws.on_event(control::Event::Back { connection: 6, resumed: true }, window, cx);
                 assert_eq!((ws.accepted_epoch(), ws.view_floor(), ws.incarnation()), (6, 0, incarnation));
-                assert_eq!(ws.stream_gen, generation + 1);
+                assert_eq!(ws.terminals.inbox_generation(), generation + 1);
             })
             .unwrap();
             ctl.close();

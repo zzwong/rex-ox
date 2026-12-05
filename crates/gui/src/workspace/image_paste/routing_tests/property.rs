@@ -199,7 +199,7 @@ fn image_trace(app: &mut TestApp, seed: u64, end: ImageEnd) {
         workspace
             .update(cx, |ws, window, cx| {
                 peer.install(ws);
-                ws.closed.clear();
+                ws.terminals.lift_test_tombstones();
                 ws.command_in(Command::Paste, window, cx);
             })
             .unwrap();
@@ -214,7 +214,7 @@ fn image_trace(app: &mut TestApp, seed: u64, end: ImageEnd) {
                     crate::workspace::tests::show_test_snapshot(ws, snapshot);
                 }
                 ImageEnd::PaneClosed => {
-                    ws.closed.insert(A.into());
+                    ws.terminals.control_closed(A);
                 }
                 ImageEnd::SessionChanged => crate::workspace::tests::show_test_session(ws, "fixture-other"),
                 ImageEnd::ConnectionChanged => crate::workspace::tests::accept_test_later_handshake(ws),

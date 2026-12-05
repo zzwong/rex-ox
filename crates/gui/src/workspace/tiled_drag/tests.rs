@@ -942,7 +942,7 @@ fn source_close_and_session_switch_cancel_and_keep_the_captured_release() {
             assert!(rx.try_recv().is_err());
 
             ws.update(cx, |ws, _, _| {
-                ws.closed.remove("source");
+                ws.terminals.lift_test_tombstones();
             })
             .unwrap();
             input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);

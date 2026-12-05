@@ -355,10 +355,10 @@ impl Workspace {
             .windows()
             .filter_map(|w| Some((w.id()?, w)))
             .flat_map(|(id, w)| w.blocks().filter_map(move |b| Some((b.id()?, id))))
-            .filter(|(b, _)| !self.closed.contains(*b))
+            .filter(|(b, _)| !self.terminals.is_suppressed(b))
             .collect();
         let blocks: Vec<_> = block_tabs.keys().map(|b| (*b).to_owned()).collect();
-        let focused = self.focused_block().filter(|id| !self.closed.contains(id));
+        let focused = self.focused_block().filter(|id| !self.terminals.is_suppressed(id));
         let sessions: Vec<_> = self.sessions.entries.iter().map(|e| e.id.clone()).collect();
         let mut tabs: HashMap<String, Vec<String>> = self
             .sessions
@@ -419,7 +419,7 @@ impl Workspace {
         {
             return Err(refused("The window is changing its focused pane."));
         }
-        if focus_relative && self.focused_block().is_some_and(|id| self.closed.contains(&id)) {
+        if focus_relative && self.focused_block().is_some_and(|id| self.terminals.is_suppressed(&id)) {
             return Err(refused(MOVED));
         }
         if scope == Some(Scope::Pane)

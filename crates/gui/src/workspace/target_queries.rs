@@ -80,7 +80,7 @@ impl Workspace {
     }
 
     pub(super) fn pane_is_closed(&self, id: &str) -> bool {
-        self.closed.contains(id)
+        self.terminals.is_suppressed(id)
     }
 
     pub(crate) fn was_destroyed(&self) -> bool {

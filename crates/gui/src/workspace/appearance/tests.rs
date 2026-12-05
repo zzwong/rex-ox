@@ -244,7 +244,7 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                         {"block_id":"other", "flavor":"custom"}
                     ]}]}]}),
                 );
-                ws.closed.insert("closed".into());
+                ws.terminals.control_closed("closed");
                 ws.theme_delivery.attached();
                 ws.preview_theme(Some(Theme::paper()), cx);
                 let mut draft = Theme::paper();

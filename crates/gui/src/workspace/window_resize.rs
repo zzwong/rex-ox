@@ -217,7 +217,7 @@ mod tests {
                             ResizeFixture::ConfirmedLayout(view.clone()).install(ws, &ctl);
                             ws.ordered_tx = Some(ordered);
                             for block in blocks {
-                                ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
+                                ws.terminals.install_test_follower(block);
                             }
                         })
                         .unwrap();
@@ -371,7 +371,7 @@ mod tests {
                             ws.settings.smooth_terminal_resizing = false;
                             ResizeFixture::ConfirmedLayout(view).install(ws, &ctl);
                             for block in blocks {
-                                ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
+                                ws.terminals.install_test_follower(block);
                             }
                         })
                         .unwrap();
@@ -480,7 +480,7 @@ mod tests {
                             ws.settings.toolbar_layout = ToolbarLayout::Above;
                             ws.settings.smooth_terminal_resizing = false;
                             ResizeFixture::ShownLayout(view).install(ws, &ctl);
-                            ws.streams.insert("pane".into(), tokio::sync::watch::channel(()).0.into());
+                            ws.terminals.install_test_follower("pane");
                         })
                         .unwrap();
                     draw(cx);
@@ -568,7 +568,7 @@ mod tests {
                             ws.settings.toolbar_layout = ToolbarLayout::Left;
                             ws.settings.smooth_terminal_resizing = false;
                             ResizeFixture::ShownLayout(view).install(ws, &ctl);
-                            ws.streams.insert("pane".into(), tokio::sync::watch::channel(()).0.into());
+                            ws.terminals.install_test_follower("pane");
                         })
                         .unwrap();
                     draw(cx);

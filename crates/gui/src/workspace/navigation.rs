@@ -360,7 +360,7 @@ impl Workspace {
         (!self.was_destroyed()
             && self.last_direct_epoch() == self.accepted_epoch()
             && self.current_control(self.accepted_epoch())
-            && !self.closed.contains(&here.pane)
+            && !self.terminals.is_suppressed(&here.pane)
             && self.snapshot().block(&here.pane).is_some())
         .then_some(here)
     }

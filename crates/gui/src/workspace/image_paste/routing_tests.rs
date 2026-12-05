@@ -863,11 +863,11 @@ fn late_clipboard_results_are_dropped_after_pane_connection_or_owner_changes() {
                     workspace
                         .update(cx, |ws, window, cx| {
                             peer.install(ws);
-                            ws.closed.clear();
+                            ws.terminals.lift_test_tombstones();
                             ws.command_in(Command::Paste, window, cx);
                             match changed {
                                 "pane" => {
-                                    ws.closed.insert(A.into());
+                                    ws.terminals.control_closed(A);
                                 }
                                 "connection" => crate::workspace::tests::accept_test_later_handshake(ws),
                                 "control" => reinstall_test_control_at_accepted_epoch(ws),
@@ -1290,7 +1290,7 @@ fn start_ordered(ws: &mut Workspace, ctl: &Control) {
     let (tx, rx) = crate::workspace::ordered_queue::channel();
     ws.ordered_tx = Some(tx);
     for block in [A, B] {
-        ws.streams.insert(block.into(), tokio::sync::watch::channel(()).0.into());
+        ws.terminals.install_test_follower(block);
     }
     let attachments = crate::workspace::Attachments::new(ctl.clone(), ws.accepted_epoch(), SESSION.into());
     ws.rt.spawn(crate::workspace::ordered_queue::run_ordered(
@@ -2467,7 +2467,7 @@ fn a_same_socket_session_switch_cancels_the_queued_paste_and_rejects_a_late_view
                         new_view["revision"] = json!(3);
                         // Reuse the IDs so validating only the block or socket would redirect the paste.
                         for id in [A, B] {
-                            ws.streams.insert(id.into(), tokio::sync::watch::channel(()).0.into());
+                            ws.terminals.install_test_follower(id);
                         }
                         ws.theme_delivery.suspend();
                         ws.on_msg(Msg::View { control_id, connection, session: NEXT.into(), view: new_view }, cx);
@@ -2503,7 +2503,7 @@ fn an_early_view_is_enough_even_if_the_recovery_read_fails() {
                     view["windows"][0]["focused_block_id"] = json!(B);
                     view["revision"] = json!(2);
                     for id in [A, B] {
-                        ws.streams.insert(id.into(), tokio::sync::watch::channel(()).0.into());
+                        ws.terminals.install_test_follower(id);
                     }
                     ws.on_msg(
                         Msg::View { control_id: ws.incarnation(), connection, session: SESSION.into(), view },

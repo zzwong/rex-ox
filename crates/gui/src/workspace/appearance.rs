@@ -137,7 +137,7 @@ impl Workspace {
         let blocks: Vec<String> = session::blocks(self.snapshot().raw())
             .filter(|b| session::is_terminal(b))
             .filter_map(|b| b["block_id"].as_str())
-            .filter(|b| !self.closed.contains(*b))
+            .filter(|b| !self.terminals.is_suppressed(b))
             .map(str::to_owned)
             .collect();
         self.theme_delivery.enqueue(

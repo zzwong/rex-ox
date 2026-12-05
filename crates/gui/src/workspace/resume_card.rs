@@ -301,7 +301,7 @@ impl Workspace {
             return None;
         }
         let tab = self.snapshot().active_window()?;
-        if self.closed.contains(block)
+        if self.terminals.is_suppressed(block)
             || !tab.blocks().any(|b| b.id() == Some(block) && rex_core::session::is_terminal(b.raw()))
         {
             return None;

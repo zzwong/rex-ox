@@ -531,7 +531,7 @@ impl Workspace {
                     return None;
                 }
                 ready = match ready.take() {
-                    Some(Ok(Ready::Forwarded(url, forward))) if !ws.closed.contains(&forward.tunnel.block) => {
+                    Some(Ok(Ready::Forwarded(url, forward))) if !ws.terminals.is_suppressed(&forward.tunnel.block) => {
                         let block = forward.tunnel.block.clone();
                         provisional = Some(block.clone());
                         ws.forwards.push(*forward);

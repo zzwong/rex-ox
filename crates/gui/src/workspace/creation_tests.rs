@@ -26,7 +26,7 @@ fn switch_input_survives_a_lost_attach_reply_without_resending_unanswered_input(
         let mut view = ws.snapshot().raw().clone();
         view["session_id"] = json!(session);
         view["revision"] = json!(2);
-        ws.streams.insert("b1".into(), watch::channel(()).0.into());
+        ws.terminals.install_test_follower("b1");
 
         ws.send_key(rex_core::keys::RexKey::typed('x'), cx);
         let unanswered = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });

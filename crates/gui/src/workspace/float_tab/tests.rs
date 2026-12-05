@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use gpui_kit::{App, WindowHandle, point, px};
 use rex_core::control::Control;
-use tokio::{net::TcpListener, runtime::Runtime, sync::watch, task::JoinHandle, time};
+use tokio::{net::TcpListener, runtime::Runtime, task::JoinHandle, time};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
@@ -239,7 +239,7 @@ impl Fixture {
                 ws.switches = Default::default();
                 ws.tab_transfers = Default::default();
                 ws.tab_reorder = Default::default();
-                ws.closed.clear();
+                ws.terminals.lift_test_tombstones();
                 ws.history = Default::default();
                 ws.history.note(Some(Location::new(SESSION, "dest", "anchor")));
                 ws.history.note(Some(Location::new(SESSION, active, if active == "dest" { "anchor" } else { "pane" })));
@@ -249,7 +249,7 @@ impl Fixture {
                 ws.settings.autobalance_splits = true;
                 ws.autobalance = Default::default();
                 for pane in ["pane", "anchor", "keeper", "elsewhere", "extra", "third", "previously-closed"] {
-                    ws.streams.insert(pane.into(), watch::channel(()).0.into());
+                    ws.terminals.install_test_follower(pane);
                 }
                 ws.autobalance_view();
                 ws.incarnation()
@@ -578,7 +578,7 @@ fn a_peer_edit_to_the_source_or_float_stops_the_next_split_move() {
             match change {
                 "add" => {
                     ws.update(app, |ws, _, _| {
-                        ws.streams.insert("previously-closed".into(), watch::channel(()).0.into());
+                        ws.terminals.install_test_follower("previously-closed");
                     })
                     .unwrap();
                     let tiles = &mut tab(&mut changed, "source")["layers"][0];
@@ -800,7 +800,7 @@ fn observed_peer_conflicts_between_each_read_and_write_stop_the_job() {
                         "add" => {
                             // The new pane's follower is independent of the job's requests.
                             ws.update(app, |ws, _, _| {
-                                ws.streams.insert("extra".into(), watch::channel(()).0.into());
+                                ws.terminals.install_test_follower("extra");
                             })
                             .unwrap();
                             if moved {

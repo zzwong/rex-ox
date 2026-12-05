@@ -88,7 +88,7 @@ fn with_fixture(name: &str, test: impl FnOnce(&mut Fixture, &mut TestApp)) {
                     blocks.push(b2);
                     crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     for block in ["b1", "b2"] {
-                        ws.streams.insert(block.to_owned(), tokio::sync::watch::channel(()).0.into());
+                        ws.terminals.install_test_follower(block);
                     }
                 })
                 .unwrap();
