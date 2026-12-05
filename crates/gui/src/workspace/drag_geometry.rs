@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use gpui_kit::{App, Bounds, Pixels, Point, Size, Window};
+use gpui_kit::{App, Bounds, Pixels, Point, Window};
 use rex_core::control;
 use serde_json::Value;
 
@@ -21,19 +21,25 @@ pub(crate) struct GeometryCapture {
     pub other_button_released: bool,
 }
 
-#[cfg(feature = "terminal-bench")]
 impl GeometryCapture {
     pub(crate) fn gesture(&self) -> &Gesture {
         &self.gesture
     }
+
+    pub(crate) fn layer(&self) -> Option<&str> {
+        match &self.target {
+            Target::Layer(layer) => Some(layer),
+            Target::Split { .. } => None,
+        }
+    }
 }
 
 #[derive(PartialEq)]
-pub(super) struct StageFrame(Bounds<Pixels>, Size<Pixels>, f32);
+pub(super) struct StageFrame(Bounds<Pixels>, Bounds<Pixels>, f32);
 
 impl StageFrame {
     fn of(window: &Window) -> Self {
-        Self(window.bounds(), window.viewport_size(), window.scale_factor())
+        Self(window.bounds(), crate::chrome::visible_frame(window), window.scale_factor())
     }
 }
 
@@ -52,7 +58,7 @@ impl Workspace {
         (!self.was_destroyed() && self.last_direct_epoch() == connection).then_some((connection, id))
     }
 
-    pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
+    pub(crate) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
         if self.surface.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
             self.surface.stage_frame = None;
             return self.cancel_tiled_drag() | self.cancel_geometry_capture();
@@ -97,6 +103,14 @@ impl Workspace {
             && (!self.presenters.has_assignments()
                 || (self.surface.stage_window.as_deref() == Some(&capture.window)
                     && !self.stage_lent_layers(&capture.window).contains(layer.as_str())))
+    }
+
+    pub(crate) fn current_header_float(&self, capture: &GeometryCapture, block: &str) -> Option<crate::split::Float> {
+        let tab = self.snapshot().window(&capture.window)?;
+        self.geometry_placement(tab, &HashMap::new())
+            .floats
+            .into_iter()
+            .find(|card| Some(card.layer.as_str()) == capture.layer() && card.blocks.iter().any(|b| b == block))
     }
 
     pub(crate) fn has_geometry_sample(&self, capture: &GeometryCapture) -> bool {
@@ -265,7 +279,13 @@ impl Workspace {
             .window(old_window)
             .map(|window| self.geometry_placement(window, &HashMap::new()))
             .unwrap_or_default();
-        if capture.is_some_and(|capture| !current_tab || !canonical.target_visible(&capture.target)) {
+        if capture.is_some_and(|capture| {
+            !current_tab || !canonical.target_visible(&capture.target) || matches!(
+                &self.surface.drag,
+                Some(Drag::Float { header: Some(header), .. })
+                    if canonical.float_of(&header.block).is_none_or(|card| Some(card.layer.as_str()) != capture.layer())
+            )
+        }) {
             self.cancel_geometry_capture();
         }
         let floor = self.view_floor();

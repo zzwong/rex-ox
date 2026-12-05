@@ -15,6 +15,59 @@ mod commands;
 mod key_release;
 
 #[::core::prelude::v1::test]
+fn pane_drop_preserves_integer_cell_grids_at_fractional_x11_scale() {
+    use crate::settings::CharacterSpacingUnit;
+
+    with_test_workspace(
+        module_path!(),
+        "pane_drop_preserves_integer_cell_grids_at_fractional_x11_scale",
+        |owner, cx| {
+            owner
+                .update(cx, |ws, window, _| {
+                    let sizing = PaneDropSizing {
+                        scale: 1.5,
+                        x11: true,
+                        client_frame: true,
+                        insets: Edges::all(8.),
+                        header: 0.,
+                    };
+                    let mut settings = ws.settings.clone();
+                    settings.character_spacing_unit = CharacterSpacingUnit::Pixels;
+                    for (font_size, spacing) in [(8., -5), (14., 0)] {
+                        settings.character_spacing_px = spacing;
+                        let mut metrics =
+                            Metrics::measure(window.text_system(), crate::stage::FONT_FAMILY, font_size, &settings);
+                        metrics.pad_x = 2.;
+                        metrics.pad_y = 2.;
+                        assert_eq!(metrics.cell_w.as_f32().fract(), 0.);
+                        assert_eq!(metrics.line_h.as_f32().fract(), 0.);
+                        if spacing < 0 {
+                            assert_eq!(metrics.cell_w, px(1.));
+                        }
+                        for width in [101.1, 100.99, 4. + 24. * metrics.cell_w.as_f32() - 0.01] {
+                            let card =
+                                Bounds::new(Point::default(), size(px(width), px(32. + 9. * metrics.line_h.as_f32())));
+                            let grid = metrics.grid_for(card, crate::header::HEADER);
+                            let request = sizing.outer_size(card, &metrics, grid).expect("a matching X11 request");
+                            let device = request.to_device_pixels(1.5);
+                            // Each side uses 30 device pixels for the shadow and one for the border.
+                            // The title strip uses 54; the stage subtracts another 16 logical pixels per axis.
+                            let stage = (device - size(DevicePixels(62), DevicePixels(116))).to_pixels(1.5)
+                                - size(px(16.), px(16.));
+                            assert_eq!(metrics.grid_for(Bounds::new(Point::default(), stage), 0.), grid);
+                            if spacing < 0 && width == 101.1 {
+                                assert_eq!(grid.0, 97);
+                                assert_eq!(device.width, DevicePixels(238));
+                            }
+                        }
+                    }
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn pane_windows_require_a_revision_with_qualified_addressed_keys() {
     assert!(!pane_window_revision(None));
     for revision in 19..=31 {

@@ -45,6 +45,8 @@ pub(crate) fn watch_window_buttons(window: &Window) {
     window.observe_button_layout_changed(|window, _| window.refresh()).detach();
 }
 
+pub(super) type WindowSizeIntent = fn(&mut Window, &mut App);
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ButtonGroup([Option<WindowButton>; MAX_BUTTONS_PER_SIDE]);
 
@@ -61,7 +63,7 @@ impl ButtonGroup {
     }
 
     pub fn render(self, theme: &Theme, window: &Window) -> Option<Div> {
-        self.render_named(theme, window, None, None)
+        self.render_named(theme, window, None, None, None)
     }
 
     pub(crate) fn render_named(
@@ -70,11 +72,19 @@ impl ButtonGroup {
         window: &Window,
         prefix: Option<&str>,
         tight_width: Option<Pixels>,
+        on_resize: Option<WindowSizeIntent>,
     ) -> Option<Div> {
         (self.count() > 0).then(|| {
             div().flex().flex_shrink_0().when(tight_width.is_none(), |d| d.gap(px(6.0)).ml(px(6.0))).children(
                 self.0.into_iter().flatten().map(|button| {
-                    window_button(button, theme, window.is_maximized(), prefix, tight_width.unwrap_or(px(26.0)))
+                    window_button(
+                        button,
+                        theme,
+                        window.is_maximized(),
+                        prefix,
+                        tight_width.unwrap_or(px(26.0)),
+                        on_resize,
+                    )
                 }),
             )
         })
@@ -115,6 +125,7 @@ fn window_button(
     maximized: bool,
     prefix: Option<&str>,
     width: Pixels,
+    on_resize: Option<WindowSizeIntent>,
 ) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
         let hover = if danger { theme.danger } else { theme.raised };
@@ -154,7 +165,12 @@ fn window_button(
         }
         WindowButton::Maximize => {
             button("max", WindowControlArea::Max, if maximized { IconName::Copy } else { IconName::Square }, false)
-                .on_click(|_, w, _| w.zoom_window())
+                .on_click(move |_, w, cx| {
+                    if let Some(on_resize) = on_resize {
+                        on_resize(w, cx);
+                    }
+                    w.zoom_window();
+                })
         }
         WindowButton::Close => {
             button("close", WindowControlArea::Close, IconName::X, true).on_click(|_, window, cx| {
@@ -241,7 +257,18 @@ pub fn window_frame(
     insets: Edges<Pixels>,
     window: &mut Window,
 ) -> AnyElement {
-    window_frame_with_top_resize(content, theme, decorations, insets, RESIZE_INNER, window)
+    window_frame_on_resize(content, theme, decorations, insets, window, None)
+}
+
+pub(crate) fn window_frame_on_resize(
+    content: Stateful<Div>,
+    theme: &Theme,
+    decorations: Decorations,
+    insets: Edges<Pixels>,
+    window: &mut Window,
+    on_resize: Option<WindowSizeIntent>,
+) -> AnyElement {
+    window_frame_with_top_resize(content, theme, decorations, insets, RESIZE_INNER, window, on_resize)
 }
 
 pub(super) fn window_frame_with_top_resize(
@@ -251,6 +278,7 @@ pub(super) fn window_frame_with_top_resize(
     insets: Edges<Pixels>,
     top_resize_inner: f32,
     window: &mut Window,
+    on_resize: Option<WindowSizeIntent>,
 ) -> AnyElement {
     let Decorations::Client { tiling } = decorations else {
         return content.into_any_element();
@@ -294,6 +322,9 @@ pub(super) fn window_frame_with_top_resize(
     let edge = |id: &'static str, which: ResizeEdge, cursor: CursorStyle| {
         div().id(id).absolute().cursor(cursor).on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
+            if let Some(on_resize) = on_resize {
+                on_resize(window, cx);
+            }
             window.start_window_resize(which);
         })
     };

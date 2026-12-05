@@ -4,7 +4,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from float_drag_out import classify, relative_layout
+from float_drag_out import CASES, check_placement, classify, first_window_grid, opens_pane_window, relative_layout
+from smoke import Rect
 
 
 def event(kind, position, *, outside=False, surface=7, decision=None):
@@ -66,6 +67,30 @@ class FloatReleaseTests(unittest.TestCase):
     def test_tab_trace_does_not_qualify_a_float_header(self):
         tab = {**self.press, "event": "press-toolbar"}
         self.assertEqual(classify([tab, self.away, self.release], self.target)["outcome"], "unknown-source")
+
+
+class PaneWindowTests(unittest.TestCase):
+    def test_first_window_grid_does_not_use_the_source_preview_or_a_later_layout(self):
+        trace = ("1 size-layout 11 pane 20x5 180x110 36\n"
+                 "2 size-layout 12 other 80x10 610x130 0\n"
+                 "3 size-layout 12 pane 11x2 110x60 0\n"
+                 "4 size-layout 12 pane 20x5 180x110 0\n")
+        self.assertEqual(first_window_grid(trace, 11, "pane"), (11, 2))
+        self.assertIsNone(first_window_grid(trace, 11, "absent"))
+
+    def test_only_outside_release_opens_a_pane_window(self):
+        self.assertEqual({case for case in CASES if opens_pane_window(case, False)},
+                         {"left", "right", "top", "bottom", "edge", "across-other"})
+        self.assertFalse(any(opens_pane_window(case, True) for case in CASES))
+
+    def test_x11_placement_checks_the_release_and_accepts_screen_edge_clamping(self):
+        screen = (1600, 1000)
+        self.assertTrue(check_placement(Rect(642, 277, 320, 300), (800, 300), screen))
+        self.assertTrue(check_placement(Rect(2, 0, 320, 300), (20, 2), screen))
+        self.assertTrue(check_placement(Rect(1282, 700, 320, 300), (1598, 998), screen))
+        self.assertFalse(check_placement(Rect(1282, 920, 320, 300), (1598, 998), screen))
+        self.assertFalse(check_placement(Rect(642, 277, 320, 300), (1200, 300), screen))
+        self.assertFalse(check_placement(Rect(2, -50, 320, 300), (20, 2), screen))
 
 
 class FloatLayoutTests(unittest.TestCase):

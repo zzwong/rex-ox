@@ -10,6 +10,7 @@ use crate::{
 
 use super::{
     Drag, EmptyPreedit, TypedBy, Workspace, drag_geometry, mouse_reports, pane_gestures,
+    presenter_window::DropSizeHold,
     presenters::{Scope, Token},
     shell_creation::MainTabCreation,
     terminal_keys, tiled_drag, window_resize,
@@ -67,6 +68,7 @@ pub struct Surface {
     pub(crate) tiled_drop_presentation: tiled_drag::Presentation,
     pub(super) drag_previews: drag_geometry::Previews,
     pub(super) window_resize_sample: Option<window_resize::WindowSample>,
+    pub(super) drop_size_hold: Option<DropSizeHold>,
 
     // Painted state
     /// Panes where they were last drawn.
@@ -225,6 +227,7 @@ impl Surface {
             stage_area: Bounds::default(),
             stage_frame: None,
             window_resize_sample: None,
+            drop_size_hold: None,
             stage_zoom: None,
             copy: None,
             typed_by: None,

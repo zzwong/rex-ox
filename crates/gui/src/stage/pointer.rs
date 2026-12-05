@@ -16,7 +16,9 @@ use rex_core::pane::{MouseHit, PanePoint, Wheel};
 
 use crate::{
     contextmenu::Entry,
-    drag_resize::{Target, divider_geometry, float_drag_start, float_geometry},
+    drag_resize::{
+        FloatHeaderRelease, Target, divider_geometry, float_drag_start, float_geometry, float_header_release,
+    },
     float_resize::{self, FloatDrag},
     float_shelf::{Press as ShelfPress, Release as ShelfRelease, Target as ShelfTarget},
     header,
@@ -444,7 +446,7 @@ impl Workspace {
                             // Wayland can clear its only pressed-button slot on another button's release.
                             capture.other_button_released = true;
                         }
-                        let geometry_released = ws.release_geometry_drag(ev, cx);
+                        let geometry_released = ws.release_geometry_drag(ev, window, cx);
                         let report_released = !geometry_released && ws.release_mouse_report(ev);
                         if geometry_released || (report_released && ev.modifiers.control && ws.surface.drag.is_none()) {
                             ws.update_release_hover(ev, stage_hovered, cx);
@@ -791,17 +793,34 @@ impl Workspace {
                     let Some(capture) = self.geometry_capture(Target::Layer(f.layer.clone()), ev.position, cx) else {
                         return;
                     };
-                    let block = block.or_else(|| f.blocks.first().cloned());
                     let animation_target = (!resize_enabled).then_some(f.bounds);
                     let start = float_drag_start(f.wire_bounds, f_b, capture.area, animation_target);
+                    let block = block.or_else(|| f.blocks.first().cloned());
                     let header =
-                        (action == FloatDrag::Move && on_header.is_some()).then(float_resize::HeaderDrag::default);
+                        block.as_ref().filter(|_| action == FloatDrag::Move && on_header.is_some()).map(|block| {
+                            let drop = if main
+                                && !self.geometry_previews().contains_key(&Target::Layer(f.layer.clone()))
+                                && self.current_header_float(&capture, block).as_ref() == Some(f)
+                                && f_b == f.bounds
+                            {
+                                self.settled_float_size(block, f_b, window).map(|size| float_resize::HeaderDrop {
+                                    wire: f.wire_bounds,
+                                    drawn: f_b,
+                                    size,
+                                })
+                            } else {
+                                None
+                            };
+                            float_resize::HeaderDrag { block: block.clone(), drop, preview: None }
+                        });
+                    // Only a main-window header drop can lend the card without selecting it on Rex.
+                    let focus_now = if main && header.is_some() { None } else { block };
                     #[cfg(feature = "terminal-bench")]
                     if header.is_some() {
                         crate::terminal_bench::tab_drag::press_float_header(window, ev.position);
                     }
                     self.surface.drag = Some(Drag::Float { start, action, capture, header });
-                    if let Some(b) = block {
+                    if let Some(b) = focus_now {
                         self.focus_pane(&b, cx);
                     }
                     self.redraw_entered_stage(cx);
@@ -1107,11 +1126,40 @@ impl Workspace {
         }
     }
 
-    fn release_geometry_drag(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) -> bool {
+    fn release_geometry_drag(&mut self, ev: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         if ev.button != MouseButton::Left || self.surface.drag.as_ref().and_then(Drag::geometry_capture).is_none() {
             return false;
         }
-        self.sample_geometry_drag(ev.position, true, cx);
+        if self.geometry_bounds_changed(window) {
+            return true;
+        }
+        if let Some(Drag::Float { header: Some(header), capture, .. }) = &self.surface.drag {
+            let release = float_header_release(capture.gesture(), ev.position, crate::chrome::visible_frame(window));
+            if release.is_none()
+                || !self.geometry_capture_is_current(capture)
+                || self.current_header_float(capture, &header.block).is_none()
+            {
+                self.cancel_geometry_capture();
+                self.redraw_entered_stage(cx);
+                return true;
+            }
+            let main = self.stage_input_in(window);
+            if release == Some(FloatHeaderRelease::Outside) && main {
+                let (capture, header) = (capture.clone(), header.clone());
+                // Discard the local move. The starting wire bounds were never overwritten.
+                self.cancel_geometry_capture();
+                self.show_dragged_pane_window(&capture, &header, ev.position, window, cx);
+                self.redraw_entered_stage(cx);
+            } else {
+                if main {
+                    let block = header.block.clone();
+                    self.focus_pane(&block, cx);
+                }
+                self.sample_geometry_drag(ev.position, true, cx);
+            }
+        } else {
+            self.sample_geometry_drag(ev.position, true, cx);
+        }
         true
     }
 

@@ -1167,16 +1167,23 @@ tools/lab/float_drag_out.py float-x24 --bin target/debug/rex-gui \
 
 Repeat on native Wayland with `--backend gnome`, and on both backends with
 stable 1.0.1 at `--revision 30` without the cap. `--window-state maximized`
-is GNOME-only. `--clip` is X11-only and records the passing `return` and
-`escape` cases in `--shots`. Use `--split` for a split float or repeat
-`--case` to select individual gestures.
+is GNOME-only. `--clip` is X11-only and records passing drag-out,
+out-and-back or Escape cases in `--shots`. Repeat `--case` to select
+individual gestures. `--trace-only` checks a baseline that only moves the
+card; `--split` requires that mode. Use `--undersized --case right` to
+check a card whose held preview grows beyond its settled size.
 
 This driver checks the release event's own window-local position, not the
-last motion. A second client reads the layer bounds, and the driver counts
-layer resizes and checks every fixture PTY's grid and input. A header drag
-moves the card locally while held and commits one bounds update on release.
-An outside release still moves the card; it does not open a window. Escape
-must restore the original card position before the button is released. The
+last motion. An inside release commits one bounds update. An outside
+release lends the pane to its own window without a bounds, focus, ownership
+or PTY resize request. The sizing hold ends on Restore or on a fresh-client
+reconnect that retires the window. An automatic return after a settled misfit
+also ends the hold. Main then sizes the pane normally, including claiming it
+if vacant. The outside fixture keeps the owner and Main geometry unchanged
+and starts with the tiled pane focused; a second client checks the view,
+including its revision, and the driver checks each PTY’s grid and input through
+open and Restore. Escape restores the original card position before the button
+is released. The
 later motion and release must not move the card, write bounds, or send any
 bytes to the PTYs. In `escape-over-tile`, the pointer returns over a tiled
 pane with all-motion mouse reporting enabled before the button is released.

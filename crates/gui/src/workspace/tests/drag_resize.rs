@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod float_edges;
+mod float_window;
 
 const CONTROL_ID: u64 = 17;
 const SESSION: &str = "s";

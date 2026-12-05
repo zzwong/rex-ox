@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Drag a floating pane’s header outside the main window to show the pane in its own window without moving its card.
 - Drag a tab chip or sidebar row outside the window and release to show that tab in its own window without moving it to another session.
 - Click a localhost link in a remote terminal to forward the port and open it on this computer.
 - Drop up to 16 files onto a local or remote terminal pane to insert their paths without pressing Enter. Drops that include a folder still ask before copying to a remote pane's folder.

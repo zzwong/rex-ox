@@ -18,7 +18,7 @@ use crate::{
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
     split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
-    workspace::{Drag, Workspace},
+    workspace::{Drag, DropFitSample, Workspace},
 };
 
 use super::{FONT_FAMILY, Ghost, Paper, RADIUS, ScrollRoute, StageHits};
@@ -281,6 +281,11 @@ impl Metrics {
         let w = (b.size.width.as_f32() - 2.0 * self.pad_x).max(0.0);
         let h = (b.size.height.as_f32() - top_inset - 2.0 * self.pad_y).max(0.0);
         ((w / self.cell_w.as_f32()).floor() as u16, (h / self.line_h.as_f32()).floor() as u16)
+    }
+
+    /// Programs that size images by cell get device pixels.
+    pub(crate) fn device_cell(&self, scale: f32) -> (u32, u32) {
+        ((self.cell_w.as_f32() * scale).round() as u32, (self.line_h.as_f32() * scale).round() as u32)
     }
 
     /// Minimum pixel width and height that fit [`MIN_PANE_COLS`] × [`MIN_PANE_ROWS`]
@@ -790,8 +795,25 @@ impl Workspace {
         let grid_for = |placement: &Placement, block: &str, rect| {
             metrics.grid_for(rect, header::pane_inset(placement, block, rect, header_mode))
         };
-        // Programs that size images by cell get device pixels.
-        let cell = ((metrics.cell_w.as_f32() * scale).round() as u32, (metrics.line_h.as_f32() * scale).round() as u32);
+        let cell = metrics.device_cell(scale);
+        let hold_size = self.holds_drop_size();
+        if hold_size {
+            // A peer may be drawing a different grid from this client's last requested size.
+            let sample = placement.panes.iter().find_map(|(block, rect)| {
+                let terminal = self.terminals.get(block)?.pane.terminal()?;
+                let required = (terminal.cols().ok()?, terminal.rows().ok()?);
+                let available = grid_for(&placement, block, *rect);
+                (available.0 < required.0 || available.1 < required.1).then(|| DropFitSample {
+                    available,
+                    required,
+                    // A configure can change the extent without crossing a cell boundary.
+                    extent: ((rect.size.width.as_f32() * scale).round(), (rect.size.height.as_f32() * scale).round()),
+                    cell,
+                    scale,
+                })
+            });
+            self.check_drop_grid_fit(sample, cx);
+        }
         if area.is_empty() {
             self.cancel_stage_sizes();
         }
@@ -827,25 +849,21 @@ impl Workspace {
             }
             // A locally moved card can differ in size if it started clipped.
             let (cols, rows) = grid_for(&placement, block, *rect);
-            if !area.is_empty()
+            let offers_size = !area.is_empty()
                 && self.offers_stage_size(block)
                 && !sized_from_confirmed.contains(block.as_str())
-                && !self.held_float_affects_pane(&placement, block)
-            {
-                #[cfg(feature = "terminal-bench")]
-                if crate::terminal_bench::presenter_sizes() {
-                    let inset = header::pane_inset(&placement, block, *rect, header_mode);
-                    crate::terminal_bench::presenter_size_event(
-                        "layout",
-                        window.window_handle().window_id(),
-                        block,
-                        format_args!(
-                            "{cols}x{rows} {}x{} {inset}",
-                            rect.size.width.as_f32(),
-                            rect.size.height.as_f32()
-                        ),
-                    );
-                }
+                && !self.held_float_affects_pane(&placement, block);
+            #[cfg(feature = "terminal-bench")]
+            if (offers_size || (hold_size && !area.is_empty())) && crate::terminal_bench::presenter_sizes() {
+                let inset = header::pane_inset(&placement, block, *rect, header_mode);
+                crate::terminal_bench::presenter_size_event(
+                    "layout",
+                    window.window_handle().window_id(),
+                    block,
+                    format_args!("{cols}x{rows} {}x{} {inset}", rect.size.width.as_f32(), rect.size.height.as_f32()),
+                );
+            }
+            if offers_size {
                 self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
             }
             if placement.float_of(block).is_some_and(|f| restored.contains(&f.layer)) {

@@ -5,12 +5,22 @@ use gpui_kit::{Bounds, CursorStyle, Pixels, Point, point, px};
 use crate::{
     float_shelf::FloatShelf,
     split::{Float, Placement},
+    term::TerminalSize,
 };
 
-#[derive(Default)]
+#[derive(Clone)]
 pub struct HeaderDrag {
-    // A held header moves locally so Escape never has to undo a server write.
+    pub(crate) block: String,
+    pub(crate) drop: Option<HeaderDrop>,
+    // Neither cancelling nor opening a window should have to undo a server write.
     pub(crate) preview: Option<[f64; 4]>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HeaderDrop {
+    pub(crate) wire: [f64; 4],
+    pub(crate) drawn: Bounds<Pixels>,
+    pub(crate) size: TerminalSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

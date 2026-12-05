@@ -101,7 +101,7 @@ mod presenter_frames;
 mod presenter_layout;
 mod presenter_window;
 mod presenters;
-pub(crate) use presenter_window::CloseTicket;
+pub(crate) use presenter_window::{CloseTicket, DropFitSample};
 pub(crate) use presenters::Token as PresenterToken;
 mod remote_control;
 pub(crate) mod resume_card;

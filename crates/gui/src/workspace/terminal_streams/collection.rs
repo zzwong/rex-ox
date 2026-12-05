@@ -261,10 +261,16 @@ impl TerminalStreams {
         (state.visible && state.key == key).then_some((state.handoff, state.location))
     }
 
-    pub(super) fn finish_size_handoff(&mut self, block: &str) {
+    pub(in crate::workspace) fn finish_size_handoff(&mut self, block: &str) {
         if let Some(state) = self.size_presenters.get_mut(block) {
             state.handoff = false;
         }
+    }
+
+    pub(in crate::workspace) fn size_is_settled(&self, block: &str, key: SurfaceKey, size: TerminalSize) -> bool {
+        self.size_offer(block, key).is_some_and(|(handoff, _)| !handoff)
+            && !self.settling.contains_key(block)
+            && self.get(block).and_then(Term::requested_size) == Some(size)
     }
 
     pub(super) fn awaits_size_wake(&self, block: &str, wake: u64) -> bool {

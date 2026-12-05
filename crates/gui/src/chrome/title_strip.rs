@@ -2,7 +2,11 @@ use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
 
-use super::{client_frame_insets, command_tip, frame::window_drag, frame_viewport, icon_button};
+use super::{
+    client_frame_insets, command_tip,
+    frame::{WindowSizeIntent, window_drag},
+    frame_viewport, icon_button,
+};
 use crate::{
     icons::{IconName, compact, icon},
     settings::ToolbarBehavior,
@@ -20,14 +24,15 @@ pub(crate) fn presenter_title_strip(
     theme: &Theme,
     window: &Window,
     cx: &App,
-    prefix: &str,
     compact_restore: bool,
+    on_resize: WindowSizeIntent,
     restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let groups = super::window_buttons(window, cx, false);
     let tight =
         tight_pane_controls(frame_viewport(window).width - px(2.0 * super::WINDOW_BORDER), compact_restore, groups);
-    let buttons = groups.map(|group| group.render_named(theme, window, Some(prefix), tight));
+    let prefix = format!("presenter:{}", window.window_handle().window_id().as_u64());
+    let buttons = groups.map(|group| group.render_named(theme, window, Some(&prefix), tight, Some(on_resize)));
     let button = presenter_restore_button(theme, compact_restore, tight).on_click(restore);
     presenter_title_row(
         title,
@@ -36,6 +41,7 @@ pub(crate) fn presenter_title_strip(
         crate::bounds::watching(button, format!("{prefix}:restore")),
         buttons,
         tight.is_some(),
+        on_resize,
     )
 }
 
@@ -84,6 +90,7 @@ fn presenter_title_row(
     restore: Stateful<Div>,
     [left, right]: [Option<Div>; 2],
     tight: bool,
+    on_resize: WindowSizeIntent,
 ) -> Stateful<Div> {
     // The strip paints its own background, outside the frame's rectangular content mask.
     let radii = super::frame_corner_radii(window.window_decorations());
@@ -98,8 +105,9 @@ fn presenter_title_row(
         .rounded_tr(radii.top_right)
         .bg(color(theme.chrome))
         .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             if ev.click_count == 2 {
+                on_resize(window, cx);
                 window.zoom_window();
             } else {
                 window.start_window_move();

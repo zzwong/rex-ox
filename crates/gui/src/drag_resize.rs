@@ -46,14 +46,12 @@ impl PartialEq for Gesture {
 
 impl Eq for Gesture {}
 
-#[cfg(any(test, feature = "terminal-bench"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FloatHeaderRelease {
     Inside,
     Outside,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(crate) fn float_header_release(
     gesture: &Gesture,
     position: Point<Pixels>,

@@ -228,7 +228,7 @@ impl Workspace {
     }
 
     pub(crate) fn offers_stage_size(&self, block: &str) -> bool {
-        self.terminals.size_offer(block, self.surface.key).is_some()
+        !self.holds_drop_size() && self.terminals.size_offer(block, self.surface.key).is_some()
     }
 
     pub(crate) fn cancel_stage_sizes(&mut self) {
@@ -253,6 +253,9 @@ impl Workspace {
         immediate: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.holds_drop_size() {
+            return;
+        }
         let Some((handoff, location)) = self.terminals.size_offer(block, self.surface.key) else { return };
         let size = TerminalSize { grid: (cols, rows), cell };
         let connection = self.last_direct_epoch();

@@ -1,20 +1,25 @@
 //! Desktop windows for local presenter assignments, without a second workspace or transport.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, time::Instant};
 
 use gpui_kit::{prelude::*, *};
 use rex_core::input::PhysicalKey;
 
 use super::{
     Msg, SurfaceKey,
+    drag_geometry::GeometryCapture,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token},
     terminal_keys::{self, HeldKeys},
+    window_state::x11::{self, DropSizing},
 };
 use super::{PresenterToken, Workspace};
 use crate::keys::{self, Route};
 use crate::{
     chrome,
+    float_resize::HeaderDrag,
+    stage::Metrics,
+    term::TerminalSize,
     theme::{Theme, color},
 };
 use surface_target::SurfaceTarget;
@@ -51,9 +56,34 @@ enum InitialPlacement {
     At(Bounds<Pixels>),
 }
 
+#[derive(Default)]
+pub(super) struct DropSizeHold {
+    misfit: Option<DropMisfit>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DropFitSample {
+    pub available: (u16, u16),
+    pub required: (u16, u16),
+    pub extent: (f32, f32),
+    pub cell: (u32, u32),
+    pub scale: f32,
+}
+
+struct DropMisfit {
+    sample: DropFitSample,
+    since: Instant,
+    _wake: Task<()>,
+}
+
+struct PaneDrop<'a> {
+    capture: &'a GeometryCapture,
+    header: &'a HeaderDrag,
+    release: Point<Pixels>,
+}
+
 impl InitialPlacement {
-    fn for_drop(window: &Window, release: Point<Pixels>, cx: &App) -> Self {
-        let size = window.viewport_size();
+    fn for_drop(window: &Window, release: Point<Pixels>, size: Size<Pixels>, sizing: DropSizing, cx: &App) -> Self {
         if cx.compositor_name() == "X11" {
             // The new window starts untiled, even when the source has no shadow on its tiled edges.
             let rim = if matches!(window.window_decorations(), Decorations::Client { .. }) {
@@ -62,7 +92,7 @@ impl InitialPlacement {
                 0.
             };
             let title = px(rim + chrome::TITLE_H / 2.);
-            if let Some(bounds) = super::window_state::x11::tab_drop_bounds(window, release, size, title) {
+            if let Some(bounds) = x11::drop_bounds(window, release, size, title, sizing) {
                 return Self::At(bounds);
             }
         }
@@ -596,6 +626,8 @@ impl Workspace {
     pub(super) fn presenters_transition(&mut self, event: Transition, cx: &mut App) {
         let retire = match event {
             Transition::Bootstrap | Transition::AcceptedBack { continuous: false } => {
+                // A fresh attachment retires the held window. Main sizes the
+                // pane as part of ordinary attachment sizing, not the loan.
                 self.presenter_windows.closes.fresh_client();
                 self.presenters.on_fresh_client_accepted()
             }
@@ -624,6 +656,15 @@ impl Workspace {
         for &token in &retire {
             self.remove_surface(SurfaceKey::Presenter(token), cx);
         }
+        if !self.presenters.is_active() {
+            // Nothing is drawn during suspension, so that time cannot count
+            // as evidence that a misfit has settled. Keep the size hold itself.
+            for hold in self.parked_surfaces.values_mut().filter_map(|surface| surface.drop_size_hold.as_mut()) {
+                hold.misfit = None;
+            }
+        }
+        // Restore (including misfit recovery) ends the surface's hold. Main
+        // uses its ordinary sizing handoff, including claiming a vacant pane.
         self.reconcile_size_presenters();
         let pane_titles = self
             .presenters
@@ -753,10 +794,10 @@ impl Workspace {
         let title = format!("{} — Tab Window", self.tab_title_by_id(&tab));
         let (scope, identity) = (Scope::Tab(tab), self.presenter_identity());
         let opened = if let Some((window, release)) = drop {
-            let placement = InitialPlacement::for_drop(window, release, cx);
+            let placement = InitialPlacement::for_drop(window, release, window.viewport_size(), DropSizing::Fit, cx);
             #[cfg(feature = "terminal-bench")]
             crate::terminal_bench::tab_drop_placement(matches!(&placement, InitialPlacement::At(_)));
-            self.open_placed_presenter(scope, identity, title.into(), Some(placement), cx)
+            self.open_placed_presenter(scope, identity, title.into(), Some(placement), false, cx)
         } else {
             self.open_presenter(scope, identity, title.into(), None, cx)
         };
@@ -778,6 +819,8 @@ impl Workspace {
     }
 
     fn presenter_window_closed(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
+        // The hold ends with this window, not with Main's post-Restore input
+        // check. Once Main presents the pane it can size it like any inline pane.
         self.remove_surface(SurfaceKey::Presenter(token), cx);
         if self.native_presenter_closed(token) {
             self.reconcile_size_presenters();
@@ -830,7 +873,7 @@ impl Workspace {
         initial_size: Option<Size<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
-        self.open_placed_presenter(scope, identity, title, initial_size.map(InitialPlacement::Size), cx)
+        self.open_placed_presenter(scope, identity, title, initial_size.map(InitialPlacement::Size), false, cx)
     }
 
     fn open_placed_presenter(
@@ -839,6 +882,7 @@ impl Workspace {
         identity: Identity,
         title: SharedString,
         placement: Option<InitialPlacement>,
+        hold_size: bool,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
         let owner = cx.weak_entity();
@@ -888,12 +932,25 @@ impl Workspace {
                 // The first native draw runs before the assignment commits and
                 // while Workspace is still borrowed by this open.
                 presenter.stage = self.park_surface(presenter.token, presenter.focus.clone(), window);
+                if let Some(surface) = presenter.stage.and_then(|key| self.parked_surfaces.get_mut(&key)) {
+                    surface.drop_size_hold = hold_size.then(DropSizeHold::default);
+                }
                 cx.notify();
             }
         });
         self.reconcile_size_presenters();
         cx.notify();
         Some(handle)
+    }
+
+    #[cfg(test)]
+    pub(super) fn probe_presenter_open(&mut self, fail: bool) {
+        self.presenter_windows.test_open = Some(tests::OpenProbe { attempts: 0, fail });
+    }
+
+    #[cfg(test)]
+    pub(super) fn presenter_open_attempts(&self) -> usize {
+        self.presenter_windows.test_open.as_ref().unwrap().attempts
     }
 
     #[cfg(test)]
@@ -1050,9 +1107,34 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn show_dragged_pane_window(
+        &mut self,
+        capture: &GeometryCapture,
+        header: &HeaderDrag,
+        release: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drop = PaneDrop { capture, header, release };
+        if let Err(why) = self.open_pane_window_at(Some(&header.block), Some(drop), window, cx) {
+            self.toast(why, false);
+            cx.notify();
+        }
+    }
+
     pub(super) fn open_pane_window(
         &mut self,
         block: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        self.open_pane_window_at(block, None, window, cx)
+    }
+
+    fn open_pane_window_at(
+        &mut self,
+        block: Option<&str>,
+        drop: Option<PaneDrop<'_>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
@@ -1060,16 +1142,139 @@ impl Workspace {
             return Err("Show the floating pane in the main window first");
         }
         let scope = self.pane_window_scope(block)?;
-        let Scope::Layer { block, .. } = &scope else { unreachable!("a pane loan is a layer") };
-        let size = self.float_presenter_size(block, window).ok_or("Show the floating pane first")?;
+        let Scope::Layer { layer, block, .. } = &scope else { unreachable!("a pane loan is a layer") };
+        let placement = if let Some(PaneDrop { capture, header, release }) = drop {
+            if capture.layer() != Some(layer.as_str()) {
+                return Err("Show the floating pane first");
+            }
+            // The painted card can still be the held preview, whose drag minimum may be larger.
+            let settled = header.drop.ok_or("Wait for the floating pane to settle")?;
+            let card = self.current_header_float(capture, block).ok_or("Show the floating pane first")?;
+            if card.wire_bounds != settled.wire
+                || card.bounds != settled.drawn
+                || self.settled_float_size(block, settled.drawn, window) != Some(settled.size)
+            {
+                return Err("Wait for the floating pane to settle");
+            }
+            let metrics = self.surface.metrics.as_ref().expect("settled size has metrics");
+            let sizing = PaneDropSizing {
+                scale: window.scale_factor(),
+                x11: cx.compositor_name() == "X11",
+                client_frame: matches!(window.window_decorations(), Decorations::Client { .. }),
+                insets: crate::stage::pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style),
+                header: crate::header::tiled_inset(self.settings.pane_headers),
+            };
+            let size = sizing.outer_size(settled.drawn, metrics, settled.size.grid).ok_or(DROP_SIZE_MISMATCH)?;
+            InitialPlacement::for_drop(window, release, size, DropSizing::Preserve, cx)
+        } else {
+            let size = self.float_presenter_size(block, window).ok_or("Show the floating pane first")?;
+            InitialPlacement::Size(size)
+        };
         let title = self.block_presentation(block).title;
-        self.open_presenter(scope, self.presenter_identity(), title.into(), Some(size), cx)
+        self.open_placed_presenter(scope, self.presenter_identity(), title.into(), Some(placement), drop.is_some(), cx)
             .map(|_| ())
             .ok_or("Couldn’t open a window for this pane.")
     }
 
+    pub(crate) fn settled_float_size(
+        &self,
+        block: &str,
+        drawn: Bounds<Pixels>,
+        window: &Window,
+    ) -> Option<TerminalSize> {
+        let metrics = self.surface.metrics.as_ref()?;
+        let family = self.settings.font_family.as_deref().unwrap_or(crate::stage::FONT_FAMILY);
+        // A held preview stops the source's offers, so its last request alone cannot prove stability.
+        if !self.terminals.has_ready_sized_mirror(block)
+            || !self.font_size.settled()
+            || metrics.needs_measure(family, self.font_size.target(), &self.settings)
+            || (metrics.pad_x, metrics.pad_y) != (self.settings.padding_x.into(), self.settings.padding_y.into())
+        {
+            return None;
+        }
+        let size = TerminalSize {
+            grid: metrics.grid_for(drawn, crate::header::HEADER),
+            cell: metrics.device_cell(window.scale_factor()),
+        };
+        self.terminals.size_is_settled(block, self.surface.key, size).then_some(size)
+    }
+
+    pub(crate) fn holds_drop_size(&self) -> bool {
+        self.surface.drop_size_hold.is_some()
+    }
+
+    pub(crate) fn check_drop_grid_fit(&mut self, sample: Option<DropFitSample>, cx: &mut Context<Self>) {
+        use super::terminal_streams::RESIZE_SETTLE;
+
+        let key = self.surface.key;
+        let connected = self.presenter_open_connected();
+        let Some(hold) = &mut self.surface.drop_size_hold else { return };
+        let Some(sample) = sample.filter(|_| connected) else {
+            hold.misfit = None;
+            return;
+        };
+        let SurfaceKey::Presenter(token) = key else { unreachable!("drop size hold on Main") };
+        let now = cx.background_executor().now();
+        if let Some(misfit) = &hold.misfit
+            && misfit.sample == sample
+        {
+            let since = misfit.since;
+            if now.duration_since(since) >= RESIZE_SETTLE {
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |ws, cx| {
+                        if ws.live_drop_misfit(token, sample, since) {
+                            ws.restore_presenter(token, cx);
+                            ws.toast(DROP_SIZE_MISMATCH, false);
+                        }
+                    });
+                });
+            }
+            return;
+        }
+
+        // A changed configure or mirror grid gets its own grace period. The
+        // wake can only ask the live presenter for another layout, not restore
+        // the pane based on geometry that may have changed since its last draw.
+        let timer = cx.background_executor().timer(RESIZE_SETTLE);
+        let wake = cx.spawn(async move |owner, cx| {
+            timer.await;
+            key.update(&owner, cx, |ws, cx| {
+                if ws.live_drop_misfit(token, sample, now) {
+                    ws.redraw_entered_stage(cx);
+                }
+            });
+        });
+        hold.misfit = Some(DropMisfit { sample, since: now, _wake: wake });
+    }
+
+    fn live_drop_misfit(&self, token: Token, sample: DropFitSample, since: Instant) -> bool {
+        self.presenter_open_connected()
+            && self.presenters.scope(token).and_then(|scope| scope.resolve_in(self.snapshot())).is_some()
+            && self
+                .surface_for(SurfaceKey::Presenter(token))
+                .and_then(|surface| surface.drop_size_hold.as_ref())
+                .and_then(|hold| hold.misfit.as_ref())
+                .is_some_and(|misfit| misfit.sample == sample && misfit.since == since)
+    }
+
+    fn release_drop_size_hold(&mut self, cx: &mut Context<Self>) {
+        if self.surface.drop_size_hold.take().is_none() {
+            return;
+        }
+        // The first offer now belongs to ordinary sizing, not to the window handoff.
+        if let Some(Scope::Layer { block, .. }) = &self.surface.scope {
+            self.terminals.finish_size_handoff(block);
+        }
+        self.redraw_entered_stage(cx);
+    }
+
     fn float_presenter_size(&self, block: &str, window: &Window) -> Option<Size<Pixels>> {
         let card = self.painted_bounds(block).filter(|card| !card.is_empty())?;
+        Some(self.pane_presenter_size(card, window))
+    }
+
+    fn pane_presenter_size(&self, card: Bounds<Pixels>, window: &Window) -> Size<Pixels> {
         let insets = crate::stage::pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style);
         let tiled_inset = crate::header::tiled_inset(self.settings.pane_headers);
         // The new floating window uses the same decoration mode as Main, but
@@ -1080,7 +1285,7 @@ impl Workspace {
         } else {
             0.0
         };
-        Some(size(
+        size(
             px(card.size.width.as_f32().floor() + insets.left + insets.right + rim),
             px(card.size.height.as_f32().floor() - crate::header::HEADER
                 + tiled_inset
@@ -1088,7 +1293,56 @@ impl Workspace {
                 + insets.bottom
                 + chrome::TITLE_H
                 + rim),
-        ))
+        )
+    }
+}
+
+const DROP_SIZE_MISMATCH: &str = "Couldn’t keep the pane’s terminal size in its own window.";
+
+struct PaneDropSizing {
+    scale: f32,
+    x11: bool,
+    client_frame: bool,
+    insets: Edges<f32>,
+    header: f32,
+}
+
+impl PaneDropSizing {
+    fn outer_size(&self, card: Bounds<Pixels>, metrics: &Metrics, grid: (u16, u16)) -> Option<Size<Pixels>> {
+        // X11 requests device pixels; Wayland configures whole logical pixels. GPUI snaps the
+        // shadows, border strokes and title height separately before computing the stage extent.
+        let snap = |logical: f32| (logical * self.scale - 0.5).ceil();
+        let rim = if self.client_frame {
+            2. * (snap(chrome::WINDOW_SHADOW) + snap(chrome::WINDOW_BORDER).max(1.))
+        } else {
+            0.
+        };
+        let top = rim + snap(chrome::TITLE_H);
+        let gutters = size(self.insets.left + self.insets.right, self.insets.top + self.insets.bottom);
+        let request_scale = if self.x11 { self.scale } else { 1. };
+        let candidates = |pane: f32, gutters: f32, frame: f32| {
+            let desired = (pane + gutters + frame / self.scale) * request_scale;
+            [desired.round(), if desired.round() > desired { desired.floor() } else { desired.ceil() }]
+                .map(|units| px(units / request_scale))
+        };
+        let widths = candidates(card.size.width.as_f32(), gutters.width, rim);
+        let heights = candidates(card.size.height.as_f32() - crate::header::HEADER + self.header, gutters.height, top);
+        let stage = |outer: Pixels, frame, gutters| {
+            let device = if self.x11 { (outer.as_f32() * self.scale).round() } else { snap(outer.as_f32()) };
+            px((device - frame) / self.scale - gutters)
+        };
+        for width in widths {
+            for height in heights {
+                let rect = Bounds::new(
+                    Point::default(),
+                    size(stage(width, rim, gutters.width), stage(height, top, gutters.height)),
+                );
+                if metrics.grid_for(rect, self.header) == grid {
+                    return Some(size(width, height));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1121,6 +1375,15 @@ pub(super) struct PresenterWindow {
 }
 
 impl PresenterWindow {
+    fn window_size_intent(window: &mut Window, cx: &mut App) {
+        if let Some(presenter) = window.root::<Self>().flatten() {
+            let presenter = presenter.read(cx);
+            if let Some(key) = presenter.stage {
+                key.update(&presenter.owner.clone(), cx, Workspace::release_drop_size_hold);
+            }
+        }
+    }
+
     fn open(
         owner: WeakEntity<Workspace>,
         owner_window: AnyWindowHandle,
@@ -1365,14 +1628,13 @@ impl Render for PresenterWindow {
         let theme = &self.theme;
         let decorations = window.window_decorations();
         let radii = chrome::frame_corner_radii(decorations);
-        let prefix = format!("presenter:{}", window.window_handle().window_id().as_u64());
         let bar = chrome::presenter_title_strip(
             self.label(),
             theme,
             window,
             cx,
-            &prefix,
             self.compact_restore,
+            Self::window_size_intent,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );
         let mut stage = div().relative().flex_1().w_full().min_h_0();
@@ -1433,12 +1695,13 @@ impl Render for PresenterWindow {
             .absolute()
             .size(px(0.0)),
         );
-        chrome::window_frame(
+        chrome::window_frame_on_resize(
             crate::bounds::frames(content),
             theme,
             decorations,
             chrome::client_frame_insets(decorations),
             window,
+            Some(Self::window_size_intent),
         )
     }
 }

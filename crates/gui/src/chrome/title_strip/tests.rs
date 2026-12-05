@@ -47,12 +47,13 @@ impl Render for StripFixture {
             .on_click(move |_, _, _| restores.set(restores.get() + 1));
         let bounds = self.bounds.clone();
         let controls = group
-            .render_named(&theme, window, None, tight)
+            .render_named(&theme, window, None, tight, None)
             .map(|group| group.on_prepaint(move |rect, _, _| bounds.borrow_mut().controls = Some(rect)));
         let buttons = if self.left { [controls, None] } else { [None, controls] };
         let bounds = self.bounds.clone();
-        let row = super::presenter_title_row(self.title.into(), &theme, window, restore, buttons, tight.is_some())
-            .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
+        let row =
+            super::presenter_title_row(self.title.into(), &theme, window, restore, buttons, tight.is_some(), |_, _| {})
+                .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
         let bounds = self.bounds.clone();
         div().w(px(self.width)).h(px(100.0)).flex().flex_col().child(row).child(
             div().flex_1().min_h_0().w_full().on_prepaint(move |rect, _, _| bounds.borrow_mut().stage = Some(rect)),

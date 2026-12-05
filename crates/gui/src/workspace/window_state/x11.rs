@@ -41,11 +41,18 @@ x11rb::atom_manager! {
     }
 }
 
-pub(in crate::workspace) fn tab_drop_bounds(
+#[derive(Clone, Copy)]
+pub(in crate::workspace) enum DropSizing {
+    Fit,
+    Preserve,
+}
+
+pub(in crate::workspace) fn drop_bounds(
     window: &Window,
     position: Point<Pixels>,
     desired: Size<Pixels>,
     title_inset: Pixels,
+    sizing: DropSizing,
 ) -> Option<Bounds<Pixels>> {
     let xid = window_id(window)?;
     let (connection, _) = x11rb::connect(None).ok()?;
@@ -70,7 +77,7 @@ pub(in crate::workspace) fn tab_drop_bounds(
     };
     let work_area = monitor_work_area(&connection, root, monitor);
     let logical = |n| px(n as f32 / scale);
-    Some(place_tab_drop(point(logical(x), logical(y)), desired, title_inset, work_area.map(logical)))
+    Some(place_drop(point(logical(x), logical(y)), desired, title_inset, work_area.map(logical), sizing))
 }
 
 fn monitor_work_area(
@@ -132,17 +139,32 @@ fn best_work_area(values: &[u32], monitor: Bounds<i32>) -> Option<Bounds<i32>> {
         .max_by_key(|area| i64::from(area.size.width) * i64::from(area.size.height))
 }
 
-fn place_tab_drop(
+fn place_drop(
     release: Point<Pixels>,
     desired: Size<Pixels>,
     title_inset: Pixels,
     work_area: Bounds<Pixels>,
+    sizing: DropSizing,
 ) -> Bounds<Pixels> {
-    // Fit even a formerly maximized window on the output that received the drop.
-    let size = desired.min(&work_area.size);
+    let size = match sizing {
+        DropSizing::Fit => desired.min(&work_area.size),
+        DropSizing::Preserve => desired,
+    };
+    // If the pane can't fit, keep a title segment reachable without shrinking its grid.
+    let (left, right) = if size.width <= work_area.size.width {
+        (work_area.left(), work_area.left() + (work_area.size.width - size.width))
+    } else {
+        let reach = px(120.).min(work_area.size.width);
+        (work_area.left() + reach - size.width, work_area.right() - reach)
+    };
+    let bottom = if size.height <= work_area.size.height {
+        work_area.top() + (work_area.size.height - size.height)
+    } else {
+        (work_area.bottom() - title_inset * 2.).max(work_area.top())
+    };
     let origin = point(
-        (release.x - size.width / 2.).clamp(work_area.left(), work_area.left() + (work_area.size.width - size.width)),
-        (release.y - title_inset).clamp(work_area.top(), work_area.top() + (work_area.size.height - size.height)),
+        (release.x - size.width / 2.).clamp(left, right.max(left)),
+        (release.y - title_inset).clamp(work_area.top(), bottom),
     );
     Bounds::new(origin, size)
 }
@@ -219,11 +241,22 @@ mod tests {
         let s = |w, h| size(px(w), px(h));
         let work = Bounds::new(p(-800., 30.), s(800., 580.));
         let requested = s(500., 400.);
-        let place = |x, y| place_tab_drop(p(x, y), requested, px(40.), work);
+        let place = |x, y| place_drop(p(x, y), requested, px(40.), work, DropSizing::Fit);
         assert_eq!(place(-420., 150.), Bounds::new(p(-670., 110.), requested));
         assert_eq!(place(-5., 608.), Bounds::new(p(-500., 210.), requested));
         assert_eq!(place(-790., 10.), Bounds::new(p(-800., 30.), requested));
-        assert_eq!(place_tab_drop(p(-420., 150.), s(1280., 800.), px(40.), work), work);
+        assert_eq!(place_drop(p(-420., 150.), s(1280., 800.), px(40.), work, DropSizing::Fit), work);
+        let scaled = Bounds::new(p(0.2, 40.3), s(1429.6, 804.7));
+        assert_eq!(place_drop(p(900., 450.), scaled.size, px(40.), scaled, DropSizing::Fit), scaled);
+    }
+
+    #[test]
+    fn oversized_pane_keeps_its_size_and_the_title_above_the_panel() {
+        let work = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(540.)));
+        let desired = size(px(1100.), px(700.));
+        let placed = place_drop(point(px(799.), px(590.)), desired, px(36.), work, DropSizing::Preserve);
+        assert_eq!(placed, Bounds::new(point(px(249.), px(468.)), desired));
+        assert!(placed.intersect(&work).size.width >= px(120.));
     }
 
     #[test]

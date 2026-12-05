@@ -708,23 +708,39 @@ inside the card to move it. Drag any edge or corner to resize it without
 moving the opposite side.
 
 Choose **Show Pane in Its Own Window** from a floating pane’s right-click menu
-or from the palette. It opens at the size of the card and stays open as you
-switch tabs. Use the **Restore to This Window** button in the title strip or
+or from the palette, or drag its header past the visible edge of the main
+window and release. The outside drop leaves the card’s position unchanged.
+Drag back inside before releasing to move the card, or press Escape to cancel.
+The dragged-out window keeps the existing terminal grid without claiming
+ownership or sending a terminal resize. A card that is still settling stays
+in the main window. If the new window is still too small after its geometry
+settles, the app returns the pane to the main window. Drag a resize edge or
+use the pane window’s maximize control to resume normal sizing in that window.
+A resize made entirely by the window manager does not resume sizing: the
+client cannot tell it apart from a display or layout change.
+An opened pane stays open as you switch tabs. Use the **Restore to This Window** button in the title strip or
 on the capsule in the pane’s tab, or choose **Restore Pane to This Window** in
 the palette. A shortcut bound to **Restore to This Window** restores the pane
 when its window is active. Closing the desktop window also returns the pane
-without stopping its program.
-To stop it, use **Close Pane** instead; **Undo Close** brings it back in its tab.
+without stopping its program. Once returned, whether explicitly or because
+the grid did not fit, the pane sizes like any other inline pane, including
+claiming size ownership if it is vacant. A reconnect that resumes the same
+Rex client keeps the drag-out window and its sizing hold. A reconnect that
+starts a fresh Rex client closes the pane window and resumes ordinary sizing
+in the main window.
+To stop the program, use **Close Pane** instead; **Undo Close** brings it back in its tab.
 
 This works for one non-minimized, unsplit floating pane per workspace, on
 supported Rex API revisions. A tab and one of its panes cannot be shown in
 separate windows at the same time; a pane and a different tab can.
 Other clients still see the same floating card in the same tab. When this
-client owns the pane, the program’s size follows the desktop window, so the
-terminal may be larger than the card another client draws. Docking, minimizing,
+client owns the pane and normal sizing is active, the program’s size follows
+the desktop window, so the terminal may be larger than the card another client draws. Docking, minimizing,
 splitting, swapping, zooming or moving the pane returns it to the server’s
 layout. A session or host switch, or quitting the app, closes the pane window.
-Wayland chooses where the new window opens.
+On X11, a dragged-out pane requests a position near the drop within the
+monitor’s usable area, with its title strip reachable. The window manager
+can override the request. On Wayland, the compositor places the window.
 
 Right-click a tab and choose **Float Tab** to move its panes into one
 floating card over the shown tab. The palette's **Float Tab** acts on
