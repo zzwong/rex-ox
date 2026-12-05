@@ -947,7 +947,7 @@ new GLib.MainLoop(null, false).run();"""
         # A long held key during the reply gate must still be exactly one press and release.
         if self.wayland:
             subprocess.run(["gsettings", "set", "org.gnome.desktop.peripherals.keyboard", "repeat", "false"],
-                           env=self.env, check=True, timeout=5)
+                           env=dict(self.env, GSETTINGS_BACKEND="keyfile"), check=True, timeout=5)
         else:
             x = self.display.x
             x.XAutoRepeatOff.argtypes = x.XFlush.argtypes
@@ -2416,7 +2416,7 @@ class PointerLab(MainTabLab):
         self.delivery("kitty-ready")
         if self.wayland:
             subprocess.run(["gsettings", "set", "org.gnome.desktop.peripherals.keyboard", "repeat", "false"],
-                           env=self.env, check=True, timeout=5)
+                           env=dict(self.env, GSETTINGS_BACKEND="keyfile"), check=True, timeout=5)
         else:
             self.display.x.XAutoRepeatOff.argtypes = self.display.x.XFlush.argtypes
             self.display.x.XAutoRepeatOff(self.display.dpy)
