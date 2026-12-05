@@ -132,6 +132,7 @@ launch is source only; older entries describe development before that launch.
 ### Fixed
 
 - In rex-tui, the prefix hint shows while a window opens, and typing stays in a pane clicked just before Ctrl+] c.
+- In rex-gui, a terminal pane that leaves the view and returns with the same ID no longer briefly shows an error or reconnects because of output queued before it left.
 - rex-tui shows when a shell is opening and holds layout commands until it settles. Keep typing in the source pane or click another pane to work there. Detach still works immediately.
 - rex-tui shows when a shell is opening and holds commands until its layout is ready. Typing still goes to the source pane while you wait.
 - rex-tui drops a queued paste rather than sending it to a different pane after a reconnect. The status line tells you to paste again.

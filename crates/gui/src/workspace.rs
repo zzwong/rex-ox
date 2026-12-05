@@ -125,6 +125,7 @@ mod tab_shortcut_hints;
 mod target_queries;
 mod terminal_keys;
 mod terminal_streams;
+use terminal_streams::StreamData;
 pub(crate) mod tiled_drag;
 mod transfer_tab;
 mod undo_close;
@@ -470,7 +471,7 @@ pub struct Workspace {
     pub term_errors: HashMap<String, String>,
     streams: HashMap<String, terminal_streams::InstalledStream>,
     theme_delivery: ThemeDelivery,
-    data_tx: mpsc::UnboundedSender<DataMsg>,
+    data_tx: mpsc::UnboundedSender<StreamData>,
     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
     /// Calls whose order matters, such as theme changes and a divider
     /// being dragged, go through one task: the server may run requests sent
@@ -788,13 +789,21 @@ async fn yield_now() {
 /// `MAX_JOINED` bytes. Where one message ends and the next begins means
 /// nothing in a data stream, and a pane still restoring its snapshot decodes
 /// it from the start for each chunk it's fed, so a backlog fed as a few large
-/// chunks costs far less. A message for anything else is left in `held`,
-/// which must be empty on entry.
-fn join_chunks(m: DataMsg, rx: &mut mpsc::UnboundedReceiver<DataMsg>, held: &mut Option<DataMsg>) -> DataMsg {
-    let DataMsg::Chunk { block, mut bytes } = m else { return m };
+/// chunks costs far less. Only chunks from the same follower join. A message
+/// for anything else is left in `held`, which must be empty on entry.
+fn join_chunks(
+    m: StreamData,
+    rx: &mut mpsc::UnboundedReceiver<StreamData>,
+    held: &mut Option<StreamData>,
+) -> StreamData {
+    let StreamData { install, message: DataMsg::Chunk { block, mut bytes } } = m else { return m };
     while bytes.len() < MAX_JOINED {
         match rx.try_recv() {
-            Ok(DataMsg::Chunk { block: b, bytes: more }) if b == block => bytes.extend_from_slice(&more),
+            Ok(StreamData { install: i, message: DataMsg::Chunk { block: b, bytes: more } })
+                if i == install && b == block =>
+            {
+                bytes.extend_from_slice(&more)
+            }
             Ok(other) => {
                 *held = Some(other);
                 break;
@@ -802,7 +811,7 @@ fn join_chunks(m: DataMsg, rx: &mut mpsc::UnboundedReceiver<DataMsg>, held: &mut
             Err(_) => break,
         }
     }
-    DataMsg::Chunk { block, bytes }
+    StreamData { install, message: DataMsg::Chunk { block, bytes } }
 }
 
 /// How long one turn of feeding terminal output may hold the main thread
@@ -1499,7 +1508,7 @@ impl Workspace {
     /// Output can arrive faster than frames, so whatever is waiting is fed
     /// in one go, up to `DRAIN_BUDGET`. What's left stays queued, in order,
     /// for the next turn.
-    fn pump_data(generation: u64, mut rx: mpsc::UnboundedReceiver<DataMsg>, cx: &mut Context<Self>) {
+    fn pump_data(generation: u64, mut rx: mpsc::UnboundedReceiver<StreamData>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut held = None;
             loop {
@@ -1518,7 +1527,11 @@ impl Workspace {
                     let mut next = Some(first);
                     let mut spent = false;
                     while let Some(m) = next.take() {
-                        ws.on_data(join_chunks(m, &mut rx, &mut held));
+                        // A retired follower's output is dropped before it can
+                        // join or be applied to its block's replacement.
+                        if ws.sent_by_installed(&m) {
+                            ws.on_data(join_chunks(m, &mut rx, &mut held).message);
+                        }
                         spent = Instant::now() >= deadline;
                         if spent {
                             break;

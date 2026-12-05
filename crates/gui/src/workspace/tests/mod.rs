@@ -56,8 +56,14 @@ fn remote_onboarding_disables_agents_and_cannot_submit_a_migration_split() {
 
 #[::core::prelude::v1::test]
 fn queued_chunks_join_per_block_in_order() {
-    let chunk = |b: &str, s: &str| DataMsg::Chunk { block: b.into(), bytes: s.as_bytes().to_vec() };
-    let bytes = |m: DataMsg| match m {
+    use super::terminal_streams::InstallId;
+
+    let install = |b: &str| InstallId::for_test(if b == "a" { 1 } else { 2 });
+    let chunk = |b: &str, s: &str| StreamData {
+        install: install(b),
+        message: DataMsg::Chunk { block: b.into(), bytes: s.as_bytes().to_vec() },
+    };
+    let bytes = |m: StreamData| match m.message {
         DataMsg::Chunk { block, bytes } => format!("{block}:{}", String::from_utf8(bytes).unwrap()),
         _ => "other".into(),
     };
@@ -76,6 +82,12 @@ fn queued_chunks_join_per_block_in_order() {
     assert_eq!(bytes(join_chunks(chunk("a", &big), &mut rx, &mut held)).len(), MAX_JOINED + 2);
     assert!(held.is_none());
     assert_eq!(bytes(rx.try_recv().unwrap()), "a:z");
+
+    // A retired follower of the same block never joins its replacement's output.
+    let retired = StreamData { install: InstallId::for_test(3), ..chunk("a", "old") };
+    tx.send(chunk("a", "new")).unwrap();
+    assert_eq!(bytes(join_chunks(retired, &mut rx, &mut held)), "a:old");
+    assert_eq!(bytes(held.take().unwrap()), "a:new");
 }
 
 #[::core::prelude::v1::test]

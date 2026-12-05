@@ -1,4 +1,8 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 
 use gpui_kit::Context;
 use rex_core::{
@@ -15,14 +19,45 @@ use crate::term::Term;
 
 pub(super) struct InstalledStream {
     cancel: watch::Sender<()>,
+    install: InstallId,
     pub(super) receipt: StreamBinding,
 }
 
 #[cfg(test)]
 impl From<watch::Sender<()>> for InstalledStream {
     fn from(cancel: watch::Sender<()>) -> Self {
-        Self { cancel, receipt: StreamBinding::default() }
+        Self { cancel, install: InstallId::next(), receipt: StreamBinding::default() }
     }
+}
+
+/// Names one follower of a block. A block can leave the view and come back
+/// with the same ID while the inbox still holds its old follower's output, so
+/// the block ID alone can't say which follower a message came from. A plain
+/// number keeps queued messages from holding the follower alive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InstallId(u64);
+
+impl InstallId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(id: u64) -> Self {
+        Self(id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn of(ws: &Workspace, block: &str) -> Self {
+        ws.streams[block].install
+    }
+}
+
+/// A message on the terminal inbox, with the follower that sent it.
+pub(super) struct StreamData {
+    pub(super) install: InstallId,
+    pub(super) message: DataMsg,
 }
 
 fn record_stream_close(term_errors: &mut HashMap<String, String>, block: String, why: String, pane: Option<&Pane>) {
@@ -46,6 +81,16 @@ impl Workspace {
             self.streams.remove(&block);
             self.ensure_stream(&block);
         }
+    }
+
+    /// Whether `data` came from the follower now installed for its block.
+    /// The inbox generation covers a fresh client or a switch; this covers a
+    /// block reinstalled within one inbox.
+    pub(super) fn sent_by_installed(&self, data: &StreamData) -> bool {
+        let block = match &data.message {
+            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
+        };
+        self.streams.get(block).is_some_and(|s| s.install == data.install)
     }
 
     pub(super) fn on_data(&mut self, msg: DataMsg) {
@@ -144,15 +189,16 @@ impl Workspace {
         let _guard = self.rt.enter();
         let receipt = StreamBinding::default();
         self.connection_receipt.bind_stream(&receipt);
-        let cancel = stream::spawn_observed(
+        let (install, tx) = (InstallId::next(), self.data_tx.clone());
+        let cancel = stream::spawn_with_sink(
             ctl,
             self.endpoint().to_owned(),
             self.shown_id().to_owned(),
             block.to_owned(),
-            self.data_tx.clone(),
+            move |message| tx.send(StreamData { install, message }).ok(),
             Some(receipt.observer()),
         );
-        self.streams.insert(block.to_owned(), InstalledStream { cancel, receipt });
+        self.streams.insert(block.to_owned(), InstalledStream { cancel, install, receipt });
     }
 
     pub fn can_resize_immediately(&self, block: &str) -> bool {

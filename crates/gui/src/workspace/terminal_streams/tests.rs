@@ -7,13 +7,14 @@ use rex_core::{
 use serde_json::json;
 use tokio::{sync::mpsc, time::timeout};
 
-use super::{HashMap, Msg, Pane, record_stream_close};
+use super::{HashMap, InstallId, Msg, Pane, StreamData, record_stream_close};
 use crate::workspace::{
-    RecoveredDisplay, ShownLease,
+    RecoveredDisplay, ShownLease, Workspace,
     creation_tests::{answer, request},
     tests::{
         TestPeer, accept_test_terminal_generation, bootstrap_test_display, focused_pane_view,
-        install_test_terminal_peer, install_test_terminal_peer_with_short_reply_deadline, with_test_workspace,
+        install_test_terminal_peer, install_test_terminal_peer_with_short_reply_deadline,
+        with_test_native_input_workspace, with_test_workspace,
     },
 };
 
@@ -227,6 +228,74 @@ fn stale_repair_keeps_the_replacement_stream_and_receipt() {
                     receipt_phases(&ws.copy_receipt().unwrap()),
                     ["connected C1", "S1 data transport silent", "S2 snapshot stream opened", "S2 resumed"]
                 );
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn a_retired_followers_queued_output_skips_the_restored_follower() {
+    let name = "a_retired_followers_queued_output_skips_the_restored_follower";
+    with_test_native_input_workspace(module_path!(), name, |workspace, window| {
+        let (rt, mut peer, mut msgs, data, replacement) = workspace
+            .update(window, |ws, _, cx| {
+                let (rt, mut peer) = install_test_terminal_peer(ws);
+                let (msg_tx, msgs) = mpsc::unbounded_channel();
+                ws.msg_tx = msg_tx;
+                let (data, rx) = mpsc::unbounded_channel();
+                ws.data_tx = data.clone();
+                let generation = ws.stream_gen;
+                Workspace::pump_data(generation, rx, cx);
+                ws.ensure_stream("b1");
+                rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                let retired = InstallId::of(ws, "b1");
+
+                // The pump can't run until this update returns, so the retired
+                // follower's output is still queued when the block comes back.
+                for message in [
+                    DataMsg::Open { block: "b1".into(), nonce: 11 },
+                    DataMsg::Chunk { block: "b1".into(), bytes: b"not a snapshot".to_vec() },
+                    DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() },
+                ] {
+                    data.send(StreamData { install: retired, message }).unwrap();
+                }
+                ws.on_view(json!({"session_id": "fixture", "revision": 1, "windows": []}));
+                assert!(!ws.streams.contains_key("b1"));
+                assert!(!ws.closed.contains("b1"));
+
+                let mut restored = focused_pane_view("com.superlogical.terminal.shell");
+                restored["revision"] = json!(2);
+                ws.on_view(restored);
+                assert_ne!(InstallId::of(ws, "b1"), retired);
+                assert_eq!(ws.stream_gen, generation);
+                rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                let replacement = ws.streams["b1"].cancel.clone();
+                (rt, peer, msgs, data, replacement)
+            })
+            .unwrap();
+        window.run_until_parked();
+
+        workspace
+            .update(window, |ws, _, _| {
+                assert!(ws.streams["b1"].cancel.same_channel(&replacement));
+                assert!(!ws.terms.contains_key("b1"), "the retired mirror must not replace the restored one");
+                assert!(!ws.term_errors.contains_key("b1"));
+                assert!(
+                    rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
+                    "retired output must not load activity or read a view for a repair"
+                );
+                assert!(matches!(msgs.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+                let current = InstallId::of(ws, "b1");
+                data.send(StreamData { install: current, message: DataMsg::Open { block: "b1".into(), nonce: 12 } })
+                    .unwrap();
+            })
+            .unwrap();
+        window.run_until_parked();
+
+        workspace
+            .update(window, |ws, _, _| {
+                assert!(ws.terms.contains_key("b1"), "the restored follower's own output still lands");
+                assert!(!ws.term_errors.contains_key("b1"));
             })
             .unwrap();
     });
