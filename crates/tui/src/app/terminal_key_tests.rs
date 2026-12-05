@@ -110,6 +110,41 @@ async fn consumed_kitty_keys_stay_local_and_legacy_keys_keep_their_route() {
 }
 
 #[tokio::test]
+async fn name_prompt_inserts_composed_text_before_submitting() {
+    let (mut app, mut peer, _, _, _) = connect(true).await;
+    type_bytes(&mut app, b"\x1d,");
+    type_bytes(&mut app, b"A\x1b[0;;101:769uZ");
+    let Some(Overlay::Prompt { kind: PromptKind::WindowLabel(_), text }) = &app.overlay else {
+        panic!("expected window name prompt");
+    };
+    assert_eq!(text, "Ae\u{301}Z");
+    no_request(&mut peer).await;
+
+    type_bytes(&mut app, b"\r");
+    let req = tokio::time::timeout(Duration::from_secs(3), peer.next()).await.unwrap();
+    assert_eq!(req["method"], "session.set_window_label");
+    assert_eq!(req["payload"], json!({"session_id": "s", "window_id": "w", "label": "Ae\u{301}Z"}));
+    peer.answer(&req, json!({})).await;
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn session_name_prompts_filter_controls_and_keep_edits_local() {
+    let (mut app, mut peer, _, _, _) = connect(true).await;
+    for kind in [PromptKind::SessionLabel, PromptKind::NewSession(1)] {
+        app.overlay = Some(Overlay::Prompt { kind, text: "old".into() });
+        app.render_to(&mut Vec::new()).unwrap();
+        type_bytes(&mut app, b"\x1b[117;5;120:121u"); // Ctrl+U, not the associated text.
+        type_bytes(&mut app, b"\x1b[120;;0:101:769:10:127:133u\x1b[0u");
+        type_bytes(&mut app, b"\x1b[97;;65u\x1b[200~p\nq\x1b[201~");
+        assert!(matches!(&app.overlay, Some(Overlay::Prompt { text, .. }) if text == "e\u{301}Apq"));
+        type_bytes(&mut app, b"\x1b[27u");
+        assert!(app.overlay.is_none());
+        no_request(&mut peer).await;
+    }
+}
+
+#[tokio::test]
 async fn held_shift_page_keys_repeat_locally_in_scrollback() {
     use ghostty_vt::terminal::{Options, Terminal};
 

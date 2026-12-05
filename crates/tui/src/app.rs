@@ -1165,7 +1165,7 @@ impl App {
         }
         if self.overlay.is_some() {
             self.dirty = true;
-            return self.on_overlay_key(k, target);
+            return self.on_overlay_key(k, info.text.as_deref(), target);
         }
         self.check_copy_mode();
         if self.copy_mode.is_some() {
@@ -1250,7 +1250,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn on_overlay_key(&mut self, k: KeyEvent, target: InputTarget) -> Option<String> {
+    fn on_overlay_key(&mut self, k: KeyEvent, committed: Option<&str>, target: InputTarget) -> Option<String> {
         self.poll_session_picker();
         let overlay = self.overlay.take()?;
         let received = target.connection();
@@ -1297,7 +1297,9 @@ impl App {
                 KeyCode::Char('u') if ctrl => self.overlay = Some(Overlay::Prompt { kind, text: String::new() }),
                 KeyCode::Char('c') if ctrl => {}
                 KeyCode::Char(c) if !ctrl => {
-                    text.push(c);
+                    let mut fallback = [0; 4];
+                    let typed = committed.unwrap_or_else(|| c.encode_utf8(&mut fallback));
+                    text.extend(typed.chars().filter(|c| !c.is_control()));
                     self.overlay = Some(Overlay::Prompt { kind, text });
                 }
                 _ => self.overlay = Some(Overlay::Prompt { kind, text }),
