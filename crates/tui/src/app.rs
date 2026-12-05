@@ -304,13 +304,10 @@ struct App {
     closing: closing::Closing,
     navigation: navigation::Navigation,
     terminals: Terminals,
-    requested_size: HashMap<String, (u16, u16)>,
     pane_sizing: session::PaneSizing,
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
     theme: Option<Value>,
-    /// Blocks already given `theme`.
-    themed: HashSet<String>,
     /// Color replies so far to a query that's still out.
     theme_replies: Option<Vec<String>>,
     /// The host reported a theme change while a query was out, whose
@@ -797,10 +794,8 @@ impl App {
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
             terminals: Terminals::default(),
-            requested_size: HashMap::new(),
             pane_sizing,
             theme: None,
-            themed: HashSet::new(),
             theme_replies: None,
             paste_refused_until: None,
             theme_again: false,
@@ -2360,8 +2355,6 @@ impl App {
         self.copy_leader = false;
         self.held_keys.clear();
         self.terminals.reset_session();
-        self.requested_size.clear();
-        self.themed.clear();
         self.bells.clear();
         self.activity.clear();
         self.painted_tabs = StatusTabs::default();
@@ -2375,8 +2368,6 @@ impl App {
         self.clipboard.close_block(block);
         self.terminals.forget(block);
         self.forget_held_keys(block);
-        self.requested_size.remove(block);
-        self.themed.remove(block);
     }
 
     fn on_server_event(&mut self, connection: u64, seq: u64, ev: &Value) -> Option<String> {
@@ -2543,8 +2534,7 @@ impl App {
         self.forget_pointer_targets(|_| true);
         // What the old client asked of each terminal went with it.
         self.pane_sizing.new_attachment();
-        self.requested_size.clear();
-        self.themed.clear();
+        self.terminals.fresh_client_defaults();
         let seq = self.attach_attempts.start_recovery(self.attachment.session());
         self.open_session(connection, seq, self.attachment.session().to_owned(), false);
     }
@@ -2580,8 +2570,6 @@ impl App {
         self.held_keys.retain(
             |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
         );
-        self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
-        self.themed.retain(|block| terminals.contains(block.as_str()));
         if update.layout_changed() {
             self.display.layout_changed();
         }
@@ -2647,7 +2635,7 @@ impl App {
     fn update_theme(&mut self, theme: Option<Value>) {
         if theme.is_some() && theme != self.theme {
             self.theme = theme;
-            self.themed.clear();
+            self.terminals.theme_changed();
             self.send_theme();
         }
     }
@@ -2661,7 +2649,7 @@ impl App {
             .blocks()
             .filter(|b| session::is_terminal(b))
             .filter_map(|b| b["block_id"].as_str())
-            .filter(|b| !self.themed.contains(*b))
+            .filter(|b| self.terminals.needs_theme(b))
             .map(str::to_owned)
             .collect();
         for block in new {
@@ -2669,7 +2657,7 @@ impl App {
                 "block.method",
                 json!({"session_id": self.attachment.session(), "block_id": block, "method": "set_theme", "args": theme}),
             );
-            self.themed.insert(block);
+            self.terminals.theme_attempted(block);
         }
     }
 
@@ -2947,16 +2935,14 @@ impl App {
         let Some(connection) = self.current_input_view() else { return };
         let ctl = self.attachment.control();
         let view = self.attachment.view();
-        if r.w == 0
-            || r.h == 0
-            || self.attachment.is_closed()
+        if self.attachment.is_closed()
             || self.attachment.shown_has_newer_announcement()
-            || (self.requested_size.get(block) == Some(&(r.w, r.h))
-                && !self.pane_sizing.needs_claim(ctl.client_on_connection(connection).as_deref(), view, block))
+            || !self.terminals.attempt_size(block, r.w, r.h, || {
+                self.pane_sizing.needs_claim(ctl.client_on_connection(connection).as_deref(), view, block)
+            })
         {
             return;
         }
-        self.requested_size.insert(block.to_owned(), (r.w, r.h));
         let args = json!({"columns": r.w, "rows": r.h});
         if let Some(reconcile) = self.pane_sizing.resize(ctl, connection, view, self.attachment.session(), block, args)
         {
@@ -3585,6 +3571,182 @@ mod tests {
         assert!(b.has_changed().is_err());
     }
 
+    async fn expect_rpc(peer: &mut Peer, method: &str, payload: Value, reply: Value) {
+        let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
+        assert_eq!(request["method"], method);
+        assert_eq!(request["payload"], payload);
+        peer.answer(&request, reply).await;
+    }
+
+    async fn expect_block_method(peer: &mut Peer, block: &str, method: &str, args: Value) {
+        expect_rpc(
+            peer,
+            "block.method",
+            json!({"session_id":"s", "block_id":block, "method":method, "args":args}),
+            json!({}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn request_caches_follow_terminals_without_requiring_an_installed_stream() {
+        let b = json!({"block_id":"b", "owner":"fixture"});
+        let a = json!({"block_id":"a", "owner":"fixture"});
+        let view = |revision, shown: Vec<Value>| {
+            json!({"session_id":"s", "revision":revision, "active_window_id":"w", "windows":[
+                {"window_id":"w", "layers":[{"blocks":shown}]},
+                {"window_id":"hidden", "layers":[{"blocks":[a]}]}
+            ]})
+        };
+        let initial = view(
+            1,
+            vec![
+                b.clone(),
+                json!({"block_id":"custom", "flavor":"fixture.placeholder"}),
+                b.clone(),
+                json!({"owner":"fixture"}),
+            ],
+        );
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(initial.clone()).await;
+        app.activity.sync(SessionView::of(&initial), false);
+        let dark = json!({"background":"#112233"});
+        let light = json!({"background":"#ddeeff"});
+        app.update_theme(Some(dark.clone()));
+        // Collect from the whole view before recording attempts, even for repeated IDs.
+        for block in ["b", "b", "a"] {
+            expect_block_method(&mut peer, block, "set_theme", dark.clone()).await;
+        }
+        let rect = Rect { x: 2, y: 1, w: 80, h: 23 };
+        let wider = Rect { w: 81, ..rect };
+        app.request_size("b", Rect { w: 0, ..rect });
+        app.request_size("b", Rect { h: 0, ..rect });
+        no_request(&mut peer).await;
+        app.request_size("b", rect);
+        app.request_size("b", rect);
+        app.request_size("a", rect);
+        for block in ["b", "a"] {
+            expect_block_method(&mut peer, block, "resize", json!({"columns":80,"rows":23})).await;
+        }
+        app.request_size("b", wider);
+        expect_block_method(&mut peer, "b", "resize", json!({"columns":81,"rows":23})).await;
+        app.request_size("b", Rect { h: 0, ..wider });
+        let generation = install_fixture_stream(&mut app, "b");
+        let terminal =
+            ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions { cols: 9, rows: 5, ..Default::default() }).unwrap();
+        for _ in 0..2 {
+            open_snapshot(&mut app, generation, "b", &terminal);
+            assert!(app.terminals.pane("b").unwrap().ready());
+            app.send_theme();
+            app.request_size("b", wider);
+        }
+        app.update_theme(None);
+        app.update_theme(Some(dark));
+        no_request(&mut peer).await;
+
+        app.update_theme(Some(light.clone()));
+        for block in ["b", "b", "a"] {
+            expect_block_method(&mut peer, block, "set_theme", light.clone()).await;
+        }
+        app.request_size("b", wider);
+        app.terminals.stop_streams();
+        app.send_theme();
+        app.request_size("b", wider);
+        no_request(&mut peer).await;
+
+        app.forget_pane("b");
+        app.on_view(1, view(2, vec![b]));
+        expect_block_method(&mut peer, "b", "set_theme", light.clone()).await;
+        app.request_size("a", rect);
+        app.request_size("b", wider);
+        expect_block_method(&mut peer, "b", "resize", json!({"columns":81,"rows":23})).await;
+        no_request(&mut peer).await;
+
+        app.reset_panes();
+        app.send_theme();
+        for block in ["b", "a"] {
+            expect_block_method(&mut peer, block, "set_theme", light.clone()).await;
+        }
+        app.request_size("b", wider);
+        app.request_size("a", rect);
+        expect_block_method(&mut peer, "b", "resize", json!({"columns":81,"rows":23})).await;
+        expect_block_method(&mut peer, "a", "resize", json!({"columns":80,"rows":23})).await;
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn request_caches_survive_resume_but_not_a_fresh_client() {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let view = |revision, owner: Value| {
+                json!({"session_id":"s", "revision":revision,
+                    "active_window_id":"w", "windows":[{"window_id":"w", "layers":[{"blocks":[
+                        {"block_id":"b", "owner":owner}
+                    ]}]}]
+                })
+            };
+            let (mut app, mut msgs, mut peer, listener, mut events) =
+                recovery_fixture_with_view(view(1, json!("peer"))).await;
+            let theme = json!({"background":"#112233"});
+            let rect = Rect { x: 0, y: 0, w: 80, h: 23 };
+            let grid = json!({"columns":80,"rows":23});
+            let own = json!({"session_id":"s", "block_ids":["b"], "mode":"take"});
+            app.update_theme(Some(theme.clone()));
+            expect_block_method(&mut peer, "b", "set_theme", theme.clone()).await;
+            app.request_size("b", rect);
+            expect_rpc(&mut peer, "session.own_block", own.clone(), json!({})).await;
+            expect_block_method(&mut peer, "b", "resize", grid.clone()).await;
+            app.request_size("b", rect);
+            no_request(&mut peer).await;
+
+            for resumed in [true, false] {
+                drop(peer);
+                peer = Peer::accept(&listener, 27, resumed).await;
+                let lost = events.recv().await.unwrap();
+                assert!(matches!(lost, control::Event::Lost(_)));
+                app.on_control(lost);
+                let back = events.recv().await.unwrap();
+                assert!(matches!(back, control::Event::Back { resumed: r, .. } if r == resumed));
+                app.on_control(back);
+                app.request_size("b", rect);
+                let shown = view(2, if resumed { json!("fixture") } else { json!("peer") });
+                let (method, reply) =
+                    if resumed { ("session.view", shown) } else { ("session.attach", json!({"view":shown})) };
+                expect_rpc(&mut peer, method, json!({"session_id":"s"}), reply).await;
+                assert!(app.deliver_msg(msgs.recv().await.unwrap(), &mut events).is_none());
+                // The status read is spawned independently of the theme RPC.
+                let mut received = Vec::new();
+                for _ in 0..if resumed { 1 } else { 2 } {
+                    let request = peer.next().await;
+                    assert_eq!(request["method"], "block.method");
+                    received.push(request["payload"].clone());
+                    peer.answer(&request, json!({"records":[]})).await;
+                }
+                assert!(
+                    received.contains(&json!({"session_id":"s", "block_id":"b", "method":"program_status", "args":{}}))
+                );
+                if !resumed {
+                    assert!(
+                        received
+                            .contains(&json!({"session_id":"s", "block_id":"b", "method":"set_theme", "args":theme}))
+                    );
+                }
+                assert!(matches!(msgs.recv().await, Some(AppMsg::ProgramStatus { .. })));
+                app.request_size("b", rect);
+                if resumed {
+                    no_request(&mut peer).await;
+                    // Equal dimensions don't suppress the existing take for a newly unowned pane.
+                    app.on_view(2, view(3, Value::Null));
+                    app.request_size("b", rect);
+                }
+                expect_rpc(&mut peer, "session.own_block", own.clone(), json!({})).await;
+                expect_block_method(&mut peer, "b", "resize", grid.clone()).await;
+                app.request_size("b", rect);
+                no_request(&mut peer).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn restored_pane_replaces_the_closed_stream_even_if_the_removal_view_was_skipped() {
         for saw_removal in [true, false] {
@@ -3613,8 +3775,13 @@ mod tests {
             };
             app.on_data(opened(old));
             let cancel = app.terminals.cancellation_observer("b");
-            app.requested_size.insert("b".into(), (80, 23));
-            app.themed.insert("b".into());
+            let rect = Rect { x: 0, y: 0, w: 80, h: 23 };
+            let theme = json!({"background":"#112233"});
+            let grid = json!({"columns":80,"rows":23});
+            app.update_theme(Some(theme.clone()));
+            expect_block_method(&mut peer, "b", "set_theme", theme.clone()).await;
+            app.request_size("b", rect);
+            expect_block_method(&mut peer, "b", "resize", grid.clone()).await;
             app.on_data(closed(old));
             assert_eq!(app.terminals.pane("b").unwrap().error.as_deref(), Some(rex_core::data::BLOCK_CLOSED));
             let read = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
@@ -3624,13 +3791,12 @@ mod tests {
                 app.on_view(1, json!({"session_id":"s", "revision":2, "windows":[]}));
                 assert!(!app.terminals.matches("b", old));
                 assert!(app.terminals.pane("b").is_none());
-                assert!(!app.requested_size.contains_key("b"));
-                assert!(!app.themed.contains("b"));
             }
             view["revision"] = json!(3);
             if saw_removal {
                 app.activity.sync(SessionView::of(&view), false);
                 app.on_view(1, view.clone());
+                expect_block_method(&mut peer, "b", "set_theme", theme).await;
                 app.ensure_stream("b");
             }
             if saw_removal {
@@ -3654,6 +3820,10 @@ mod tests {
             app.on_data(opened(restored));
             app.on_data(closed(old));
             assert!(app.terminals.pane("b").unwrap().error.is_none());
+            app.request_size("b", rect);
+            if saw_removal {
+                expect_block_method(&mut peer, "b", "resize", grid).await;
+            }
             no_request(&mut peer).await;
             ctl.close();
         }

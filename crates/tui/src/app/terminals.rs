@@ -20,6 +20,9 @@ pub(super) struct Terminals {
     mirrors: HashMap<String, Pane>,
     // Queued data can outlive a session, but not its host's inbox.
     next_stream: u64,
+    // Attempts are per client and terminal, not per stream or server acknowledgments.
+    requested_size: HashMap<String, (u16, u16)>,
+    themed: HashSet<String>,
 }
 
 struct TerminalStream {
@@ -114,19 +117,58 @@ impl Terminals {
         }
     }
 
+    /// Records a nonempty grid before submission. An unchanged grid can still
+    /// need a request when the existing sizing policy can claim the pane.
+    pub(super) fn attempt_size(
+        &mut self,
+        block: &str,
+        columns: u16,
+        rows: u16,
+        needs_claim: impl FnOnce() -> bool,
+    ) -> bool {
+        let grid = (columns, rows);
+        if columns == 0 || rows == 0 || (self.requested_size.get(block) == Some(&grid) && !needs_claim()) {
+            return false;
+        }
+        self.requested_size.insert(block.to_owned(), grid);
+        true
+    }
+
+    pub(super) fn needs_theme(&self, block: &str) -> bool {
+        !self.themed.contains(block)
+    }
+
+    pub(super) fn theme_attempted(&mut self, block: String) {
+        self.themed.insert(block);
+    }
+
+    pub(super) fn theme_changed(&mut self) {
+        self.themed.clear();
+    }
+
+    pub(super) fn fresh_client_defaults(&mut self) {
+        self.requested_size.clear();
+        self.theme_changed();
+    }
+
     pub(super) fn forget(&mut self, block: &str) {
         self.mirrors.remove(block);
         self.streams.remove(block);
+        self.requested_size.remove(block);
+        self.themed.remove(block);
     }
 
     pub(super) fn retain_terminals(&mut self, terminals: &HashSet<&str>) {
         self.streams.retain(|block, _| terminals.contains(block.as_str()));
         self.mirrors.retain(|block, _| terminals.contains(block.as_str()));
+        self.requested_size.retain(|block, _| terminals.contains(block.as_str()));
+        self.themed.retain(|block| terminals.contains(block.as_str()));
     }
 
     pub(super) fn reset_session(&mut self) {
         self.stop_streams();
         self.mirrors.clear();
+        self.fresh_client_defaults();
     }
 
     pub(super) fn stop_streams(&mut self) {
