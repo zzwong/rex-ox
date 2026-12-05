@@ -1457,6 +1457,98 @@ mod report_dispatch {
     }
 
     #[test]
+    fn only_a_complete_remote_loopback_gesture_can_forward() {
+        use crate::{settings::LinkHandling, workspace::tests::with_terminal_forward_fixture};
+
+        with_terminal_forward_fixture(
+            module_path!(),
+            "only_a_complete_remote_loopback_gesture_can_forward",
+            "https://fixture.invalid",
+            "30",
+            |f| {
+                f.allow_terminal_display_traffic();
+                let workspace = f.window;
+                let setup = |app: &mut gpui_kit::TestApp, bytes: &[u8], mode, offset, col, row| {
+                    app.update(|cx| {
+                        workspace
+                            .update(cx, |ws, _, _| {
+                                tracking_panes(ws, bytes, false);
+                                seed_test_terminal_follower(ws, "b1");
+                                ws.settings.link_handling = mode;
+                                ws.settings.copy_on_select = false;
+                                ws.surface.opened_link = None;
+                                if offset != 0 {
+                                    ws.terminals.present("b1").unwrap().scroll_rows(offset);
+                                }
+                            })
+                            .unwrap();
+                        draw(workspace, cx);
+                        let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
+                        grid.origin + point(grid.cell_w * col, grid.line_h * row)
+                    })
+                };
+                let gesture = |app: &mut gpui_kit::TestApp, pos, modifiers, press| {
+                    app.update(|cx| {
+                        input(
+                            workspace,
+                            cx,
+                            [if press { down(Left, pos, modifiers) } else { up(Left, pos, modifiers) }],
+                        )
+                    });
+                };
+                let control = Modifiers { control: true, ..Default::default() };
+                let plain = Modifiers::default();
+                let wrapped = b"go http://localhost:54321/check";
+                let clipped = b"first\r\nsecond\r\n       http://localhost:54321/clipped\r\nend";
+
+                let pos = setup(f.app, wrapped, LinkHandling::Off, 0, 2.5, 1.5);
+                gesture(f.app, pos, control, true);
+                gesture(f.app, pos, control, false);
+                f.quiet(0, 0);
+
+                let pos = setup(f.app, clipped, LinkHandling::CtrlClick, -2, 9.5, 2.5);
+                gesture(f.app, pos, control, true);
+                gesture(f.app, pos, control, false);
+                f.quiet(0, 0);
+
+                let scrolled = b"first\r\nsecond\r\nhttp://localhost:54321/stale\r\nend";
+                let pos = setup(f.app, scrolled, LinkHandling::Click, 0, 2.5, 0.5);
+                gesture(f.app, pos, plain, true);
+                f.app.update(|cx| {
+                    workspace
+                        .update(cx, |ws, _, _| {
+                            assert!(matches!(&ws.surface.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
+                            let mut term = ws.terminals.present("b1").unwrap();
+                            term.smooth_scroll(1.75);
+                            assert!(term.view_stamp().unwrap().fractional());
+                        })
+                        .unwrap()
+                });
+                gesture(f.app, pos, plain, false);
+                f.quiet(0, 0);
+
+                let pos = setup(f.app, wrapped, LinkHandling::Click, 0, 2.5, 1.5);
+                f.quiet(0, 0);
+                gesture(f.app, pos, control, true);
+                let new = f.dial();
+                f.answer(&new, json!({"block_id": "block:gesture"}));
+                assert_eq!(f.wait_for_handoff(0).path(), "/check");
+                gesture(f.app, pos, control, false);
+                f.quiet(1, 1);
+
+                let osc8 = b"\x1b]8;;https://localhost:54321/osc8\x1b\\http://label.invalid/a\x1b]8;;\x1b\\";
+                let pos = setup(f.app, osc8, LinkHandling::Click, 0, 2.5, 0.5);
+                gesture(f.app, pos, plain, true);
+                f.quiet(1, 1);
+                gesture(f.app, pos, plain, false);
+                let url = f.wait_for_handoff(1);
+                assert_eq!((url.scheme(), url.path()), ("https", "/osc8"));
+                f.quiet(2, 1);
+            },
+        );
+    }
+
+    #[test]
     fn fractional_scroll_between_press_and_release_cannot_open_a_link() {
         use crate::{links::OPEN_LOG_ENV, settings::LinkHandling};
 

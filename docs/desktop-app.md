@@ -905,10 +905,23 @@ fit in the pane. A plain-text link that continues beyond the visible rows
 cannot be opened until its boundaries are visible. An OSC 8 link can still
 open when its label is partly offscreen because it carries its own target.
 
-Web, mail and file links open directly with the desktop's handler. A link to
-any other scheme, such as `ssh://host`, launches whichever app is registered
-for it, and any program in a terminal can print one, so Links that open apps
-decides what a click does with it:
+Web, mail and file links open with the desktop's handler. Clicking an HTTP
+or HTTPS loopback link, such as `http://localhost:5173`, in a terminal on a
+remote host first forwards the port from that host. This works over network
+connections (including SSH) when the Rex server supports port forwarding.
+The click is enough; it does not need a Remote Control grant. With a Unix
+socket connection the link opens unchanged. If a forward can't start, Rex
+shows an error instead of opening a port on this computer.
+
+Automatic forwards open the link through a `rex-….localhost` name and a
+local port. This keeps the path, query and fragment, but changes the host
+name the browser sends. HTTPS certificates and services that require the
+original host name may not work. This also applies to forwards from
+`rex open`.
+
+A link to any other scheme, such as `ssh://host`, launches whichever app
+is registered for it. Any program in a terminal can print one, so Links
+that open apps decides what a click does with it:
 
 - **Ask First**, the default, shows the whole link and offers Cancel, Open
   Once and Always Open. Always Open trusts that exact link: a link that

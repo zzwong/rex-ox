@@ -18,11 +18,15 @@ const MAX_TIMEOUT_MS: u64 = 30_000;
 pub struct Deadline(Instant);
 
 impl Deadline {
+    pub fn after(duration: Duration, now: Instant) -> Self {
+        Self(now + duration)
+    }
+
     pub fn from_payload(payload: &Value, handled_at: Instant) -> Self {
         // The event need not carry a timeout. Use the client.perform default
         // in that case and measure from when we handle it locally.
         let timeout_ms = payload["timeout_ms"].as_u64().unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS);
-        Self(handled_at + Duration::from_millis(timeout_ms))
+        Self::after(Duration::from_millis(timeout_ms), handled_at)
     }
 
     pub fn remaining(self, now: Instant) -> Duration {

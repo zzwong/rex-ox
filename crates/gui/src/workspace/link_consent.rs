@@ -19,7 +19,7 @@ use gpui_kit::{prelude::*, *};
 
 use rex_core::pane::PanePoint;
 
-use super::{Command, Workspace};
+use super::{Command, SurfaceKey, Workspace};
 use crate::{
     links::{self, CustomUri, Decision, Projection, Rows, TerminalTarget},
     setting_actions::CUSTOM_SCHEMES_ACTION,
@@ -30,6 +30,24 @@ use crate::{
 };
 
 const LINK_OPEN_FAILED: &str = "Couldn't open the link. Check your default app.";
+
+pub(super) struct DirectLink {
+    pub(super) surface: SurfaceKey,
+    pub(super) block: String,
+    pub(super) url: String,
+    rows: Rows,
+    pointer: Point<Pixels>,
+}
+
+impl DirectLink {
+    pub(super) fn handoff(self, ws: &mut Workspace, forwarded: Option<&str>, cx: &mut Context<Workspace>) {
+        ws.with_surface(self.surface, |ws| {
+            ws.report_link_failure(links::open_with_result(forwarded.unwrap_or(&self.url), cx), LINK_OPEN_FAILED, cx);
+            ws.finish_terminal_link(&self.block, self.rows, self.url, self.pointer);
+            ws.redraw_entered_stage(cx);
+        });
+    }
+}
 
 /// Where a prompted link came from: what the window showed, and the cell
 /// and gesture of the click.
@@ -266,8 +284,12 @@ impl Workspace {
             TrustedLinks::load().is_ok_and(|trusted| trusted.contains(uri))
         });
         match (decision, &target) {
-            (Decision::Direct, TerminalTarget::Direct(url)) => {
-                self.report_link_failure(links::open_with_result(url, cx), LINK_OPEN_FAILED, cx);
+            (Decision::Direct, TerminalTarget::Direct(_)) => {
+                let link = DirectLink { surface: self.surface.key, block: block.to_owned(), rows, url, pointer };
+                if let Some(link) = self.try_open_terminal_forward(link, cx) {
+                    link.handoff(self, None, cx);
+                }
+                return true;
             }
             (Decision::AllowedCustom, TerminalTarget::Custom(uri)) => {
                 self.report_link_failure(links::open_terminal_custom(uri, cx), LINK_OPEN_FAILED, cx);

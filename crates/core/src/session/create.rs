@@ -394,9 +394,16 @@ impl<T: Create> Creation<T> {
         }
     }
 
+    fn request(self) -> impl Future<Output = Result<T::Reply>> + Send + use<T> {
+        let reply = self.request_payload();
+        async move {
+            let payload = reply.await?;
+            T::decode(&payload).ok_or_else(|| MalformedCreateReply::for_operation::<T>().into())
+        }
+    }
+
     pub async fn send(self) -> Result<T::Reply> {
-        let payload = self.request_payload().await?;
-        T::decode(&payload).ok_or_else(|| MalformedCreateReply::for_operation::<T>().into())
+        self.request().await
     }
 
     /// For callers that use events or a view rather than IDs from the reply.
@@ -456,35 +463,38 @@ impl<T: ShellCreate> Creation<T> {
 }
 
 impl Creation<NewBlock> {
-    /// An unidentified detached block must not be closed or used by guessing an ID.
-    pub(crate) async fn open_detached(self) -> Result<CreatedBlock> {
+    /// Queues the create now. An unidentified detached block must not be closed or used by guessing an ID.
+    pub(crate) fn open_detached(self) -> impl Future<Output = Result<CreatedBlock>> + Send {
         let (ctl, connection, session) =
             (self.action.ctl.clone(), self.action.connection, self.input.session_id.clone());
-        let result = self.send().await;
-        if result.as_ref().is_err_and(is_create_unconfirmed) {
-            // Inventory is authoritative, but cannot attribute any block to this request.
-            // Neither a transfer nor a tunnel may continue without the acknowledged ID.
-            let payload = json!({"session_id": session});
-            if ctl.same_client_on_connection(connection, connection) {
-                let inventory = ctl.request_on_connection(connection, "session.list_blocks", payload);
-                tokio::spawn(async move {
-                    let _ = inventory.await;
-                });
-            } else {
-                tokio::spawn(async move {
-                    // Use the same recovery window as a local control link,
-                    // not the short deadline for an optional preflight read.
-                    let _ = tokio::time::timeout(control::LOCAL_GIVE_UP, async {
-                        if let Some(current) = ctl.wait_for_same_client(connection).await {
-                            let _ = ctl.call_on_connection(current, "session.list_blocks", payload).await;
-                        }
-                    })
-                    .await;
-                });
+        let reply = self.request();
+        async move {
+            let result = reply.await;
+            if result.as_ref().is_err_and(is_create_unconfirmed) {
+                // Inventory is authoritative, but cannot attribute any block to this request.
+                // Neither a transfer nor a tunnel may continue without the acknowledged ID.
+                let payload = json!({"session_id": session});
+                if ctl.same_client_on_connection(connection, connection) {
+                    let inventory = ctl.request_on_connection(connection, "session.list_blocks", payload);
+                    tokio::spawn(async move {
+                        let _ = inventory.await;
+                    });
+                } else {
+                    tokio::spawn(async move {
+                        // Use the same recovery window as a local control link,
+                        // not the short deadline for an optional preflight read.
+                        let _ = tokio::time::timeout(control::LOCAL_GIVE_UP, async {
+                            if let Some(current) = ctl.wait_for_same_client(connection).await {
+                                let _ = ctl.call_on_connection(current, "session.list_blocks", payload).await;
+                            }
+                        })
+                        .await;
+                    });
+                }
+                return result.map_err(|e| e.context("Detached block creation was not confirmed (outcome unknown)"));
             }
-            return result.map_err(|e| e.context("Detached block creation was not confirmed (outcome unknown)"));
+            result
         }
-        result
     }
 }
 

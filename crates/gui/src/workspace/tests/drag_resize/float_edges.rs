@@ -12,10 +12,7 @@ use crate::{
     workspace::{
         Drag,
         terminal_streams::RESIZE_SETTLE,
-        tests::{
-            install_test_mirror, replace_test_terminal_stream, script_question_keys::dispatch_key,
-            with_test_workspace_using,
-        },
+        tests::{install_test_mirror, replace_test_terminal_stream, script_question_keys::dispatch_key},
     },
 };
 
@@ -675,67 +672,81 @@ fn a_restoring_float_blocks_an_underlying_header_button_hover_and_release() {
 
 #[test]
 fn a_restoring_float_blocks_release_of_a_pressed_terminal_link() {
-    with_test_workspace_using(
+    crate::workspace::tests::with_terminal_forward_fixture(
         module_path!(),
         "a_restoring_float_blocks_release_of_a_pressed_terminal_link",
-        true,
-        |workspace, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            let (ctl, _events, _peer) = rt.block_on(test_control_peer());
-            workspace
-                .update(cx, |ws, _, _| {
-                    let connection = ctl.connection();
-                    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
-                    ws.rt = rt.handle().clone();
-                    crate::workspace::tests::bootstrap_test_display(ws, SESSION, connection);
-                    set_floats(ws);
-                    ws.settings.link_handling = LinkHandling::Click;
-                    ws.settings.terminal_anchoring = TerminalAnchoring::Top;
-                    set_terminal(ws, "front-top", b"https://example.invalid/covered");
-                })
-                .unwrap();
-            draw(workspace, cx);
-            let ws = workspace.read(cx).unwrap();
-            let pane = ws.painted_bounds("front-top").unwrap();
-            let metrics = ws.surface.metrics.as_ref().unwrap();
-            let at = crate::stage::text_origin(metrics, pane, crate::header::HEADER, ws.settings.terminal_anchoring)
-                + point(metrics.cell_w * 3.5, metrics.line_h * 0.5);
-            let uncovered_click = at + point(metrics.cell_w * 4.0, px(0.0));
-            input(workspace, cx, [motion(at, None)]);
-            assert!(workspace.read(cx).unwrap().surface.hovered_link.is_some());
-            input(workspace, cx, [down(uncovered_click), up(uncovered_click)]);
-            assert!(
-                workspace.read(cx).unwrap().surface.opened_link.is_some(),
-                "the uncovered click should open the link"
-            );
-            input(workspace, cx, [down(at)]);
-            workspace
-                .update(cx, |ws, _, _| {
-                    ws.surface.opened_link = None;
-                    assert!(ws.surface.drag.as_ref().and_then(Drag::selection).unwrap().click.is_some());
-                    restore_shelf(ws, [0.35, 0.14, 0.48, 0.65]);
-                    set_terminal(ws, "shelved-pane", b"https://example.invalid/restored");
-                })
-                .unwrap();
-            draw(workspace, cx);
-            let fade = Instant::now() + Duration::from_millis(230);
-            workspace
-                .update(cx, |ws, _, _| {
-                    advance_shelf(ws, fade);
-                    assert!(ws.surface.float_shelf.morph_covers_point(at));
-                    assert_eq!(ws.pane_under(at), Some("front-top"));
-                })
-                .unwrap();
-            input(workspace, cx, [up(at)]);
-            let ws = workspace.read(cx).unwrap();
-            assert!(ws.surface.drag.is_none(), "selection must release even under the silhouette");
-            assert!(ws.surface.opened_link.is_none(), "release opened a link behind the silhouette");
-            assert!(ws.surface.hovered_link.is_none());
+        "https://fixture.invalid",
+        "30",
+        |f| {
+            f.allow_terminal_display_traffic();
+            let workspace = f.window;
+            f.app.update(|cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let ctl = ws.installed_control().unwrap().clone();
+                        let connection = ctl.connection();
+                        ws.attachments = Some(Attachments::new(ctl, connection, SESSION.into()));
+                        crate::workspace::tests::bootstrap_test_display(ws, SESSION, connection);
+                        crate::workspace::tests::seed_test_terminal_follower(ws, "front-top");
+                        set_floats(ws);
+                        ws.settings.link_handling = LinkHandling::Click;
+                        ws.settings.terminal_anchoring = TerminalAnchoring::Top;
+                        set_terminal(ws, "front-top", b"https://example.invalid/covered");
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let ws = workspace.read(cx).unwrap();
+                let pane = ws.painted_bounds("front-top").unwrap();
+                let metrics = ws.surface.metrics.as_ref().unwrap();
+                let at =
+                    crate::stage::text_origin(metrics, pane, crate::header::HEADER, ws.settings.terminal_anchoring)
+                        + point(metrics.cell_w * 3.5, metrics.line_h * 0.5);
+                let uncovered_click = at + point(metrics.cell_w * 4.0, px(0.0));
+                input(workspace, cx, [motion(at, None)]);
+                assert!(workspace.read(cx).unwrap().surface.hovered_link.is_some());
+                input(workspace, cx, [down(uncovered_click), up(uncovered_click)]);
+                assert!(
+                    workspace.read(cx).unwrap().surface.opened_link.is_some(),
+                    "the uncovered click should open the link"
+                );
+                workspace
+                    .update(cx, |ws, _, _| {
+                        set_terminal(ws, "front-top", b"http://localhost:54321/covered");
+                        assert!(ws.path_browser_connection(SESSION, "front-top").is_some());
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                input(workspace, cx, [down(at)]);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        ws.surface.opened_link = None;
+                        assert!(ws.surface.drag.as_ref().and_then(Drag::selection).unwrap().click.is_some());
+                        crate::workspace::tests::seed_test_terminal_follower(ws, "shelved-pane");
+                        restore_shelf(ws, [0.35, 0.14, 0.48, 0.65]);
+                        set_terminal(ws, "shelved-pane", b"https://example.invalid/restored");
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let fade = Instant::now() + Duration::from_millis(230);
+                workspace
+                    .update(cx, |ws, _, _| {
+                        advance_shelf(ws, fade);
+                        assert!(ws.surface.float_shelf.morph_covers_point(at));
+                        assert_eq!(ws.pane_under(at), Some("front-top"));
+                    })
+                    .unwrap();
+                input(workspace, cx, [up(at)]);
+                let ws = workspace.read(cx).unwrap();
+                assert!(ws.surface.drag.is_none(), "selection must release even under the silhouette");
+                assert!(ws.surface.opened_link.is_none(), "release opened a link behind the silhouette");
+                assert!(ws.surface.hovered_link.is_none());
 
-            workspace.update(cx, |ws, _, _| advance_shelf(ws, fade + Duration::from_millis(60))).unwrap();
-            draw(workspace, cx);
-            let ws = workspace.read(cx).unwrap();
-            assert_eq!(ws.surface.hovered_link.as_ref().map(|h| h.block.as_str()), Some("shelved-pane"));
+                workspace.update(cx, |ws, _, _| advance_shelf(ws, fade + Duration::from_millis(60))).unwrap();
+                draw(workspace, cx);
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.surface.hovered_link.as_ref().map(|h| h.block.as_str()), Some("shelved-pane"));
+            });
+            f.quiet(1, 0);
         },
     );
 }

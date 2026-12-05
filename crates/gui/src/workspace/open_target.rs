@@ -1,7 +1,10 @@
-//! Opens only targets requested over the r25 control connection, not URLs
-//! or escape sequences reported by a pane's terminal.
+//! Desktop handoff for server-originated `rex open` requests, and automatic
+//! forwards for web links the user activates in terminal output.
 
-use std::{future::Future, time::Instant};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use futures::{
@@ -9,9 +12,9 @@ use futures::{
     future::{Either, select},
 };
 use gpui_kit::{
-    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PromptLevel, PromptResponse, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, opaque_grey, white,
+    App, AppContext as _, AsyncApp, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PromptLevel, PromptResponse, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div, opaque_grey, white,
 };
 use rex_core::{
     control::Control,
@@ -22,8 +25,9 @@ use serde_json::Value;
 use url::{Host, Url};
 
 use super::{
-    Workspace,
+    Link, Workspace,
     create_notice::{CreatedThing, block_create_unconfirmed},
+    link_consent::DirectLink,
     remote_control,
 };
 use crate::{
@@ -34,6 +38,8 @@ use crate::{
 };
 
 const MAX_URL_BYTES: usize = 16 * 1024;
+const TERMINAL_FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
+const NO_FORWARD_SLOT: &str = "Stop a port forward before opening another.";
 /// Schemes `rex open` acts on. A program that prints a `mailto:` link means
 /// it, but a target the server asks for must be something this window can
 /// show or hand to the desktop as a file.
@@ -51,9 +57,7 @@ impl Target {
         let url = Url::parse(raw).context("Invalid URL.")?;
         ensure!(OPEN_SCHEMES.contains(&url.scheme()), "Unsupported URL.");
         if url.scheme() != "file" {
-            ensure!(url.username().is_empty() && url.password().is_none(), "URL credentials are not supported.");
-            let target = url.host_str().unwrap_or_else(|| url.path());
-            ensure!(!target.is_empty() && target.len() <= 254, "Invalid URL destination.");
+            validate_web_destination(&url)?;
             return Ok(Self::Url(url));
         }
         ensure!(url.host().is_none() && url.query().is_none() && url.fragment().is_none(), "Invalid server file URL.");
@@ -61,6 +65,31 @@ impl Target {
         let Some(path) = path.to_str().filter(|p| !p.contains('\0')) else { bail!("Invalid server file path.") };
         Ok(Self::File(path.to_owned()))
     }
+}
+
+fn validate_web_destination(url: &Url) -> Result<()> {
+    ensure!(url.username().is_empty() && url.password().is_none(), "URL credentials are not supported.");
+    let target = url.host_str().unwrap_or_else(|| url.path());
+    ensure!(!target.is_empty() && target.len() <= 254, "Invalid URL destination.");
+    Ok(())
+}
+
+fn terminal_forward_job(endpoint: &str, raw: &str) -> Result<Option<Job>> {
+    if server::is_local(endpoint) {
+        return Ok(None);
+    }
+    let Ok(url) = Url::parse(raw) else { return Ok(None) };
+    let Some((host, port)) = loopback(&url) else { return Ok(None) };
+    ensure!(raw.len() <= MAX_URL_BYTES, "The URL is too long.");
+    ensure!(links::openable(raw), "Invalid URL.");
+    validate_web_destination(&url)?;
+    let host = host.to_owned();
+    Ok(Some(forward_job(url, host, port)?))
+}
+
+fn forward_job(url: Url, host: String, port: u16) -> Result<Job> {
+    ensure!(port != 0, "Port 0 cannot be forwarded.");
+    Ok(Job::Forward { url, host, port })
 }
 
 fn loopback(url: &Url) -> Option<(&str, u16)> {
@@ -79,6 +108,7 @@ fn loopback(url: &Url) -> Option<(&str, u16)> {
         Host::Ipv4(ip) if ip.is_loopback() => url.host_str()?,
         Host::Ipv4(ip) if ip.is_unspecified() => "127.0.0.1",
         Host::Ipv6(ip) if ip.is_loopback() || ip.is_unspecified() => "::1",
+        Host::Ipv6(ip) if ip.to_ipv4_mapped().is_some_and(|v4| v4.is_unspecified()) => "::ffff:7f00:1",
         Host::Ipv6(ip) if ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()) => {
             url.host_str()?.trim_matches(['[', ']'])
         }
@@ -113,16 +143,34 @@ fn forwarded_url(mut url: Url, host: &str, port: u16) -> Result<Url> {
 }
 
 struct Open {
+    source: OpenSource,
+    local_server: String,
+    call_id: String,
+}
+
+struct OpenSource {
     ctl: Control,
     attachments: Attachments,
     epoch: u64,
+    incarnation: u64,
     session: String,
     server: String,
-    local_server: String,
-    call_id: String,
     deadline: Deadline,
 }
 
+struct Setup {
+    job: Job,
+    prepared: Option<tunnel::PreparedOpen>,
+    replaced: Option<String>,
+}
+
+enum SetupError {
+    Stale,
+    Full,
+    Failed(anyhow::Error),
+}
+
+#[derive(Debug)]
 enum Job {
     Url(Url),
     Reuse { url: Url, block: String },
@@ -284,26 +332,21 @@ async fn await_approval(
 }
 
 impl Open {
-    fn current(&self, ws: &Workspace) -> bool {
-        ws.current_control(self.epoch)
-            && !ws.is_switching()
-            && ws.shown_id() == self.session
-            && ws.endpoint() == self.server
-            && ws.installed_control().is_some_and(|c| c.client_id == self.ctl.client_id)
-    }
-
-    fn grant_current(&self, grant: &HostIdentity) -> bool {
-        remote_control::fresh_permissions(Some(grant), &self.local_server, &self.server).is_ok()
-    }
-
     fn permitted(&self, ws: &Workspace, grant: Option<&HostIdentity>) -> bool {
-        self.current(ws)
-            && grant.is_none_or(|grant| ws.remote_control.host() == Some(grant) && self.grant_current(grant))
-            && self.deadline.check().is_ok()
+        self.source.current(ws)
+            && grant.is_none_or(|grant| {
+                ws.remote_control.host() == Some(grant)
+                    && remote_control::fresh_permissions(Some(grant), &self.local_server, &self.source.server).is_ok()
+            })
+            && self.source.deadline.check().is_ok()
     }
 
     fn reply(&self, result: Result<(), &remote::Refusal>) -> impl Future<Output = Result<()>> + Send + use<> {
-        let reply = self.ctl.request_on_connection(self.epoch, "client.reply", remote::reply(&self.call_id, result));
+        let reply = self.source.ctl.request_on_connection(
+            self.source.epoch,
+            "client.reply",
+            remote::reply(&self.call_id, result),
+        );
         async move { reply.await.map(|_| ()) }
     }
 
@@ -314,12 +357,77 @@ impl Open {
             let _ = reply.await;
         }
     }
+}
+
+impl OpenSource {
+    fn capture(ws: &Workspace, epoch: u64, deadline: Deadline) -> Option<Self> {
+        Some(Self {
+            ctl: ws.installed_control()?.clone(),
+            attachments: ws.attachments.clone()?,
+            epoch,
+            incarnation: ws.incarnation(),
+            session: ws.shown_id().to_owned(),
+            server: ws.endpoint().to_owned(),
+            deadline,
+        })
+    }
+
+    fn current(&self, ws: &Workspace) -> bool {
+        ws.current_control(self.epoch)
+            && ws.incarnation() == self.incarnation
+            && !ws.is_switching()
+            && ws.shown_id() == self.session
+            && ws.endpoint() == self.server
+    }
+
+    fn terminal_current(&self, ws: &Workspace, link: &DirectLink) -> bool {
+        self.current(ws)
+            && !matches!(ws.status(), Link::Paused { .. } | Link::Disconnected { .. })
+            && !ws.settings.is_host_paused(&self.server)
+            && ws.path_browser_connection(&self.session, &link.block).is_some()
+            // Forward discovery and creation can outlive the window or its pane assignment.
+            && ws.pointer_pane_current_on(link.surface, &link.block)
+            && self.deadline.check().is_ok()
+    }
+
+    async fn setup(
+        &self,
+        job: Job,
+        rt: &tokio::runtime::Handle,
+        this: &WeakEntity<Workspace>,
+        cx: &mut AsyncApp,
+        permitted: impl Fn(&Workspace) -> bool,
+    ) -> Result<Setup, SetupError> {
+        let choose = |cx: &mut AsyncApp, job| {
+            this.update(cx, |ws, _| permitted(ws).then(|| ws.choose_open_forward(job)))
+                .ok()
+                .flatten()
+                .ok_or(SetupError::Stale)?
+        };
+        let (mut job, mut replaced) = choose(cx, job)?;
+        let mut prepared = None;
+        if matches!(job, Job::Forward { .. }) {
+            let (ctl, epoch) = (self.ctl.clone(), self.epoch);
+            prepared = Some(
+                rt.spawn(async move { tunnel::prepare_open(&ctl, epoch).await })
+                    .await
+                    .map_err(|e| SetupError::Failed(e.into()))?
+                    .map_err(SetupError::Failed)?,
+            );
+            // A block can close while discovery is in flight.
+            (job, replaced) = choose(cx, job)?;
+        }
+        Ok(Setup { job, prepared, replaced })
+    }
 
     async fn prepare(
         &self,
         job: Job,
         prepared: Option<tunnel::PreparedOpen>,
-        grant: Option<&HostIdentity>,
+        rt: &tokio::runtime::Handle,
+        this: &WeakEntity<Workspace>,
+        cx: &mut AsyncApp,
+        permitted: impl FnOnce(&Workspace) -> bool,
     ) -> Result<Ready> {
         self.deadline.check()?;
         match job {
@@ -328,13 +436,11 @@ impl Open {
             Job::Forward { url, host, port } => {
                 let mut attach = self.attachments.begin(self.epoch).await?;
                 ensure!(attach.is_showing(&self.session), "the workspace changed sessions");
-                self.deadline.check()?;
+                ensure!(this.update(cx, |ws, _| permitted(ws)).unwrap_or(false), "the link is no longer current");
                 // Browser cookies are not scoped by port. Each forward gets
                 // its own RFC 6761 loopback name, not the browser's localhost.
                 let name = format!("rex-{}.localhost", rex_core::upload::new_uuid()?);
-                // The attachment lock may have waited after the last check in the UI.
-                ensure!(grant.is_none_or(|grant| self.grant_current(grant)), "the host is no longer allowed");
-                let f = tunnel::start_on_connection(
+                let started = tunnel::start_on_connection(
                     &self.ctl,
                     self.epoch,
                     &self.server,
@@ -342,9 +448,12 @@ impl Open {
                     (&host, port),
                     prepared.context("the local forward is not ready")?,
                     self.deadline,
-                )
-                .await?;
-                let attachment = attach.keep_for_forward(&self.session, f.block.clone());
+                );
+                let f = rt.spawn(started).await??;
+                let attachment = {
+                    let _runtime = rt.enter();
+                    attach.keep_for_forward(&self.session, f.block.clone())
+                };
                 drop(attach);
                 match forwarded_url(url, &name, f.local.port()) {
                     Ok(url) => {
@@ -352,24 +461,36 @@ impl Open {
                         Ok(Ready::Forwarded(url, Box::new(Forward { tunnel: f, open: Some(open) })))
                     }
                     Err(e) => {
-                        f.stop_on_connection(&self.ctl, self.epoch).await;
+                        self.cleanup(f, rt, this, cx).await;
                         Err(e)
                     }
                 }
             }
             Job::Download { block, path } => {
-                let file = open_download::download(
-                    &self.ctl,
-                    self.epoch,
-                    &self.server,
-                    &self.session,
-                    &block,
-                    &path,
-                    self.deadline,
-                )
-                .await?;
+                let (ctl, epoch, server, session, deadline) =
+                    (self.ctl.clone(), self.epoch, self.server.clone(), self.session.clone(), self.deadline);
+                let file = rt
+                    .spawn(async move {
+                        open_download::download(&ctl, epoch, &server, &session, &block, &path, deadline).await
+                    })
+                    .await??;
                 Ok(Ready::Download(file))
             }
+        }
+    }
+
+    async fn cleanup(
+        &self,
+        tunnel: tunnel::Forward,
+        rt: &tokio::runtime::Handle,
+        this: &WeakEntity<Workspace>,
+        cx: &mut AsyncApp,
+    ) {
+        let mut tunnel = Some(tunnel);
+        let _ = this.update(cx, |ws, _| ws.defer_open_forward_cleanup(&self.ctl, self.epoch, &mut tunnel));
+        if let Some(tunnel) = tunnel {
+            let (ctl, epoch) = (self.ctl.clone(), self.epoch);
+            let _ = rt.spawn(async move { tunnel.stop_on_connection(&ctl, epoch).await }).await;
         }
     }
 }
@@ -382,26 +503,114 @@ fn may_ask(prompt_shown: bool, link_prompt_shown: bool) -> bool {
 }
 
 impl Workspace {
+    /// Only the already-accepted click authorizes this handoff. A remote
+    /// loopback target never reaches the ordinary opener, even on failure.
+    pub(super) fn try_open_terminal_forward(&mut self, link: DirectLink, cx: &mut Context<Self>) -> Option<DirectLink> {
+        let job = match terminal_forward_job(self.endpoint(), &link.url) {
+            Ok(None) => return Some(link),
+            Ok(Some(job)) => job,
+            Err(error) => {
+                self.terminal_forward_failed(error.to_string(), cx);
+                return None;
+            }
+        };
+        let deadline = Deadline::after(TERMINAL_FORWARD_TIMEOUT, Instant::now());
+        let Some(source) = OpenSource::capture(self, self.accepted_epoch(), deadline)
+            .filter(|source| source.terminal_current(self, &link))
+        else {
+            self.terminal_forward_failed("The remote session is not connected.", cx);
+            return None;
+        };
+        let (rt, gate) = (self.rt.clone(), self.forward_gate.clone());
+        cx.spawn(async move |this, cx| {
+            let _start = gate.lock().await;
+            let permitted = |ws: &Workspace| source.terminal_current(ws, &link);
+            let mut ready = Some(
+                async {
+                    let attach = source.attachments.begin(source.epoch).await.map_err(|_| SetupError::Stale)?;
+                    if !attach.is_showing(&source.session) {
+                        return Err(SetupError::Stale);
+                    }
+                    drop(attach);
+                    let Setup { job, prepared, replaced } = source.setup(job, &rt, &this, cx, permitted).await?;
+                    let ready =
+                        source.prepare(job, prepared, &rt, &this, cx, permitted).await.map_err(SetupError::Failed)?;
+                    Ok((ready, replaced))
+                }
+                .await,
+            );
+            let mut discard = None;
+            let _ = this.update(cx, |ws, cx| match ready.take().expect("one handoff per click") {
+                Err(SetupError::Failed(error)) if block_create_unconfirmed(&error) => {
+                    ws.notice_unconfirmed_create_now(source.incarnation, CreatedThing::LinkBlock.unconfirmed(&error));
+                    cx.notify();
+                }
+                Err(error) => {
+                    if ws.incarnation() == source.incarnation && ws.endpoint() == source.server {
+                        let message = match error {
+                            SetupError::Stale => "The remote session or connection changed.".into(),
+                            SetupError::Full => NO_FORWARD_SLOT.into(),
+                            SetupError::Failed(error) => super::creation_error_toast(&error),
+                        };
+                        ws.terminal_forward_failed(message, cx);
+                    }
+                }
+                Ok((ready, replaced)) => {
+                    let allowed = source.terminal_current(ws, &link);
+                    let url = match ready {
+                        Ready::Forwarded(url, forward) => {
+                            if !allowed || ws.terminals.is_suppressed(&forward.tunnel.block) {
+                                discard = Some(forward.tunnel);
+                                if ws.incarnation() == source.incarnation && ws.endpoint() == source.server {
+                                    ws.terminal_forward_failed("The forward is no longer available.", cx);
+                                }
+                                return;
+                            }
+                            ws.forwards.push(*forward);
+                            ws.retire_replaced_forward(source.epoch, replaced.as_deref());
+                            url
+                        }
+                        Ready::Reused(url, block) => {
+                            if !allowed || !ws.forwards.iter().any(|f| f.tunnel.block == block) {
+                                if ws.incarnation() == source.incarnation && ws.endpoint() == source.server {
+                                    ws.terminal_forward_failed("The forward is no longer available.", cx);
+                                }
+                                return;
+                            }
+                            url
+                        }
+                        Ready::Url(_) | Ready::Download(_) => return,
+                    };
+                    link.handoff(ws, Some(url.as_str()), cx);
+                }
+            });
+            if let Some(Ok((Ready::Forwarded(_, forward), _))) = ready {
+                discard = Some(forward.tunnel);
+            }
+            if let Some(tunnel) = discard {
+                source.cleanup(tunnel, &rt, &this, cx).await;
+            }
+        })
+        .detach();
+        None
+    }
+
+    fn terminal_forward_failed(&mut self, reason: impl std::fmt::Display, cx: &mut Context<Self>) {
+        let message = format!("Couldn't open the remote link: {reason}");
+        self.toast = Some(super::Toast { wrap: true, ..super::Toast::message(message, true) });
+        cx.notify();
+    }
+
     pub(super) fn open_requested(&mut self, epoch: u64, payload: &Value, cx: &mut Context<Self>) {
         let deadline = Deadline::from_payload(payload, Instant::now());
-        let (Some(ctl), Some(attachments), Some(call_id)) =
-            (self.installed_control().cloned(), self.attachments.clone(), payload["call_id"].as_str())
+        let (Some(source), Some(call_id)) = (OpenSource::capture(self, epoch, deadline), payload["call_id"].as_str())
         else {
             return;
         };
         if !self.current_control(epoch) {
             return;
         }
-        let open = Open {
-            ctl,
-            attachments,
-            epoch,
-            session: self.shown_id().to_owned(),
-            server: self.endpoint().to_owned(),
-            local_server: self.local_server.clone(),
-            call_id: call_id.to_owned(),
-            deadline,
-        };
+        let open = Open { source, local_server: self.local_server.clone(), call_id: call_id.to_owned() };
         if deadline.check().is_err() {
             self.rt.spawn(open.cancel());
             return;
@@ -430,7 +639,7 @@ impl Workspace {
             let permitted = if let Some(consent) = consent {
                 let prompt = handle.and_then(|h| {
                     h.update(cx, |ws, window, cx| {
-                        (open.current(ws)
+                        (open.source.current(ws)
                             && may_ask(window.has_active_prompt(), ws.pending_terminal_link.is_some())
                             && deadline.check().is_ok())
                         .then(|| consent.show(window, cx))
@@ -458,63 +667,28 @@ impl Workspace {
                 rt.spawn(open.cancel());
                 return;
             }
-            // A following CLI request may arrive before this one's reply
-            // reaches us. Publish the new forward before another can choose a slot.
+            // Publish or discard the new forward before another gesture or
+            // request can choose a slot.
             let _start = if matches!(&job, Job::Forward { .. }) { Some(gate.lock().await) } else { None };
-            let prepared = if let Job::Forward { ref host, port, .. } = job
-                && this
-                    .update(cx, |ws, _| {
-                        open.permitted(ws, grant.as_ref())
-                            && matches!(ws.open_forward_slot(host, port), OpenSlot::Create | OpenSlot::Replace(_))
-                    })
-                    .unwrap_or(false)
-            {
-                let ctl = open.ctl.clone();
-                let epoch = open.epoch;
-                match rt.spawn(async move { tunnel::prepare_open(&ctl, epoch).await }).await {
-                    Ok(Ok(prepared)) => Some(prepared),
-                    Ok(Err(error)) => {
-                        rt.spawn(async move {
-                            let _ = open.reply(Err(&prepared_failure(false, &error))).await;
-                        });
-                        return;
-                    }
-                    Err(_) => return,
-                }
-            } else {
-                None
-            };
-            let setup = this.update(cx, |ws, _| {
-                // Do not choose a slot while discovery is still pending or
-                // after the approved request has expired.
-                if !open.permitted(ws, grant.as_ref()) {
-                    return None;
-                }
-                Some(ws.choose_open_forward(job))
-            });
-            let (job, replaced) = match setup {
-                Ok(Some(Ok(setup))) => setup,
-                Ok(Some(Err(refusal))) => {
+            let permitted = |ws: &Workspace| open.permitted(ws, grant.as_ref());
+            let Setup { job, prepared, replaced } = match open.source.setup(job, &rt, &this, cx, permitted).await {
+                Ok(setup) => setup,
+                Err(error) => {
+                    let refusal = match error {
+                        SetupError::Stale => {
+                            rt.spawn(open.cancel());
+                            return;
+                        }
+                        SetupError::Full => remote::Refusal::new(remote::Code::Refused, NO_FORWARD_SLOT),
+                        SetupError::Failed(error) => prepared_failure(false, &error),
+                    };
                     rt.spawn(async move {
                         let _ = open.reply(Err(&refusal)).await;
                     });
                     return;
                 }
-                _ => {
-                    rt.spawn(open.cancel());
-                    return;
-                }
             };
-            let (open, grant, ready) = match rt
-                .spawn(async move {
-                    let result = open.prepare(job, prepared, grant.as_ref()).await;
-                    (open, grant, result)
-                })
-                .await
-            {
-                Ok(result) => result,
-                Err(_) => return,
-            };
+            let ready = open.source.prepare(job, prepared, &rt, &this, cx, permitted).await;
             let mut ready = Some(ready);
             let mut provisional = None;
             let reply = this.update(cx, |ws, cx| {
@@ -556,7 +730,6 @@ impl Workspace {
             };
             let mut ready = ready.and_then(Result::ok);
             let mut tunnel = None;
-            let retired = replaced.as_deref();
             let _ = this.update(cx, |ws, cx| {
                 if accepted
                     && open.permitted(ws, grant.as_ref())
@@ -567,9 +740,7 @@ impl Workspace {
                     // forward gives up its slot in the same step that installs
                     // the new one; retiring it any earlier closed a working
                     // endpoint whenever discovery, the tunnel or the reply failed.
-                    if let Some(i) = replaced_forward(ws.forwards.iter().map(|f| f.tunnel.block.as_str()), retired) {
-                        ws.retire_forward(open.epoch, i);
-                    }
+                    ws.retire_replaced_forward(open.source.epoch, replaced.as_deref());
                     ws.finish_open(target, cx);
                 } else if let Some(block) = provisional
                     && let Some(i) = ws.forwards.iter().position(|f| f.tunnel.block == block)
@@ -580,33 +751,32 @@ impl Workspace {
             if let Some(Ready::Forwarded(_, forward)) = ready {
                 tunnel = Some(forward.tunnel);
             }
-            if tunnel.is_some() {
-                let _ = this.update(cx, |ws, _| ws.defer_open_forward_cleanup(&open.ctl, open.epoch, &mut tunnel));
-                if let Some(tunnel) = tunnel {
-                    let _ = rt.spawn(async move { tunnel.stop_on_connection(&open.ctl, open.epoch).await }).await;
-                }
+            if let Some(tunnel) = tunnel {
+                open.source.cleanup(tunnel, &rt, &this, cx).await;
             }
         })
         .detach();
     }
 
-    /// Names the `rex open` forward this request replaces, without ending it:
-    /// the new forward takes the slot only once the reply is in.
-    fn choose_open_forward(&mut self, job: Job) -> Result<(Job, Option<String>), remote::Refusal> {
+    fn retire_replaced_forward(&mut self, epoch: u64, replaced: Option<&str>) {
+        if let Some(i) = replaced_forward(self.forwards.iter().map(|f| f.tunnel.block.as_str()), replaced) {
+            self.retire_forward(epoch, i);
+        }
+    }
+
+    /// Identifies a replacement without ending it before the new forward is committed.
+    fn choose_open_forward(&self, job: Job) -> Result<(Job, Option<String>), SetupError> {
         let Job::Forward { url, host, port } = job else { return Ok((job, None)) };
         let replaced = match self.open_forward_slot(&host, port) {
             OpenSlot::Reuse(i) => {
                 let f = &self.forwards[i];
-                let open = f.open.as_ref().expect("the reuse slot belongs to rex open");
-                let url =
-                    forwarded_url(url, &open.name, f.tunnel.local.port()).map_err(|e| prepared_failure(false, &e))?;
+                let open = f.open.as_ref().expect("the reuse slot belongs to an automatic forward");
+                let url = forwarded_url(url, &open.name, f.tunnel.local.port()).map_err(SetupError::Failed)?;
                 return Ok((Job::Reuse { url, block: f.tunnel.block.clone() }, None));
             }
             OpenSlot::Create => None,
             OpenSlot::Replace(i) => Some(self.forwards[i].tunnel.block.clone()),
-            OpenSlot::Full => {
-                return Err(remote::Refusal::new(remote::Code::Refused, "Stop a port forward before opening another."));
-            }
+            OpenSlot::Full => return Err(SetupError::Full),
         };
         Ok((Job::Forward { url, host, port }, replaced))
     }
@@ -649,11 +819,9 @@ impl Workspace {
                             "Run rex open in this window's session to forward a port.",
                         ));
                     }
-                    if port == 0 {
-                        return Err(Refusal::new(Code::Refused, "Port 0 cannot be forwarded."));
-                    }
                     let host = host.to_owned();
-                    return Ok((Job::Forward { url, host, port }, approval));
+                    let job = forward_job(url, host, port).map_err(|e| Refusal::new(Code::Refused, e.to_string()))?;
+                    return Ok((job, approval));
                 }
                 Ok((Job::Url(url), approval))
             }
@@ -722,7 +890,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod unit_tests {
@@ -830,17 +998,48 @@ mod unit_tests {
 
     #[::core::prelude::v1::test]
     fn forwarding_changes_only_the_url_authority() {
-        let url = Url::parse("http://localhost:7723/callback?code=fixture#result").unwrap();
-        assert_eq!(loopback(&url), Some(("localhost", 7723)));
-        assert_eq!(
-            forwarded_url(url, "rex-fixture.localhost", 32101).unwrap().as_str(),
-            "http://rex-fixture.localhost:32101/callback?code=fixture#result"
-        );
-        assert_eq!(loopback(&Url::parse("https://[::1]/").unwrap()), Some(("::1", 443)));
-        assert_eq!(loopback(&Url::parse("http://127.0.0.2:80/").unwrap()), Some(("127.0.0.2", 80)));
-        assert_eq!(loopback(&Url::parse("http://localhost.example.invalid:7723/").unwrap()), None);
-        assert_eq!(loopback(&Url::parse("http://service.localhost.:7723/").unwrap()), Some(("localhost", 7723)));
-        assert_eq!(loopback(&Url::parse("http://[::ffff:127.0.0.2]:7723/").unwrap()), Some(("::ffff:7f00:2", 7723)));
+        for (raw, target) in [
+            ("https://[::1]", Some(("::1", 443))),
+            ("http://[::]:7723", Some(("::1", 7723))),
+            ("http://0.0.0.0", Some(("127.0.0.1", 80))),
+            ("http://127.44.1.2:80", Some(("127.44.1.2", 80))),
+            ("http://[::ffff:127.0.0.2]:7723", Some(("::ffff:7f00:2", 7723))),
+            ("http://[::ffff:0.0.0.0]:7723", Some(("::ffff:7f00:1", 7723))),
+            ("https://LOCALHOST.", Some(("localhost", 443))),
+            ("HTTP://SERVICE.LOCALHOST.:7723", Some(("localhost", 7723))),
+            ("http://localhost.example.invalid:7723", None),
+            ("http://notlocalhost:7723", None),
+            ("http://[::ffff:192.0.2.1]:7723", None),
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(loopback(&url), target, "{raw}");
+            if target.is_some() {
+                let url = Url::parse(&format!("{raw}/callback?code=fixture%2F1#result")).unwrap();
+                let expected =
+                    format!("{}://rex-fixture.localhost:32101/callback?code=fixture%2F1#result", url.scheme());
+                assert_eq!(forwarded_url(url, "rex-fixture.localhost", 32101).unwrap().as_str(), expected);
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn terminal_clicks_plan_forwards_only_for_remote_loopback() {
+        let loopback = "https://localhost/status";
+        for local in ["/lab/alternate.sock", "unix:///lab/alternate.sock"] {
+            assert!(terminal_forward_job(local, loopback).unwrap().is_none());
+        }
+        for remote in ["ssh://fixture.invalid", "http://fixture.invalid", "https://fixture.invalid"] {
+            assert!(matches!(terminal_forward_job(remote, loopback).unwrap(),
+                Some(Job::Forward { url, host, port: 443 }) if url.as_str() == loopback && host == "localhost"));
+            assert!(terminal_forward_job(remote, "https://localhost.example.invalid/path").unwrap().is_none());
+            for (raw, message) in [
+                ("http://localhost:0/".to_owned(), "Port 0"),
+                ("http://user:secret@localhost/".to_owned(), "credentials"),
+                (format!("http://localhost/{}", "a".repeat(MAX_URL_BYTES)), "too long"),
+            ] {
+                assert!(terminal_forward_job(remote, &raw).unwrap_err().to_string().contains(message));
+            }
+        }
     }
 
     #[::core::prelude::v1::test]

@@ -42,7 +42,7 @@ pub(crate) enum OpenSlot {
 }
 
 /// The slot a manual forward starts in. A manual forward is never evicted: it
-/// takes a free slot, or the oldest `rex open` forward's when all are used.
+/// takes a free slot, or the oldest automatic forward's when all are used.
 #[derive(Debug, PartialEq, Eq)]
 enum ManualSlot {
     Start,
@@ -156,9 +156,8 @@ impl Workspace {
         manual_slot(self.forwards.iter().map(|f| f.open.is_some()))
     }
 
-    /// Ends a `rex open` forward whose slot a new forward takes. Its block close
-    /// is queued like any other retired one, so a connection that could not
-    /// answer it retries on the next instead of leaving the block behind.
+    /// Ends an automatic forward whose slot a new forward takes. A close
+    /// not yet submitted can wait for the next connection.
     pub(crate) fn retire_forward(&mut self, connection: u64, index: usize) {
         let forward = self.forwards.remove(index).tunnel;
         forward.stop_listening();
@@ -338,7 +337,7 @@ impl Workspace {
         match started {
             Ok(f) => {
                 // The tunnel is live, so nothing can refuse it: the oldest
-                // `rex open` forward gives up its slot now, not before.
+                // automatic forward gives up its slot now, not before.
                 if let ManualSlot::Evict(i) = self.manual_slot() {
                     self.retire_forward(connection, i);
                 }

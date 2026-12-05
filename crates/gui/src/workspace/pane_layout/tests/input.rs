@@ -21,7 +21,7 @@ use crate::{
         Command, ordered_queue,
         tests::{
             TestPeer, install_test_terminal_peer, show_test_snapshot, with_test_clipboard_workspace,
-            with_test_workspace,
+            with_test_clipboard_workspace_configured, with_test_workspace,
         },
         tiled_drag::protocol::MethodCache,
     },
@@ -246,6 +246,73 @@ fn commands_in_a_presenter_and_pointer_events_after_retirement_do_not_reach_main
                 assert!(!ws.has_surface(stages.key));
             });
             stages.assert_no_request();
+        },
+    );
+}
+
+#[test]
+fn unpresented_suspended_and_retired_panes_do_not_forward_loopback_links() {
+    use crate::links::OPEN_LOG_ENV;
+
+    with_test_clipboard_workspace_configured(
+        module_path!(),
+        "unpresented_suspended_and_retired_panes_do_not_forward_loopback_links",
+        |child, home| {
+            child.env(OPEN_LOG_ENV, home.join("open.log"));
+        },
+        |main, app| {
+            let mut stages = app.update(|cx| {
+                main.update(cx, |ws, _, _| crate::workspace::tests::point_test_root_at(ws, "https://fixture.invalid"))
+                    .unwrap();
+                Stages::new(main, Scope::Tab("main".into()), cx)
+            });
+            app.update(|cx| {
+                let at = stages.ws.update(cx, |ws, _| {
+                    for block in ["right", "other-pane"] {
+                        let mut pane = ready_pane();
+                        pane.feed_local(b"\x1b]8;;http://localhost:54321/check\x1b\\link\x1b]8;;\x1b\\");
+                        ws.terminals.install_fixture(block, pane);
+                    }
+                    ws.settings.link_handling = LinkHandling::Click;
+                    crate::workspace::tests::mark_test_attached(ws);
+                    let ctl = ws.installed_control().unwrap().clone();
+                    ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), ws.shown_id().into()));
+                    for block in ["right", "other-pane"] {
+                        assert!(ws.path_browser_connection(ws.shown_id(), block).is_some());
+                    }
+                    ws.with_surface(stages.key, |ws| {
+                        let pane = ws.painted_bounds("right").unwrap();
+                        let metrics = ws.surface.metrics.as_ref().unwrap();
+                        crate::stage::text_origin(metrics, pane, crate::header::HEADER, ws.settings.terminal_anchoring)
+                            + point(metrics.cell_w * 0.5, metrics.line_h * 0.5)
+                    })
+                    .unwrap()
+                });
+                draw_second(stages.second, cx);
+                stages
+                    .second
+                    .update(cx, |_, window, cx| {
+                        stages.ws.update(cx, |ws, cx| {
+                            let cell = PanePoint { x: 0, y: 0, at_top: true };
+                            assert!(!ws.activate_terminal_link("right", cell, None, at, window, cx));
+                            ws.with_surface(stages.key, |ws| {
+                                assert!(ws.pointer_pane_current("right"));
+                                assert!(!ws.activate_terminal_link("other-pane", cell, None, at, window, cx));
+                                assert!(ws.presenters.on_connection_lost().is_empty());
+                                assert!(!ws.activate_terminal_link("right", cell, None, at, window, cx));
+                                assert!(ws.surface.opened_link.is_none());
+                            })
+                            .unwrap();
+                        });
+                    })
+                    .unwrap();
+                retire(&stages.ws, stages.key, cx);
+                // Deliver to listeners from the last frame, before the window redraws.
+                stages.gesture(MouseButton::Left, at, at, Modifiers::default(), cx);
+            });
+            app.run_until_parked();
+            stages.assert_no_request();
+            assert!(!std::path::Path::new(&std::env::var_os(OPEN_LOG_ENV).unwrap()).exists());
         },
     );
 }

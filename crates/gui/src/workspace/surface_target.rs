@@ -51,6 +51,15 @@ impl SurfaceTarget {
     }
 }
 
+impl SurfaceKey {
+    fn presenter(self) -> Presenter {
+        match self {
+            Self::Main => Presenter::Main,
+            Self::Presenter(token) => Presenter::Window(token),
+        }
+    }
+}
+
 impl Workspace {
     pub(crate) fn has_presenter_windows(&self) -> bool {
         // Admission retires the loan before GPUI closes the native window.
@@ -99,15 +108,17 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn entered_presenter(&self) -> Presenter {
-        match self.surface.key {
-            SurfaceKey::Main => Presenter::Main,
-            SurfaceKey::Presenter(token) => Presenter::Window(token),
-        }
+        self.surface.key.presenter()
     }
 
     pub(crate) fn pointer_pane_current(&self, block: &str) -> bool {
-        !self.main_stage_requires_address()
-            || (self.post_restore.is_none() && self.presented_block_target(self.entered_presenter(), block).is_some())
+        self.pointer_pane_current_on(self.surface.key, block)
+    }
+
+    pub(in crate::workspace) fn pointer_pane_current_on(&self, key: SurfaceKey, block: &str) -> bool {
+        self.has_surface(key)
+            && (key == SurfaceKey::Main && !self.main_stage_requires_address()
+                || self.post_restore.is_none() && self.presented_block_target(key.presenter(), block).is_some())
     }
 
     pub(in crate::workspace) fn main_pane_is_lent(&self, block: &str) -> bool {

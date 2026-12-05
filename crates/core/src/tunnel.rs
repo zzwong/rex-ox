@@ -111,8 +111,8 @@ pub async fn prepare_open(ctl: &Control, connection: u64) -> Result<PreparedOpen
     prepare_forward(ctl, connection, 0).await
 }
 
-/// Starts a `rex open` forward on the requesting connection, before its deadline.
-pub async fn start_on_connection(
+/// Queues an automatic link forward on the originating connection, before its deadline.
+pub fn start_on_connection(
     ctl: &Control,
     connection: u64,
     server: &str,
@@ -120,8 +120,8 @@ pub async fn start_on_connection(
     target: (&str, u16),
     prepared: PreparedOpen,
     deadline: Deadline,
-) -> Result<Forward> {
-    start_forward(ctl, connection, server, session, target, prepared.0, Lifetime::Open(deadline)).await
+) -> impl Future<Output = Result<Forward>> + Send + use<> {
+    start_forward(ctl, connection, server, session, target, prepared.0, Lifetime::Open(deadline))
 }
 
 enum Lifetime {
@@ -141,7 +141,7 @@ async fn prepare_listener(ctl: &Control, connection: u64, local_port: u16) -> Re
     }
 }
 
-async fn start_forward(
+fn start_forward(
     ctl: &Control,
     connection: u64,
     server: &str,
@@ -149,65 +149,66 @@ async fn start_forward(
     (host, port): (&str, u16),
     listener: TcpListener,
     lifetime: Lifetime,
-) -> Result<Forward> {
-    let local = listener.local_addr()?;
-    let input = crate::session::create::NewBlock {
-        session_id: session.to_owned(),
-        flavor: DIAL.into(),
-        options: Some(json!({"host": host, "port": port, "client_address": local.to_string()})),
-        label: None,
-    };
-    // Discovery and binding can take time; check again before creating the block.
-    if let Lifetime::Open(deadline) = lifetime {
-        deadline.check()?;
-    }
-    let made = ctl
-        .prepare_creation(connection)?
-        .with(input)
-        .open_detached()
-        .await
-        .context("starting the tunnel on the server")?;
-    let block = made.block_id;
-    let (c, server, s, b) = (ctl.clone(), server.to_owned(), session.to_owned(), block.clone());
-    let pin_streams = !matches!(lifetime, Lifetime::Manual);
-    let (activate, ready) = if matches!(lifetime, Lifetime::Pinned) {
-        let (tx, rx) = oneshot::channel();
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-    let accept = tokio::spawn(async move {
-        if let Some(ready) = ready
-            && ready.await.is_err()
-        {
-            return;
+) -> impl Future<Output = Result<Forward>> + Send + use<> {
+    let queued = (|| -> Result<_> {
+        let local = listener.local_addr()?;
+        let input = crate::session::create::NewBlock {
+            session_id: session.to_owned(),
+            flavor: DIAL.into(),
+            options: Some(json!({"host": host, "port": port, "client_address": local.to_string()})),
+            label: None,
+        };
+        // Discovery and binding can take time; check again before creating the block.
+        if let Lifetime::Open(deadline) = lifetime {
+            deadline.check()?;
         }
-        let mut streams = JoinSet::new();
-        loop {
-            tokio::select! {
-                _ = streams.join_next(), if !streams.is_empty() => {},
-                accepted = listener.accept() => match accepted {
-                    Ok((stream, _)) => {
-                        let (c, srv, s, b) = (c.clone(), server.clone(), s.clone(), b.clone());
-                        let epoch = if pin_streams { connection } else { c.connection() };
-                        streams.spawn(async move { let _ = relay(&c, epoch, &srv, &s, &b, stream).await; });
-                    }
-                    // A connection that went away before it was accepted, an
-                    // interrupted call or an exhausted descriptor table must
-                    // not take the whole forward, and its live connections,
-                    // down with it.
-                    Err(e) if listener_closed(&e) => break,
-                    Err(e) => {
-                        if out_of_descriptors(&e) {
-                            tokio::time::sleep(OUT_OF_DESCRIPTORS_PAUSE).await;
+        Ok((local, ctl.prepare_creation(connection)?.with(input).open_detached()))
+    })();
+    let (c, server, session) = (ctl.clone(), server.to_owned(), session.to_owned());
+    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    async move {
+        let (local, reply) = queued?;
+        let block = reply.await.context("starting the tunnel on the server")?.block_id;
+        let (s, b) = (session.clone(), block.clone());
+        let pin_streams = !matches!(lifetime, Lifetime::Manual);
+        let (activate, ready) = if matches!(lifetime, Lifetime::Pinned) {
+            let (tx, rx) = oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let accept = tokio::spawn(async move {
+            if let Some(ready) = ready
+                && ready.await.is_err()
+            {
+                return;
+            }
+            let mut streams = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = streams.join_next(), if !streams.is_empty() => {},
+                    accepted = listener.accept() => match accepted {
+                        Ok((stream, _)) => {
+                            let (c, srv, s, b) = (c.clone(), server.clone(), s.clone(), b.clone());
+                            let epoch = if pin_streams { connection } else { c.connection() };
+                            streams.spawn(async move { let _ = relay(&c, epoch, &srv, &s, &b, stream).await; });
+                        }
+                        // A connection that went away before it was accepted, an
+                        // interrupted call or an exhausted descriptor table must
+                        // not take the whole forward, and its live connections,
+                        // down with it.
+                        Err(e) if listener_closed(&e) => break,
+                        Err(e) => {
+                            if out_of_descriptors(&e) {
+                                tokio::time::sleep(OUT_OF_DESCRIPTORS_PAUSE).await;
+                            }
                         }
                     }
                 }
             }
-        }
-    });
-    let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-    Ok(Forward { local, target, block, session: session.to_owned(), accept, activate })
+        });
+        Ok(Forward { local, target, block, session, accept, activate })
+    }
 }
 
 impl Drop for Forward {

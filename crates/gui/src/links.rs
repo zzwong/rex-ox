@@ -921,6 +921,17 @@ mod tests {
     }
 
     #[test]
+    fn loopback_targets_survive_wraps_and_override_osc8_labels() {
+        let t = terminal(16, b"go http://localhost:5173/ready ok");
+        let (rows, url) = under(&t, 2, 1, CustomSchemes::AskFirst).unwrap();
+        assert_eq!(url, "http://localhost:5173/ready");
+        assert_eq!(rows, [(0, 3, 15), (1, 0, 13)]);
+
+        let t = terminal(40, b"\x1b]8;;https://[::1]:5173/ready\x1b\\https://label.invalid/a\x1b]8;;\x1b\\");
+        assert_eq!(under(&t, 3, 0, CustomSchemes::AskFirst).unwrap().1, "https://[::1]:5173/ready");
+    }
+
+    #[test]
     fn a_clipped_wrap_does_not_turn_an_inner_url_into_a_site_hint() {
         let mut t = Terminal::new(Options { cols: 64, rows: 2, max_scrollback: 10 }).unwrap();
         let path = format!("https://outer.example/{}", "x".repeat(42));

@@ -337,6 +337,8 @@ pub(super) async fn test_control_peer() -> (Control, mpsc::UnboundedReceiver<con
     connect_test_peer(&listener).await
 }
 
+pub(crate) use super::open_target::tests::fixture_with_revision as with_terminal_forward_fixture;
+
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
 /// Install a terminal peer without the attachment gate needed to process Back.
