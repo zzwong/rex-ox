@@ -1282,6 +1282,21 @@ that need an approval dialog do not open from
 the presenter. Restore the tab to use those links or pane commands from the
 palette or menu.
 
+### Check commands in the presenter
+
+Use `--case commands` on both backends and both server pins. In this scenario
+`REX_LAB_PRESENTER_INACTIVE=1` also enables **Ctrl+Shift+F7** to present the
+only other tab. If the lab cannot open that tab, the chord goes to the normal
+key handler. Add `--no-presenter` to run the same input and focus checks in a
+single window.
+
+Use `--command-regression moved-split` to move the anchor from a second
+client while the directory reply is held. The first split sends nothing and
+reports the failure; a new split on the remaining pane stays in the presenter.
+Use `--command-regression bulk-single-close` to check that Close Other Tabs
+and Close Tab send one close, and `--command-regression single-tab-f7` to
+check that a configured F7 chord still reaches Zoom with one tab.
+
 ## Check desktop relaunch
 
 Run `tools/lab/desktop_activation.py` with a fresh lab name and a dedicated

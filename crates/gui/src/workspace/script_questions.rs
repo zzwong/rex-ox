@@ -738,6 +738,50 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn a_presenter_does_not_take_a_second_script_question() {
+        with_test_workspace(module_path!(), "a_presenter_does_not_take_a_second_script_question", |owner, cx| {
+            use futures::StreamExt;
+            let path = write_hosts(json!([]));
+            std::fs::write(
+                &path,
+                json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string(),
+            )
+            .unwrap();
+            let (rt, mut peer, presenter) = owner
+                .update(cx, |ws, _, cx| {
+                    use crate::workspace::tests::{bootstrap_test_terminal_peer, point_test_root_at};
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    point_test_root_at(ws, "/lab/question.sock");
+                    ws.local_server = "/lab/question.sock".into();
+                    (rt, peer, ws.open_test_presenter("w1", cx))
+                })
+                .unwrap();
+            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+            owner
+                .update(cx, |ws, window, cx| {
+                    let request = json!({"call_id":"question", "prompt":{"kind":"input", "title":"Lab question"}});
+                    for _ in 0..2 {
+                        ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+                    }
+                    assert_eq!(ws.script_questions.queue.waiting.len(), 1);
+                    assert!(ws.open_waiting_question(window, cx));
+                    ws.answer_prompt(&Answer::Cancelled);
+                    ws.answer_prompt(&Answer::Cancelled);
+                })
+                .unwrap();
+            let frame = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap()
+            });
+            let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(wire["method"], "client.reply");
+            assert_eq!(wire["payload"], prompt::reply("question", &Answer::Cancelled));
+            assert!(
+                rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await }).is_err()
+            );
+        });
+    }
+
+    #[::core::prelude::v1::test]
     fn question_labels_preserve_names_and_never_resolve_an_ambiguous_grant() {
         with_test_workspace(
             module_path!(),

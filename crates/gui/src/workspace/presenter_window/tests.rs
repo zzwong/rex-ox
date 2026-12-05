@@ -10,6 +10,8 @@ use crate::workspace::{
 };
 use serde_json::{Value, json};
 
+mod commands;
+
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
     json!({"session_id": session, "revision": revision, "active_window_id": tabs.first(),
         "windows": tabs.iter().map(|tab| json!({"window_id": tab, "layers": []})).collect::<Vec<_>>()})
@@ -494,6 +496,37 @@ fn main_tab_view(revision: u64, active: &str, tabs: &[&str]) -> Value {
             }]})
         }).collect::<Vec<_>>()
     })
+}
+
+#[::core::prelude::v1::test]
+fn presenter_zoom_shortcut_names_its_pane() {
+    with_test_clipboard_workspace(module_path!(), "presenter_zoom_shortcut_names_its_pane", |owner, app| {
+        let (rt, mut peer, presenter) = app.update(|cx| {
+            owner
+                .update(cx, |ws, _, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    show_test_snapshot(ws, main_tab_view(1, "main", &["main", "presented"]));
+                    ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":"pane.zoom"}]}));
+                    let _ = start_ordered_worker(ws, &rt);
+                    (rt, peer, present(ws, "presented", cx))
+                })
+                .unwrap()
+        });
+        app.update(|cx| presenter.update(cx, |_, window, _| window.activate_window()).unwrap());
+        app.run_until_parked();
+        app.update(|cx| {
+            presenter
+                .update(cx, |this, window, cx| {
+                    assert!(window.is_window_active());
+                    assert!(this.focus.is_focused(window));
+                    this.key_down(&binding_press(), window, cx);
+                })
+                .unwrap()
+        });
+        let request = rt.block_on(next_routing_request(&mut peer));
+        assert_eq!(request["method"], "session.zoom_block", "{request}");
+        assert_eq!(request["payload"]["block_id"], "presented-pane");
+    });
 }
 
 fn split_main_tab(view: &mut Value) {

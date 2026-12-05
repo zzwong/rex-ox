@@ -151,6 +151,7 @@ pub struct Surface {
     pub(super) target: Option<String>,
     pub find: Option<crate::find::Find>,
     pub find_busy: bool,
+    pub(crate) presenter_rename: Option<crate::rename::Rename>,
     /// The last thing searched for, offered again when find reopens.
     pub last_find: String,
     pub copy: Option<crate::copymode::CopyMode>,
@@ -216,6 +217,7 @@ impl Surface {
             header_press: None,
             window_active: window.is_window_active(),
             find: None,
+            presenter_rename: None,
             cursor_at: None,
             trail: None,
             cursor_blink_at: Instant::now(),

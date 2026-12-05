@@ -65,7 +65,11 @@ impl Workspace {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             let view = self.snapshot();
-            self.presenters.presents(&self.presenter_identity(), view, self.main_tab_id(), surface, block)
+            let main = match surface {
+                Presenter::Main => self.main_tab_id(),
+                Presenter::Window(_) => None,
+            };
+            self.presenters.presents(&self.presenter_identity(), view, main, surface, block)
         }
         #[cfg(not(any(test, feature = "terminal-bench")))]
         {

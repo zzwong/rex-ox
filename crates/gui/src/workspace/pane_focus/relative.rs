@@ -1,7 +1,7 @@
 use crate::split::Placement;
 
 /// Compare panes in the origin's layer using the stage's geometry, not Rex's current focus.
-pub(super) fn directional_pane<'a>(
+pub(in crate::workspace) fn directional_pane<'a>(
     stage: &'a Placement,
     origin: &str,
     direction: &str,

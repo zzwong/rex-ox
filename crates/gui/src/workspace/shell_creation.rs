@@ -10,8 +10,36 @@ use super::{
     shell_creation_error,
 };
 
-pub(super) type CreateShell =
-    std::pin::Pin<Box<dyn Future<Output = Option<anyhow::Result<session::create::ShellCreated>>> + Send>>;
+type ShellReply = anyhow::Result<session::create::ShellCreated>;
+pub(super) type CreateShell = std::pin::Pin<Box<dyn Future<Output = Option<ShellReply>> + Send>>;
+
+#[cfg(any(test, feature = "terminal-bench"))]
+pub struct PresenterSplit {
+    target: super::presenter_window::surface_target::SurfaceTarget,
+    tab: String,
+    prepared: session::create::Creation<NewSplit>,
+    reply: tokio::sync::oneshot::Sender<CreateShell>,
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+impl PresenterSplit {
+    pub(super) fn submit(self, ws: &Workspace) {
+        if self.reply.is_closed() {
+            return;
+        }
+        // The addressed target includes the original presenter token. Check it on
+        // the UI thread that admits views, and submit before processing another view.
+        let response: CreateShell = if self.target.is_current(ws)
+            && ws.snapshot().window_of(&self.target.block).and_then(|tab| tab.id()) == Some(&self.tab)
+        {
+            let answer = self.prepared.request_shell_created();
+            Box::pin(async move { Some(answer.await) })
+        } else {
+            Box::pin(async { Some(Err(anyhow::anyhow!("The pane is no longer in this tab window."))) })
+        };
+        let _ = self.reply.send(response);
+    }
+}
 
 pub(super) enum ShellPlace {
     Tab,
@@ -225,19 +253,9 @@ impl Workspace {
             .map(|target| target.block)
             .or_else(|| self.target_block())
             .filter(|id| self.snapshot().block(id).is_some_and(|block| session::is_terminal(block.raw())));
-        let argv = self.startup_argv(self.endpoint());
-        let has_command = argv.is_some();
         let session = input.session_id().to_owned();
         let route = implicit.then(|| tx.focus_route());
-        let create = ctl.prepare_creation(connection).map(|action| action.with(input));
-        let create = Box::pin(async move {
-            let create = match create {
-                Ok(create) => create.prepare_shell(source.as_deref(), argv.as_deref()).await,
-                Err(error) => return Some(Err(error)),
-            };
-            let answer = FocusRoute::submit(route, || create.request_shell_created())?;
-            Some(answer.await)
-        });
+        let (create, has_command) = self.prepare_shell(ctl, connection, input, source, route);
         let pick = if T::METHOD == "session.new_window" && self.presenters.keeps_main_tab() {
             self.surface.main_tab_creation =
                 self.shown_command_target().map(|scope| MainTabCreation { scope, navigation, created: None });
@@ -263,6 +281,76 @@ impl Workspace {
         if queued.is_err() && pick.is_some() {
             self.surface.main_tab_creation = None;
         }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn queue_presenter_split(
+        &mut self,
+        target: &super::presenter_window::surface_target::SurfaceTarget,
+        direction: Direction,
+        token: super::PresenterToken,
+    ) {
+        use session::create::Create;
+        let Some((tx, ctl)) = self.ordered_tx.clone().zip(self.installed_control()) else { return };
+        let Some(tab) = self.snapshot().window_of(&target.block).and_then(|tab| tab.id()).map(str::to_owned) else {
+            return;
+        };
+        let mut split = NewSplit::new(&target.session, Value::Null, direction, Side::After);
+        split.focus = Some(true);
+        // Rex accepts either anchor_id or window_id, not both. A window-only
+        // request would split its focused pane rather than the one we checked.
+        split.anchor_id = Some(target.block.clone());
+        let preparation = ctl.prepare_creation(target.connection).map(|action| action.with(split));
+        let argv = self.startup_argv(self.endpoint());
+        let has_command = argv.is_some();
+        let completed = self.expect_tab_window_focus(token, target);
+        let target = target.clone();
+        let messages = self.msg_tx.clone();
+        let connection = target.connection;
+        let session = target.session.clone();
+        let create = Box::pin(async move {
+            let preparation = match preparation {
+                Ok(preparation) => preparation,
+                Err(error) => return Some(Err(error)),
+            };
+            let prepared = preparation.prepare_shell(Some(&target.block), argv.as_deref()).await;
+            let (reply, response) = tokio::sync::oneshot::channel();
+            messages.send(super::Msg::SubmitPresenterSplit(PresenterSplit { target, tab, prepared, reply })).ok()?;
+            response.await.ok()?.await
+        });
+        let (settled, _) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Ordered::NewShell {
+            connection,
+            session,
+            method: NewSplit::METHOD,
+            has_command,
+            create,
+            pick: None,
+            settled,
+            completed,
+        });
+    }
+
+    fn prepare_shell<T: session::create::ShellCreate + 'static>(
+        &self,
+        ctl: &rex_core::control::Control,
+        connection: u64,
+        input: T,
+        source: Option<String>,
+        route: Option<FocusRoute>,
+    ) -> (CreateShell, bool) {
+        let argv = self.startup_argv(self.endpoint());
+        let has_command = argv.is_some();
+        let create = ctl.prepare_creation(connection).map(|action| action.with(input));
+        let create = Box::pin(async move {
+            let create = match create {
+                Ok(create) => create.prepare_shell(source.as_deref(), argv.as_deref()).await,
+                Err(error) => return Some(Err(error)),
+            };
+            let answer = FocusRoute::submit(route, || create.request_shell_created())?;
+            Some(answer.await)
+        });
+        (create, has_command)
     }
 
     pub(super) fn refresh_unconfirmed_tab(&mut self, session: &str) {

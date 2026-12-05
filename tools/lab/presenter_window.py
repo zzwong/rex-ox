@@ -97,6 +97,7 @@ class PresenterLab(Trial):
         self.relay_socket.parent.mkdir(mode=0o700)
         # A socket override makes a launch explicit. Give bare launches a private local endpoint instead.
         self.env.update(REX_RUNTIME_DIR=str(self.relay_socket.parent), REX_LAB_PRESENTER=str(int(enabled)),
+                        REX_LAB_PRESENTER_INACTIVE=str(int(enabled and args.case == "commands")),
                         REX_GUI_MOTION="snappy")
         for key in ("REX_GUI_TAP_LOG", "REX_TAB_DRAG_TRACE", "REX_GUI_OPEN_LOG"):
             self.env.pop(key, None)
@@ -1759,6 +1760,228 @@ class PointerLab(MainTabLab):
         require(len(rows["U"].data) > 1 and set(rows["U"].data) == {ord("j")}, "local Send Key did not repeat")
 
 
+class CommandsLab(MainTabLab):
+    request_audit = "--audit-requests"
+
+    def fixtures(self):
+        self.inputs = {pane: KeyFixture(self.lab.dir, pane) for pane in ("T", "B", "U")}
+        self.expected = dict.fromkeys(self.inputs, b"")
+        self.kitty = False
+
+        def layout(pane):
+            return self.inputs[pane].layout(pane, self.lab.home)
+
+        seed = self.peer.call("session.create", label=LABELS[0], initial_windows=[
+            {"window_label": "Lab Main", "layout": layout("U")},
+            {"window_label": "Lab Presented", "layout": {"split": {
+                "direction": "horizontal", "ratio": 0.5, "before": layout("T"), "after": layout("B")}}},
+        ])
+        self.sid = seed["session_id"]
+        self.sessions = {LABELS[0]: self.sid}
+        self.observe_sessions()
+        u, t = seed["initial_windows"]
+        self.tabs = {"U": u["window_id"], "T": t["window_id"]}
+        self.panes = dict(zip(self.inputs, t["block_ids"] + u["block_ids"], strict=True))
+        self.blocks = {LABELS[0]: self.panes["U"]}
+        self.choose_pane("T")
+        self.choose_pane("U")
+
+    def requests(self):
+        from collections import Counter
+        return Counter(re.findall(r"\bconn \d+ control up request-name (\S+)$", self.audit.read_text(), re.M))
+
+    def tabs_raw(self):
+        view = self.peer.call("session.view", session_id=self.sid)
+        return view.get("view", view)["windows"]
+
+    def structure(self):
+        return self.inventory()[1], [(tab["window_id"], [
+            (layer.get("layer_id"), layer["kind"], layer["layout"], [b["block_id"] for b in layer["blocks"]])
+            for layer in tab["layers"]]) for tab in self.tabs_raw()]
+
+    def zoomed(self):
+        tab = next(t for t in self.tabs_raw() if t["window_id"] == self.tabs["T"])
+        return tab.get("tiled_zoomed_block_id") or tab.get("zoomed_block_id")
+
+    def run_commands(self):
+        zoom, find, denied, rename = "ctrl+shift+Return", "ctrl+shift+f", "ctrl+shift+t", "ctrl+shift+F6"
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 35, 105, 745, 620)
+        self.workspace_ready(LABELS[0])
+        self.wait(lambda: list(self.streams.read().values()).count("data") == 3, "one stream per PTY")
+        self.click(self.workspace, "w:" + self.tabs["T"])
+        self.showing("T")
+        self.wait(lambda: self.view().active == self.tabs["T"], "tab T selected")
+        self.wait(lambda: all(o == self.identity for o in self.view().owners.values()), "all PTYs owned by GUI")
+        before = self.structure()
+        streams = self.streams.read()
+        if self.enabled and self.args.command_regression != "single-tab-f7":
+            if self.args.commands_before:
+                self.open()
+            else:
+                self.click(self.workspace, "w:" + self.tabs["U"])
+                self.showing("U")
+                self.wait(lambda: self.view().active == self.tabs["U"], "main tab selected before opening the inactive tab")
+                prior = self.view()
+                self.open("ctrl+shift+F7")
+                after_open = self.view()
+                require(after_open.active == prior.active and after_open.focus == prior.focus,
+                        "opening the inactive tab changed server focus")
+                self.showing("U")
+                self.focus(self.workspace)
+                self.click(self.workspace, "w:" + self.tabs["T"])
+            self.move_resize(self.presenter, 805, 145, 595, 325)
+            self.wait(lambda: self.bounds.read().get("presented-close-tab"), "blank main stage")
+            self.focus(self.workspace)
+            self.capture("blank-and-sidebar")
+            self.click(self.workspace, "w:" + self.tabs["U"])
+            self.showing("U")
+            self.focus(self.presenter)
+        else:
+            self.focus(self.workspace)
+        window = self.presenter or self.workspace
+        self.wait(lambda: self.focused() == window, "terminal window focused")
+        if self.args.command_regression:
+            return self.check_command_regression(self.args.command_regression)
+        self.capture("before-shortcut")
+        if self.args.commands_before:
+            self.display.run([find, "sleep:.4"])
+            self.capture("find-unhandled")
+            self.display.run([rename, "sleep:.3"])
+            self.capture("rename-unhandled")
+            require(self.requests()["session.zoom_block"] == 0, "unexpected zoom before testing the shortcut")
+            self.display.run([zoom, "sleep:.3"])
+            require(self.requests()["session.zoom_block"] == 0, "baseline already handles the zoom shortcut")
+            emit("missing-presenter-command", status="reproduced", zoom_requests=0)
+            return
+        if self.enabled:
+            time.sleep(0.6)  # Let both windows settle their PTY sizes before the zero-request check.
+            mark = self.requests()
+            self.display.run([denied, "sleep:.3"])
+            require(self.requests() == mark, "disallowed New Tab sent a request")
+            self.delivery("disallowed-shortcut-is-silent")
+        record = self.start_clip() if self.args.clip and not self.wayland else None
+        if self.enabled:
+            self.display.run([find, "sleep:.4", "text:fixture", "sleep:.3"])
+            self.capture("find-opens-in-presenter")
+            self.display.run(["Escape"])
+        start = self.requests()
+        self.display.run(["text:alpha"])
+        self.delivery("first-split-pane", T=b"alpha")
+        self.display.run([zoom])
+        self.wait(lambda: self.requests()["session.zoom_block"] == start["session.zoom_block"] + 1, "one zoom request")
+        self.wait(lambda: self.zoomed() == self.panes["T"], "presented pane zoomed")
+        self.capture("zoomed")
+        self.display.run([zoom])
+        self.wait(lambda: self.zoomed() is None, "presented pane unzoomed")
+        self.display.run(["ctrl+shift+Right"])
+        self.wait(lambda: self.view().focus[self.tabs["T"]] == self.panes["B"], "direction focus reached second pane")
+        time.sleep(0.6)
+        self.display.run(["text:beta"])
+        self.delivery("second-split-pane", B=b"beta")
+        if not self.enabled:
+            self.click(self.workspace, "w:" + self.tabs["U"])
+        self.focus(self.workspace)
+        self.showing("U")
+        self.display.run(["text:gamma"])
+        self.delivery("main-pane", U=b"gamma")
+        self.capture("exact-input")
+        if record:
+            child, clip = record
+            require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", child.pid)
+            shutil.copyfile(clip, self.args.out / "presenter-commands.mp4")
+        counts = self.requests() - start
+        require(counts["client.key"] == 14 and counts["session.zoom_block"] == 2, f"unexpected requests: {counts}")
+        after = self.structure()
+        require(before == after, "session list, tab order or layers changed")
+        require(self.streams.read() == streams and self.streams.opened["data"] == 3, "terminal streams changed")
+        require(self.gui_clients() == {self.identity: "connected"} and self.attached(self.sid) == {self.identity},
+                "expected one GUI client and one direct GUI attachment")
+        emit("commands", status="pass", presenter=self.enabled, exact_bytes={p: len(b) for p, b in self.expected.items()},
+             requests=dict(sorted(counts.items())), streams=3, gui_clients=1, direct_gui_attachments=1,
+             unchanged_structure=True)
+        if self.enabled:
+            self.focus(self.presenter)
+            self.display.run([rename, "sleep:.4"])
+            self.capture("rename-opens-in-presenter")
+            self.display.run(["text:Lab Renamed", "Return"])
+            self.wait(lambda: any(b["block_id"] == self.panes["B"] and b["label"] == "Lab Renamed"
+                      for t in self.tabs_raw() for layer in t["layers"] for b in layer["blocks"]),
+                      "the second split pane to be renamed")
+            self.delivery("rename-keeps-pty-bytes")
+            self.capture("renamed")
+            start = self.requests()
+            prior = self.view()
+            self.display.run([RESTORE])
+            self.retired()
+            self.capture("restored")
+            require(self.view().focus == prior.focus and self.view().active == prior.active, "Restore changed server focus")
+            requests = self.requests() - start
+            require(not any(requests[m] for m in ("session.close_window", "block.close", "session.destroy")),
+                    "Restore sent a close request")
+            emit("restore", status="pass", close_requests=0)
+
+    def check_command_regression(self, case):
+        if case == "single-tab-f7":
+            self.peer.call("session.close_window", session_id=self.sid, window_id=self.tabs["U"])
+            self.wait(lambda: len(self.view().focus) == 1, "one remaining tab")
+            time.sleep(0.8)
+            start = self.requests()
+            self.display.run(["ctrl+shift+F7", "sleep:.5"])
+            require((self.requests() - start)["session.zoom_block"] == 1, "F7 did not reach the configured Zoom shortcut")
+            require(self.zoomed() == self.panes["T"], "F7 did not zoom the focused pane")
+            require(len(self.windows()) == 1, "F7 opened an extra window")
+        elif case == "moved-split":
+            hold = {"method": "com.superlogical.terminal.process", "nth": 1, "ms": 3000}
+            publish(self.lab.dir / "relay.json", {"hold": hold})
+            self.wait(lambda: str(hold) in self.audit.read_text(), "cwd hold armed")
+            start = self.requests()
+            self.display.run(["ctrl+shift+F4"])
+            self.wait(lambda: "captured the held reply" in self.audit.read_text(), "cwd reply held")
+            require((self.requests() - start)["session.new_split"] == 0, "split sent before the peer move")
+            self.peer.call("session.move_block", session_id=self.sid, block_id=self.panes["T"],
+                           anchor_block_id=self.panes["U"], direction="horizontal", side="after", ratio=0.5)
+            self.wait(lambda: self.panes["T"] in self.view().panes[self.tabs["U"]], "anchor moved to main tab")
+            revision = self.view().revision
+            self.wait(lambda: re.search(rf"view session={identity_tag(self.sid)} revision={revision}$",
+                                        self.audit.read_text(), re.M), "move announced to client")
+            require((self.requests() - start)["session.new_split"] == 0, "split sent before the anchor left the tab")
+            time.sleep(3.3)
+            require((self.requests() - start)["session.new_split"] == 0, "split sent after the anchor moved")
+            require(self.bounds.read().get("toast"), "no failure toast for the cancelled split")
+            view = self.view()
+            require(set(view.panes[self.tabs["U"]]) == {self.panes["U"], self.panes["T"]} and
+                    set(view.panes[self.tabs["T"]]) == {self.panes["B"]}, "a shell was created after the anchor moved")
+            emit(case, status="pass", split_requests=0, main_panes=2, presenter_panes=1, failure_toast=True)
+            self.wait(lambda: self.view().focus[self.tabs["T"]] == self.panes["B"], "remaining presenter pane focused")
+            self.display.run(["ctrl+shift+F4"])
+            self.wait(lambda: len(self.view().panes[self.tabs["T"]]) == 2, "new split in the presenter")
+            require((self.requests() - start)["session.new_split"] == 1, "expected one split for the new anchor")
+            require(set(self.view().panes[self.tabs["U"]]) == {self.panes["U"], self.panes["T"]},
+                    "the valid presenter split changed the main tab")
+            case = "split-at-current-anchor"
+        else:
+            self.focus(self.workspace)
+            self.display.run(["ctrl+shift+p"])
+            self.bounds.wait_for("palette")
+            self.display.run(["text:Close Other Tabs", "sleep:.25", "Return"])
+            self.bounds.wait_for("palette-row-1")
+            hold = {"method": "session.attach", "nth": 1, "ms": 4000}
+            publish(self.lab.dir / "relay.json", {"hold": hold})
+            self.wait(lambda: str(hold) in self.audit.read_text(), "preflight hold armed")
+            start = self.requests()
+            self.display.run(["Return"])
+            self.wait(lambda: "captured the held reply" in self.audit.read_text(), "bulk close preflight held")
+            self.focus(self.presenter)
+            self.display.run(["ctrl+shift+F5"])
+            self.wait(lambda: self.tabs["T"] not in self.view().focus, "bulk close applied")
+            time.sleep(0.7)
+            require((self.requests() - start)["session.close_window"] == 1, "bulk and single close both sent")
+            require(set(self.view().focus) == {self.tabs["U"]}, "bulk close removed the tab to keep")
+        emit(case, status="pass", requests=dict(self.requests() - start))
+
+
 def trial(args, enabled):
     lab = GuiLab(args.name + ("p" if enabled else "b"))
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1777,6 +2000,14 @@ def trial(args, enabled):
             settings.update(blink_speed="off", toolbar_layout="above")
         if pointer:
             settings.update(copy_on_select=True, smooth_scrolling=False, link_handling="ctrl_click")
+        if args.case == "commands":
+            shortcuts = {"pane.rename": ["Ctrl+Shift+F6"]}
+            binding = {"moved-split": ("pane.split_right", "Ctrl+Shift+F4"),
+                       "bulk-single-close": ("tab.close", "Ctrl+Shift+F5"),
+                       "single-tab-f7": ("pane.zoom", "Ctrl+Shift+F7")}.get(args.command_regression)
+            if binding:
+                shortcuts[binding[0]] = [binding[1]]
+            settings.update(toolbar_layout="left", sidebar_width=220, blink_speed="off", shortcuts=shortcuts)
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
         elif args.sidebar:
@@ -1790,7 +2021,7 @@ def trial(args, enabled):
         keys = args.case != "lifetime" and not live
         driver = {"main-tab": MainTabLab, "main-new-tab": MainTabLab, "main-close-others": MainTabLab,
                   "main-close-panes": MainTabLab, "shelf": ShelfLab, "shelf-before": ShelfLab, "lifetime": PresenterLab,
-                  "live": LiveLab, "live-before": LiveLab}
+                  "live": LiveLab, "live-before": LiveLab, "commands": CommandsLab}
         if args.case == "sizing":
             from presenter_sizing import SizingLab
             driver["sizing"] = SizingLab
@@ -1825,6 +2056,8 @@ def trial(args, enabled):
                     "pointer-repeat": app.run_repeat, "pointer-before": app.run_pointer_before}.get(args.case, app.run_pointer)()
         if args.case == "main-tab":
             return app.run_main_tab()
+        if args.case == "commands":
+            return app.run_commands()
         if args.case in {"main-new-tab", "main-close-others", "main-close-panes"}:
             return app.run_main_action()
         if keys:
@@ -1849,12 +2082,19 @@ def main():
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
                                            "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
-                                           "pointer-release", "pointer-repeat"),
+                                           "pointer-release", "pointer-repeat", "commands"),
                         default="lifetime")
+    command_modes = parser.add_mutually_exclusive_group()
+    command_modes.add_argument("--commands-before", action="store_true", help="reproduce missing presenter commands")
+    command_modes.add_argument("--no-presenter", action="store_true", help="run the commands in one ordinary window")
+    command_modes.add_argument("--command-regression", choices=("moved-split", "bulk-single-close", "single-tab-f7"),
+                               help="check one presenter command regression")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
+    if (args.commands_before or args.no_presenter or args.command_regression) and args.case != "commands":
+        parser.error("command modes require --case commands")
     if args.chrome and args.case != "lifetime":
         parser.error("--chrome requires --case lifetime")
     if args.shelf_overflow and args.case not in {"shelf", "shelf-before"}:
@@ -1876,7 +2116,7 @@ def main():
             compare(baseline, presented)
             emit("baseline-comparison", status="pass", checkpoints=list(baseline))
         else:
-            trial(args, args.case != "pointer-ordinary")
+            trial(args, args.case != "pointer-ordinary" and not args.no_presenter)
         emit("teardown", status="pass")
     except (BenchError, Failed, ProbeFailure, OSError, subprocess.SubprocessError, ValueError) as error:
         emit("failure", status="fail", error=str(error))

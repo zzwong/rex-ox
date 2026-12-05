@@ -1,0 +1,440 @@
+//! Shortcuts in a presenter may only use addresses from that surface.
+
+use gpui_kit::{AnyElement, Context, KeyDownEvent, Window};
+use rex_core::session::create::Direction;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use super::{Presenter, PresenterWindow, ResolvedScope, SurfaceKey, SurfaceTarget, Token, Workspace};
+use crate::{
+    find::FindDirection,
+    keybind::{KeyPress, PressBinding, effective_chords},
+    keys,
+    server_keymap::{KeyState, Outcome},
+    workspace::{
+        Command, Ordered,
+        image_paste::PasteContent,
+        pane_focus::{FocusCompletion, FocusView},
+    },
+};
+
+#[derive(Default)]
+pub(super) struct Shortcuts {
+    keymap: KeyState,
+    repeat: Option<(String, Option<Command>)>,
+}
+
+impl Shortcuts {
+    fn resolve(&mut self, ws: &Workspace, ev: &KeyDownEvent) -> PressBinding {
+        let key = &ev.keystroke.key;
+        if ev.is_held
+            && let Some((pressed, cmd)) = &self.repeat
+            && pressed == key
+        {
+            return cmd.clone().map_or(PressBinding::Reserved, PressBinding::Command);
+        }
+        let Some(press) = KeyPress::new(&ev.keystroke, keys::current_physical()) else {
+            return PressBinding::Unbound;
+        };
+        // Resolve sequences locally. Even a binding that the presenter won't run must not leak to the PTY.
+        let binding = match ws
+            .server_keymap
+            .as_ref()
+            .map(|map| map.resolve(&mut self.keymap, &press, |name| ws.actions.performs(name)))
+        {
+            Some(Outcome::Run { action, args, .. }) => {
+                ws.actions.command(&action, args.as_ref()).map_or(PressBinding::Reserved, PressBinding::Command)
+            }
+            Some(Outcome::Pass) | None => match ws.keys.lookup_press(&press) {
+                PressBinding::Unbound => {
+                    // These shortcuts stay local and are not declared to Rex.
+                    ws.settings
+                        .shortcuts
+                        .iter()
+                        .find_map(|entry| {
+                            let cmd = match entry.id.as_str() {
+                                "pane.clear_terminal" => Command::ClearTerminal,
+                                "pane.reset_terminal" => Command::ResetTerminal,
+                                _ => return None,
+                            };
+                            effective_chords(entry).iter().any(|chord| press.matches(chord)).then_some(cmd)
+                        })
+                        .map_or(PressBinding::Unbound, PressBinding::Command)
+                }
+                binding => binding,
+            },
+            _ => PressBinding::Reserved,
+        };
+        self.repeat = match &binding {
+            PressBinding::Command(cmd) => Some((key.clone(), crate::commands::repeats(cmd).then(|| cmd.clone()))),
+            PressBinding::Reserved => Some((key.clone(), None)),
+            PressBinding::Unbound => None,
+        };
+        binding
+    }
+}
+
+pub(super) struct PendingFocus {
+    connection: u64,
+    revision: watch::Receiver<Option<FocusView>>,
+}
+
+impl PendingFocus {
+    pub(super) fn waits_for_view(&self, ws: &Workspace) -> bool {
+        self.connection == ws.accepted_epoch()
+            && match *self.revision.borrow() {
+                Some(FocusView::Confirmed(at) | FocusView::Unanswered(at)) => ws.view_floor() < at,
+                None => self.revision.has_changed().is_ok(),
+            }
+    }
+}
+
+impl PresenterWindow {
+    /// A recognized shortcut is consumed even if it is disallowed or its target disappeared.
+    pub(super) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(owner) = self.owner.upgrade() else { return true };
+        let key = SurfaceKey::Presenter(self.token);
+        let used = owner.update(cx, |ws, cx| {
+            let binding = self.shortcuts.resolve(ws, ev);
+            let allow_image = matches!(binding, PressBinding::Command(Command::Paste))
+                && ws.paste_key_intent(KeyPress::new(&ev.keystroke, keys::current_physical()).as_ref())
+                    == crate::workspace::SwitchIntent::Chosen;
+            ws.with_surface_in(key, window, |ws, window| {
+                if !ws.surface.focus.is_focused(window) {
+                    return ws.presenter_editor_key(binding, ev, window, cx);
+                }
+                match binding {
+                    PressBinding::Command(cmd) => {
+                        ws.tab_window_command(self.token, cmd, None, allow_image, Some(window), cx)
+                    }
+                    PressBinding::Reserved => {}
+                    PressBinding::Unbound => return false,
+                }
+                true
+            })
+            .unwrap_or(true)
+        });
+        if used {
+            cx.notify();
+        }
+        used
+    }
+}
+
+impl Workspace {
+    fn tab_window_command(
+        &mut self,
+        token: Token,
+        cmd: Command,
+        target: Option<SurfaceTarget>,
+        allow_image: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.snapshot();
+        let Some(ResolvedScope::Tab(tab)) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view))
+        else {
+            // The older layer lab still permits paste into its single pane.
+            if cmd == Command::Paste
+                && let Some(target) = self.presenter_command_target(token)
+            {
+                self.paste_on_surface(target, PasteContent::Clipboard { allow_image }, cx);
+            }
+            return;
+        };
+        if cmd == Command::CloseCurrentTab {
+            self.close_ordered("session.close_window", json!({"session_id": self.shown_id(), "window_id":tab}));
+            cx.notify();
+            return;
+        }
+        let Some(target) = target.or_else(|| self.presenter_command_target(token)) else { return };
+        let block = target.block.as_str();
+        let session = target.session.as_str();
+        match cmd {
+            Command::Paste => self.paste_on_surface(target, PasteContent::Clipboard { allow_image }, cx),
+            Command::Copy => {
+                if let Some(text) = self.terminals.get(block).and_then(|t| t.pane.selection_text()) {
+                    super::super::clipboard::write_explicit_clipboard(text.clone(), cx);
+                    cx.write_to_primary(gpui_kit::ClipboardItem::new_string(text));
+                }
+            }
+            Command::SelectAll => {
+                if let Some(mut t) = self.terminals.present(block)
+                    && t.select_all()
+                {
+                    t.refresh();
+                }
+            }
+            Command::Find | Command::FindNext(_) => {
+                if let Command::FindNext(next) = cmd
+                    && self.active_find().is_some_and(|f| f.block == block)
+                {
+                    self.find_step(FindDirection::from_next(next), cx);
+                } else if let Some(window) = window {
+                    self.open_pane_find(block.to_owned(), None, window, cx);
+                }
+            }
+            Command::ScrollPage(up) | Command::ScrollEdge(up) | Command::PromptJump(up) => {
+                self.reset_pane_scroll(block);
+                let Some(mut term) = self.terminals.present(block) else { return };
+                term.clear_fraction();
+                match cmd {
+                    Command::ScrollPage(_) => term.scroll_page(up),
+                    Command::ScrollEdge(_) => term.scroll_edge(up),
+                    _ => {
+                        term.jump_prompt(up);
+                    }
+                }
+                term.refresh();
+            }
+            Command::RenamePane => {
+                if let Some(window) = window {
+                    self.start_rename(crate::rename::Target::Pane(block.into()), window, cx);
+                }
+            }
+            Command::ClosePane => {
+                self.close_ordered("block.close", json!({"session_id": session, "block_id": block}));
+            }
+            Command::ClearTerminal | Command::ResetTerminal => {
+                let Some(mut term) = self.terminals.present(block) else { return };
+                term.clear_selection();
+                let method = if cmd == Command::ClearTerminal { "clear" } else { "reset" };
+                self.presenter_mutation(
+                    token,
+                    &target,
+                    "block.method",
+                    json!({
+                        "session_id": session, "block_id": block, "method": method, "args": {},
+                    }),
+                    false,
+                );
+            }
+            Command::SplitRight | Command::SplitDown => {
+                let vertical = cmd == Command::SplitDown;
+                if self.can_split_block(block, vertical) {
+                    self.queue_presenter_split(
+                        &target,
+                        if vertical { Direction::Vertical } else { Direction::Horizontal },
+                        token,
+                    );
+                }
+            }
+            Command::Zoom => self.presenter_mutation(
+                token,
+                &target,
+                "session.zoom_block",
+                json!({
+                    "session_id": session, "block_id": block,
+                }),
+                true,
+            ),
+            Command::FloatPane => {
+                if self.floating_layer_id(block).is_some() {
+                    if let Some(anchor) = self
+                        .tiled_anchor(block)
+                        .filter(|anchor| self.surface_presents(Presenter::Window(token), anchor))
+                    {
+                        self.presenter_mutation(
+                            token,
+                            &target,
+                            "session.move_block",
+                            json!({
+                                "session_id": session, "block_id": block, "anchor_block_id": anchor,
+                                "direction": "horizontal", "side": "after", "ratio": 0.5,
+                            }),
+                            true,
+                        );
+                    }
+                } else {
+                    self.presenter_mutation(
+                        token,
+                        &target,
+                        "session.float_block",
+                        json!({
+                            "session_id": session, "block_id": block, "bounds": super::super::float_tab::FLOAT_BOUNDS,
+                        }),
+                        true,
+                    );
+                }
+            }
+            Command::MinimizePane => {
+                if let Some(layer) = self.floating_layer_id(block) {
+                    self.presenter_mutation(
+                        token,
+                        &target,
+                        "session.set_layer_state",
+                        json!({
+                            "session_id": session, "layer_id": layer, "state": "minimized",
+                        }),
+                        true,
+                    );
+                }
+            }
+            Command::Focus(direction) | Command::FocusNoWrap(direction) => {
+                if self.announced_after(session, self.view_floor()) {
+                    return;
+                }
+                let Some(tab) = view.window(tab) else { return };
+                let placement = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
+                if let Some(next) = crate::workspace::pane_focus::relative::directional_pane(
+                    &placement,
+                    block,
+                    direction,
+                    matches!(cmd, Command::Focus(_)),
+                    |pane| self.surface_presents(Presenter::Window(token), pane),
+                ) {
+                    self.focus_presented_pane(next);
+                }
+            }
+            // Mode changes and unreviewed commands, including synthetic Send Key, never run here.
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn perform_on_presented_pane(
+        &mut self,
+        cmd: &Command,
+        block: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<(), crate::remote::Refusal>> {
+        let tab = self.snapshot().window_of(block)?.id()?;
+        let token = self.presented_tab(tab)?;
+        let refused = |message| Some(Err(crate::remote::Refusal::new(crate::remote::Code::Refused, message)));
+        if !matches!(
+            cmd,
+            Command::ClosePane
+                | Command::SplitRight
+                | Command::SplitDown
+                | Command::Zoom
+                | Command::FloatPane
+                | Command::MinimizePane
+                | Command::SelectAll
+                | Command::ScrollPage(_)
+                | Command::ScrollEdge(_)
+                | Command::PromptJump(_)
+        ) {
+            return refused(
+                "That command isn’t available in the tab window. Restore the tab to the main window first.",
+            );
+        }
+        let Some(target) = self.surface_target(Presenter::Window(token), block) else {
+            return refused("That pane isn’t available in the tab window.");
+        };
+        if self
+            .with_surface(SurfaceKey::Presenter(token), |ws| {
+                ws.tab_window_command(token, cmd.clone(), Some(target), false, None, cx);
+                ws.redraw_entered_stage(cx);
+            })
+            .is_some()
+        {
+            Some(Ok(()))
+        } else {
+            refused("The tab window closed before it could act.")
+        }
+    }
+
+    fn presenter_editor_key(
+        &mut self,
+        binding: PressBinding,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.stage_rename().is_some() && ev.keystroke.key == "escape" {
+            self.finish_rename(false, window, cx);
+            return true;
+        }
+        if self.surface.find.is_some() {
+            if let PressBinding::Command(Command::FindNext(next)) = binding {
+                self.find_step(FindDirection::from_next(next), cx);
+                return true;
+            }
+            if matches!(binding, PressBinding::Unbound | PressBinding::Command(Command::Paste))
+                && (matches!(ev.keystroke.key.as_str(), "escape" | "up" | "down")
+                    || binding == PressBinding::Command(Command::Paste))
+            {
+                self.find_key(ev, window, cx);
+                return true;
+            }
+        }
+        !matches!(
+            binding,
+            PressBinding::Unbound | PressBinding::Command(Command::Copy | Command::Paste | Command::SelectAll)
+        )
+    }
+
+    pub(crate) fn finish_presenter_rename(&mut self, block: &str, label: &str, scope: &crate::rename::RenameScope) {
+        let SurfaceKey::Presenter(token) = self.surface.key else { return };
+        if !matches!(scope, crate::rename::RenameScope::Presenter(Some(scope)) if scope.is_current(self)) {
+            return;
+        }
+        let Some(target) = self.surface_target(Presenter::Window(token), block) else { return };
+        self.presenter_mutation(
+            token,
+            &target,
+            "session.set_block_label",
+            json!({
+                "session_id": target.session, "block_id": block, "label": label,
+            }),
+            false,
+        );
+    }
+
+    pub(super) fn presenter_overlays(&mut self, _: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme.clone();
+        let stage = self.surface.stage_area;
+        // The stage is inside the presenter title strip, not the workspace chrome.
+        let origin = stage.origin - gpui_kit::point(gpui_kit::px(self.gap()), gpui_kit::px(self.gap()));
+        let mut animating = false;
+        self.pane_rename_overlay(&theme, origin, stage.size, cx)
+            .into_iter()
+            .chain(self.find_overlay(&theme, origin, std::time::Instant::now(), &mut animating, stage.size, cx))
+            .collect()
+    }
+
+    pub(super) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
+        let block = self.presenter_input_block(token)?;
+        self.surface_target(Presenter::Window(token), block)
+    }
+
+    pub(in crate::workspace) fn expect_tab_window_focus(
+        &mut self,
+        token: Token,
+        target: &SurfaceTarget,
+    ) -> FocusCompletion {
+        let (reply, revision) = watch::channel(None);
+        self.presenter_windows.pending_focus.insert(token, PendingFocus { connection: target.connection, revision });
+        FocusCompletion {
+            reply,
+            from_revision: self.view_floor(),
+            may_focus: None,
+            tab_pick: None,
+            read: Some((self.incarnation(), target.connection, target.session.clone())),
+            _ordered_until_view: None,
+            failure_notice: None,
+        }
+    }
+
+    pub(super) fn presenter_mutation(
+        &mut self,
+        token: Token,
+        target: &SurfaceTarget,
+        method: &'static str,
+        payload: Value,
+        changes_focus: bool,
+    ) {
+        let Some(tx) = self.ordered_tx.clone() else { return };
+        let completed = changes_focus.then(|| self.expect_tab_window_focus(token, target));
+        let (sent, _) = tokio::sync::oneshot::channel();
+        let _ = tx.send(Ordered::Focus {
+            connection: target.connection,
+            method,
+            payload,
+            sent,
+            completed,
+            ignore_missing: false,
+            error_notice: Some("Rex couldn’t confirm the command. Check the tab before trying again."),
+        });
+    }
+}

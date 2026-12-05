@@ -267,7 +267,15 @@ impl FocusOrder {
         ignore_missing: bool,
     ) {
         let sent = self.track(connection);
-        let _ = tx.send(Ordered::Focus { connection, method, payload, sent, completed, ignore_missing });
+        let _ = tx.send(Ordered::Focus {
+            connection,
+            method,
+            payload,
+            sent,
+            completed,
+            ignore_missing,
+            error_notice: None,
+        });
     }
 
     pub(super) fn pending(&self, connection: u64) -> bool {
@@ -787,6 +795,6 @@ impl Workspace {
     }
 }
 
-mod relative;
+pub(super) mod relative;
 #[cfg(test)]
 mod tests;

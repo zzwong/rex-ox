@@ -10,7 +10,6 @@ use gpui_kit::{prelude::*, *};
 #[cfg(any(test, feature = "terminal-bench"))]
 use super::{
     Msg, SurfaceKey,
-    image_paste::PasteContent,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token},
     terminal_keys::{self, HeldKeys},
@@ -30,6 +29,8 @@ use std::ops::Range;
 #[cfg(any(test, feature = "terminal-bench"))]
 use surface_target::SurfaceTarget;
 
+#[cfg(any(test, feature = "terminal-bench"))]
+mod commands;
 #[path = "surface_target.rs"]
 pub(super) mod surface_target;
 
@@ -63,13 +64,20 @@ pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
     closing_tabs: BTreeSet<Token>,
+    pending_focus: BTreeMap<Token, commands::PendingFocus>,
     close_focus: FocusHandle,
 }
 
 #[cfg(any(test, feature = "terminal-bench"))]
 impl Windows {
     pub(super) fn new(cx: &mut App) -> Self {
-        Self { handles: BTreeMap::new(), hinted: false, closing_tabs: BTreeSet::new(), close_focus: cx.focus_handle() }
+        Self {
+            handles: BTreeMap::new(),
+            hinted: false,
+            closing_tabs: BTreeSet::new(),
+            pending_focus: BTreeMap::new(),
+            close_focus: cx.focus_handle(),
+        }
     }
 
     fn open(
@@ -94,6 +102,7 @@ impl Windows {
     pub(super) fn reconcile(&mut self, retire: Vec<Token>, assignments: &Presenters, cx: &mut App) {
         for token in retire {
             self.closing_tabs.remove(&token);
+            self.pending_focus.remove(&token);
             if let Some(handle) = self.handles.remove(&token) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
@@ -120,6 +129,7 @@ impl Windows {
     pub(super) fn retire_all(&mut self, cx: &mut App) {
         // Include windows already retired by the model but awaiting their native close.
         self.closing_tabs.clear();
+        self.pending_focus.clear();
         for (_, handle) in std::mem::take(&mut self.handles) {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
@@ -127,6 +137,7 @@ impl Windows {
 
     fn window_closed(&mut self, assignments: &mut Presenters, token: Token) -> bool {
         self.closing_tabs.remove(&token);
+        self.pending_focus.remove(&token);
         self.handles.remove(&token);
         !assignments.on_window_closed_or_restored(token).is_empty()
     }
@@ -454,27 +465,52 @@ impl Workspace {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             // A close click painted for an old assignment must not close a restored tab.
-            if self.main_tab_id() != Some(tab)
-                || self.presented_tab(tab) != Some(token)
-                || self.presented_tab_close_pending(token)
+            if self.main_tab_id() == Some(tab)
+                && self.presented_tab(tab) == Some(token)
+                && self.presented_tab_close_enabled(token)
+                && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
             {
-                return;
-            }
-            let Some(connection) = self.close_connection() else { return };
-            if self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
-                && self.queue_close(
-                    crate::closing::UndoableClose::new(
-                        "session.close_window",
-                        serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
-                        connection,
-                    )
-                    .for_presenter(token),
-                )
-            {
-                // Keep the assignment until an admitted view removes the tab. Don't replay an unanswered close.
-                self.presenter_windows.closing_tabs.insert(token);
+                self.close_ordered(
+                    "session.close_window",
+                    serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
+                );
+                cx.notify();
             }
         }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn queue_presented_tab_close(&mut self, tab: &str, connection: u64) -> bool {
+        let Some(token) = self.presented_tab(tab) else { return false };
+        if !self.presenters.is_active() || self.presented_tab_close_pending(token) {
+            return true;
+        }
+        let close = crate::closing::UndoableClose::new(
+            "session.close_window",
+            serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
+            connection,
+        )
+        .for_presenter(token);
+        if self.queue_close(close) {
+            self.presenter_windows.closing_tabs.insert(token);
+        }
+        true
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn queue_lent_pane_close(&mut self, block: &str, connection: u64) -> bool {
+        let view = self.snapshot();
+        if !self.has_presenter_windows() || view.window_of(block).and_then(|w| self.presented_tab(w.id()?)).is_none() {
+            return false;
+        }
+        let close = crate::closing::UndoableClose::new(
+            "block.close",
+            serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
+            connection,
+        )
+        .for_lent_pane();
+        self.queue_close(close);
+        true
     }
 
     pub(super) fn presenters_view_installed(&mut self) {
@@ -596,6 +632,11 @@ impl Workspace {
     }
 
     pub(super) fn presenter_input_block(&self, token: Token) -> Option<&str> {
+        if self.presented_tab_close_pending(token)
+            || self.presenter_windows.pending_focus.get(&token).is_some_and(|focus| focus.waits_for_view(self))
+        {
+            return None;
+        }
         let surface = self.surface_for(SurfaceKey::Presenter(token))?;
         let view = self.snapshot();
         let block = if let Some(choice) = &surface.presenter_pane_focus {
@@ -695,6 +736,39 @@ impl Workspace {
     ) -> bool {
         use crate::terminal_bench::PresenterKey;
         let key = PresenterKey::from_event(event);
+        if matches!(key, Some(PresenterKey::OpenInactive)) {
+            if self.was_destroyed()
+                || !self.current_control(self.accepted_epoch())
+                || !self.presenters.is_active()
+                || self.is_switching()
+            {
+                return false;
+            }
+            let Some(main) = self.main_tab_id() else { return false };
+            let view = self.snapshot();
+            let identity = self.presenter_identity();
+            if !identity.matches_view(view) {
+                return false;
+            }
+            let tab = {
+                let mut others = view.windows().filter_map(|w| w.id()).filter(|tab| *tab != main);
+                others.next().filter(|_| others.next().is_none()).map(str::to_owned)
+            };
+            let Some(tab) = tab else { return false };
+            if event.is_held {
+                if self.presented_tab(&tab).is_none() {
+                    return false;
+                }
+            } else {
+                let title = format!("Presenter — {}", self.tab_title_by_id(&tab));
+                if self.open_presenter(Scope::Tab(tab), identity, title.into(), None, cx).is_none() {
+                    return false;
+                }
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return true;
+        }
         let layer = event.keystroke.key == "f10" && {
             // Both chords use the same opt-in as the lab's whole-tab control.
             let mut open = event.clone();
@@ -794,6 +868,7 @@ pub(super) struct PresenterWindow {
     composition: Option<Option<SurfaceTarget>>,
     marked: Option<String>,
     empty_preedit: EmptyPreedit,
+    shortcuts: commands::Shortcuts,
     _closed: Subscription,
 }
 
@@ -890,6 +965,7 @@ impl PresenterWindow {
                     composition: None,
                     marked: None,
                     empty_preedit: EmptyPreedit::Idle,
+                    shortcuts: commands::Shortcuts::default(),
                     _closed: closed,
                 }
             })
@@ -902,15 +978,18 @@ impl PresenterWindow {
         self.composition = None;
         self.marked = None;
         self.empty_preedit = EmptyPreedit::Idle;
+        self.shortcuts = commands::Shortcuts::default();
     }
 
     pub(super) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
         let owner = self.owner.upgrade()?;
-        let ws = owner.read(cx);
-        ws.surface_target(Presenter::Window(self.token), ws.presenter_input_block(self.token)?)
+        owner.read(cx).presenter_command_target(self.token)
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
         #[cfg(feature = "terminal-bench")]
         if matches!(
             crate::terminal_bench::PresenterKey::from_event(event),
@@ -923,27 +1002,18 @@ impl PresenterWindow {
             }
             return;
         }
-        if !window.is_window_active() {
-            return;
-        }
         let k = &event.keystroke;
-        let target = self.input_target(cx);
         self.typed = None;
-        if matches!(k.key.as_str(), "v" | "insert")
-            && k.modifiers == (Modifiers { control: k.key == "v", shift: true, ..Default::default() })
-        {
+        let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
+        if !composing && self.shortcut(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
-            if !event.is_held
-                && let Some(target) = target
-            {
-                let _ = self.owner.update(cx, |ws, cx| {
-                    ws.paste_on_surface(target, PasteContent::Clipboard { allow_image: true }, cx);
-                });
-            }
             return;
         }
-        let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let target = self.input_target(cx);
         if composing && self.composition.is_none() {
             self.composition = Some(target.clone());
         } else if !composing {
@@ -1024,7 +1094,10 @@ impl Render for PresenterWindow {
             && let Some(key) = self.stage
             && let Some(owner) = self.owner.upgrade()
         {
-            stage = stage.child(crate::stage::stage_for_surface(owner, key, false));
+            let overlays = owner
+                .update(cx, |ws, cx| ws.with_surface_in(key, window, |ws, window| ws.presenter_overlays(window, cx)))
+                .unwrap_or_default();
+            stage = stage.child(crate::stage::stage_for_surface(owner, key, false)).children(overlays);
         }
         let content = div()
             .id("presenter")
@@ -1122,7 +1195,7 @@ impl EntityInputHandler for PresenterWindow {
         let composition = self.composition.take();
         self.empty_preedit =
             if self.marked.take().is_some() { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
-        if !window.is_window_active() {
+        if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
         let (target, by) = if let Some(target) = composition {
@@ -1149,7 +1222,7 @@ impl EntityInputHandler for PresenterWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !window.is_window_active() {
+        if !window.is_window_active() || !self.focus.is_focused(window) {
             return;
         }
         let has_mark = self.marked.is_some();

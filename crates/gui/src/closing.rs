@@ -216,6 +216,7 @@ pub(crate) struct UndoableClose {
     connection: u64,
     empty_confirmed: bool,
     presenter: Option<PresenterToken>,
+    presenter_notice: bool,
     keep: Option<CloseOthers>,
 }
 
@@ -245,6 +246,7 @@ impl UndoableClose {
             connection,
             empty_confirmed: false,
             presenter: None,
+            presenter_notice: false,
             keep: None,
         }
     }
@@ -260,12 +262,18 @@ impl UndoableClose {
         self
     }
 
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(crate) fn for_lent_pane(mut self) -> Self {
+        self.presenter_notice = true;
+        self
+    }
+
     fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
         Self { empty_confirmed: confirmed, ..Self::new("session.destroy", payload, connection) }
     }
 
     pub(crate) fn may_change_stage_focus(&self, ws: &Workspace) -> bool {
-        if self.presenter.is_some() || self.payload["session_id"] != ws.shown_id() {
+        if self.presenter.is_some() || self.presenter_notice || self.payload["session_id"] != ws.shown_id() {
             return false;
         }
         match self.method {
@@ -284,12 +292,18 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
     ) -> bool {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
+        let presenter_notice = presenter.is_some() || self.presenter_notice;
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
         if let Err(CloseFailure { error, outcome_unknown }) = self.request(attachments, &session, replies).await {
             if let Some(token) = presenter.filter(|_| !outcome_unknown) {
                 let _ = replies.send(Msg::PresentedCloseFailed(token));
             }
-            let _ = replies.send(Msg::Status(format!("{method}: {error:#}")));
+            let notice = if presenter_notice {
+                "Rex couldn’t confirm the close. Check whether the tab or pane is still open.".to_owned()
+            } else {
+                format!("{method}: {error:#}")
+            };
+            let _ = replies.send(Msg::Status(notice));
             if method == "session.destroy" {
                 let _ = replies.send(Msg::SessionKept { connection, session });
             }
@@ -341,12 +355,27 @@ impl UndoableClose {
                 .map_err(CloseFailure::from_close);
         }
         let target = sole_target_tab(&view, self.method, &self.payload);
-        if let Some(tab) = target
+        let fresh = if let Some(tab) = target
             && attach.socket.has_other_session(session).await
             && attach.socket.only_close_targets(session, tab, self.payload["block_id"].as_str()).await
-            && let Ok(fresh) = attach.socket.call("session.view", json!({"session_id": session})).await
-            && let fresh = session::unwrap_view(fresh)
-            && sole_target_tab(&fresh, self.method, &self.payload) == Some(tab)
+        {
+            attach.socket.call("session.view", json!({"session_id": session})).await.ok().map(session::unwrap_view)
+        } else {
+            None
+        };
+        let view_at_send = fresh.as_ref().filter(|fresh| {
+            rex_core::view::SessionView::of(fresh)
+                .supersedes(session, rex_core::view::SessionView::of(&view).revision())
+                && matches!(fresh.get("windows"), Some(Value::Array(_) | Value::Null))
+        });
+        // A close earlier in the queue may already have removed this tab.
+        if !self.target_present(rex_core::view::SessionView::of(view_at_send.unwrap_or(&view))) {
+            attach.release_idle(session).await;
+            return Ok(());
+        }
+        if let Some(tab) = target
+            && let Some(fresh) = view_at_send
+            && sole_target_tab(fresh, self.method, &self.payload) == Some(tab)
             && fresh["revision"].as_u64().is_some_and(|r| view["revision"].as_u64() == Some(r))
         {
             // Destroy has no revision guard, so keep the final view read next to it.
@@ -373,6 +402,14 @@ impl UndoableClose {
             attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone())).await;
         }
         Ok(())
+    }
+
+    fn target_present(&self, view: rex_core::view::SessionView<'_>) -> bool {
+        match self.method {
+            "session.close_window" => self.payload["window_id"].as_str().and_then(|id| view.window(id)).is_some(),
+            // A detached pane is still live but no longer appears in the view.
+            _ => true,
+        }
     }
 }
 

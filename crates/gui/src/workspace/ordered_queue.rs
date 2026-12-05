@@ -39,6 +39,7 @@ pub(super) enum Ordered {
         sent: oneshot::Sender<()>,
         completed: Option<FocusCompletion>,
         ignore_missing: bool,
+        error_notice: Option<&'static str>,
     },
     #[cfg(any(test, feature = "terminal-bench"))]
     PostRestoreView {
@@ -575,7 +576,7 @@ pub(super) async fn run_ordered(
                 let result = worker.call_on_connection(connection, "block.method", payload).await;
                 ("block.method".to_owned(), result, false)
             }
-            Ordered::Focus { connection, method, payload, sent, completed, ignore_missing } => {
+            Ordered::Focus { connection, method, payload, sent, completed, ignore_missing, error_notice } => {
                 let Some(answer) =
                     FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
                 else {
@@ -602,6 +603,12 @@ pub(super) async fn run_ordered(
                 };
                 if let Some(sent) = script {
                     let _ = sent.send(());
+                }
+                if let Some(notice) = error_notice {
+                    if result.is_err() {
+                        let _ = replies.send(Msg::Status(notice.to_owned()));
+                    }
+                    continue;
                 }
                 let report = !reported && (!ignore_missing || !result.as_ref().is_err_and(focus_target_gone));
                 if report

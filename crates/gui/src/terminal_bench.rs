@@ -16,6 +16,7 @@ pub(crate) mod tab_drag;
 
 pub(crate) enum PresenterKey {
     Open,
+    OpenInactive,
     Restore,
 }
 
@@ -23,6 +24,7 @@ impl PresenterKey {
     pub(crate) fn from_event(event: &KeyDownEvent) -> Option<Self> {
         thread_local! {
             static ENABLED: bool = std::env::var_os("REX_LAB_PRESENTER").is_some_and(|v| v == "1");
+            static INACTIVE: bool = std::env::var_os("REX_LAB_PRESENTER_INACTIVE").is_some_and(|v| v == "1");
         }
         if !ENABLED.with(|enabled| *enabled)
             || event.keystroke.modifiers != (Modifiers { control: true, shift: true, ..Default::default() })
@@ -30,6 +32,7 @@ impl PresenterKey {
             return None;
         }
         match event.keystroke.key.as_str() {
+            "f7" if INACTIVE.with(|enabled| *enabled) => Some(Self::OpenInactive),
             "f8" => Some(Self::Open),
             "f9" => Some(Self::Restore),
             _ => None,

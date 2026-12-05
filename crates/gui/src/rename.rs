@@ -118,9 +118,15 @@ impl Workspace {
             i.focus(window, cx);
             i.select_all(window, cx);
         });
-        let subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => ws.finish_rename(true, window, cx),
-            _ => {}
+        let key = self.surface.key;
+        let subscription = cx.subscribe_in(&input, window, move |ws, input, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                ws.with_surface_in(key, window, |ws, window| {
+                    if key.allows_stage_input() || ws.stage_rename().is_some_and(|r| r.input == *input) {
+                        ws.finish_rename(true, window, cx);
+                    }
+                });
+            }
         });
         // With a sidebar, names are edited there, and it opens for it;
         // otherwise they're edited in the toolbar.
@@ -132,9 +138,18 @@ impl Workspace {
                 self.sidebar_state.expand(&shown);
             }
         }
-        self.rename =
+        let rename =
             Some(Rename { target, input, original, scope: RenameScope::capture(self), _subscription: subscription });
+        if key.allows_stage_input() {
+            self.rename = rename;
+        } else {
+            self.surface.presenter_rename = rename;
+        }
         cx.notify();
+    }
+
+    pub(crate) fn stage_rename(&self) -> Option<&Rename> {
+        if self.surface.scope.is_none() { self.rename.as_ref() } else { self.surface.presenter_rename.as_ref() }
     }
 
     pub(crate) fn session_name_restore_binding(&self) -> Option<RestoreBinding> {
@@ -223,6 +238,23 @@ impl Workspace {
     /// Saves or drops the new name. Empty tab or pane names bring back their
     /// automatic titles. Only the palette can restore a session's name.
     pub fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            if let Some(r) = self.surface.presenter_rename.take() {
+                let label = r.input.read(cx).value().trim().to_owned();
+                #[cfg(any(test, feature = "terminal-bench"))]
+                if save
+                    && label != r.original
+                    && let Target::Pane(block) = r.target
+                {
+                    self.finish_presenter_rename(&block, &label, &r.scope);
+                }
+                #[cfg(not(any(test, feature = "terminal-bench")))]
+                let _ = label;
+                self.surface.focus.focus(window, cx);
+                self.redraw_entered_stage(cx);
+            }
+            return;
+        }
         let Some(r) = self.rename.take() else { return };
         let label = r.input.read(cx).value().trim().to_owned();
         if save
@@ -254,7 +286,7 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let r = self.rename.as_ref()?;
+        let r = self.stage_rename()?;
         let Target::Pane(block) = &r.target else { return None };
         let mut pane = self.painted_bounds(block)?;
         let inset = self.pane_inset(block, pane);
@@ -280,7 +312,9 @@ impl Workspace {
                         .bg(color(theme.raised))
                         .border_1()
                         .border_color(alpha(theme.faint, 0.22))
-                        .capture_key_down(cx.listener(Self::rename_key))
+                        .when(self.surface.key.allows_stage_input(), |frame| {
+                            frame.capture_key_down(cx.listener(Self::rename_key))
+                        })
                         .child(
                             Input::new(&r.input)
                                 .appearance(false)

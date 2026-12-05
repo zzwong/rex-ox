@@ -60,6 +60,21 @@ impl Workspace {
     }
 
     pub(crate) fn queue_undoable_close(&mut self, connection: u64, method: &'static str, payload: Value) {
+        #[cfg(any(test, feature = "terminal-bench"))]
+        if payload["session_id"] == self.shown_id() {
+            let handled = match method {
+                "block.close" => {
+                    payload["block_id"].as_str().is_some_and(|block| self.queue_lent_pane_close(block, connection))
+                }
+                "session.close_window" => {
+                    payload["window_id"].as_str().is_some_and(|tab| self.queue_presented_tab_close(tab, connection))
+                }
+                _ => false,
+            };
+            if handled {
+                return;
+            }
+        }
         self.queue_close(crate::closing::UndoableClose::new(method, payload, connection));
     }
 

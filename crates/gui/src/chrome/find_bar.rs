@@ -22,7 +22,7 @@ const FIND_ARROWS: [(&str, IconName, &str, FindDirection); 2] = [
 impl Workspace {
     /// The find bar, anchored inside the pane it searches while avoiding its
     /// corners when the selected match sits under one.
-    pub(super) fn find_overlay(
+    pub(crate) fn find_overlay(
         &mut self,
         theme: &Theme,
         frame_origin: Point<Pixels>,
@@ -66,21 +66,31 @@ impl Workspace {
             size(px(bar_w), px(FIND_BAR_H)),
             avoid,
             viewport,
-            self.settings.toolbar_layout,
+            if self.surface.scope.is_none() {
+                self.settings.toolbar_layout
+            } else {
+                crate::settings::ToolbarLayout::Left
+            },
         );
         let enabled = f.can_step();
+        let key = self.surface.key;
         let radius = px(10.0);
         let arrows = FIND_ARROWS.map(|(id, glyph, label, direction)| {
             let button = find_button(id, glyph, label, enabled, theme).when(enabled, |button| {
-                let button = find_action(button, input, cx, move |ws, _, cx| ws.find_step(direction, cx));
+                let button = find_action(button, input, key, cx, move |ws, _, cx| ws.find_step(direction, cx));
                 command_tip(button, id, label, &direction.command(), &self.keys, false, theme)
             });
             Control::new(button, enabled)
         });
-        let done =
-            find_action(find_button("find-close", IconName::X, "Done", true, theme), input, cx, |ws, window, cx| {
+        let done = find_action(
+            find_button("find-close", IconName::X, "Done", true, theme),
+            input,
+            key,
+            cx,
+            |ws, window, cx| {
                 ws.close_find(window, cx);
-            });
+            },
+        );
         let counter = div()
             .id("find-count")
             .flex_shrink_0()
@@ -115,7 +125,7 @@ impl Workspace {
                         .bg(color(theme.raised))
                         .border_1()
                         .border_color(if none { alpha(theme.danger, 0.6) } else { alpha(theme.faint, 0.22) })
-                        .capture_key_down(cx.listener(Self::find_key))
+                        .when(self.surface.scope.is_none(), |frame| frame.capture_key_down(cx.listener(Self::find_key)))
                         .child(
                             div()
                                 .flex_1()
@@ -156,14 +166,20 @@ fn find_button(id: &'static str, glyph: IconName, label: &'static str, enabled: 
 fn find_action(
     button: Stateful<Div>,
     input: EntityId,
+    key: crate::workspace::SurfaceKey,
     cx: &Context<Workspace>,
     run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Copy + 'static,
 ) -> Stateful<Div> {
     let workspace = cx.weak_entity();
     let run = move |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
-        if ws.active_find().is_some_and(|find| find.input.entity_id() == input) {
-            run(ws, window, cx);
-        }
+        ws.with_surface_in(key, window, |ws, window| {
+            if ws.active_find().is_some_and(|find| find.input.entity_id() == input) {
+                run(ws, window, cx);
+                if ws.surface.scope.is_some() {
+                    ws.redraw_entered_stage(cx);
+                }
+            }
+        });
     };
     button.on_click(cx.listener(move |ws, _, window, cx| run(ws, window, cx))).on_a11y_action(
         accesskit::Action::Click,

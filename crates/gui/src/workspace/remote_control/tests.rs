@@ -222,6 +222,82 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
 }
 
 #[::core::prelude::v1::test]
+fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "presenter_refuses_relative_requests_and_runs_an_addressed_request_once",
+        |owner, app| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+            let (path, settings, _) = grant_fixture();
+            let (messages, _receive) = tokio::sync::mpsc::unbounded_channel();
+            app.update(|cx| {
+                let presenter = owner
+                    .update(cx, |ws, _, cx| {
+                        attach(ws, rt.handle(), ctl.clone(), &settings, LOCAL);
+                        let mut view = ws.snapshot().raw().clone();
+                        super::super::tests::bootstrap_test_display(ws, "s1", ctl.connection());
+                        let layer = &mut view["windows"][0]["layers"][0];
+                        layer["kind"] = json!("tiled");
+                        layer["layout"] = json!({"block_id":"b1"});
+                        layer["blocks"].as_array_mut().unwrap().truncate(1);
+                        let mut main = view["windows"][0].clone();
+                        main["window_id"] = json!("main");
+                        main["focused_block_id"] = json!("main-pane");
+                        main["layers"][0]["layout"] = json!({"block_id":"main-pane"});
+                        main["layers"][0]["blocks"][0]["block_id"] = json!("main-pane");
+                        view["windows"].as_array_mut().unwrap().push(main);
+                        view["active_window_id"] = json!("main");
+                        super::super::tests::show_test_snapshot(ws, view);
+                        for pane in ["b1", "main-pane"] {
+                            super::super::tests::seed_test_terminal_follower(ws, pane);
+                        }
+                        let (tx, rx) = ordered_queue::channel();
+                        ws.ordered_tx = Some(tx);
+                        rt.spawn(ordered_queue::run_ordered(
+                            rx,
+                            ctl.clone(),
+                            crate::attachments::Attachments::new(ctl.clone(), ctl.connection(), "s1".into()),
+                            messages,
+                            ws.incarnation(),
+                        ));
+                        ws.open_test_presenter("w1", cx)
+                    })
+                    .unwrap();
+                presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+                owner
+                    .update(cx, |ws, _, cx| {
+                        for (id, action) in [("implicit-pane", "pane.zoom"), ("implicit-tab", "client.tab.close")] {
+                            ws.perform_requested(
+                                ws.accepted_epoch(),
+                                &json!({"call_id":id,"action":action,"session_id":"s1"}),
+                                cx,
+                            );
+                        }
+                        run(ws, "addressed", "pane.zoom", Value::Null, Value::Null, cx);
+                    })
+                    .unwrap();
+            });
+            reply_only(&rt, &mut peer, "implicit-pane", "refused");
+            reply_only(&rt, &mut peer, "implicit-tab", "refused");
+            zoomed(&rt, &mut peer, "addressed");
+            let extra = rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await });
+            assert!(extra.is_err(), "unexpected frame after one addressed dispatch: {extra:?}");
+            let source = settings.remote_control_source(LOCAL, LOCAL).unwrap();
+            Settings::set_remote_control_grant(&path, &source, false).unwrap();
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        run(ws, "denied", "pane.zoom", Value::Null, Value::Null, cx);
+                    })
+                    .unwrap()
+            });
+            reply_only(&rt, &mut peer, "denied", "refused");
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_replacement() {
     with_test_clipboard_workspace(
         module_path!(),

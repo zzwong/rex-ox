@@ -114,7 +114,7 @@ pub struct Find {
     _subscription: Subscription,
 }
 
-struct CopySearch {
+pub(crate) struct CopySearch {
     cursor: Option<TrackedGridRef>,
     screen: Option<Screen>,
     back: bool,
@@ -296,14 +296,14 @@ impl Workspace {
         self.open_pane_find(block, Some(origin), window, cx);
     }
 
-    fn open_pane_find(
+    pub(crate) fn open_pane_find(
         &mut self,
         block: String,
         copy_search: Option<CopySearch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.stage_input_in(window) || !self.terminals.contains(&block) {
+        if (self.surface.scope.is_none() && !self.stage_input_in(window)) || !self.terminals.contains(&block) {
             return;
         }
         self.cancel_tiled_drag();
@@ -321,7 +321,9 @@ impl Workspace {
         let subscription = cx.subscribe_in(&input, window, move |ws, _, ev: &InputEvent, _, cx| {
             ws.with_surface(key, |ws| match ev {
                 InputEvent::Change => ws.find_restart(cx),
-                InputEvent::PressEnter { shift, .. } if ws.overlay_action_takes_key("enter") => {
+                InputEvent::PressEnter { shift, .. }
+                    if ws.surface.scope.is_some() || ws.overlay_action_takes_key("enter") =>
+                {
                     ws.find_step(FindDirection::for_enter(*shift), cx);
                 }
                 _ => {}
@@ -448,6 +450,9 @@ impl Workspace {
         if term.restart_find(f) {
             cx.notify();
         }
+        if self.surface.scope.is_some() {
+            self.redraw_entered_stage(cx);
+        }
     }
 
     pub(crate) fn find_step(&mut self, direction: FindDirection, cx: &mut Context<Self>) {
@@ -460,6 +465,9 @@ impl Workspace {
         f.feedback_timer = None;
         term.step_find(f, direction);
         cx.notify();
+        if self.surface.scope.is_some() {
+            self.redraw_entered_stage(cx);
+        }
     }
 
     /// Called each frame before the panes are painted. Returns whether the

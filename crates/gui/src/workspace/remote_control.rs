@@ -17,6 +17,7 @@ mod tests;
 const DENIED: &str = "This host isn't allowed to use Remote Control. Allow it in Settings > Remote Hosts.";
 const DESTINATION: &str = "This request must name the host that sent it.";
 const MOVED: &str = "The window changed before it could act.";
+const TWO_WINDOWS: &str = "More than one window shows this session. Name a pane or restore the tab to the main window.";
 const GONE: &str = "The window closed before it could act.";
 const NOTICE_TIME: Duration = Duration::from_secs(5);
 const NOTICE_LIMIT: usize = 4;
@@ -247,6 +248,13 @@ impl Workspace {
                 self.send_remote_key(key, block.as_deref(), cx);
             }
             Plan::Command { command, block } => {
+                #[cfg(any(test, feature = "terminal-bench"))]
+                if self.has_presenter_windows()
+                    && let Some(result) =
+                        block.as_deref().and_then(|block| self.perform_on_presented_pane(&command, block, cx))
+                {
+                    return result;
+                }
                 let prior_target = block.map(|block| self.surface.target.replace(block));
                 self.command_in_with_intent(command, SwitchIntent::Automatic, window, cx);
                 if let Some(prior_target) = prior_target {
@@ -410,6 +418,9 @@ impl Workspace {
         let scope = self.actions.entry(payload["action"].as_str().unwrap_or_default()).map(|e| e.scope);
         let implicit_pane = scope == Some(Scope::Pane) && payload["block_id"].as_str().is_none_or(str::is_empty);
         let focus_relative = implicit_pane || scope == Some(Scope::Focused);
+        if self.has_presenter_windows() && (focus_relative || uses_current_tab(&plan)) {
+            return Err(refused(TWO_WINDOWS));
+        }
         if focus_relative && self.announced_after(self.shown_id(), self.view_floor()) {
             return Err(refused("The window is waiting for an updated session view."));
         }
@@ -566,6 +577,28 @@ impl Pending {
         }
         result
     }
+}
+
+fn uses_current_tab(plan: &Plan) -> bool {
+    matches!(
+        plan,
+        Plan::Command {
+            command: Command::CloseCurrentTab
+                | Command::CloseOtherTabs
+                | Command::NextTab
+                | Command::PrevTab
+                | Command::MoveTab(_)
+                | Command::MoveTabToNewWindow
+                | Command::MoveIntoCurrentTab(_)
+                | Command::FloatTab(None)
+                | Command::NewFloat
+                | Command::MinimizeFloats
+                | Command::BalanceSplits
+                | Command::MuteTab { window: None, .. }
+                | Command::TabUnread { window: None, block: None, .. },
+            ..
+        }
+    )
 }
 
 fn notice(host: &str, requester: &Value, action: &str) -> String {

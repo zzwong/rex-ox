@@ -149,6 +149,8 @@ pub enum Msg {
     #[cfg(any(test, feature = "terminal-bench"))]
     ReconcilePresenters(Vec<presenters::Token>),
     #[cfg(any(test, feature = "terminal-bench"))]
+    SubmitPresenterSplit(shell_creation::PresenterSplit),
+    #[cfg(any(test, feature = "terminal-bench"))]
     PostRestoreView {
         token: PresenterToken,
         control_id: u64,
@@ -1566,6 +1568,8 @@ impl Workspace {
         match msg {
             #[cfg(any(test, feature = "terminal-bench"))]
             Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
+            #[cfg(any(test, feature = "terminal-bench"))]
+            Msg::SubmitPresenterSplit(split) => split.submit(self),
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();

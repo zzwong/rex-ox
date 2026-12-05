@@ -275,6 +275,40 @@ async fn a_detached_sibling_only_closes_the_addressed_pane() {
 }
 
 #[tokio::test]
+async fn a_detached_target_still_gets_one_undoable_pane_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let connection = ctl.connection();
+    let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+    let (replies, mut results) = mpsc::unbounded_channel();
+    let (method, payload) = CloseTarget::Pane.request();
+    let close = UndoableClose::new(method, payload, connection);
+    let mut worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
+
+    let attach = next_request(&mut peer, Duration::from_secs(2)).await;
+    assert_eq!(attach["method"], "session.attach");
+    // A peer detached PANE before Rex read this view. Only its sibling is placed.
+    let view = json!({"session_id":SESSION, "revision":6, "windows":[tab(TAB, "sibling")]});
+    peer.send(Message::text(json!({"type":"response", "id":attach["id"], "payload":{"view":view}}).to_string()))
+        .await
+        .unwrap();
+
+    let call = tokio::select! {
+        call = next_request(&mut peer, Duration::from_secs(2)) => call,
+        _ = &mut worker => panic!("close finished without sending block.close for the detached pane"),
+    };
+    assert_eq!(call["method"], "block.close");
+    assert_eq!(call["payload"], json!({"session_id":SESSION, "block_id":PANE, "undoable":true}));
+    peer.send(Message::text(json!({"type":"response", "id":call["id"], "payload":{"revision":7}}).to_string()))
+        .await
+        .unwrap();
+    assert!(!timeout(Duration::from_secs(2), worker).await.unwrap().unwrap());
+    assert!(results.try_recv().is_err());
+    assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no further close can be sent");
+    ctl.close();
+}
+
+#[tokio::test]
 async fn a_changed_view_only_closes_the_addressed_pane() {
     last_close(CloseTarget::Pane, BetweenReads::NewerRevision).await;
 }
