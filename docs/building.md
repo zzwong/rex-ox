@@ -8,7 +8,8 @@ either client needs a Rex server, which you obtain separately.
 ## Building
 
 Install the system packages for your distribution. These lists are for
-Ubuntu 24.04 and Fedora 44; package names may differ elsewhere.
+Ubuntu 24.04 and Fedora 44; package names may differ elsewhere. Omit `sudo`
+if you are already in a root shell, such as in a container.
 
 **Ubuntu 24.04**
 
@@ -34,11 +35,12 @@ In the checkout, `rustup toolchain install --component clippy --component rustfm
 installs the Rust version pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
 
 Download the Zig version pinned in [`mise.toml`](../mise.toml) from
-[ziglang.org](https://ziglang.org/download/) for your machine, extract it, and
-set `ZIG` to the `zig` executable inside. Without `ZIG`, the build uses `zig`
-from your PATH if it is the pinned minor version, then asks mise. If you use
-mise, `mise install zig` in the checkout installs the pin and
-`mise which zig` prints its path.
+[ziglang.org](https://ziglang.org/download/) for your machine. Extract the
+`.tar.xz` with `tar -xJf path/to/zig.tar.xz` (requires `tar` and `xz`), and set
+`ZIG` to the `zig` executable inside. Without `ZIG`, the build uses `zig` from
+your PATH if it is the pinned minor version, then asks mise. If you use mise,
+`mise install zig` in the checkout installs the pin and `mise which zig`
+prints its path.
 
 ```sh
 export ZIG=/absolute/path/to/zig
@@ -49,10 +51,12 @@ cargo build --locked -p rex-gui -p rex-tui
 
 Both commands print the client name, version and source revision. The first
 build needs network access for Cargo's locked registry and Git dependencies.
-On Linux `ghostty-vt-sys` builds libghostty-vt with Zig. It downloads the
-source tarball, checks its SHA-256 against the crate's `GHOSTTY.lock`, and
-fetches the Zig dependencies. The vendored GPUI patches are already applied;
-[`patches/`](../patches/) is a record, not a build step.
+On Linux, `ghostty-vt-sys` builds libghostty-vt with Zig. For the pinned
+release, it downloads the source and Zig dependency tarballs from
+`release.files.ghostty.org` and checks both SHA-256s against the crate's
+`GHOSTTY.lock`. Zig uses the extracted dependencies without fetching packages.
+The vendored GPUI patches are already applied; [`patches/`](../patches/) is a
+record, not a build step.
 
 ### Build from an archive
 
