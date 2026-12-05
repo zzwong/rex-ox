@@ -402,9 +402,8 @@ impl App {
             self.status = Some("No other tiled pane to select.".into());
             return;
         }
-        self.drag = None;
         self.rearrangement_serial = self.rearrangement_serial.wrapping_add(1);
-        self.overlay = Some(Overlay::PanePicker(Picker {
+        self.show_overlay(Overlay::PanePicker(Picker {
             id: self.rearrangement_serial,
             action,
             connection,

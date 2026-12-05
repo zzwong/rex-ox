@@ -69,7 +69,7 @@ fn mouse(app: &mut App, kind: MouseEventKind, column: u16) {
 fn open_picker(app: &mut App) {
     app.picker_request += 1;
     let picker = crate::app::SessionPicker::new(app.picker_request, app.attachment.generation());
-    app.overlay = Some(crate::app::Overlay::Sessions(Box::new(picker)));
+    app.show_overlay(crate::app::Overlay::Sessions(Box::new(picker)));
 }
 
 fn escape(app: &mut App) {
@@ -461,7 +461,7 @@ async fn a_shift_selection_and_border_resize_stay_local() {
 }
 
 #[tokio::test]
-async fn a_picker_release_abandons_a_selection_drag() {
+async fn a_picker_ends_a_selection_drag_without_copying() {
     use MouseButton::Left;
     use MouseEventKind::{Down, Drag, Up};
     let (mut app, _, mut peer, _, _) = fixture().await;
@@ -470,8 +470,8 @@ async fn a_picker_release_abandons_a_selection_drag() {
     assert!(matches!(app.drag, Some(super::Drag::Select { .. })));
 
     open_picker(&mut app);
+    assert!(app.drag.is_none());
     mouse(&mut app, Up(Left), 60);
-    assert!(app.drag.is_none(), "a dropped release must retire the drag");
     assert!(app.status.is_none(), "a dropped release must not copy the old pane");
     escape(&mut app);
     assert!(app.overlay.is_none());
@@ -484,7 +484,7 @@ async fn a_picker_release_abandons_a_selection_drag() {
 }
 
 #[tokio::test]
-async fn a_picker_release_abandons_a_divider_drag() {
+async fn keyboard_activity_ends_a_divider_drag_before_mouse_up() {
     use MouseButton::Left;
     use MouseEventKind::{Down, Drag, Up};
     let (mut app, _, mut peer, _, _) = fixture().await;
@@ -495,11 +495,12 @@ async fn a_picker_release_abandons_a_divider_drag() {
     assert_eq!(resize["method"], "session.resize_pane");
     peer.answer(&resize, json!({})).await;
 
-    open_picker(&mut app);
-    mouse(&mut app, Up(Left), 44);
-    assert!(app.drag.is_none(), "a dropped release must retire the divider drag");
+    open_activity_with_keys(&mut app);
+    assert!(app.drag.is_none());
     escape(&mut app);
     assert!(app.overlay.is_none());
+    mouse(&mut app, Drag(Left), 46);
+    mouse(&mut app, Up(Left), 46);
     no_input(&mut peer).await;
 
     mouse(&mut app, Down(Left), 60);
@@ -513,18 +514,55 @@ async fn a_picker_release_abandons_a_divider_drag() {
 }
 
 #[tokio::test]
-async fn a_picker_release_reaches_the_pressed_program_once() {
+async fn an_activity_release_reaches_the_pressed_program_once() {
     use MouseButton::Left;
     use MouseEventKind::{Down, Up};
     let (mut app, _, mut peer, _, _) = fixture().await;
     mouse(&mut app, Down(Left), 2);
     expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
 
-    open_picker(&mut app);
+    open_activity_with_keys(&mut app);
+    no_input(&mut peer).await;
     mouse(&mut app, Up(Left), 60);
     expect_write(&mut peer, "left", "\x1b[<0;40;1m").await;
     assert!(app.pointer.capture.is_none());
+    mouse(&mut app, Up(Left), 60);
     no_input(&mut peer).await;
+}
+
+fn open_activity_with_keys(app: &mut App) {
+    for key in [app.bindings.prefix_event(), KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)] {
+        app.on_input(Received {
+            workspace: app.display.workspace(),
+            target: app.display.target(),
+            input: Input::Key(key, KeyInfo::default()),
+        });
+    }
+    assert!(matches!(app.overlay, Some(crate::app::Overlay::Activity(_))));
+}
+
+#[tokio::test]
+async fn keyboard_activity_stops_edge_selection_without_pointer_input() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag};
+    let (mut app, _, _, _, _) = fixture().await;
+    data_chunk(&mut app, 1, "left", b"sample scrollback\r\n".repeat(80));
+    app.scroll_page("left", true);
+    pointer(&mut app, Down(Left), 2, KeyModifiers::SHIFT);
+    input(&mut app, Event::Mouse(MouseEvent { kind: Drag(Left), column: 8, row: 19, modifiers: KeyModifiers::SHIFT }));
+
+    let offset = |app: &App| app.terminals.pane("left").unwrap().scrolled().unwrap().0;
+    let before = offset(&app);
+    app.autoscroll();
+    assert!(offset(&app) < before, "fixture must be scrolling before Activity opens");
+    let stopped_at = offset(&app);
+
+    open_activity_with_keys(&mut app);
+    for _ in 0..3 {
+        app.autoscroll();
+    }
+    assert_eq!(offset(&app), stopped_at, "Activity must stop selection autoscroll without a pointer event");
+    assert!(app.drag.is_none());
 }
 
 #[tokio::test]

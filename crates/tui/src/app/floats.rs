@@ -106,7 +106,7 @@ impl App {
             self.status = Some("Focus an unzoomed floating pane to adjust it".into());
             return;
         };
-        self.overlay = Some(Overlay::Float(adjust));
+        self.show_overlay(Overlay::Float(adjust));
     }
 
     pub(super) fn float_key(&mut self, adjust: Adjust, key: KeyEvent, received: Option<u64>) {

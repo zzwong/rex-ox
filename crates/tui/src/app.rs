@@ -856,9 +856,9 @@ impl App {
         }
         self.cancel_open_for_context_change();
         self.overlay = None;
-        self.drag = None;
         self.host_picker =
             Some(HostPicker::open(&self.launch_server, self.attachment.endpoint(), self.retired.clone()));
+        self.modal_opened();
     }
 
     fn switch_host(&mut self, destination: Destination) -> (Self, Inbox, mpsc::UnboundedReceiver<control::Event>) {
@@ -1062,7 +1062,6 @@ impl App {
             Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
                 self.on_mouse(m)
             }
-            Event::Mouse(_) => self.cancel_local_drag(),
             _ => {}
         }
         None
@@ -1215,9 +1214,8 @@ impl App {
 
     fn enter_copy_mode(&mut self) {
         self.clear_selection();
-        self.drag = None;
         self.copy_mode = self.focused_block().and_then(|block| self.terminals.surface(&block)?.enter_copy(&block));
-        self.dirty = true;
+        self.modal_opened();
     }
 
     fn leave_copy_mode(&mut self) {
@@ -1437,11 +1435,15 @@ impl App {
         }
     }
 
-    /// A modal takes the pointer, so a local drag cannot continue behind it.
-    fn cancel_local_drag(&mut self) {
-        if self.drag.take().is_some() {
-            self.dirty = true;
-        }
+    fn modal_opened(&mut self) {
+        // Stop local autoscroll, but keep reported presses routed to their pane.
+        self.drag = None;
+        self.dirty = true;
+    }
+
+    fn show_overlay(&mut self, overlay: Overlay) {
+        self.overlay = Some(overlay);
+        self.modal_opened();
     }
 
     /// Keeps a selection drag held past a pane's edge scrolling.
@@ -1731,12 +1733,12 @@ impl App {
                 let win = self.active_window()?;
                 let text = if ui::has_default_label(win) { String::new() } else { win["label"].as_str()?.to_owned() };
                 let kind = PromptKind::WindowLabel(win["window_id"].as_str()?.to_owned());
-                self.overlay = Some(Overlay::Prompt { kind, text });
+                self.show_overlay(Overlay::Prompt { kind, text });
                 return None;
             }
             Command::NameSession => {
                 let text = self.attachment.raw_view()["label"].as_str().unwrap_or_default().to_owned();
-                self.overlay = Some(Overlay::Prompt { kind: PromptKind::SessionLabel, text });
+                self.show_overlay(Overlay::Prompt { kind: PromptKind::SessionLabel, text });
                 return None;
             }
             Command::ProgramResume => {
@@ -1764,8 +1766,7 @@ impl App {
                 return None;
             }
             Command::Help => {
-                self.drag = None;
-                self.overlay = Some(Overlay::Commands { menu: Menu::default(), context });
+                self.show_overlay(Overlay::Commands { menu: Menu::default(), context });
                 return None;
             }
             Command::SendPrefix => {
@@ -1807,9 +1808,7 @@ impl App {
                 lines = vec!["Program Resume details are unavailable".into()];
             }
         }
-        self.overlay =
-            Some(Overlay::Resume(ResumeView { id, connection, session, block, inspection, lines, scroll: 0 }));
-        self.dirty = true;
+        self.show_overlay(Overlay::Resume(ResumeView { id, connection, session, block, inspection, lines, scroll: 0 }));
     }
 
     fn check_resume(&mut self) {
@@ -1840,12 +1839,10 @@ impl App {
             self.connection_changed();
             return;
         }
-        self.cancel_local_drag();
         self.picker_request += 1;
         let mut picker = SessionPicker::new(self.picker_request, connection);
         picker.load(self.attachment.control().clone(), self.attachment.endpoint().to_owned());
-        self.overlay = Some(Overlay::Sessions(Box::new(picker)));
-        self.dirty = true;
+        self.show_overlay(Overlay::Sessions(Box::new(picker)));
     }
 
     fn poll_session_picker(&mut self) {
@@ -1923,8 +1920,10 @@ impl App {
                 }
                 KeyCode::Char('n') if confirm => {
                     if self.painted_picker(connection, received) {
-                        self.overlay =
-                            Some(Overlay::Prompt { kind: PromptKind::NewSession(connection), text: String::new() });
+                        self.show_overlay(Overlay::Prompt {
+                            kind: PromptKind::NewSession(connection),
+                            text: String::new(),
+                        });
                     }
                     return;
                 }
@@ -1943,7 +1942,7 @@ impl App {
     }
 
     fn open_activity(&mut self) {
-        self.overlay = Some(Overlay::Activity(ActivityPicker::new(
+        self.show_overlay(Overlay::Activity(ActivityPicker::new(
             self.attachment.endpoint().to_owned(),
             self.attachment.session().to_owned(),
         )));
@@ -1987,7 +1986,7 @@ impl App {
                 OpenTarget::Activity(_) => OpeningKind::Activity,
                 OpenTarget::Search { picker, .. } => OpeningKind::Search(*picker),
             };
-            self.overlay = Some(Overlay::TargetOpening { seq, kind });
+            self.show_overlay(Overlay::TargetOpening { seq, kind });
         }
         if detach == Some(DetachState::TimedOut) {
             // A late detach could undo a new attach to the same session.

@@ -126,6 +126,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Opening a dialog in rex-tui ends a text selection or divider drag immediately, so the pane stops scrolling behind the dialog.
 - Connect to Rex servers that send a minimal welcome without a revision range or client ID.
 - Connect to Rex servers such as `example.invalid` that don't report their supported version range (#1411).
 - `rex-tui ls` writes a backslash in a session label or ID as `\\`, so a label containing the text `\u{a}` no longer looks like one holding a newline (#1392).

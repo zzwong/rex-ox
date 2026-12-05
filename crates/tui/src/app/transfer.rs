@@ -567,12 +567,11 @@ impl App {
         }
         let binding = Binding { connection, session: self.attachment.session().to_owned(), pane };
         let draft = Draft { direction, binding, local: None, text: String::new(), error: None };
-        self.overlay = Some(Overlay::Transfer(Panel::Paths(draft)));
+        self.show_overlay(Overlay::Transfer(Panel::Paths(draft)));
     }
 
     pub(super) fn transfer_details(&mut self) {
-        self.overlay = Some(Overlay::Transfer(Panel::Details(Review::default())));
-        self.dirty = true;
+        self.show_overlay(Overlay::Transfer(Panel::Details(Review::default())));
     }
 
     fn binding_current(&self, binding: &Binding) -> bool {
@@ -685,7 +684,7 @@ impl App {
         {
             match task.await {
                 Ok(Ok(offer)) if self.binding_current(&offer.binding) => {
-                    self.overlay = Some(Overlay::Transfer(Panel::Confirm(offer, Review::default())));
+                    self.show_overlay(Overlay::Transfer(Panel::Confirm(offer, Review::default())));
                     self.display.clear_pane_target();
                 }
                 result => {

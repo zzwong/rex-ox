@@ -56,7 +56,7 @@ impl App {
                     return;
                 }
                 self.closing.confirmation += 1;
-                self.overlay = Some(Overlay::CloseSession(ConfirmSession {
+                self.show_overlay(Overlay::CloseSession(ConfirmSession {
                     id: self.closing.confirmation,
                     connection,
                     session: session.to_owned(),

@@ -469,8 +469,7 @@ impl App {
     pub(super) fn review_open_offer(&mut self) {
         self.check_open_offer();
         if self.open_offer.is_some() {
-            self.drag = None;
-            self.overlay = Some(Overlay::Open);
+            self.show_overlay(Overlay::Open);
         } else if self.status.is_none() {
             self.status = Some("No open request to review.".into());
         }

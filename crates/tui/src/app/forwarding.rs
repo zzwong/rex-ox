@@ -109,7 +109,7 @@ impl App {
         let session = self.attachment.session().to_owned();
         self.forwarding.next_picker = self.forwarding.next_picker.wrapping_add(1);
         let id = self.forwarding.next_picker;
-        self.overlay = Some(Overlay::Ports(Picker {
+        self.show_overlay(Overlay::Ports(Picker {
             id,
             connection,
             session: session.clone(),
