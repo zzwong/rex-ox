@@ -5,6 +5,8 @@ use gpui_kit::{
     Pixels, Point, SharedString, Size, Styled, Window, canvas, div, prelude::FluentBuilder, px, quad,
 };
 
+use rex_core::view::{SessionView, Window as ViewTab};
+
 use super::{Drag, SurfaceKey, Workspace, pane_gestures::ReleaseSuppression};
 use crate::{
     history::Location,
@@ -12,6 +14,16 @@ use crate::{
     theme::{Theme, alpha, color},
     toolbar::PaneDropStripHit,
 };
+
+impl Workspace {
+    pub(crate) fn pane_drop_tab_in<'v>(&self, view: SessionView<'v>) -> Option<ViewTab<'v>> {
+        if self.has_presenter_windows() {
+            self.stage_tab_entry_in(view).filter(|_| !self.is_layer_stage()).map(|(_, tab)| tab)
+        } else {
+            view.active_window()
+        }
+    }
+}
 
 pub(super) mod hover;
 mod presentation;
@@ -209,7 +221,7 @@ impl Workspace {
         if !(caps.move_block || caps.swap_blocks) || self.terminals.is_suppressed(block) {
             return false;
         }
-        let Some(window) = self.snapshot().active_window().filter(|w| !zoomed(*w)) else { return false };
+        let Some(window) = self.stage_tab().filter(|w| !zoomed(*w)) else { return false };
         if self.surface.stage_window.as_deref() != window.id() || self.surface.placement.float_of(block).is_some() {
             return false;
         }
@@ -225,8 +237,7 @@ impl Workspace {
         {
             return false;
         }
-        let Some(active) = self.snapshot().active_window() else { return false };
-        let Some(window) = active.id().map(str::to_owned) else { return false };
+        let Some(window) = self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned) else { return false };
         self.surface.hover_focus.cancel();
         self.surface.header_press = None;
         self.sidebar_top_press = None;
@@ -271,7 +282,7 @@ impl Workspace {
         let Some(Drag::Tiled(capture)) = &self.surface.drag else { return };
         let valid = self.tiled_capture_current(capture);
         let Some(Drag::Tiled(mut capture)) = self.surface.drag.take() else { unreachable!() };
-        let active = self.snapshot().active_window().filter(|w| !zoomed(*w)).and_then(|w| w.id());
+        let active = self.stage_tab().filter(|w| !zoomed(*w)).and_then(|w| w.id());
         let keep = active.filter(|_| valid).is_some_and(|id| {
             capture.painted_tab &= id == capture.hover.shown;
             capture.hover.observe(id)

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1084,6 +1085,20 @@ class LiveLab(PresenterLab):
         require({row[1] for row in welcomes} == {self.args.revision}, "GUI negotiated the wrong revision")
         emit("welcome", revision=welcomes[-1][1], native="wayland" if self.wayland else "x11")
         self.wait(lambda: list(self.streams.read().values()).count("data") == 2, "one stream for each PTY")
+        self.main_surface = self.wait(lambda: next((wid for _, role, wid, _ in read_frames(self.trace.read_text())
+                                                   if role == "workspace"), None), "main window paint ID")
+
+    def restore_admission_count(self):
+        event = ["post-restore-admitted", str(self.main_surface)]
+        return sum(line.split()[1:] == event for line in self.trace.read_text().splitlines())
+
+    def open(self, chord=OPEN):
+        self.restore_admissions = self.restore_admission_count()
+        super().open(chord)
+
+    def retired(self):
+        super().retired()
+        self.wait(lambda: self.restore_admission_count() > self.restore_admissions, "Main to admit the Restore view")
 
     def select(self, tab):
         self.focus(self.workspace)
@@ -1216,6 +1231,186 @@ class LiveLab(PresenterLab):
         emit("cycles", status="pass", opened=cycles, closed=cycles, windows=1)
 
 
+class MainTabLab(KeysLab):
+    def workspace_start(self, label=None):
+        super().workspace_start(label)
+        if self.enabled:
+            main = self.wait(lambda: next((wid for _, role, wid, _ in read_frames(self.trace.read_text())
+                                          if role == "workspace"), None), "main window paint ID")
+            self.bounds = BoundsFile(self.bounds.path, window=main)
+
+    def fixtures(self):
+        self.inputs = {pane: KeyFixture(self.lab.dir, pane) for pane in ("T", "B", "U", "F")}
+        if self.args.case == "main-close-panes":
+            self.inputs["S"] = KeyFixture(self.lab.dir, "S")
+        self.expected = dict.fromkeys(self.inputs, b"")
+        self.kitty = False
+
+        def layout(pane):
+            return self.inputs[pane].layout(pane, self.lab.home)
+
+        def split(left, right):
+            return {"split": {"direction": "horizontal", "ratio": 0.5,
+                              "before": layout(left), "after": layout(right)}}
+
+        main = split("U", "S") if "S" in self.inputs else layout("U")
+        seed = self.peer.call("session.create", label=LABELS[0], initial_windows=[
+            {"window_label": "Presenter tab", "layout": split("T", "B")},
+            {"window_label": "Main tab", "layout": main},
+            {"window_label": "Peer tab", "layout": layout("F")},
+        ])
+        self.sid = seed["session_id"]
+        self.sessions = {LABELS[0]: self.sid}
+        self.observe_sessions()
+        t, u, f = seed["initial_windows"]
+        self.tabs = {name: tab["window_id"] for name, tab in zip(("T", "U", "F"), (t, u, f), strict=True)}
+        names = ("T", "B", "U", "S", "F") if "S" in self.inputs else ("T", "B", "U", "F")
+        self.panes = dict(zip(names, t["block_ids"] + u["block_ids"] + f["block_ids"], strict=True))
+        self.blocks = {LABELS[0]: self.panes["T"]}
+        self.peer.call("session.own_block", session_id=self.sid, block_ids=[self.panes["F"]])
+        self.choose_pane("U")
+        self.choose_pane("T")
+
+    def choose_pane(self, pane):
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes[pane])
+
+    def peer_focus(self, pane, tab):
+        self.choose_pane(pane)
+        view = self.view()
+        require(view.active == self.tabs[tab] and view.focus[view.active] == self.panes[pane],
+                "peer focus did not reach the server")
+        self.wait(lambda: re.search(rf"view session={identity_tag(self.sid)} revision={view.revision}$",
+                                   self.audit.read_text(), re.M), "peer focus announced to the GUI")
+        # The announcement schedules a view read. It doesn't itself carry the focus.
+        time.sleep(0.75)
+        return view
+
+    def showing(self, pane):
+        self.bounds.wait_for("pane-split-right:" + self.panes[pane], timeout=WAIT)
+
+    def check_main_tab(self, pane):
+        target = self.panes[pane]
+        expected = next(blocks for blocks in self.view().panes.values() if target in blocks)
+        def shown(bounds):
+            painted = {block for block in self.panes.values() if "pane-split-right:" + block in bounds}
+            return target in painted and painted <= expected
+        self.bounds.wait(f"main window to show only panes in {pane}'s tab", shown, timeout=WAIT)
+
+    def palette_command(self, name):
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.display.run([f"text:{name}", "sleep:0.25", "enter"])
+
+    def run_main_action(self):
+        self.start_windows()
+        self.focus(self.workspace)
+        self.click(self.workspace, "pill:" + self.tabs["U"])
+        self.showing("U")
+        self.peer_focus("F", "F")
+        self.check_main_tab("U")
+        if self.args.case == "main-close-panes":
+            self.palette_command("Close Other Panes")
+            self.bounds.wait_for("palette-row-1")
+            self.peer_focus("S", "U")
+            self.display.run(["enter"])
+            self.wait(lambda: self.panes["S"] not in self.view().owners, "bulk pane close applied")
+            require(self.view().owners.keys() == set(self.panes.values()) - {self.panes["S"]},
+                    "bulk pane close changed a pane outside the captured targets")
+            self.showing("U")
+            self.check_main_tab("U")
+            emit("close-other-panes-keeps-captured-pane", status="pass")
+            return
+        if self.args.case == "main-close-others":
+            self.palette_command("Close Other Tabs")
+            self.bounds.wait_for("palette-row-1")
+            self.peer_focus("B", "T")
+            self.display.run(["enter"])
+            self.wait(lambda: len(self.view().focus) == 1, "bulk close applied")
+            require(set(self.view().focus) == {self.tabs["U"]}, "bulk close did not keep the main tab")
+            self.check_main_tab("U")
+            emit("close-other-tabs-keeps-captured-tab", status="pass")
+            return
+        self.palette_command("New Tab")
+        def new_tab():
+            view = self.view()
+            return next(iter(view.focus.keys() - self.tabs.values()), None)
+
+        self.tabs["N"] = self.wait(new_tab, "new tab created on server")
+        self.panes["N"] = self.view().focus[self.tabs["N"]]
+        self.inputs["N"] = KeyFixture(self.lab.dir, "N")
+        self.expected["N"] = b""
+        self.showing("N")
+        # The fixture switches the PTY to raw mode before it acknowledges a sample.
+        self.delivery("new-pty-ready")
+        self.display.run(["x"])
+        self.delivery("new-tab-receives-next-key", N=b"x")
+        self.check_main_tab("N")
+
+    def run_main_tab(self):
+        self.start_windows()
+        self.focus(self.workspace)
+        hold = {"method": "session.focus_window", "nth": 1, "ms": 10000}
+        publish(self.lab.dir / "relay.json", {"hold": hold})
+        self.wait(lambda: str(hold) in self.audit.read_text(), "tab selection reply delay to arm")
+        recording = None
+        if self.args.clip and not self.wayland:
+            clip = self.lab.dir / "keep-main-tab.mp4"
+            progress = self.lab.dir / "record-progress"
+            recording = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
+                str(progress), "-f", "x11grab", "-framerate", "12", "-video_size", "1440x900",
+                "-i", self.env["DISPLAY"], "-t", "6", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p", str(clip)], self.env)
+            self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", recording)
+        self.click(self.workspace, ("w:" if self.args.sidebar else "pill:") + self.tabs["U"])
+        self.wait(lambda: "captured the held reply" in self.audit.read_text(), "main tab selection reply held")
+        require(self.view().active == self.tabs["U"], "main tab selection did not reach the server")
+        self.showing("U")
+        self.check_main_tab("U")
+        self.capture("main-tab-chosen")
+        view = self.peer_focus("F", "F")
+        require(view.owners[self.panes["F"]] == self.peer.client_id, "peer does not own its pane")
+        attached = self.peer.call("session.list_clients", session_id=self.sid)["clients"]
+        require({client["client_id"] for client in attached if client["connection_state"] == "connected"}
+                == {self.identity, self.peer.client_id}, "expected one GUI and one peer attachment")
+        self.capture("peer-tab-active")
+        try:
+            self.check_main_tab("U")
+        except ProbeFailure:
+            # Preserve both wrong screens without typing into the pane the peer chose.
+            self.peer_focus("B", "T")
+            self.capture("presenter-tab-active")
+            raise
+        self.display.run(["text:main"])
+        self.delivery("main-input-while-peer-tab-active", U=b"main")
+        require("released the held reply" not in self.audit.read_text(), "tab selection reply arrived too early")
+        if recording:
+            require(recording.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", recording.pid)
+            shutil.copyfile(clip, self.args.out / clip.name)
+        self.wait(lambda: "released the held reply" in self.audit.read_text(), "held reply released")
+        self.peer_focus("B", "T")
+        self.focus(self.presenter)
+        self.display.run(["text:other"])
+        self.delivery("presenter-input-after-peer-focus", B=b"other")
+        self.focus(self.workspace)
+        self.check_main_tab("U")
+        self.display.run(["text:still"])
+        self.delivery("main-input-while-presenter-tab-active", U=b"still")
+        self.capture("presenter-tab-active")
+        self.choose_pane("F")
+        self.peer.call("session.close_window", session_id=self.sid, window_id=self.tabs["U"])
+        self.showing("F")
+        self.check_main_tab("F")
+        self.capture("main-tab-closed")
+        emit("main-tab-fallback", status="pass", active="F")
+        self.focus(self.presenter)
+        self.display.run([RESTORE])
+        self.retired()
+        self.choose_pane("T")
+        self.showing("T")
+        emit("main-follows-server-after-restore", status="pass")
+
+
 def trial(args, enabled):
     lab = GuiLab(args.name + ("p" if enabled else "b"))
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1232,11 +1427,19 @@ def trial(args, enabled):
             settings.update(blink_speed="off", toolbar_layout="above")
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
+        elif args.sidebar:
+            settings.update(toolbar_layout="left")
+        if args.case == "main-new-tab":
+            fixture = KeyFixture(lab.dir, "N")
+            settings["startup_command"] = shlex.join(fixture.layout("N", lab.home)["block"]["options"]["command"])
         path.write_text(json.dumps(settings))
         shelf = args.case in {"shelf", "shelf-before"}
         live = args.case in {"live", "live-before"}
-        keys = args.case in {"keys", "keys-before", "shelf", "shelf-before"}
-        app = (LiveLab if live else ShelfLab if shelf else KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
+        keys = args.case != "lifetime" and not live
+        driver = {"main-tab": MainTabLab, "main-new-tab": MainTabLab, "main-close-others": MainTabLab,
+                  "main-close-panes": MainTabLab, "shelf": ShelfLab, "shelf-before": ShelfLab, "lifetime": PresenterLab,
+                  "live": LiveLab, "live-before": LiveLab}
+        app = driver.get(args.case, KeysLab)(lab, args, enabled, stack)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
             with bus_log.open("wb") as output:
@@ -1259,6 +1462,10 @@ def trial(args, enabled):
             return app.run_live()
         if shelf:
             return app.run_shelf()
+        if args.case == "main-tab":
+            return app.run_main_tab()
+        if args.case in {"main-new-tab", "main-close-others", "main-close-panes"}:
+            return app.run_main_action()
         if keys:
             return app.run_before() if args.case == "keys-before" else app.run_keys()
         return app.chrome_case() if args.chrome else app.run_cases()
@@ -1277,7 +1484,9 @@ def main():
     parser.add_argument("--api-revision", type=kit.api_revision, help="optional revision cap; omit for default negotiation")
     parser.add_argument("--clip", action="store_true", help="record the interaction on X11")
     parser.add_argument("--shelf-overflow", action="store_true", help="check the shelf's overflow list")
-    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "live", "live-before"),
+    parser.add_argument("--sidebar", action="store_true", help="choose the main tab from the sidebar instead of the toolbar")
+    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
+                                           "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before"),
                         default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
@@ -1287,6 +1496,8 @@ def main():
         parser.error("--chrome requires --case lifetime")
     if args.shelf_overflow and args.case not in {"shelf", "shelf-before"}:
         parser.error("--shelf-overflow requires a shelf case")
+    if args.sidebar and args.case != "main-tab":
+        parser.error("--sidebar requires --case main-tab")
     try:
         args.rex = dedicated_server(args.rex)
         binary = args.bin.read_bytes()

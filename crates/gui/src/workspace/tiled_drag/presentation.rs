@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui_kit::{Bounds, Pixels, Point, point};
-use rex_core::view::SessionView;
+use rex_core::view::{SessionView, Window};
 use serde_json::Value;
 
 use super::protocol::Action;
@@ -37,16 +37,17 @@ impl Presentation {
         source: String,
         target: String,
         action: Action,
-        baseline: SessionView<'_>,
+        revision: u64,
+        tab: Option<Window<'_>>,
         now: Instant,
     ) {
-        self.settle = tiled_layout(baseline, &source).and_then(|layout| {
+        self.settle = tab.and_then(|tab| tiled_layout_in(tab, &source)).and_then(|layout| {
             let expected = Arrival::new(layout, &source, &target, action)?;
             // An already-satisfied split may succeed without changing the layout.
             (!expected.matches(layout, &source, &target)).then_some(Settle {
                 source,
                 landing: Landing::Tiled { target, expected },
-                revision: baseline.revision(),
+                revision,
                 submitted: now,
                 arrived: false,
             })
@@ -124,22 +125,22 @@ impl Presentation {
         self.settle.take_if(|s| s.source == block);
     }
 
-    pub(crate) fn observe(&mut self, view: SessionView<'_>, now: Instant) {
+    pub(crate) fn observe(&mut self, revision: u64, tab: Option<Window<'_>>, now: Instant) {
         // Discard a drop that did not produce the expected layout on time.
         self.settle.take_if(|s| !s.arrived && now.duration_since(s.submitted) >= Duration::from_secs(15));
-        if let Some(s) = self.settle.as_mut().filter(|s| !s.arrived && view.revision() > s.revision) {
+        if let Some(s) = self.settle.as_mut().filter(|s| !s.arrived && revision > s.revision) {
             s.arrived = match &s.landing {
                 Landing::Transfer { origin, window, release } => {
                     release.is_some()
-                        && view.active_window().is_some_and(|w| {
+                        && tab.is_some_and(|w| {
                             w.id() != Some(origin)
                                 && window.as_deref().map_or_else(|| only_block(w, &s.source), |id| w.id() == Some(id))
                                 && tiled_layout_in(w, &s.source).is_some()
                         })
                 }
-                Landing::Tiled { target, expected } => {
-                    tiled_layout(view, &s.source).is_some_and(|layout| expected.matches(layout, &s.source, target))
-                }
+                Landing::Tiled { target, expected } => tab
+                    .and_then(|tab| tiled_layout_in(tab, &s.source))
+                    .is_some_and(|layout| expected.matches(layout, &s.source, target)),
             };
         }
     }
@@ -170,10 +171,6 @@ mod tests;
 pub(super) fn only_block(window: rex_core::view::Window<'_>, source: &str) -> bool {
     let mut blocks = window.blocks();
     blocks.next().and_then(|block| block.id()) == Some(source) && blocks.next().is_none()
-}
-
-fn tiled_layout<'a>(view: SessionView<'a>, source: &str) -> Option<&'a Value> {
-    tiled_layout_in(view.active_window()?, source)
 }
 
 fn tiled_layout_in<'a>(w: rex_core::view::Window<'a>, source: &str) -> Option<&'a Value> {

@@ -10,8 +10,7 @@
 //! such as a pane header's buttons, the rectangle it paints. Coordinates are
 //! window pixels, so a test adds the window's place on the screen.
 //!
-//! IDs are shared across windows, so the lab should open only one workspace
-//! window when reporting bounds.
+//! Control IDs can repeat across windows. Each report names its GPUI window.
 
 use std::{cell::RefCell, collections::HashMap, fs::File, io::Write, path::PathBuf};
 
@@ -31,10 +30,12 @@ struct Rect {
 
 /// One line of the bounds file: a control and its rectangle, or that it is
 /// no longer drawn.
-fn line(id: &str, rect: Option<Rect>) -> String {
+fn line(window: u64, id: &str, rect: Option<Rect>) -> String {
     match rect {
-        Some(Rect { x, y, w, h }) => serde_json::json!({"id": id, "x": x, "y": y, "w": w, "h": h}).to_string(),
-        None => serde_json::json!({"id": id, "gone": true}).to_string(),
+        Some(Rect { x, y, w, h }) => {
+            serde_json::json!({"window": window, "id": id, "x": x, "y": y, "w": w, "h": h}).to_string()
+        }
+        None => serde_json::json!({"window": window, "id": id, "gone": true}).to_string(),
     }
 }
 
@@ -92,18 +93,19 @@ pub fn enabled() -> bool {
     LOG.with(|log| matches!(&*log.borrow(), Log::On(_)))
 }
 
-fn write(out: &mut File, id: &SharedString, rect: Option<Rect>) {
-    let _ = writeln!(out, "{}", line(id, rect));
+fn write(out: &mut File, window: u64, id: &SharedString, rect: Option<Rect>) {
+    let _ = writeln!(out, "{}", line(window, id, rect));
 }
 
 fn record(id: &SharedString, bounds: Bounds<Pixels>, window: &Window) {
     let bounds = of(bounds, window.scale_factor());
+    let window = window.window_handle().window_id().as_u64();
     LOG.with(|log| {
         let Log::On(written) = &mut *log.borrow_mut() else { return };
-        let frame = written.windows.entry(window.window_handle().window_id().as_u64()).or_default();
+        let frame = written.windows.entry(window).or_default();
         frame.seen.insert(id.clone(), bounds);
         if frame.controls.get(id) != Some(&bounds) {
-            write(&mut written.out, id, Some(bounds));
+            write(&mut written.out, window, id, Some(bounds));
             frame.controls.insert(id.clone(), bounds);
         }
     });
@@ -151,7 +153,7 @@ fn end_frame(window: u64) {
         let gone: Vec<SharedString> =
             frame.controls.keys().filter(|id| !frame.seen.contains_key(*id)).cloned().collect();
         for id in &gone {
-            write(&mut written.out, id, None);
+            write(&mut written.out, window, id, None);
             frame.controls.remove(id);
         }
         frame.seen.clear();
@@ -164,7 +166,7 @@ pub fn close_window(window: u64) {
         let Log::On(written) = &mut *log.borrow_mut() else { return };
         if let Some(frame) = written.windows.remove(&window) {
             for id in frame.controls.keys() {
-                write(&mut written.out, id, None);
+                write(&mut written.out, window, id, None);
             }
         }
     });
@@ -178,15 +180,15 @@ mod tests {
     fn a_line_names_the_control_and_its_pixels() {
         let rect = Rect { x: 12, y: 34, w: 24, h: 25 };
         assert_eq!(
-            line("sidebar-new-session", Some(rect)),
-            r#"{"id":"sidebar-new-session","x":12,"y":34,"w":24,"h":25}"#
+            line(7, "sidebar-new-session", Some(rect)),
+            r#"{"window":7,"id":"sidebar-new-session","x":12,"y":34,"w":24,"h":25}"#
         );
-        assert_eq!(line("w:window:1", None), r#"{"id":"w:window:1","gone":true}"#);
+        assert_eq!(line(8, "w:window:1", None), r#"{"window":8,"id":"w:window:1","gone":true}"#);
     }
 
     #[::core::prelude::v1::test]
     fn an_id_that_needs_escaping_stays_one_line() {
-        assert_eq!(line("odd\"id", None), r#"{"id":"odd\"id","gone":true}"#);
+        assert_eq!(line(7, "odd\"id", None), r#"{"window":7,"id":"odd\"id","gone":true}"#);
     }
 
     #[::core::prelude::v1::test]

@@ -45,7 +45,7 @@ class Rect:
         return self.x + self.w // 2, self.y + self.h // 2
 
 
-def parse_line(line: str):
+def parse_line(line: str, window: int | None = None):
     """One bounds line as ("rect", id, Rect) or ("gone", id, None)."""
     line = line.strip()
     if not line:
@@ -56,6 +56,8 @@ def parse_line(line: str):
         # The window may be part way through writing this line.
         return None
     if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+        return None
+    if window is not None and entry.get("window") != window:
         return None
     if entry.get("gone"):
         return "gone", entry["id"], None
@@ -72,8 +74,9 @@ class BoundsFile:
     control stopped being drawn.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, window: int | None = None):
         self.path = Path(path)
+        self.window = window
         self.latest: dict[str, Rect] = {}
 
     def read(self) -> dict[str, Rect]:
@@ -82,7 +85,7 @@ class BoundsFile:
         except FileNotFoundError:
             return dict(self.latest)
         for line in text.splitlines():
-            parsed = parse_line(line)
+            parsed = parse_line(line, self.window)
             if parsed is None:
                 continue
             kind, name, rect = parsed

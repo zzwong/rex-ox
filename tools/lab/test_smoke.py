@@ -59,6 +59,15 @@ class BoundsFileTests(unittest.TestCase):
         )
         self.assertEqual(self.bounds.read(), {})
 
+    def test_a_presenter_cannot_replace_or_retract_a_main_control(self):
+        self.write(
+            '{"window":1,"id":"pane","x":1,"y":2,"w":30,"h":40}',
+            '{"window":2,"id":"pane","x":5,"y":6,"w":30,"h":40}',
+            '{"window":2,"id":"pane","gone":true}',
+        )
+        self.assertEqual(BoundsFile(self.path, window=1).read(), {"pane": Rect(1, 2, 30, 40)})
+        self.assertEqual(BoundsFile(self.path, window=2).read(), {})
+
     def test_reading_the_file_again_keeps_what_it_held(self):
         self.write('{"id":"palette","x":1,"y":2,"w":30,"h":40}')
         self.bounds.read()

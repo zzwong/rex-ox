@@ -363,7 +363,7 @@ impl Workspace {
         let icon_limit = self.settings.show_tab_icons;
         if session == self.shown_id() {
             let snapshot = self.snapshot();
-            let active = snapshot.active_window_id();
+            let active = self.main_tab_id();
             for (i, w) in session::windows(snapshot.raw()).enumerate() {
                 if !session::window_blocks(w).any(|b| b["block_id"] == block) {
                     continue;

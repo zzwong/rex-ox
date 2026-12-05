@@ -287,7 +287,7 @@ async fn wait_for_resume_focus(mut focus: watch::Receiver<Option<FocusView>>, mu
 
 impl Workspace {
     fn resume_target(&self) -> Option<Target> {
-        self.resume_target_for(&self.focused_block()?)
+        self.resume_target_for(self.main_focused_block()?)
     }
 
     fn resume_target_for(&self, block: &str) -> Option<Target> {
@@ -301,7 +301,7 @@ impl Workspace {
         {
             return None;
         }
-        let tab = self.snapshot().active_window()?;
+        let tab = self.stage_tab()?;
         if self.terminals.is_suppressed(block)
             || !tab.blocks().any(|b| b.id() == Some(block) && rex_core::session::is_terminal(b.raw()))
         {
@@ -322,7 +322,7 @@ impl Workspace {
 
     pub(crate) fn open_resume_from_menu(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.resume_target_for(block) else { return };
-        if self.focused_block().as_deref() == Some(block) && !self.should_focus_pane(block) {
+        if self.main_focused_block() == Some(block) && !self.should_focus_pane(block) {
             self.open_resume_card(window, cx);
             return;
         }
@@ -380,7 +380,7 @@ impl Workspace {
     pub(crate) fn resume_focus_escape(&mut self) -> bool {
         self.pending_resume_focus
             .take()
-            .is_some_and(|pending| self.focused_block().as_deref() == Some(&pending.target.block))
+            .is_some_and(|pending| self.main_focused_block() == Some(pending.target.block.as_str()))
     }
 
     pub(super) fn open_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {

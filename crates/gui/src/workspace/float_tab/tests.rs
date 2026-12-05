@@ -102,7 +102,8 @@ fn destination_prefers_the_shown_tab_then_local_history_then_neighbours() {
         if only {
             raw["windows"].as_array_mut().unwrap().truncate(1);
         }
-        assert_eq!(destination(SessionView::of(&raw), source, recent.iter()), want);
+        raw["active_window_id"] = json!("spare");
+        assert_eq!(destination(SessionView::of(&raw), active, source, recent.iter()), want);
     }
 }
 

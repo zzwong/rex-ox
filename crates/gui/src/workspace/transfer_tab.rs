@@ -69,14 +69,16 @@ pub enum Outcome {
 }
 
 impl TransferTab {
-    pub(super) async fn run(self, ctl: &Control, replies: &mpsc::UnboundedSender<Msg>, incarnation: u64) {
+    pub(super) async fn run(self, ctl: &Control, replies: &mpsc::UnboundedSender<Msg>, incarnation: u64) -> bool {
         let stamp = Stamp { incarnation, connection: self.connection };
         let outcome =
             self.transfer(|connection, method, args| ctl.request_on_connection(connection, method, args)).await;
         if matches!(outcome, Outcome::Moved { .. }) {
             self.attention.commit();
         }
+        let unknown = matches!(outcome, Outcome::NotConfirmed);
         let _ = replies.send(Msg::TabTransferred { stamp, outcome });
+        unknown
     }
 
     async fn transfer<F: Future<Output = anyhow::Result<Value>>>(
@@ -172,6 +174,7 @@ impl Workspace {
             return;
         }
         let attention = self.attention.capture_tab_transfer(&scope.session, &tab, &destination);
+        let moves_stage = self.main_tab_id() == Some(&tab);
         let job = TransferTab {
             connection: scope.connection,
             source: scope.session.clone(),
@@ -179,7 +182,8 @@ impl Workspace {
             destination: destination.clone(),
             attention: attention.clone(),
         };
-        if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::TransferTab(job)).is_ok()) {
+        let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
+        if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::TransferTab(job, focus)).is_ok()) {
             self.toast("Couldn't move the tab: not connected", true);
             cx.notify();
             return;
@@ -293,7 +297,7 @@ mod tests {
         let (queue, rx) = ordered_queue::channel();
         let (tx, mut replies) = mpsc::unbounded_channel();
         let attachments = Attachments::new(ctl.clone(), connection, "s".into());
-        queue.send(Ordered::TransferTab(job(connection + 1))).ok().unwrap();
+        queue.send(Ordered::TransferTab(job(connection + 1), None)).ok().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("attention.json");
         let mut store = crate::attention::Store::at(Some(path.clone()), "origin");
@@ -301,7 +305,7 @@ mod tests {
         store.set_tab("s", "w", flags);
         let mut transfer = job(connection);
         transfer.attention = store.capture_tab_transfer("s", "w", "d");
-        queue.send(Ordered::TransferTab(transfer)).ok().unwrap();
+        queue.send(Ordered::TransferTab(transfer, None)).ok().unwrap();
         let observer = store.clone();
         drop(store);
         drop(queue);
@@ -398,7 +402,9 @@ mod tests {
                     ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "d".into(), cx);
                 })
                 .unwrap();
-                let Ok(Ordered::TransferTab(transfer)) = jobs.try_recv() else { panic!("drop was not submitted") };
+                let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else {
+                    panic!("drop was not submitted")
+                };
                 let (tx, mut messages) = mpsc::unbounded_channel();
                 rt.block_on(async {
                     tokio::join!(transfer.run(&ctl, &tx, 1), async {
@@ -487,7 +493,9 @@ mod tests {
                     assert_eq!(ws.attention.tab("d", "w"), TabFlags::default());
                 })
                 .unwrap();
-                let Ok(Ordered::TransferTab(transfer)) = jobs.try_recv() else { panic!("drop was not submitted") };
+                let Ok(Ordered::TransferTab(transfer, None)) = jobs.try_recv() else {
+                    panic!("drop was not submitted")
+                };
                 transfer.attention.commit();
                 source
                     .update(cx, |ws, _, cx| {
@@ -580,7 +588,7 @@ mod tests {
                         ws.transfer_tab_to_session(ws.tab_transfer_scope().unwrap(), "w".into(), "missing".into(), cx);
                         assert!(rx.try_recv().is_err());
                         ws.transfer_tab_to_session(scope, "w".into(), "d".into(), cx);
-                        assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(_))));
+                        assert!(matches!(rx.try_recv(), Ok(Ordered::TransferTab(..))));
                         assert!(ws.tab_for_new_window(Some("w")).is_err());
                         ws.on_view(view("s", 4, &["other"]));
                         assert_eq!(ws.attention.tab("s", "w"), TabFlags::default());

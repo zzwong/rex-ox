@@ -21,6 +21,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.main_stage_requires_address() {
+            return self.run_action_ordinary(action, args, origin, is_held, window, cx);
+        }
+        self.run_presenter_action(action, args, origin, is_held, window, cx);
+    }
+
+    fn run_action_ordinary(
+        &mut self,
+        action: &str,
+        args: Option<Value>,
+        origin: ActionOrigin<'_>,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mut cmd) = self.actions.command(action, args.as_ref()) {
             if is_held && let Command::SendKey(key) = &mut cmd {
                 key.action = "repeat";
@@ -47,6 +62,52 @@ impl Workspace {
                 payload["args"] = args;
             }
             self.call_ordered("client.action", payload);
+        }
+        cx.notify();
+    }
+
+    fn run_presenter_action(
+        &mut self,
+        action: &str,
+        args: Option<Value>,
+        origin: ActionOrigin<'_>,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut cmd) = self.actions.command(action, args.as_ref()) {
+            if is_held && let Command::SendKey(key) = &mut cmd {
+                key.action = "repeat";
+            }
+            let intent = match (&cmd, &origin) {
+                (Command::Paste, ActionOrigin::Key(press)) => self.paste_key_intent(*press),
+                (Command::Paste, ActionOrigin::Palette) => SwitchIntent::Automatic,
+                _ => SwitchIntent::Chosen,
+            };
+            match origin {
+                ActionOrigin::Key(_) => self.command_from_key(cmd, intent, window, cx),
+                ActionOrigin::Palette => self.command_from_action(cmd, intent, window, cx),
+            }
+        } else if !self.mode_action(action, args.as_ref()) {
+            // Scripts can run focus-relative server commands even when given a pane address.
+            if self.main_window_input_pending() || !self.server_focus_matches_main() {
+                return;
+            }
+            let origin = match origin {
+                ActionOrigin::Key(_) => "key",
+                ActionOrigin::Palette => "palette",
+            };
+            let Some(block) =
+                self.target_block().filter(|block| self.surface_presents(super::presenters::Presenter::Main, block))
+            else {
+                return;
+            };
+            let mut payload =
+                json!({"action": action, "origin": origin, "session_id": self.shown_id(), "block_id": block});
+            if let Some(args) = args {
+                payload["args"] = args;
+            }
+            self.queue_script_action(payload);
         }
         cx.notify();
     }

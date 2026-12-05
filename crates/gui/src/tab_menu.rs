@@ -365,7 +365,6 @@ fn transfer_tab<'v>(
         return Err(TabMoveUnavailable::NoTab);
     }
     let tab = tab
-        .or_else(|| view.active_window_id())
         .filter(|id| !id.is_empty())
         .and_then(|id| view.window(id))
         .and_then(|w| w.id())
@@ -386,7 +385,12 @@ impl Workspace {
     }
 
     pub(crate) fn tab_for_transfer(&self, tab: Option<&str>) -> Result<&str, TabMoveUnavailable> {
-        transfer_tab(self.current_control_revision(), self.shown_id(), self.snapshot(), tab)
+        transfer_tab(
+            self.current_control_revision(),
+            self.shown_id(),
+            self.snapshot(),
+            tab.or_else(|| self.main_tab_id()),
+        )
     }
 
     /// Opens the menu for a tab at `position`, a point in the window.
@@ -826,7 +830,7 @@ impl Workspace {
         let unavailable = self.tab_for_new_window(Some(id)).err();
         let float_reason = self.can_float_tab(Some(id)).err();
         // A tab can only hand its panes to a different tab in front.
-        let into_current = view.active_window().and_then(|w| w.id()).is_some_and(|w| w != id);
+        let into_current = self.main_tab_id().is_some_and(|w| w != id);
         Some(MenuRows {
             items: items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none()),
             labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason },
@@ -1498,7 +1502,8 @@ mod tests {
             assert_eq!(transfer(Some(revision), None), Err(TabMoveUnavailable::RequiresRevision));
             assert_eq!(transfer(Some(revision), Some("tab-b")), Err(TabMoveUnavailable::RequiresRevision));
         }
-        assert_eq!(transfer(Some(22), None), Ok("tab-a"));
+        assert_eq!(transfer(Some(22), None), Err(TabMoveUnavailable::NoTab));
+        assert_eq!(transfer(Some(22), Some("tab-a")), Ok("tab-a"));
         assert_eq!(transfer(Some(24), Some("tab-b")), Ok("tab-b"));
         assert_eq!(transfer(Some(24), Some("gone")), Err(TabMoveUnavailable::NoTab));
         assert_eq!(transfer_tab(Some(24), "other", view, Some("tab-b")), Err(TabMoveUnavailable::NoTab));
@@ -1511,8 +1516,8 @@ mod tests {
             "active_window_id": "only-tab",
             "windows": [{"window_id": "only-tab"}],
         });
-        let current = |view| transfer_tab(Some(22), "shown", SessionView::of(view), None).map(|_| ());
-        assert_eq!(current(&view), Err(TabMoveUnavailable::OnlyTab));
+        let transfer = |view, tab| transfer_tab(Some(22), "shown", SessionView::of(view), tab);
+        assert_eq!(transfer(&view, Some("only-tab")), Err(TabMoveUnavailable::OnlyTab));
         assert_eq!(
             transfer_tab(Some(22), "shown", SessionView::of(&view), Some("only-tab")),
             Err(TabMoveUnavailable::OnlyTab)
@@ -1520,9 +1525,12 @@ mod tests {
         let mut stale = view.clone();
         stale["windows"].as_array_mut().unwrap().push(serde_json::json!({"window_id": "second-tab"}));
         stale["active_window_id"] = serde_json::json!("gone");
-        assert_eq!(current(&stale), Err(TabMoveUnavailable::NoTab));
+        assert_eq!(transfer(&stale, Some("gone")), Err(TabMoveUnavailable::NoTab));
         assert_eq!(transfer_tab(Some(22), "shown", SessionView::of(&stale), Some("only-tab")), Ok("only-tab"));
-        assert_eq!(current(&serde_json::json!({"session_id": "shown", "windows": []})), Err(TabMoveUnavailable::NoTab));
+        assert_eq!(
+            transfer(&serde_json::json!({"session_id": "shown", "windows": []}), None),
+            Err(TabMoveUnavailable::NoTab)
+        );
     }
 
     #[::core::prelude::v1::test]

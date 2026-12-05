@@ -30,7 +30,6 @@ impl History {
     }
 
     /// Rank local recents relative to the place now shown, not the last RPC.
-    /// This ordering is only for Go to Anything; it never chooses a step.
     pub fn arrived(&mut self, here: Location, direction: Direction) {
         if self.entries.get(self.at) == Some(&here) {
             return;
@@ -57,6 +56,13 @@ impl History {
                     self.entries.pop_back();
                 }
             }
+        }
+    }
+
+    pub(crate) fn adjacent(&self, direction: Direction, shown: impl Fn(&Location) -> bool) -> Option<&Location> {
+        match direction {
+            Direction::Back => self.entries.iter().take(self.at).rev().find(|place| shown(place)),
+            Direction::Forward => self.entries.iter().skip(self.at + 1).find(|place| shown(place)),
         }
     }
 

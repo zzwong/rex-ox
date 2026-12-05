@@ -5,7 +5,36 @@ use rex_core::{control::Control, view::SessionView};
 
 use super::{Link, Workspace};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownCommandTarget {
+    pub(crate) session: String,
+    pub(crate) connection: u64,
+    incarnation: u64,
+}
+
+impl ShownCommandTarget {
+    pub(crate) fn is_current(&self, ws: &Workspace) -> bool {
+        self.session == ws.shown_id()
+            && self.incarnation == ws.incarnation()
+            && ws.current_control(self.connection)
+            && !ws.was_destroyed()
+    }
+}
+
 impl Workspace {
+    pub(crate) fn shown_command_target(&self) -> Option<ShownCommandTarget> {
+        let target = ShownCommandTarget {
+            session: self.shown_id().to_owned(),
+            connection: self.accepted_epoch(),
+            incarnation: self.incarnation(),
+        };
+        target.is_current(self).then_some(target)
+    }
+
+    pub(crate) fn main_focused_block(&self) -> Option<&str> {
+        self.snapshot().window(self.main_tab_id()?)?.focused_block_id().filter(|block| !self.main_pane_is_lent(block))
+    }
+
     /// This root's endpoint, even while offline or switching hosts.
     pub(crate) fn endpoint(&self) -> &str {
         self.control_state.endpoint()

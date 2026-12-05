@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
 
 use super::{client_frame_insets, command_tip, frame::window_drag, frame_viewport, icon_button};
 use crate::{
@@ -143,13 +142,7 @@ impl Workspace {
             let width = viewport.width.as_f32();
             return bar.child(self.above_bar(theme, now, animating, fade, width, window, cx));
         }
-        let snapshot = self.snapshot().raw();
-        let tab = session::active_window(snapshot)
-            .map(|w| {
-                let i = session::windows(snapshot).position(|x| x == w).unwrap_or(0);
-                self.window_name(w, i)
-            })
-            .unwrap_or_default();
+        let tab = self.stage_tab_entry().map(|(i, tab)| self.window_name(tab.raw(), i)).unwrap_or_default();
         let link = self.link_indicator(theme, now, animating);
         let link_max =
             if matches!(self.status(), Link::StartupFailed(_)) { crate::toolbar::STARTUP_LINK_W - 6.0 } else { 144.0 };

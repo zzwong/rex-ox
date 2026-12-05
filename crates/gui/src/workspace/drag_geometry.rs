@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{Drag, Ordered, Workspace};
 use crate::{
     drag_resize::{DragUpdate, Geometry, Gesture, Preview, Target},
-    split::{Divider, Placement, place_window, place_window_with_previews},
+    split::{Divider, Placement, place_stage_tab, place_window},
 };
 
 #[derive(Clone)]
@@ -47,17 +47,17 @@ pub(super) struct Previews {
 
 impl Workspace {
     fn geometry_tab(&self) -> Option<(u64, &str)> {
-        let tab = self.shelf_tab()?;
-        let window = self.stage_tab()?.id()?;
-        // Resizing still uses the active tab's command routing.
-        if self.was_destroyed()
-            || self.is_layer_stage()
-            || self.last_direct_epoch() != tab.connection
-            || self.snapshot().active_window_id() != Some(window)
-        {
-            return None;
-        }
-        Some((tab.connection, window))
+        let id = self.stage_tab()?.id()?;
+        let connection = if self.surface.scope.is_some() {
+            // A parked surface can settle an admitted resize, but cannot start native input.
+            if self.is_layer_stage() || self.snapshot().active_window_id() != Some(id) {
+                return None;
+            }
+            self.shelf_tab()?.connection
+        } else {
+            self.stage_shelf_tab(id)?.connection
+        };
+        (!self.was_destroyed() && self.last_direct_epoch() == connection).then_some((connection, id))
     }
 
     pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
@@ -82,7 +82,7 @@ impl Workspace {
         let (generation, window) = self.geometry_tab()?;
         let authoritative = self.snapshot().window(window)?;
         if self.surface.stage_window.as_deref() != Some(window)
-            || !place_window(authoritative.raw(), self.surface.stage_area, self.gap()).target_visible(&target)
+            || !self.geometry_placement(authoritative, &HashMap::new()).target_visible(&target)
         {
             return None;
         }
@@ -99,8 +99,14 @@ impl Workspace {
 
     pub(crate) fn geometry_capture_is_current(&self, capture: &GeometryCapture) -> bool {
         // Accepted views validate the captured target before another input event can use it.
+        let layer = match &capture.target {
+            Target::Layer(layer) | Target::Split { layer, .. } => layer,
+        };
         self.geometry_tab() == Some((capture.generation, capture.window.as_str()))
             && self.surface.stage_area == capture.area
+            && (!self.presenters.has_assignments()
+                || (self.surface.stage_window.as_deref() == Some(&capture.window)
+                    && !self.stage_lent_layers(&capture.window).contains(layer.as_str())))
     }
 
     pub(crate) fn has_geometry_sample(&self, capture: &GeometryCapture) -> bool {
@@ -113,6 +119,16 @@ impl Workspace {
 
     pub(crate) fn geometry_previews(&self) -> &HashMap<Target, Preview> {
         &self.surface.drag_previews.targets
+    }
+
+    pub(crate) fn geometry_previews_on(&self, tab: &str) -> Option<&HashMap<Target, Preview>> {
+        (self.surface.drag_previews.window.as_deref() == Some(tab)).then(|| self.geometry_previews())
+    }
+
+    pub(crate) fn held_float_move_on(&self, tab: &str) -> Option<(&str, [f64; 4])> {
+        self.held_float_move().filter(|_| {
+            self.surface.drag.as_ref().and_then(Drag::geometry_capture).is_some_and(|capture| capture.window == tab)
+        })
     }
 
     pub(crate) fn held_float_move(&self) -> Option<(&str, [f64; 4])> {
@@ -257,7 +273,7 @@ impl Workspace {
         let canonical = self
             .snapshot()
             .window(old_window)
-            .map(|window| place_window(window.raw(), self.surface.stage_area, self.gap()))
+            .map(|window| self.geometry_placement(window, &HashMap::new()))
             .unwrap_or_default();
         if capture.is_some_and(|capture| !current_tab || !canonical.target_visible(&capture.target)) {
             self.cancel_geometry_capture();
@@ -312,16 +328,24 @@ impl Workspace {
         });
     }
 
+    fn geometry_placement(&self, tab: rex_core::view::Window<'_>, previews: &HashMap<Target, Preview>) -> Placement {
+        let lent = tab.id().map_or_else(HashSet::new, |tab| self.stage_lent_layers(tab));
+        place_stage_tab(tab, self.surface.stage_area, self.gap(), previews, &lent, None)
+    }
+
     pub(crate) fn current_divider(&self, divider: &Divider, target: &Target) -> Option<Divider> {
         let window = self.stage_tab()?;
-        place_window_with_previews(window.raw(), self.surface.stage_area, self.gap(), self.geometry_previews())
-            .dividers
-            .into_iter()
-            .find(|current| {
-                current.has_target(target)
-                    && (current.start - divider.start).abs() < 0.01
-                    && (current.len - divider.len).abs() < 0.01
-            })
+        let empty = HashMap::new();
+        let previews = if self.presenters.has_assignments() {
+            self.geometry_previews_on(window.id()?).unwrap_or(&empty)
+        } else {
+            self.geometry_previews()
+        };
+        self.geometry_placement(window, previews).dividers.into_iter().find(|current| {
+            current.has_target(target)
+                && (current.start - divider.start).abs() < 0.01
+                && (current.len - divider.len).abs() < 0.01
+        })
     }
 
     fn validate_divider_parent(&mut self) {

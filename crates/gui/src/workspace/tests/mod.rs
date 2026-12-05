@@ -1,6 +1,7 @@
 pub(super) mod drag_resize;
 mod link_status;
 mod script_question_routing;
+mod stage_scope;
 mod tab_transition;
 
 use std::sync::Arc;

@@ -1161,7 +1161,7 @@ the private server and display on exit.
 
 ## Check the presenter window shell
 
-The marker build accepts **Ctrl+Shift+F8** on a workspace to open a presenter window for its active tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build.
+The marker build accepts **Ctrl+Shift+F8** on a workspace to open a presenter window for its selected tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build.
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench
@@ -1198,11 +1198,18 @@ seconds must produce no frames with cursor blinking turned off.
 
 The driver compares clients, direct attachments, owners, PTY grids, relay
 streams, tickets and resize requests with the one-window baseline, then
-opens and closes the presenter twenty more times. It saves screenshots of
-the blank workspace stage, both tabs live and the presenter alone. Add
+opens and closes the presenter twenty more times. After each close it waits
+for the workspace to admit the Restore view before selecting another tab.
+It saves screenshots of the blank workspace stage, both tabs live and the
+presenter alone. Add
 `--clip` on X11 for a recording or run `--case live-before` with the earlier
 build to capture the missing live stage. The driver stops the lab and
 removes its scratch files on exit.
+
+**Known limit:** A Lua binding can still act on the server's current focus,
+even when the client names the pane that received the binding. A peer can
+change that focus before the binding runs. Preventing this requires the
+server to check the expected focus atomically with running the binding.
 
 ### Restore a floating pane from the shelf
 
@@ -1216,6 +1223,27 @@ hover tooltip. On X11, add `--clip` to save the interaction. Use
 `--case shelf-before` with the earlier build to capture the missing capsule.
 Add `--shelf-overflow` to check that the overflow list can also bring the
 pane back when the shelf is crowded.
+
+### Keep the main tab selected while presenting
+
+Add `--case main-tab` to open the presenter for a split tab, then choose a
+separate tab in the main window. A peer changes server focus while the tab
+choice's reply is held. The driver checks that the main window keeps its tab,
+keys reach only the expected PTYs, and closing the main tab falls back to the
+server's active tab. Use `--sidebar` to choose the tab from the sidebar instead
+of the toolbar and `--clip` to record the interaction on X11.
+
+After the last presenter closes, the main window waits for an ordered read
+before accepting terminal input. If the first read fails, Rex tries the read
+once more. If Rex still cannot confirm the active tab, use **Refresh** in the
+main window to request another read. Keys pressed while input was paused are
+not replayed.
+
+Use `--case main-close-others` or `--case main-close-panes` to change server
+focus while each confirmation is open. The bulk close keeps the tab or pane
+that was selected when the main window asked. Use `--case main-new-tab` to
+check that the first letter typed after New Tab appears only in the new PTY.
+Run these cases with the same two server pins on both backends.
 
 ## Check desktop relaunch
 

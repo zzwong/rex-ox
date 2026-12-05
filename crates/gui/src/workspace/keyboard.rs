@@ -315,8 +315,21 @@ impl Workspace {
         self.command_from_action(cmd, intent, window, cx);
     }
 
-    /// Try an app action before terminal input; repeats cannot look up a new binding.
     fn handle_shortcut(
+        &mut self,
+        ev: &KeyDownEvent,
+        physical: Option<Physical>,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> KeyDispatch {
+        if !self.main_stage_requires_address() {
+            return self.handle_shortcut_ordinary(ev, physical, composing, window, cx);
+        }
+        self.handle_presenter_shortcut(ev, physical, composing, window, cx)
+    }
+
+    fn handle_presenter_shortcut(
         &mut self,
         ev: &KeyDownEvent,
         physical: Option<Physical>,
@@ -339,7 +352,7 @@ impl Workspace {
                     let mut key = key.clone();
                     let prefix = prefix.clone();
                     key.action = "repeat";
-                    self.send_key_with_prefix(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), cx);
+                    self.send_forwarded_binding(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), None, cx);
                     cx.stop_propagation();
                     return KeyDispatch::Taken;
                 }
@@ -381,18 +394,20 @@ impl Workspace {
                 if !ev.is_held {
                     self.remember_key(k, physical, KeyRepeat::Forward { key: key.clone(), prefix: prefix.clone() });
                 }
-                self.send_key_with_prefix(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), cx);
+                self.send_forwarded_binding(key, &prefix, KeyDispatch::Unpaired.physical_key(ev), None, cx);
                 cx.stop_propagation();
                 cx.notify();
                 return KeyDispatch::Taken;
             }
-            ServerKey::CommitText(by) => {
+            ServerKey::CommitText(mut by) => {
                 // GPUI must still deliver the input method's actual text.
-                self.remember_typed_key(by, ev, KeyDispatch::Unpaired.physical_key(ev), cx);
+                by.server_binding = true;
+                self.remember_presenter_typed_key(by, ev, KeyDispatch::Unpaired.physical_key(ev), cx);
                 return KeyDispatch::Taken;
             }
             ServerKey::Terminal => KeyDispatch::Terminal,
-            ServerKey::ForwardAsInput => KeyDispatch::Unpaired,
+            ServerKey::ForwardAsInput if composing => KeyDispatch::Unpaired,
+            ServerKey::ForwardAsInput => KeyDispatch::Forwarded,
         };
         if !ev.is_held {
             // Wayland repeats the press's text but reports live raw Shift; X11 supplies fresh text.
@@ -408,6 +423,13 @@ impl Workspace {
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.main_stage_requires_address() {
+            return self.on_key_down_ordinary(ev, window, cx);
+        }
+        self.on_key_down_presenter(ev, window, cx);
+    }
+
+    fn on_key_down_presenter(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.stage_input_in(window) {
             return;
         }
@@ -426,7 +448,7 @@ impl Workspace {
         let composing = self.composition_owns_key(&ev.keystroke);
         if composing {
             self.surface.typed_by = composing_target;
-            if self.surface.typed_by.is_none() && self.has_presenter_windows() {
+            if self.surface.typed_by.is_none() {
                 let mut by = TypedBy::new(None, false);
                 by.composition = Some(self.main_surface_target(cx));
                 self.surface.typed_by = Some(by);
@@ -476,7 +498,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let dispatch = self.handle_shortcut(ev, physical, composing, window, cx);
+        let dispatch = self.handle_presenter_shortcut(ev, physical, composing, window, cx);
         if dispatch == KeyDispatch::Taken {
             return;
         }
@@ -507,7 +529,9 @@ impl Workspace {
                 if pane_has_focus {
                     self.surface.marked_text = None;
                     self.surface.empty_preedit = EmptyPreedit::Idle;
-                    if let Some(target) = target {
+                    if dispatch == KeyDispatch::Forwarded {
+                        self.send_forwarded_binding(key, &[], physical_key, target, cx);
+                    } else if let Some(target) = target {
                         self.send_main_surface_key(target, key, &[], None, cx);
                     } else {
                         self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
@@ -522,12 +546,33 @@ impl Workspace {
                 }
             }
             Route::Key(key) => {
-                self.send_key_with_prefix(key, &[], physical_key, cx);
+                if dispatch == KeyDispatch::Forwarded {
+                    self.send_forwarded_binding(key, &[], physical_key, None, cx);
+                } else {
+                    self.send_key_with_prefix(key, &[], physical_key, cx);
+                }
                 cx.stop_propagation();
             }
-            Route::Text => self.remember_typed_key(TypedBy::new(physical, ev.is_held), ev, physical_key, cx),
+            Route::Text => {
+                let mut by = TypedBy::new(physical, ev.is_held);
+                by.server_binding = dispatch == KeyDispatch::Forwarded;
+                self.remember_presenter_typed_key(by, ev, physical_key, cx);
+            }
             Route::Ignore => {}
         }
+    }
+
+    fn remember_presenter_typed_key(
+        &mut self,
+        mut by: TypedBy,
+        ev: &KeyDownEvent,
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.post_restore.is_some() {
+            by.target = Some(None);
+        }
+        self.remember_typed_key(by, ev, physical, cx);
     }
 
     pub(super) fn remember_typed_key(
@@ -604,6 +649,7 @@ enum KeyDispatch {
     Taken,
     Terminal,
     Unpaired,
+    Forwarded,
 }
 
 impl KeyDispatch {
@@ -657,6 +703,7 @@ pub(super) struct TypedBy {
     is_held: bool,
     at: Instant,
     forward: Option<(char, Vec<String>)>,
+    server_binding: bool,
     physical_commit: Option<(PhysicalKey, char)>,
     // Some(None) is an input event that arrived without authority to send.
     target: Option<Option<SurfaceTarget>>,
@@ -678,6 +725,7 @@ impl TypedBy {
             is_held,
             at: Instant::now(),
             forward: None,
+            server_binding: false,
             physical_commit: None,
             target: None,
             composition: None,
@@ -891,35 +939,10 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_text_input(window, cx) {
-            return;
+        if !self.main_stage_requires_address() {
+            return self.replace_text_in_range_ordinary(_range, text, window, cx);
         }
-        if !text.is_empty() {
-            self.note_pane_key();
-        }
-        // XIM can send the empty preedit update after the commit.
-        let had_mark = self.surface.marked_text.take().is_some();
-        self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
-        let mut by = self.surface.typed_by.take();
-        let physical =
-            by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
-        let target = by.as_mut().and_then(|by| by.composition.take().or_else(|| by.target.take())).or_else(|| {
-            self.has_presenter_windows().then(|| {
-                // Losing activation clears TypedBy, including an unfinished marked commit.
-                (!had_mark).then(|| self.main_surface_target(cx)).flatten()
-            })
-        });
-        let (keys, prefix) = TypedBy::commit(by, text);
-        for key in keys {
-            if let Some(target) = &target {
-                if window.is_window_active() && self.chosen_pane().is_some() {
-                    self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
-                }
-            } else {
-                self.send_key_with_prefix(key, &prefix, physical, cx);
-            }
-        }
-        cx.notify();
+        self.replace_presenter_text(text, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -930,33 +953,10 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.accepts_text_input(window, cx) {
-            return;
+        if !self.main_stage_requires_address() {
+            return self.replace_and_mark_text_in_range_ordinary(_range, text, _selected, window, cx);
         }
-        if self.has_presenter_windows() {
-            let mut by = self
-                .surface
-                .typed_by
-                .take()
-                .filter(|by| by.composition.is_some())
-                .unwrap_or_else(|| TypedBy::new(None, false));
-            if by.composition.is_none() {
-                by.composition = Some(self.main_surface_target(cx));
-            }
-            self.surface.typed_by = Some(by);
-        } else if self.surface.typed_by.as_ref().is_none_or(|by| by.composition.is_none()) {
-            self.surface.typed_by = None;
-        }
-        let had_preedit = self.surface.marked_text.is_some();
-        self.surface.empty_preedit.mark(had_preedit, text.is_empty());
-        if !text.is_empty() || self.surface.empty_preedit == EmptyPreedit::ComposingKey {
-            self.note_pane_key();
-        }
-        if had_preedit == text.is_empty() {
-            self.reset_scrolling();
-        }
-        self.surface.marked_text = (!text.is_empty()).then(|| text.to_owned());
-        cx.notify();
+        self.mark_presenter_text(text, window, cx);
     }
 
     fn bounds_for_range(
@@ -982,5 +982,65 @@ impl EntityInputHandler for Workspace {
     }
 }
 
+impl Workspace {
+    fn mark_presenter_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_text_input(window, cx) {
+            return;
+        }
+        let mut by = self
+            .surface
+            .typed_by
+            .take()
+            .filter(|by| by.composition.is_some())
+            .unwrap_or_else(|| TypedBy::new(None, false));
+        if by.composition.is_none() {
+            by.composition = Some(self.main_surface_target(cx));
+        }
+        self.surface.typed_by = Some(by);
+        let had_preedit = self.surface.marked_text.is_some();
+        self.surface.empty_preedit.mark(had_preedit, text.is_empty());
+        if !text.is_empty() || self.surface.empty_preedit == EmptyPreedit::ComposingKey {
+            self.note_pane_key();
+        }
+        if had_preedit == text.is_empty() {
+            self.reset_scrolling();
+        }
+        self.surface.marked_text = (!text.is_empty()).then(|| text.to_owned());
+        cx.notify();
+    }
+
+    fn replace_presenter_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_text_input(window, cx) {
+            return;
+        }
+        if !text.is_empty() {
+            self.note_pane_key();
+        }
+        // XIM can send the empty preedit update after the commit.
+        let had_mark = self.surface.marked_text.take().is_some();
+        self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
+        let mut by = self.surface.typed_by.take();
+        let physical =
+            by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        let target = by
+            .as_mut()
+            .and_then(|by| by.composition.take().or_else(|| by.target.take()))
+            .unwrap_or_else(|| (!had_mark).then(|| self.main_surface_target(cx)).flatten());
+        let server_binding = by.as_ref().is_some_and(|by| by.server_binding);
+        let (keys, prefix) = TypedBy::commit(by, text);
+        if window.is_window_active() {
+            for key in keys {
+                if server_binding {
+                    self.send_forwarded_binding(key, &prefix, physical, Some(target.clone()), cx);
+                } else {
+                    self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+mod ordinary;
 #[cfg(test)]
 mod tests;

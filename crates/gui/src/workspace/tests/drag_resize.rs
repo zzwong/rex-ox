@@ -19,7 +19,7 @@ use crate::{
     closing::UndoableClose,
     drag_resize::{DragUpdate, Geometry, Gesture, Preview, Target},
     workspace::{
-        FocusCompletion, FocusOrder, Msg, Ordered, Workspace,
+        Drag, FocusCompletion, FocusOrder, Msg, Ordered, Workspace,
         ordered_queue::{self, OrderedRx, OrderedTx, run_ordered},
     },
 };
@@ -71,11 +71,10 @@ fn ordinary(method: &str, payload: Value) -> Ordered {
 }
 
 fn close(generation: u64) -> Ordered {
-    Ordered::Close(UndoableClose::new(
-        "session.close_window",
-        json!({"session_id":SESSION, "window_id":"w"}),
-        generation,
-    ))
+    Ordered::Close(
+        UndoableClose::new("session.close_window", json!({"session_id":SESSION, "window_id":"w"}), generation),
+        None,
+    )
 }
 
 fn submit(tx: &OrderedTx, preview: &mut Preview, generation: u64, sample: u64) -> bool {
@@ -313,6 +312,8 @@ async fn a_new_drag_position_does_not_overtake_theme_focus_keyboard_resize_or_cl
             from_revision: 0,
             may_focus: Some(completed),
             tab_pick: None,
+            read: None,
+            _ordered_until_view: None,
         }),
         false,
     );
@@ -452,7 +453,14 @@ async fn disconnect_cancels_the_old_gesture_and_pending_old_scope_cannot_reach_t
     resize(&mut peer, first.geometry).await;
     tx.send(Ordered::DragResize(update(generation, &gesture, 1, Geometry::Ratio(0.5)))).unwrap();
     let (sent, receipt) = oneshot::channel();
-    tx.send(Ordered::UndoClose { connection: generation, navigation: 0, sent, settled: watch::channel(()).0 }).unwrap();
+    tx.send(Ordered::UndoClose {
+        connection: generation,
+        navigation: 0,
+        sent,
+        settled: watch::channel(()).0,
+        focus: None,
+    })
+    .unwrap();
     let stale = update(generation, &Gesture::new(), 0, geometry(true, 0.4));
     tx.send(Ordered::DragResize(stale.clone())).unwrap();
     drop(peer);
@@ -499,7 +507,7 @@ fn queue_coalesces_only_matching_scope_and_moves_the_replacement_behind_close() 
         assert_eq!(queued.window, expected.window);
         assert_eq!(queued.session, expected.session);
     }
-    assert!(matches!(rx.try_recv().unwrap(), Ordered::Close(_)));
+    assert!(matches!(rx.try_recv().unwrap(), Ordered::Close(..)));
     tx.cancel_drag(&base.gesture);
     let Ordered::DragResize(queued) = rx.try_recv().unwrap() else { panic!("expected latest drag") };
     assert_eq!(queued.gesture, latest.gesture);
@@ -799,6 +807,35 @@ pub(in crate::workspace) fn up(position: Point<Pixels>) -> PlatformInput {
 
 pub(in crate::workspace) fn motion(position: Point<Pixels>, pressed_button: Option<MouseButton>) -> PlatformInput {
     PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers: Default::default() })
+}
+
+#[test]
+fn review_focus_main_divider_survives_peer_focus() {
+    with_divider("review_focus_main_divider_survives_peer_focus", |ws, cx, _, _, mut rx| {
+        ws.update(cx, |ws, _, cx| {
+            ws.open_test_presenter("other", cx);
+            let mut view = split_view(2, 0.5);
+            view["active_window_id"] = json!("other");
+            assert!(ws.apply_view(view));
+        })
+        .unwrap();
+        draw(ws, cx);
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
+        input(ws, cx, [down(grab)]);
+        assert!(matches!(ws.read(cx).unwrap().surface.drag, Some(Drag::Divider { .. })));
+        ws.update(cx, |ws, _, _| {
+            let mut view = split_view(3, 0.5);
+            view["active_window_id"] = json!("other");
+            assert!(ws.apply_view(view));
+        })
+        .unwrap();
+        input(ws, cx, [up(point(grab.x + px(25.), grab.y))]);
+        let Ordered::DragResize(update) = rx.try_recv().expect("main divider must submit its resize") else {
+            panic!("expected a divider resize");
+        };
+        assert_eq!(update.window, "w");
+        assert!(matches!(update.geometry, Geometry::Ratio(ratio) if ratio > 0.5));
+    });
 }
 
 #[test]
@@ -1194,13 +1231,19 @@ fn cancel_drags_keeps_ordinary_jobs_and_dropping_the_receiver_drops_focus_receip
     tx.send(Ordered::DragResize(float.clone())).unwrap();
     let mut focus = FocusOrder::default();
     let (completed, mut completion) = oneshot::channel();
-    let done =
-        FocusCompletion { reply: watch::channel(None).0, from_revision: 0, may_focus: Some(completed), tab_pick: None };
+    let done = FocusCompletion {
+        reply: watch::channel(None).0,
+        from_revision: 0,
+        may_focus: Some(completed),
+        tab_pick: None,
+        read: None,
+        _ordered_until_view: None,
+    };
     focus.queue(&tx, 1, "session.focus_block", json!({}), Some(done), false);
     tx.cancel_drags();
     assert!(split.gesture.is_cancelled() && float.gesture.is_cancelled());
     assert_eq!(tx.serial(), 4);
-    assert!(matches!(rx.try_recv(), Ok(Ordered::Close(_))));
+    assert!(matches!(rx.try_recv(), Ok(Ordered::Close(..))));
     assert_eq!(tx.pending(), 1);
     assert!(focus.pending(1));
     drop(rx);

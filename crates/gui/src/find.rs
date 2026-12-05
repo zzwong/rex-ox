@@ -274,13 +274,14 @@ impl Workspace {
     pub(crate) fn active_find(&self) -> Option<&Find> {
         let find = self.surface.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
-        let focused = self.stage_focused_block()?;
+        let focused =
+            if self.surface.scope.is_none() { self.main_focused_block()? } else { self.stage_focused_block()? };
         (find.block == focused && self.terminals.contains(focused)).then_some(find)
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(block) = self.focused_block() else { return };
-        self.open_pane_find(block, None, window, cx);
+        let Some(block) = self.main_focused_block() else { return };
+        self.open_pane_find(block.to_owned(), None, window, cx);
     }
 
     pub(crate) fn open_copy_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {

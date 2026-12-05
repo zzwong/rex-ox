@@ -95,7 +95,7 @@ impl Workspace {
     }
 
     pub(super) fn badge_front_changed(&mut self, cx: &mut Context<Self>) {
-        let front = self.snapshot().active_window_id().map(str::to_owned);
+        let front = self.main_tab_id().map(str::to_owned);
         self.release_unread_hold(front.as_deref());
         if self.front_tab_counts_as_seen()
             && self.badge_connected()
@@ -106,12 +106,13 @@ impl Workspace {
             if let Some(tab) = self.snapshot().window(&id) {
                 self.badge_acknowledge(
                     self.shown_id(),
-                    tab.blocks().filter(|b| session::is_terminal(b.raw())).filter_map(|b| b.id()),
+                    tab.blocks()
+                        .filter(|b| session::is_terminal(b.raw()))
+                        .filter_map(|b| b.id())
+                        .filter(|block| self.main_presents_for_attention(block)),
                     cx,
                 );
             }
-            self.outcomes.remove(&id);
-            self.look_at_tab(&id);
         }
         badge::refresh_badge(cx);
     }

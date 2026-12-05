@@ -78,11 +78,67 @@ impl Workspace {
         })
     }
 
+    pub(super) fn send_forwarded_binding(
+        &mut self,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        captured: Option<Option<SurfaceTarget>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.main_stage_requires_address() {
+            return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
+        }
+        if self.main_window_input_pending() || !self.server_focus_matches_main() {
+            return;
+        }
+        let Some(target) = captured.unwrap_or_else(|| self.main_surface_target(cx)).filter(|t| t.is_current(self))
+        else {
+            return;
+        };
+        let block = target.block;
+        if self.chosen_pane() != Some(&block) {
+            return;
+        }
+        let Some(connection) = self.forward_connection() else { return };
+        let Some((tx, input)) = self.ordered_tx.clone().zip(self.input.as_ref()) else { return };
+        let (key, answered) = input.defer_binding_key(connection, self.shown_id(), &block, key.to_json(), prefix);
+        let focus = self.expect_binding_focus();
+        let _ = tx.send(Ordered::BindingKey { key, answered, focus });
+        self.prepare_terminal_input(&block, cx);
+        self.note_pane_key();
+        self.ends.typed(&block, Instant::now());
+    }
+
     pub fn send_key(&mut self, key: rex_core::keys::RexKey, cx: &mut Context<Self>) {
         self.send_key_with_prefix(key, &[], None, cx);
     }
 
     pub(super) fn send_key_with_prefix(
+        &mut self,
+        key: rex_core::keys::RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.main_stage_requires_address() {
+            return self.send_key_with_prefix_ordinary(key, prefix, physical, cx);
+        }
+        self.send_presenter_stage_key(key, prefix, physical, cx);
+    }
+
+    fn send_presenter_stage_key(
+        &mut self,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.main_surface_target(cx);
+        self.send_main_surface_key(target, key, prefix, physical, cx);
+    }
+
+    fn send_key_with_prefix_ordinary(
         &mut self,
         key: rex_core::keys::RexKey,
         prefix: &[String],
@@ -154,6 +210,17 @@ impl Workspace {
         prefix: &[String],
         physical: Option<PhysicalKey>,
     ) {
+        if !self.main_stage_requires_address() {
+            self.send_key_after_relative_focus_ordinary(key, prefix, physical);
+        }
+    }
+
+    fn send_key_after_relative_focus_ordinary(
+        &mut self,
+        key: rex_core::keys::RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+    ) {
         if !self.has_presenter_windows() {
             self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
         }
@@ -167,6 +234,9 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.main_window_input_pending() {
+            return;
+        }
         let mut held = std::mem::take(&mut self.surface.held_terminal_keys);
         self.send_surface_key(&mut held, target, key, prefix, physical, cx);
         self.surface.held_terminal_keys = held;
@@ -290,6 +360,14 @@ impl Workspace {
     }
 
     pub(crate) fn release_terminal_key(&mut self) {
+        if !self.main_stage_requires_address() {
+            return self.release_terminal_key_ordinary();
+        }
+        let Some((code, mods)) = up_info() else { return };
+        self.release_presenter_key_code(code, mods);
+    }
+
+    fn release_terminal_key_ordinary(&mut self) {
         let Some((code, mods)) = up_info() else { return };
         if !self.has_presenter_windows()
             && !self.surface.held_terminal_keys.contains_key(&code)
@@ -302,6 +380,20 @@ impl Workspace {
     }
 
     pub(super) fn release_terminal_key_code(&mut self, code: u32, mods: Modifiers) {
+        if !self.main_stage_requires_address() {
+            return self.release_terminal_key_code_ordinary(code, mods);
+        }
+        self.release_presenter_key_code(code, mods);
+    }
+
+    fn release_presenter_key_code(&mut self, code: u32, mods: Modifiers) {
+        let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
+        if self.post_restore.is_none() && self.chosen_pane().is_some() {
+            held.release_surface(self, mods);
+        }
+    }
+
+    fn release_terminal_key_code_ordinary(&mut self, code: u32, mods: Modifiers) {
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
         if self.has_presenter_windows() || held.surface.is_some() {
             if self.chosen_pane().is_some() {

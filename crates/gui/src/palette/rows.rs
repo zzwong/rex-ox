@@ -136,9 +136,9 @@ fn script_items(
 
 /// A row for each floating pane tucked away, to bring it back.
 fn minimized_floats(ws: &Workspace) -> Vec<Item> {
-    let Some(w) = session::active_window(ws.snapshot().raw()) else { return Vec::new() };
+    let Some(w) = ws.stage_tab() else { return Vec::new() };
     let tab = ws.shelf_tab();
-    crate::float_shelf::minimized_layers(w)
+    crate::float_shelf::minimized_layers(w.raw())
         .map(|layer| {
             let block = tab
                 .map_or_else(|| layer.representative(None), |tab| ws.surface.float_shelf.representative(tab, &layer));
@@ -300,7 +300,7 @@ impl Workspace {
         Some(match mode {
             Mode::Commands => {
                 let mut items = commands(&self.keys, &self.settings);
-                let front = self.snapshot().active_window().and_then(|w| w.id());
+                let front = self.main_tab_id();
                 if front.is_some_and(|w| self.tab_flags(w).muted)
                     && let Some(row) = items.iter_mut().find(|i| i.action == Action::Run(Command::ToggleMuteTab(None)))
                 {
@@ -364,8 +364,8 @@ impl Workspace {
             Mode::Sessions => (Vec::new(), all, SESSION_PLACEHOLDER.into()),
             Mode::AddHost => (Vec::new(), all, ADD_HOST_PLACEHOLDER.into()),
             Mode::Confirm(cmd) => {
-                let (question, yes) = self.confirm_question(cmd)?;
-                let items = vec![Item::new(yes, Action::Confirmed(cmd.clone())), Item::new("Cancel", Action::Back)];
+                let (question, action) = self.confirm_question(cmd)?;
+                let items = vec![Item::new(confirm_title(cmd), action), Item::new("Cancel", Action::Back)];
                 (items, all, question.into())
             }
             Mode::CheckingRestart => (

@@ -243,10 +243,7 @@ impl PaneDrop {
 
     fn matches_view(&self, view: SessionView<'_>) -> bool {
         view.supersedes(&self.session, 0)
-            && view
-                .active_window()
-                .and_then(Window::id)
-                .is_some_and(|id| id == self.active || self.hover_to.as_deref() == Some(id))
+            && view.active_window_id().is_some_and(|id| id == self.active || self.hover_to.as_deref() == Some(id))
             && view.window(&self.origin).is_some_and(|w| !super::zoomed(w) && tiled_contains(w, &self.source))
             && match &self.route {
                 Route::Tile { window, block, .. } => {
@@ -265,6 +262,7 @@ impl PaneDrop {
             && ws.shown_id() == self.session
             && !ws.was_destroyed()
             && !ws.terminals.is_suppressed(&self.source)
+            && (ws.main_tab_id() == Some(&self.active) || ws.main_tab_id() == self.hover_to.as_deref())
             && self.matches_view(ws.snapshot())
     }
 
@@ -455,7 +453,7 @@ impl Workspace {
             return;
         }
         let view = self.snapshot();
-        let Some(active) = view.active_window_id() else { return };
+        let Some(active) = self.main_tab_id() else { return };
         let route = match target {
             Target::Tile { window, block, zone } => {
                 let action = Action::from_zone(zone, capture.window != window);
@@ -571,7 +569,14 @@ impl Workspace {
                     {
                         let mut presentation = std::mem::take(&mut self.surface.tiled_drop_presentation);
                         let baseline = if use_preflight { preflight } else { self.snapshot() };
-                        presentation.submitted(job.source, block, action, baseline, now);
+                        presentation.submitted(
+                            job.source,
+                            block,
+                            action,
+                            revision,
+                            self.pane_drop_tab_in(baseline),
+                            now,
+                        );
                         self.surface.tiled_drop_presentation = presentation;
                     }
                 }
@@ -809,9 +814,13 @@ mod tests {
                             if authorized {
                                 let mut landed = ws.snapshot().raw().clone();
                                 landed["revision"] = 5.into();
-                                ws.surface
-                                    .tiled_drop_presentation
-                                    .observe(SessionView::of(&landed), std::time::Instant::now());
+                                let view = SessionView::of(&landed);
+                                let tab = ws.pane_drop_tab_in(view);
+                                ws.surface.tiled_drop_presentation.observe(
+                                    view.revision(),
+                                    tab,
+                                    std::time::Instant::now(),
+                                );
                                 assert_eq!(ws.surface.tiled_drop_presentation.raised(), Some("source"));
                             }
                         })

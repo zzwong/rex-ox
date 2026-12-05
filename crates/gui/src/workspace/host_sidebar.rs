@@ -1149,7 +1149,7 @@ impl Workspace {
             sessions.insert((*at).min(sessions.len()), (s.clone(), true));
         }
 
-        let active_wid = self.snapshot().active_window_id().unwrap_or_default();
+        let active_wid = self.main_tab_id().unwrap_or_default();
         let icon_limit = self.settings.tab_icon_count();
         sessions
             .into_iter()

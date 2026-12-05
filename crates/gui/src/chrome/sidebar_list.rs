@@ -1177,7 +1177,7 @@ impl Workspace {
     }
 
     fn sidebar_active_tab_changed(&mut self) -> bool {
-        let shown = self.snapshot().active_window_id().map(|tab| [self.endpoint(), self.shown_id(), tab]);
+        let shown = self.main_tab_id().map(|tab| [self.endpoint(), self.shown_id(), tab]);
         if shown == self.sidebar_shown_tab.as_ref().map(|tab| tab.each_ref().map(String::as_str)) {
             return false;
         }

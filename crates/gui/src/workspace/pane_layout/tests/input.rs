@@ -171,9 +171,10 @@ fn parked_stage_input_leaves_the_main_stage_and_server_alone() {
                 let (left, right, float, divider, button) = stages.ws.update(cx, |ws, _| {
                     ws.with_surface(stages.key, |ws| {
                         let bounds = |block| ws.painted_bounds(block).unwrap();
-                        let card = ws.surface.placement.float_of("far").unwrap().bounds;
+                        let float = ws.surface.placement.float_of("far").unwrap();
+                        let card = float.bounds;
                         let button = ws
-                            .float_button_cursors(card)
+                            .float_button_cursors(card, float)
                             .find_map(|(b, _)| ws.button_at(b.center()).filter(|hit| hit.btn == HeaderBtn::Close))
                             .unwrap();
                         (

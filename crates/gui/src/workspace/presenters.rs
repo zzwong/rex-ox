@@ -62,7 +62,7 @@ impl Identity {
         Self { incarnation, endpoint: canonical_address(endpoint), session: shown.to_owned() }
     }
 
-    fn matches_view(&self, view: SessionView<'_>) -> bool {
+    pub(super) fn matches_view(&self, view: SessionView<'_>) -> bool {
         view.session_id().is_none_or(|id| id == self.session)
             && matches!(view.raw().get("windows"), Some(Value::Array(_) | Value::Null))
     }
@@ -139,6 +139,10 @@ impl Presenters {
 
     pub(super) fn has_assignments(&self) -> bool {
         !self.assignments.is_empty()
+    }
+
+    pub(super) fn keeps_main_tab(&self) -> bool {
+        self.assignments.values().any(|a| matches!(a.scope, Scope::Tab(_)))
     }
 
     fn in_view<'v>(

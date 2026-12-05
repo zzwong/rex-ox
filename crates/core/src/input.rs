@@ -183,6 +183,8 @@ struct QueuedKey {
     physical: Option<KeyPosition>,
     ready: Option<Arc<OnceLock<bool>>>,
     submitted: Option<oneshot::Sender<()>>,
+    outcome_known: Option<oneshot::Sender<bool>>,
+    focus_epoch: Option<u64>,
 }
 
 struct KeyPosition {
@@ -196,10 +198,14 @@ struct InputOrder {
     pending_releases: HashMap<(u64, u32), BTreeSet<u64>>,
     next: u64,
     finished: u64,
+    focus_epoch: u64,
 }
 
 impl InputOrder {
     fn enqueue(&mut self, connection: u64, key: &mut QueuedKey) {
+        if key.payload["block_id"].is_null() {
+            key.focus_epoch.get_or_insert(self.focus_epoch);
+        }
         if let Some(position) = &mut key.physical
             && position.before.is_none()
         {
@@ -259,7 +265,15 @@ impl Drop for PendingPress {
 
 impl QueuedKey {
     fn new(payload: Value, pair: KeyPair, code: Option<u32>, ready: Option<Arc<OnceLock<bool>>>) -> Self {
-        Self { payload, pair, physical: code.map(|code| KeyPosition { code, before: None }), ready, submitted: None }
+        Self {
+            payload,
+            pair,
+            physical: code.map(|code| KeyPosition { code, before: None }),
+            ready,
+            submitted: None,
+            outcome_known: None,
+            focus_epoch: None,
+        }
     }
 }
 
@@ -610,6 +624,11 @@ impl TerminalInput {
         state.order = InputOrder::default();
     }
 
+    /// Fence unsent keys that relied on server focus. Addressed input keeps its place.
+    pub fn invalidate_unaddressed_keys(&self) {
+        self.shared.state.lock().unwrap().order.focus_epoch += 1;
+    }
+
     /// Reports input that the frontend discarded from its own ordering queue.
     pub fn note_waiting_discarded(&self, connection: u64) {
         self.shared.note_failure(connection, InputFailure::WaitingDiscarded);
@@ -793,6 +812,38 @@ impl TerminalInput {
         let mut payload = focus_key_payload(session_id, key, &[]);
         payload["block_id"] = json!(block);
         self.ordered_key(connection, session_id, payload, None, true).0
+    }
+
+    /// A forwarded binding can run server code. Its caller can wait for the reply,
+    /// not just submission, before reading focus. A false receipt means the outcome is unknown.
+    pub fn defer_binding_key(
+        &self,
+        connection: u64,
+        session: &str,
+        block: &str,
+        key: Value,
+        prefix: &[String],
+    ) -> (DeferredFocusKey, oneshot::Receiver<bool>) {
+        let lane = LaneId::block(connection, block);
+        let mut payload = focus_key_payload(session, key, prefix);
+        let addressed = Some(block.to_owned());
+        payload["block_id"] = json!(block);
+        let ready = Arc::new(OnceLock::new());
+        let (done, reply) = oneshot::channel();
+        let mut key = QueuedKey::new(payload, KeyPair::None, None, Some(ready.clone()));
+        key.outcome_known = Some(done);
+        self.shared.submit_to(lane.clone(), session, vec![Item::Key(key)]);
+        (
+            DeferredFocusKey {
+                input: self.clone(),
+                lane,
+                addressed,
+                ready: Some(ready),
+                submitted: None,
+                pending: None,
+            },
+            reply,
+        )
     }
 
     fn ordered_key(
@@ -1110,17 +1161,20 @@ impl Shared {
         loop {
             match lane.queue.front() {
                 Some(Item::Key(key)) if !matches!(lane.busy, Busy::Write { .. }) => {
-                    if let Some(ready) = &key.ready {
-                        match ready.get() {
-                            None => return,
-                            Some(false) => {
-                                let Some(Item::Key(key)) = lane.queue.pop_front() else { unreachable!() };
-                                order.finish_key(connection, &key);
-                                lane.queued -= KEY_SIZE;
-                                continue;
-                            }
-                            Some(true) => {}
+                    // Ordered keys also pass here when the worker releases them. A key
+                    // can still be waiting on a physical release at that point.
+                    let stale = key.focus_epoch.is_some_and(|epoch| epoch != order.focus_epoch);
+                    let ready =
+                        if stale { Some(false) } else { key.ready.as_ref().map_or(Some(true), |r| r.get().copied()) };
+                    match ready {
+                        None => return,
+                        Some(false) => {
+                            let Some(Item::Key(key)) = lane.queue.pop_front() else { unreachable!() };
+                            order.finish_key(connection, &key);
+                            lane.queued -= KEY_SIZE;
+                            continue;
                         }
+                        Some(true) => {}
                     }
                     if order.waits(connection, key) {
                         lane.waiting_for_order = true;
@@ -1139,7 +1193,7 @@ impl Shared {
                         _ => None,
                     };
                     lane.busy = Busy::Keys(if let Busy::Keys(n) = lane.busy { n + 1 } else { 1 });
-                    self.start(id, kind, key.payload, press, Vec::new());
+                    self.start(id, kind, key.payload, press, Vec::new(), key.outcome_known);
                     if let Some(sent) = key.submitted {
                         let _ = sent.send(());
                     }
@@ -1231,7 +1285,7 @@ impl Shared {
         let LaneTarget::Block(block_id) = &id.target else { unreachable!() };
         let args = json!({"data": String::from_utf8_lossy(bytes)});
         let payload = json!({"session_id": session_id, "block_id": block_id, "method": "write", "args": args});
-        self.start(id, Kind::Write, payload, None, receipts);
+        self.start(id, Kind::Write, payload, None, receipts, None);
     }
 
     fn start(
@@ -1241,6 +1295,7 @@ impl Shared {
         payload: Value,
         press: Option<PendingPress>,
         receipts: Vec<oneshot::Sender<()>>,
+        outcome_known: Option<oneshot::Sender<bool>>,
     ) {
         let method = match kind {
             Kind::Write => "block.method",
@@ -1266,6 +1321,9 @@ impl Shared {
                 for receipt in receipts {
                     let _ = receipt.send(());
                 }
+            }
+            if let Some(known) = outcome_known {
+                let _ = known.send(!result.as_ref().is_err_and(is_outcome_unknown));
             }
             shared.answered(&id, kind, result, press, capture);
         });

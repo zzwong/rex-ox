@@ -128,6 +128,7 @@ pub(crate) use tab_attention::{MarkToggle, mark_toggle};
 mod tab_reorder;
 mod tab_shortcut_hints;
 mod target_queries;
+pub(crate) use target_queries::ShownCommandTarget;
 mod terminal_keys;
 mod terminal_streams;
 use terminal_streams::{FollowerHandle, StreamData, TerminalStreams};
@@ -146,6 +147,14 @@ use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, Switch
 pub enum Msg {
     #[cfg(any(test, feature = "terminal-bench"))]
     ReconcilePresenters(Vec<presenters::Token>),
+    #[cfg(any(test, feature = "terminal-bench"))]
+    PostRestoreView {
+        token: PresenterToken,
+        control_id: u64,
+        connection: u64,
+        session: String,
+        view: Option<Value>,
+    },
     Attached {
         id: u64,
         attachment: Attachment,
@@ -234,6 +243,12 @@ pub enum Msg {
         target: Option<String>,
         error: Option<String>,
         attach_outcome: Option<session::AttachOutcome>,
+    },
+    MainTabCreated {
+        control_id: u64,
+        connection: u64,
+        navigation: u64,
+        created: Option<(String, u64)>,
     },
     CreateUnconfirmed {
         control_id: u64,
@@ -467,6 +482,8 @@ pub struct Workspace {
     /// together at the same time, and the last one sent must win.
     ordered_tx: Option<OrderedTx>,
     focus_order: FocusOrder,
+    presenter_focus_order: FocusOrder,
+    post_restore: Option<presenter_window::PostRestore>,
     /// The colors drawn in this window, including any active preview.
     pub theme: Theme,
     /// The only theme sent to Rex; previews are local to the app.
@@ -1160,6 +1177,8 @@ impl Workspace {
             msg_tx,
             ordered_tx: None,
             focus_order: FocusOrder::default(),
+            presenter_focus_order: FocusOrder::default(),
+            post_restore: None,
             input: None,
             _close_window_sub: close_window_sub,
             _quit_sub: quit_sub,
@@ -1471,13 +1490,9 @@ impl Workspace {
         let installed = self.apply_view(view);
         let fallback = self.installed_control().and_then(Control::resolved_fallback);
         self.show_bare_http_notice(fallback, cx);
-        if let Some(w) = self
-            .displayed
-            .snapshot()
-            .active_window_id()
-            .filter(|w| self.attention.tab(self.displayed.shown_id(), w).unread)
-        {
-            self.unread_hold.hold(w);
+        if let Some(tab) = self.main_tab_id().filter(|tab| self.attention.tab(self.shown_id(), tab).unread) {
+            let tab = tab.to_owned();
+            self.unread_hold.hold(&tab);
         }
         let others: Vec<String> = sessions.iter().map(|s| s.id.clone()).filter(|id| id != self.shown_id()).collect();
         self.set_sessions(sessions, seq, self.sessions.epoch(), list_at);
@@ -1532,6 +1547,10 @@ impl Workspace {
                     self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
                     self.on_initial_failure(failure);
                 }
+            }
+            #[cfg(any(test, feature = "terminal-bench"))]
+            Msg::PostRestoreView { token, control_id, connection, session, view } => {
+                self.post_restore_view(token, control_id, connection, session, view, cx);
             }
             Msg::View { control_id, connection, session, view } => {
                 if control_id == self.incarnation()
@@ -1705,6 +1724,11 @@ impl Workspace {
                 }
                 if let Some(error) = self.switches.fail_session(seq, live, self.navigation, target, error) {
                     self.finish_session_switch_failed(error);
+                }
+            }
+            Msg::MainTabCreated { control_id, connection, navigation, created } => {
+                if self.incarnation() == control_id && self.current_navigation(navigation, connection) {
+                    self.confirm_main_tab_creation(navigation, created);
                 }
             }
             Msg::CreateUnconfirmed { control_id, text } => self.notice_unconfirmed_create(control_id, text),
@@ -2464,7 +2488,7 @@ impl Workspace {
             && !self.announced_after(self.shown_id(), self.view_floor())
             && self.local_pane_focus.as_ref().is_none_or(|focus| !focus.unanswered())
             && self.pending_pane_focus().is_none()
-            && self.snapshot().active_window().and_then(|tab| tab.focused_block_id()) == Some(block)
+            && self.main_focused_block() == Some(block)
             && self.is_terminal_block(block)
             && self.terminals.follows(block)
             && !self.terminals.is_suppressed(block)
@@ -2503,13 +2527,7 @@ impl Workspace {
             self.remote_control.accepted_view();
         }
         let rev = arriving.revision();
-        if self
-            .local_pane_focus
-            .as_ref()
-            .is_some_and(|focus| !focus.unanswered() && !self.pane_focus_pending_at(focus, rev))
-        {
-            self.local_pane_focus = None;
-        }
+        self.reconcile_ordinary_pane_focus(rev);
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
         let cleanup = self.ends.cleanup_revision(
             self.displayed.shown_id(),
@@ -2521,24 +2539,26 @@ impl Workspace {
             if ws.surface.typed_by.is_none() && ws.surface.empty_preedit == EmptyPreedit::Idle {
                 return;
             }
-            let focus_moved = if let Some(scope) = ws.surface.scope.as_ref() {
-                Self::stage_focus_in(Some(scope), arriving) != ws.stage_focused_block()
-            } else {
-                session::focused_block(arriving.raw()) != ws.focused_block()
-            };
+            // A commit already carries its captured target while the main tab is pinned.
+            let focus_moved = (ws.surface.scope.is_some()
+                || (ws.post_restore.is_none() && !ws.presenters.keeps_main_tab()))
+                && ws.stage_focus_in(arriving) != ws.stage_focused_block();
             if focus_moved {
                 ws.surface.typed_by = None;
                 ws.surface.empty_preedit = EmptyPreedit::Idle;
             }
         });
-        let reset_swipe = arriving.active_window_id() != self.snapshot().active_window_id();
+        let reset_swipe = self.surface.selected_tab_in(arriving) != self.main_tab_id();
         self.displayed.install(admitted, |shown| {
             self.badge_views.insert(shown.to_owned(), Instant::now());
             if reset_swipe {
                 self.sidebar_swipe.reset();
             }
         });
+        self.reconcile_post_restore();
         self.presenters_view_installed();
+        self.reconcile_main_focus();
+        self.reconcile_main_tab_creation();
         self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
         self.for_each_surface(Self::reconcile_surface_view);
@@ -2583,19 +2603,16 @@ impl Workspace {
 
     fn reconcile_surface_view(&mut self) {
         let view = self.displayed.snapshot();
-        let tab = Self::stage_tab_id(self.surface.scope.as_ref(), view)
-            .filter(|_| !self.is_layer_stage())
-            .and_then(|id| view.window(id))
-            .and_then(|window| {
-                let tab = crate::float_shelf::Tab::new(
-                    self.control_state.accepted_epoch(),
-                    self.control_state.endpoint(),
-                    self.displayed.shown_id(),
-                    window.id()?,
-                );
-                self.surface.float_shelf.note_focus(&tab, window.raw());
-                Some(tab)
-            });
+        let tab = self.stage_tab_entry_in(view).filter(|_| !self.is_layer_stage()).and_then(|(_, window)| {
+            let tab = crate::float_shelf::Tab::new(
+                self.control_state.accepted_epoch(),
+                self.control_state.endpoint(),
+                self.displayed.shown_id(),
+                window.id()?,
+            );
+            self.surface.float_shelf.note_focus(&tab, window.raw());
+            Some(tab)
+        });
         self.surface.float_shelf.accept_tab(tab);
         self.validate_tiled_drag();
         self.reconcile_geometry_previews();

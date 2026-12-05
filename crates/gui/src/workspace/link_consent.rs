@@ -195,9 +195,7 @@ impl Workspace {
             epoch: self.accepted_epoch(),
             server: self.endpoint().to_owned(),
             session: self.shown_id().to_owned(),
-            tab: rex_core::session::active_window(self.snapshot().raw())
-                .and_then(|w| w["window_id"].as_str())
-                .map(str::to_owned),
+            tab: self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned),
             block: block.to_owned(),
             cell,
             projection,

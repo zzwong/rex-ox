@@ -130,6 +130,15 @@ pub fn finish_frame(window: WindowId) {
     });
 }
 
+pub fn post_restore_admitted(window: WindowId) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(t) = trace {
+            writeln!(t.file, "{} post-restore-admitted {}", now_ns(), window.as_u64()).unwrap();
+            t.file.flush().unwrap();
+        }
+    });
+}
+
 pub fn finish_ui() {
     TRACE.with_borrow_mut(|trace| {
         if let Some(t) = trace {

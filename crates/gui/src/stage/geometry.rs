@@ -650,10 +650,10 @@ impl Workspace {
         let lent = tab_stage.and_then(|tab| tab.id()).map(|id| self.stage_lent_layers(id)).unwrap_or_default();
         let gap = self.gap();
         let no_previews = HashMap::new();
-        // Geometry requests still target the server's active tab. Don't use its previews on a different tab.
-        let (previews, held_float) = tab_stage
-            .filter(|tab| tab.id() == self.snapshot().active_window_id())
-            .map_or((&no_previews, None), |_| (self.geometry_previews(), self.held_float_move()));
+        // A preview belongs to the tab where the gesture started, even if Rex focuses another tab.
+        let (previews, held_float) = tab_stage.and_then(|tab| tab.id()).map_or((&no_previews, None), |tab| {
+            (self.geometry_previews_on(tab).unwrap_or(&no_previews), self.held_float_move_on(tab))
+        });
         let placement = if self.is_layer_stage() {
             self.stage_layer().map(|(id, layout)| place_stage_layer(id, layout, area, gap))
         } else {
@@ -783,7 +783,8 @@ impl Workspace {
             !zoom_changed && placement.bounds_of(block).is_some() && placement.float_of(block).is_none()
         });
         let mut presentation = std::mem::take(&mut self.surface.tiled_drop_presentation);
-        presentation.observe(self.snapshot(), now);
+        let view = self.snapshot();
+        presentation.observe(view.revision(), self.pane_drop_tab_in(view), now);
         self.surface.tiled_drop_presentation = presentation;
         let header_mode = self.settings.pane_headers;
         let grid_for = |placement: &Placement, block: &str, rect| {

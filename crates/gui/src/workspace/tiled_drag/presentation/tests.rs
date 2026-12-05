@@ -26,11 +26,11 @@ fn new_tab_pill_replaces_the_placeholder_only_once_the_moved_pane_is_alone() {
     let mut view = json!({"revision":11, "active_window_id":"new", "windows":[{"window_id":"new", "layers":[
         {"kind":"tiled", "blocks":[{"block_id":"holder"},{"block_id":"moved"}],"layout":{"block_id":"moved"}}
     ]}]});
-    preview.observe(SessionView::of(&view), now);
+    preview.observe(11, SessionView::of(&view).active_window(), now);
     assert_eq!(preview.new_tab_landing(SessionView::of(&view)), None);
     assert_eq!(preview.raised(), None);
     view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
-    preview.observe(SessionView::of(&view), now);
+    preview.observe(11, SessionView::of(&view).active_window(), now);
     assert_eq!(preview.new_tab_landing(SessionView::of(&view)), Some("new"));
     assert_eq!(preview.raised(), Some("moved"));
 }
@@ -54,7 +54,7 @@ fn transfer_settles_above_tiles_from_the_release_position() {
     let view = json!({"revision":11, "active_window_id":"to", "windows":[{"window_id":"to", "layers":[
         {"kind":"tiled", "blocks":[{"block_id":"moved"}], "layout":{"block_id":"moved"}}
     ]}]});
-    preview.observe(SessionView::of(&view), now);
+    preview.observe(11, SessionView::of(&view).active_window(), now);
     let start = preview.entering_bounds("moved", end, area).unwrap();
     assert_eq!(start.center().x, px(600.0));
     assert_eq!(start.top(), area.top());

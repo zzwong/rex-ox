@@ -22,19 +22,25 @@ pub(crate) fn mark_toggle(marked: bool) -> MarkToggle {
     if marked { MarkToggle::Clear } else { MarkToggle::Mark }
 }
 
-fn attention_target<'v>(view: SessionView<'v>, window: Option<&str>, block: Option<&str>) -> Option<&'v str> {
+fn attention_target<'v>(
+    view: SessionView<'v>,
+    window: Option<&str>,
+    block: Option<&str>,
+    front: Option<&str>,
+) -> Option<&'v str> {
     // A pane selects its containing tab; it has no unread flag of its own.
     if let Some(block) = block {
         let tab = view.window_of(block)?.id()?;
         return window.is_none_or(|window| window == tab).then_some(tab);
     }
-    view.window(window.or_else(|| view.active_window_id())?)?.id()
+    view.window(window.or(front)?)?.id()
 }
 
 // Local attention commands don't need a platform, a connection, or access to desktop settings.
 pub(super) struct ShownTabAttention<'a> {
     view: SessionView<'a>,
     session: &'a str,
+    front: Option<&'a str>,
     window_active: bool,
     settings: &'a crate::settings::Settings,
     activity: &'a Activity,
@@ -54,10 +60,11 @@ impl ShownTabAttention<'_> {
     pub(super) fn command(&mut self, cmd: Command) -> Option<TabAttentionUpdate> {
         match cmd {
             Command::MuteTab { window, muted } => {
-                attention_target(self.view, window.as_deref(), None).map(|tab| self.set_mute(tab, muted))
+                attention_target(self.view, window.as_deref(), None, self.front).map(|tab| self.set_mute(tab, muted))
             }
             Command::TabUnread { window, block, unread } => {
-                attention_target(self.view, window.as_deref(), block.as_deref()).map(|tab| self.set_unread(tab, unread))
+                attention_target(self.view, window.as_deref(), block.as_deref(), self.front)
+                    .map(|tab| self.set_unread(tab, unread))
             }
             _ => None,
         }
@@ -74,7 +81,7 @@ impl ShownTabAttention<'_> {
         let unread = unread.unwrap_or_else(|| {
             let flags = self.store.tab(self.session, tab);
             let seen = |block: &str| self.store.seen(self.session, block);
-            let in_view = self.window_active && self.view.active_window_id() == Some(tab);
+            let in_view = self.window_active && self.front == Some(tab);
             let marked = flags.unread
                 || shown_tab_status(
                     self.activity,
@@ -104,7 +111,7 @@ impl ShownTabAttention<'_> {
 
     fn mark_unread(&mut self, tab: &str) {
         self.store.edit_tab(self.session, tab, TabEdit::Unread(true), true);
-        if self.view.active_window_id() == Some(tab) {
+        if self.front == Some(tab) {
             self.hold.hold(tab);
         }
     }
@@ -237,7 +244,7 @@ impl Workspace {
     pub(super) fn take_unseen(&mut self) {
         let session = self.shown_id().to_owned();
         let view = self.snapshot();
-        let in_view = view.active_window_id().filter(|_| self.front_tab_counts_as_seen());
+        let in_view = self.main_tab_id().filter(|tab| self.front_covers_tab(tab));
         let quiet = |w: &str| Some(w) == in_view;
         let marks = crate::attention::marks(&self.activity, view, quiet, |b| self.attention.seen(&session, b));
         for (w, reports) in marks.tabs {
@@ -274,14 +281,29 @@ impl Workspace {
                 .is_some_and(|switch| switch.notification_raise == Some(NotificationRaise::Requested))
     }
 
-    /// Remembers that what the terminals of a tab on screen hold was seen,
-    /// so it isn't marked again at the next launch.
+    pub(super) fn main_presents_for_attention(&self, block: &str) -> bool {
+        !self.presenters.has_assignments() || self.surface_presents(super::presenters::Presenter::Main, block)
+    }
+
+    fn front_covers_tab(&self, tab: &str) -> bool {
+        self.front_tab_counts_as_seen()
+            && self.main_tab_id() == Some(tab)
+            && (!self.presenters.has_assignments()
+                || self.snapshot().window(tab).is_some_and(|tab| {
+                    tab.blocks().filter_map(|b| b.id()).all(|block| self.main_presents_for_attention(block))
+                }))
+    }
+
+    /// Seeing a pane clears its outcome, not an outcome from a pane in another window.
     pub(crate) fn remember_seen(&mut self, window_id: &str) {
         let Some(w) = self.snapshot().window(window_id) else { return };
         let shown = self.shown_id().to_owned();
-        let seen = crate::attention::newly_seen(&self.activity, w.blocks().filter_map(|b| b.id()), |b| {
-            self.attention.seen(&shown, b)
-        });
+        let shown_blocks = w.blocks().filter_map(|b| b.id()).filter(|b| self.main_presents_for_attention(b));
+        let seen = crate::attention::newly_seen(&self.activity, shown_blocks, |b| self.attention.seen(&shown, b));
+        if self.front_covers_tab(window_id) {
+            self.outcomes.remove(window_id);
+            self.look_at_tab(window_id);
+        }
         for (b, at) in seen {
             self.attention.see(&shown, &b, at);
         }
@@ -349,7 +371,8 @@ impl Workspace {
         ShownTabAttention {
             view: self.displayed.snapshot(),
             session: self.displayed.shown_id(),
-            window_active: self.front_tab_counts_as_seen(),
+            front: self.surface.selected_tab_in(self.displayed.snapshot()),
+            window_active: self.main_tab_id().is_some_and(|tab| self.front_covers_tab(tab)),
             settings: &self.settings,
             activity: &self.activity,
             outcomes: &mut self.outcomes,
@@ -403,7 +426,7 @@ impl Workspace {
 
     /// The tab a menu named, else the one in front.
     fn tab_or_front(&self, window_id: Option<String>) -> Option<String> {
-        window_id.or_else(|| self.snapshot().active_window_id().map(str::to_owned))
+        window_id.or_else(|| self.main_tab_id().map(str::to_owned))
     }
 
     /// Mutes alerts from the tab without changing what has been seen.
@@ -435,7 +458,7 @@ impl Workspace {
 
     pub(crate) fn tab_status(&self, window: &Value) -> TabStatus {
         let Some(id) = window["window_id"].as_str() else { return TabStatus::default() };
-        let in_view = self.front_tab_counts_as_seen() && self.snapshot().raw()["active_window_id"].as_str() == Some(id);
+        let in_view = self.front_covers_tab(id);
         let blocks: Vec<&str> = session::window_blocks(window).filter_map(|b| b["block_id"].as_str()).collect();
         let seen = |block: &str| self.attention.seen(self.shown_id(), block);
         shown_tab_status(
@@ -524,7 +547,7 @@ impl Workspace {
     }
 
     fn tab_outcome(&self, window_id: &str, blocks: &[&str]) -> Option<&crate::activity::Record> {
-        if self.front_tab_counts_as_seen() && self.snapshot().raw()["active_window_id"].as_str() == Some(window_id) {
+        if self.front_covers_tab(window_id) {
             return None;
         }
         let seen = |b: &str| self.attention.seen(self.shown_id(), b);

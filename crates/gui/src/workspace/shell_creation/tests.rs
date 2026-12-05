@@ -1,4 +1,74 @@
+use serde_json::json;
+
 use super::{oldest_session, startup_argv_for};
+use crate::workspace::{
+    Command, Msg, Ordered,
+    tests::{
+        bootstrap_test_control, bootstrap_test_display, show_test_snapshot, test_control_peer, with_test_workspace,
+    },
+};
+
+#[::core::prelude::v1::test]
+fn a_confirmed_new_tab_needs_an_admitted_view_and_no_later_choice() {
+    with_test_workspace(
+        module_path!(),
+        "a_confirmed_new_tab_needs_an_admitted_view_and_no_later_choice",
+        |handle, app| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let (ctl, _, _peer) = runtime.block_on(test_control_peer());
+            handle
+                .update(app, |ws, _, cx| {
+                    bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+                    bootstrap_test_display(ws, "session", ctl.connection());
+                    let tabs = json!({"session_id": "session", "revision": 1, "active_window_id": "main", "windows": [
+                        {"window_id": "main"}, {"window_id": "presented"}, {"window_id": "peer"},
+                    ]});
+                    show_test_snapshot(ws, tabs.clone());
+                    ws.open_test_presenter("presented", cx);
+                    let (tx, mut worker) = crate::workspace::ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    for (revision, reply_first, later_choice) in [(2, true, false), (3, false, false), (4, false, true)]
+                    {
+                        ws.choose_main_tab("main");
+                        ws.command(Command::NewTab, cx);
+                        let Ordered::NewShell { pick: Some(navigation), .. } = worker.try_recv().unwrap() else {
+                            panic!("New Tab must record the initiating choice");
+                        };
+                        assert!(ws.main_tab_creation_pending());
+                        let tab = format!("created-{revision}");
+                        let mut admitted = tabs.clone();
+                        admitted["revision"] = json!(revision);
+                        admitted["active_window_id"] = json!("peer");
+                        admitted["windows"].as_array_mut().unwrap().push(json!({"window_id": tab}));
+                        let reply = |ws: &crate::workspace::Workspace| Msg::MainTabCreated {
+                            control_id: ws.incarnation(),
+                            connection: ctl.connection(),
+                            navigation,
+                            created: Some((tab.clone(), revision)),
+                        };
+                        if reply_first {
+                            ws.on_msg(reply(ws), cx);
+                            assert_eq!(ws.main_tab_id(), Some("main"));
+                            assert!(ws.main_tab_creation_pending());
+                        }
+                        if later_choice {
+                            ws.selecting_focus();
+                            ws.choose_main_tab("peer");
+                        }
+                        ws.on_view(admitted);
+                        if !reply_first {
+                            assert_eq!(ws.main_tab_id(), Some(if later_choice { "peer" } else { "main" }));
+                            ws.on_msg(reply(ws), cx);
+                        }
+                        assert_eq!(ws.main_tab_id(), Some(if later_choice { "peer" } else { tab.as_str() }));
+                        assert!(!ws.main_tab_creation_pending());
+                    }
+                })
+                .unwrap();
+            ctl.close();
+        },
+    );
+}
 
 #[::core::prelude::v1::test]
 fn startup_command_is_selected_by_destination_not_socket_transport() {

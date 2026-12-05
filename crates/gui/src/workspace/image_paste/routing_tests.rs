@@ -1974,7 +1974,7 @@ fn a_fresh_paste_after_unanswered_focus_checks_the_current_view() {
                         let focus = ws.expect_pane_focus(None, None);
                         ws.command_in(Command::Paste, window, cx);
                         show_focus(ws, B, 2, cx);
-                        focus.finish(&Err(control::Unanswered { waited: WAIT }.into()), &peer.ctl, &ws.msg_tx);
+                        focus.finish_revision(Err(&control::Unanswered { waited: WAIT }.into()));
                     })
                     .unwrap();
             });

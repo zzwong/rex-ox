@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::{
     theme::{Theme, alpha, color},
-    workspace::Workspace,
+    workspace::{ShownCommandTarget, Workspace},
 };
 
 pub(crate) fn field_metrics(layout: crate::settings::ToolbarLayout, sidebar_px: f32) -> (f32, f32) {
@@ -61,11 +61,25 @@ fn supports_generated_name(revision: u64) -> bool {
     GENERATED_NAME_REVISIONS.contains(&revision)
 }
 
+#[derive(Clone, Default)]
+pub(crate) enum RenameScope {
+    #[default]
+    Ordinary,
+    Presenter(Option<ShownCommandTarget>),
+}
+
+impl RenameScope {
+    pub(crate) fn capture(ws: &Workspace) -> Self {
+        if ws.has_presenter_windows() { Self::Presenter(ws.shown_command_target()) } else { Self::Ordinary }
+    }
+}
+
 pub struct Rename {
     pub target: Target,
     pub input: Entity<InputState>,
     /// The name when the rename began; saving it unchanged changes nothing.
     original: String,
+    scope: RenameScope,
     _subscription: Subscription,
 }
 
@@ -118,7 +132,8 @@ impl Workspace {
                 self.sidebar_state.expand(&shown);
             }
         }
-        self.rename = Some(Rename { target, input, original, _subscription: subscription });
+        self.rename =
+            Some(Rename { target, input, original, scope: RenameScope::capture(self), _subscription: subscription });
         cx.notify();
     }
 
@@ -167,27 +182,55 @@ impl Workspace {
         true
     }
 
+    pub(crate) fn set_target_name(&mut self, target: &Target, label: &str, scope: &RenameScope) -> bool {
+        let (method, field, id) = match target {
+            Target::Session(id) => return self.set_session_name(id, SessionName::Custom(label)),
+            Target::Tab(id) => ("session.set_window_label", "window_id", id),
+            Target::Pane(id) => ("session.set_block_label", "block_id", id),
+        };
+        let RenameScope::Presenter(scope) = scope else {
+            self.call(method, json!({"session_id": self.shown_id(), (field): id, "label": label}));
+            return true;
+        };
+        let Some(scope) = scope.as_ref().filter(|scope| scope.is_current(self)) else {
+            self.toast("The session or connection changed. Open Rename again.", false);
+            return false;
+        };
+        let exists = match target {
+            Target::Tab(id) => self.snapshot().window(id).is_some(),
+            Target::Pane(id) => self.snapshot().block(id).is_some(),
+            Target::Session(_) => unreachable!(),
+        };
+        if !exists {
+            self.toast("The tab or pane to rename is no longer in this session.", false);
+            return false;
+        }
+        let Some(ctl) = self.installed_control() else { return false };
+        let reply = ctl.request_on_connection(
+            scope.connection,
+            method,
+            json!({"session_id": scope.session, (field): id, "label": label}),
+        );
+        let tx = self.msg_tx.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = reply.await {
+                let _ = tx.send(crate::workspace::Msg::Status(format!("{method}: {e:#}")));
+            }
+        });
+        true
+    }
+
     /// Saves or drops the new name. Empty tab or pane names bring back their
     /// automatic titles. Only the palette can restore a session's name.
     pub fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self.rename.take() else { return };
         let label = r.input.read(cx).value().trim().to_owned();
-        if save && label != r.original {
-            let s = json!(self.shown_id());
-            let animate = match &r.target {
-                Target::Tab(w) => {
-                    self.call("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}));
-                    true
-                }
-                Target::Session(id) => self.set_session_name(id, SessionName::Custom(&label)),
-                Target::Pane(b) => {
-                    self.call("session.set_block_label", json!({"session_id": s, "block_id": b, "label": label}));
-                    false
-                }
-            };
-            if animate {
-                self.renamed = Some((r.target.row_key(), Instant::now()));
-            }
+        if save
+            && label != r.original
+            && self.set_target_name(&r.target, &label, &r.scope)
+            && !matches!(r.target, Target::Pane(_))
+        {
+            self.renamed = Some((r.target.row_key(), Instant::now()));
         }
         self.surface.focus.focus(window, cx);
         cx.notify();

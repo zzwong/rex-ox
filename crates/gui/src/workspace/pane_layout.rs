@@ -15,21 +15,30 @@ use super::{
 pub(super) mod tests;
 
 impl Workspace {
+    pub(crate) fn main_tab_id(&self) -> Option<&str> {
+        self.main_surface().selected_tab_in(self.snapshot())
+    }
+
+    pub(super) fn choose_main_tab(&mut self, tab: &str) {
+        if self.presenters.keeps_main_tab() {
+            self.surface.selected_tab = Some(tab.to_owned());
+        }
+    }
+
     pub(crate) fn stage_tab(&self) -> Option<rex_core::view::Window<'_>> {
         self.stage_tab_entry().map(|(_, tab)| tab)
     }
 
     pub(crate) fn stage_tab_entry(&self) -> Option<(usize, rex_core::view::Window<'_>)> {
-        let view = self.snapshot();
-        let id = Self::stage_tab_id(self.surface.scope.as_ref(), view)?;
-        view.windows().enumerate().find(|(_, tab)| tab.id() == Some(id))
+        self.stage_tab_entry_in(self.snapshot())
     }
 
-    pub(super) fn stage_tab_id<'a>(scope: Option<&'a Scope>, view: SessionView<'a>) -> Option<&'a str> {
-        match scope {
-            None => view.active_window_id(),
-            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => Some(tab),
-        }
+    pub(super) fn stage_tab_entry_in<'v>(&self, view: SessionView<'v>) -> Option<(usize, rex_core::view::Window<'v>)> {
+        let id = match &self.surface.scope {
+            None => self.surface.selected_tab_in(view)?,
+            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => tab,
+        };
+        view.windows().enumerate().find(|(_, tab)| tab.id() == Some(id))
     }
 
     pub(crate) fn is_layer_stage(&self) -> bool {
@@ -46,15 +55,15 @@ impl Workspace {
     }
 
     pub(crate) fn stage_focused_block(&self) -> Option<&str> {
-        Self::stage_focus_in(self.surface.scope.as_ref(), self.snapshot())
+        self.stage_focus_in(self.snapshot())
     }
 
-    pub(super) fn stage_focus_in<'a>(scope: Option<&'a Scope>, view: SessionView<'a>) -> Option<&'a str> {
-        if let Some(scope @ Scope::Layer { .. }) = scope {
+    pub(super) fn stage_focus_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
+        if let Some(scope @ Scope::Layer { .. }) = self.surface.scope.as_ref() {
             let ResolvedScope::Layer { block, .. } = scope.resolve_in(view)? else { return None };
             return Some(block);
         }
-        view.window(Self::stage_tab_id(scope, view)?)?.focused_block_id()
+        self.stage_tab_entry_in(view)?.1.focused_block_id()
     }
 
     pub(crate) fn stage_lent_layers(&self, tab: &str) -> HashSet<&str> {
@@ -119,7 +128,7 @@ impl Workspace {
 
     pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<Tab> {
         match self.surface.scope {
-            None => self.shelf_tab().cloned(),
+            None => self.shelf_tab().filter(|_| self.main_tab_id() == Some(tab)).cloned(),
             Some(Scope::Tab(_)) => {
                 Some(crate::float_shelf::Tab::new(self.forward_connection()?, self.endpoint(), self.shown_id(), tab))
             }
@@ -129,6 +138,22 @@ impl Workspace {
 
     pub(crate) fn shelf_tab(&self) -> Option<&crate::float_shelf::Tab> {
         self.surface.float_shelf.accepted_tab().filter(|tab| self.current_control(tab.connection))
+    }
+
+    pub(super) fn sync_main_tab_shelf(&mut self) {
+        let view = self.displayed.snapshot();
+        let tab = self.surface.selected_tab_in(view).and_then(|id| {
+            let window = view.window(id)?;
+            let tab = Tab::new(
+                self.control_state.accepted_epoch(),
+                self.control_state.endpoint(),
+                self.displayed.shown_id(),
+                id,
+            );
+            self.surface.float_shelf.note_focus(&tab, window.raw());
+            Some(tab)
+        });
+        self.surface.float_shelf.accept_tab(tab);
     }
 
     pub(crate) fn move_float_shelf(
@@ -162,7 +187,7 @@ impl Workspace {
         let Some(block) = self.target_block() else { return true };
         let Some(metrics) = &self.surface.metrics else { return true };
         let unzoomed;
-        let placement = match self.snapshot().active_window() {
+        let placement = match self.stage_tab() {
             Some(w) if w.tiled_zoomed_block_id().is_some() || w.fullscreen_zoomed_block_id().is_some() => {
                 unzoomed = crate::split::place_window_unzoomed(w.raw(), self.surface.stage_area, self.gap());
                 &unzoomed
@@ -179,7 +204,7 @@ impl Workspace {
 
     // Fullscreen zoom hides the layer geometry without changing membership.
     pub fn floating_layer_id(&self, block: &str) -> Option<&str> {
-        let layers = self.snapshot().active_window()?.raw()["layers"].as_array()?;
+        let layers = self.floating_pane_tab(block)?.raw()["layers"].as_array()?;
         layers
             .iter()
             .filter(|layer| layer["kind"] != "tiled")
@@ -190,15 +215,20 @@ impl Workspace {
             .as_str()
     }
 
-    pub(crate) fn tiled_anchor(window: rex_core::view::Window<'_>) -> Option<String> {
+    fn floating_pane_tab(&self, block: &str) -> Option<rex_core::view::Window<'_>> {
+        if self.presenters.has_assignments() { self.snapshot().window_of(block) } else { self.stage_tab() }
+    }
+
+    pub fn tiled_anchor(&self, block: &str) -> Option<String> {
+        let window = self.floating_pane_tab(block)?;
         window.tiled_zoomed_block_id().map(str::to_owned).or_else(|| session::tab_anchor(window.raw()))
     }
 
     /// Moves a floating block back into the tiled layout beside a tiled sibling.
     pub fn unfloat_block(&mut self, block: &str) -> bool {
-        let Some(anchor) = self.snapshot().active_window().and_then(Self::tiled_anchor) else { return false };
+        let Some(anchor) = self.tiled_anchor(block) else { return false };
         self.selecting_focus();
-        self.call_ordered(
+        self.queue_focus_mutation(
             "session.move_block",
             json!({
                 "session_id": self.shown_id(),
@@ -230,7 +260,7 @@ impl Workspace {
                 "ratio": 0.5,
             }),
         );
-        self.call_ordered("session.focus_block", json!({"session_id": self.shown_id(), "block_id": block}));
+        self.queue_moved_pane_focus(window_id, block);
         true
     }
 }

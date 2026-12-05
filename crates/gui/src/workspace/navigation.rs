@@ -27,6 +27,10 @@ struct Intent {
 }
 
 impl Navigation {
+    pub(super) fn in_flight(&self) -> bool {
+        self.pending.is_some()
+    }
+
     fn cancel_pending(&mut self) {
         self.directions.clear();
         self.pending = None;
@@ -39,6 +43,7 @@ struct Pending {
     stamp: Stamp,
     intent: Intent,
     returning_from_hover: bool,
+    addressed: bool,
     // Dropping this prevents queued work from mutating the server or handing off a view.
     _live: oneshot::Sender<()>,
 }
@@ -356,6 +361,16 @@ impl Workspace {
     }
 
     fn navigation_origin(&self) -> Option<Location> {
+        if !self.main_stage_requires_address() {
+            return self.navigation_origin_ordinary();
+        }
+        if self.post_restore.is_some() {
+            return None;
+        }
+        self.navigation_origin_ordinary()
+    }
+
+    fn navigation_origin_ordinary(&self) -> Option<Location> {
         let here = self.location()?;
         (!self.was_destroyed()
             && self.last_direct_epoch() == self.accepted_epoch()
@@ -366,6 +381,13 @@ impl Workspace {
     }
 
     pub fn can_navigate(&self, forward: bool) -> bool {
+        if !self.main_stage_requires_address() {
+            return self.can_navigate_ordinary(forward);
+        }
+        self.presenter_history_target(if forward { Direction::Forward } else { Direction::Back }).is_some()
+    }
+
+    fn can_navigate_ordinary(&self, forward: bool) -> bool {
         self.navigation_origin().is_some()
             && !self.has_chosen_host_switch()
             && !self.is_switching()
@@ -384,6 +406,61 @@ impl Workspace {
     }
 
     fn advance_navigation(&mut self) {
+        if !self.main_stage_requires_address() {
+            return self.advance_navigation_ordinary();
+        }
+        self.advance_presenter_navigation();
+    }
+
+    fn presenter_history_target(&self, direction: Direction) -> Option<&Location> {
+        if self.main_window_input_pending() || self.navigation_origin().is_none() {
+            return None;
+        }
+        self.history.adjacent(direction, |place| {
+            place.session == self.shown_id() && self.surface_presents(super::presenters::Presenter::Main, &place.pane)
+        })
+    }
+
+    fn advance_presenter_navigation(&mut self) {
+        if self.focus_navigation.pending.is_some() {
+            return;
+        }
+        while let Some(intent) = self.focus_navigation.directions.pop_front() {
+            let Some(target) = self.presenter_history_target(intent.direction).cloned() else { continue };
+            let (Some(here), Some(tx)) = (self.navigation_origin(), self.ordered_tx.clone()) else { return };
+            self.supersede_navigation();
+            self.focus_navigation.sequence += 1;
+            let stamp = Stamp {
+                ticket: self.navigation,
+                sequence: self.focus_navigation.sequence,
+                incarnation: self.incarnation(),
+                connection: self.accepted_epoch(),
+            };
+            let (_live, live) = oneshot::channel();
+            let _sent = self.presenter_focus_order.track(stamp.connection);
+            if tx
+                .send(Ordered::Navigate(Navigate {
+                    stamp,
+                    here,
+                    step: Step::Replay(target),
+                    pick_origin: false,
+                    hover_return: None,
+                    direct_focus: None,
+                    live,
+                    _sent,
+                }))
+                .is_ok()
+            {
+                self.focus_navigation.pending =
+                    Some(Pending { stamp, intent, returning_from_hover: false, addressed: true, _live });
+            } else {
+                self.reset_navigation();
+            }
+            return;
+        }
+    }
+
+    fn advance_navigation_ordinary(&mut self) {
         if self.focus_navigation.pending.is_some() {
             return;
         }
@@ -450,7 +527,8 @@ impl Workspace {
                 }))
                 .is_ok()
             {
-                self.focus_navigation.pending = Some(Pending { stamp, intent, returning_from_hover, _live });
+                self.focus_navigation.pending =
+                    Some(Pending { stamp, intent, returning_from_hover, addressed: false, _live });
             } else {
                 self.reset_navigation();
             }
@@ -465,6 +543,7 @@ impl Workspace {
         };
         let intent = pending.intent;
         let returning_from_hover = pending.returning_from_hover;
+        let addressed = pending.addressed;
         let direction = intent.direction;
         let result = match update {
             Update::HoverNotShown(view) => {
@@ -501,12 +580,18 @@ impl Workspace {
                             if let Some(cursor) = cursor {
                                 self.focus_navigation.walk.returned_from_hover(cursor, place.clone());
                             }
-                        } else if let Err(error) = self.confirm_navigation(direction, cursor, Some(place.clone())) {
+                        } else if !addressed
+                            && let Err(error) = self.confirm_navigation(direction, cursor, Some(place.clone()))
+                        {
                             return self.navigation_failed(direction, None, error);
                         }
                         self.history.arrived(place, direction);
                         let done = if here {
                             self.on_view(view);
+                            if self.presenters.keeps_main_tab() && !returning_from_hover {
+                                self.choose_main_tab(&target.tab);
+                                self.sync_main_tab_shelf();
+                            }
                             None
                         } else {
                             self.install_switched_view(target.session, view, cx)
@@ -518,14 +603,14 @@ impl Workspace {
                         self.badge_front_changed(cx);
                         Ok(())
                     }
-                    Ok(Landing::Gone) if !returning_from_hover => self.skip_navigation(intent, cursor),
+                    Ok(Landing::Gone) if !returning_from_hover && !addressed => self.skip_navigation(intent, cursor),
                     Ok(Landing::Gone | Landing::MovedOn) => {
                         self.navigation_stopped(cursor.filter(|_| !returning_from_hover))
                     }
                     Err(error) => Err(error),
                 }
             }
-            Update::Skipped(_) if returning_from_hover => self.navigation_stopped(None),
+            Update::Skipped(_) if returning_from_hover || addressed => self.navigation_stopped(None),
             Update::Skipped(cursor) => self.skip_navigation(intent, cursor),
             Update::Empty => {
                 self.focus_navigation.walk.discard_unconfirmed_seed();
@@ -596,6 +681,9 @@ impl Workspace {
         self.note_recent_view();
         self.refresh_view();
         if control::is_outcome_unknown(&error) {
+            if let Some(focus) = self.expect_compound_focus() {
+                focus.finish_revision(Err(&error));
+            }
             self.refresh_sessions();
         }
         let name = match direction {

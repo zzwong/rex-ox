@@ -546,7 +546,7 @@ fn queued_undo_close_refuses_a_relative_focus_request() {
                 .unwrap()
         });
         reply_only(rt, peer, "behind-undo", "refused");
-        let Ordered::UndoClose { connection, navigation, sent, settled } = ordered.try_recv().unwrap() else {
+        let Ordered::UndoClose { connection, navigation, sent, settled, .. } = ordered.try_recv().unwrap() else {
             panic!("Undo Close wasn't queued");
         };
         assert!(ordered.try_recv().is_err());

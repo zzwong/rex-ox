@@ -123,7 +123,8 @@ impl Workspace {
     fn in_view(&self, session: &str, block: Option<&str>) -> bool {
         let Some(block) = block else { return false };
         session == self.shown_id()
-            && self.snapshot().window_of(block).and_then(|w| w.id()) == self.snapshot().active_window_id()
+            && self.snapshot().window_of(block).and_then(|w| w.id()) == self.main_tab_id()
+            && self.main_presents_for_attention(block)
     }
 
     pub(super) fn notify_activity(

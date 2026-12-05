@@ -20,7 +20,7 @@ impl Workspace {
             Some(binding) => Some(binding.block.clone()),
             // A transfer's browser opens only for the pane its action bound.
             None if purpose.transfers() => None,
-            None => self.focused_block(),
+            None => self.main_focused_block().map(str::to_owned),
         };
         let Some(block) = block else {
             self.toast("No pane to browse from", false);

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::UndoableClose;
+use super::{CloseOthers, UndoableClose};
 use crate::{
     attachments::Attachments,
     workspace::{
@@ -63,6 +63,39 @@ async fn next_request(peer: &mut TestPeer, wait: Duration) -> Value {
     })
     .await
     .expect("close transcript did not advance")
+}
+
+#[tokio::test]
+async fn bulk_close_rechecks_the_keeper_on_the_ordered_worker() {
+    for keeper in [None, Some("keeper-pane".to_owned())] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+        let connection = ctl.connection();
+        let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+        let (replies, mut results) = mpsc::unbounded_channel();
+        let (keep, victim, windows) = if keeper.is_some() {
+            // A peer moved the pane to keep. Its prior tab still has the victim.
+            (TAB, PANE, vec![tab(TAB, PANE), tab("elsewhere", "keeper-pane")])
+        } else {
+            ("vanished", TAB, vec![tab(TAB, PANE)])
+        };
+        let close = UndoableClose::other(CloseOthers { tab: keep.into(), pane: keeper }, SESSION, victim, connection);
+        let worker = tokio::spawn(async move { close.run(&replies, &attachments).await });
+        let call = next_request(&mut peer, Duration::from_secs(2)).await;
+        assert_eq!(call["method"], "session.attach");
+        peer.send(Message::text(
+            json!({"type":"response", "id":call["id"], "payload":{
+                "view":{"session_id":SESSION, "revision":3, "active_window_id":TAB, "windows":windows}
+            }})
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(2), worker).await.unwrap().unwrap();
+        assert!(matches!(results.try_recv(), Ok(Msg::Status(error)) if error.contains("no longer in place")));
+        assert!(timeout(Duration::from_millis(100), peer.next()).await.is_err(), "no close or destroy can be sent");
+        ctl.close();
+    }
 }
 
 async fn last_tab_close(change: BetweenReads) {

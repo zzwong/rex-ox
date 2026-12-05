@@ -24,6 +24,32 @@ fn native_presenter_paints_the_parked_tab() {
 }
 
 #[test]
+fn pane_drop_uses_the_surface_tab_with_a_presenter_open() {
+    with_test_workspace(module_path!(), "pane_drop_uses_the_surface_tab_with_a_presenter_open", |main, cx| {
+        main.update(cx, |ws, _, cx| {
+            show_test_snapshot(ws, view());
+            ws.open_test_presenter("other", cx);
+            let key = SurfaceKey::Presenter(ws.presented_tab("other").unwrap());
+            assert_eq!(ws.snapshot().active_window_id(), Some("main"));
+            assert_eq!(
+                ws.with_surface(key, |ws| ws
+                    .pane_drop_tab_in(ws.snapshot())
+                    .and_then(|tab| tab.id())
+                    .map(str::to_owned)),
+                Some(Some("other".into()))
+            );
+            let mut peer = view();
+            peer["revision"] = json!(2);
+            peer["active_window_id"] = json!("other");
+            assert!(ws.apply_view(peer));
+            assert_eq!(ws.snapshot().active_window_id(), Some("other"));
+            assert_eq!(ws.pane_drop_tab_in(ws.snapshot()).and_then(|tab| tab.id()), Some("main"));
+        })
+        .unwrap();
+    });
+}
+
+#[test]
 fn parked_output_does_not_invalidate_the_link_main_still_shows() {
     with_test_workspace(module_path!(), "parked_output_does_not_invalidate_the_link_main_still_shows", |main, cx| {
         let workspace = main

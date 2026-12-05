@@ -21,11 +21,15 @@ const SELECT: &str = "session.focus_window";
 const MOVE: &str = "session.move_block";
 const FLOAT: &str = "session.float_block";
 
-fn destination<'v>(view: SessionView<'v>, source: &str, recent: impl Iterator<Item = &'v Location>) -> Option<&'v str> {
-    let active = view.active_window()?.id()?;
+fn destination<'v>(
+    view: SessionView<'v>,
+    stage: &str,
+    source: &str,
+    recent: impl Iterator<Item = &'v Location>,
+) -> Option<&'v str> {
     view.window(source)?;
-    if source != active {
-        return Some(active);
+    if source != stage {
+        return view.window(stage)?.id();
     }
     if let Some(tab) = recent
         .filter(|visit| Some(visit.session.as_str()) == view.session_id() && visit.tab != source)
@@ -722,6 +726,10 @@ struct Running {
 }
 
 impl Workspace {
+    pub(super) fn float_tab_in_progress(&self) -> bool {
+        self.float_tab.running.is_some()
+    }
+
     fn float_tab_blocked(&self) -> bool {
         self.was_destroyed()
             || self.is_switching()
@@ -732,7 +740,7 @@ impl Workspace {
             || self.ordered_tx.as_ref().is_some_and(|tx| tx.pane_drop_pending())
             || self.pending_pane_focus().is_some()
             || self.local_pane_focus.as_ref().is_some_and(|focus| focus.unanswered())
-            || self.focus_order.pending(self.accepted_epoch())
+            || self.focus_request_pending(self.accepted_epoch())
     }
 
     fn plan_float_tab(&self, source: Option<&str>) -> Result<Plan, &'static str> {
@@ -754,11 +762,13 @@ impl Workspace {
         if view.session_id() != Some(self.shown_id()) || view.raw()["revision"].as_u64() != Some(self.view_floor()) {
             return Err("The shown tabs aren't up to date.");
         }
-        let source = source.or_else(|| view.active_window_id()).ok_or("There is no tab to float.")?;
+        let stage = self.main_tab_id().ok_or("There is no tab to float.")?;
+        let source = source.unwrap_or(stage);
         if view.window(source).is_none() {
             return Err("This tab is no longer available.");
         }
-        let destination = destination(view, source, self.history.recent()).ok_or("This is the session's only tab.")?;
+        let destination =
+            destination(view, stage, source, self.history.recent()).ok_or("This is the session's only tab.")?;
         let targets = Targets::eligible(view, source, destination)?;
         if targets.pane_closed(self) {
             return Err("One of the panes is closing.");

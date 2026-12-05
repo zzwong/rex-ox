@@ -40,6 +40,17 @@ pub(super) enum Ordered {
         completed: Option<FocusCompletion>,
         ignore_missing: bool,
     },
+    #[cfg(any(test, feature = "terminal-bench"))]
+    PostRestoreView {
+        token: super::PresenterToken,
+        connection: u64,
+        session: String,
+    },
+    BindingKey {
+        key: rex_core::input::DeferredFocusKey,
+        answered: oneshot::Receiver<bool>,
+        focus: FocusCompletion,
+    },
     KeyAfterFocus {
         key: rex_core::input::DeferredFocusKey,
         sent: oneshot::Sender<()>,
@@ -47,16 +58,17 @@ pub(super) enum Ordered {
     },
     PanePaste(image_paste::QueuedPaste),
     PaneWrite(pane_write::PaneWrite),
-    Close(crate::closing::UndoableClose),
-    MoveTab(move_tab::MoveTab),
-    TransferTab(transfer_tab::TransferTab),
+    Close(crate::closing::UndoableClose, Option<FocusCompletion>),
+    MoveTab(move_tab::MoveTab, Option<FocusCompletion>),
+    TransferTab(transfer_tab::TransferTab, Option<FocusCompletion>),
     Navigate(navigation::Navigate),
     NewShell {
         connection: u64,
         session: String,
         method: &'static str,
         has_command: bool,
-        create: std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<u64>>> + Send>>,
+        create: super::shell_creation::CreateShell,
+        pick: Option<u64>,
         settled: oneshot::Sender<()>,
         completed: FocusCompletion,
     },
@@ -65,6 +77,7 @@ pub(super) enum Ordered {
         navigation: u64,
         sent: oneshot::Sender<()>,
         settled: watch::Sender<()>,
+        focus: Option<FocusCompletion>,
     },
     /// Move Pane to New Tab, whose calls each need the one before's answer.
     MoveToNewTab {
@@ -72,6 +85,7 @@ pub(super) enum Ordered {
         session: String,
         block: String,
         create: anyhow::Result<session::create::Creation<session::create::NewWindow>>,
+        focus: Option<FocusCompletion>,
     },
     /// Move into Current Tab: every pane of one tab into another, in order.
     MoveIntoCurrentTab {
@@ -79,7 +93,50 @@ pub(super) enum Ordered {
         session: String,
         blocks: Vec<String>,
         anchor: String,
+        focus: Option<FocusCompletion>,
     },
+}
+
+/// Addressed requests rely on the server to validate their IDs, not its current focus.
+pub(super) fn uses_server_focus(method: &str, payload: &Value) -> bool {
+    match method {
+        "session.focus_direction"
+        | "session.focus_next_pane"
+        | "session.focus_previous_pane"
+        | "session.focus_next_window"
+        | "session.focus_previous_window" => true,
+        "session.zoom_block" => payload["block_id"].is_null(),
+        "session.new_layer" => payload["window_id"].is_null(),
+        "session.new_split" => payload["anchor_id"].is_null(),
+        _ => false,
+    }
+}
+
+/// A presenter boundary retires the old route, even if it closes before work resumes.
+#[derive(Clone)]
+pub(super) struct FocusRoute(Arc<Mutex<bool>>);
+
+impl Default for FocusRoute {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(true)))
+    }
+}
+
+impl FocusRoute {
+    pub(super) fn submit<T>(route: Option<Self>, request: impl FnOnce() -> T) -> Option<T> {
+        match route {
+            Some(route) => {
+                let live = route.0.lock().unwrap();
+                live.then(request)
+            }
+            None => Some(request()),
+        }
+    }
+}
+
+struct Queued {
+    job: Ordered,
+    route: Option<FocusRoute>,
 }
 
 pub(super) fn focus_target_gone(error: &anyhow::Error) -> bool {
@@ -109,7 +166,8 @@ const MAX_PANE_WRITE_BYTES: usize = 1 << 20;
 
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<Ordered>,
+    jobs: VecDeque<Queued>,
+    focus_route: FocusRoute,
     pane_drop_active: bool,
     pane_write_bytes: usize,
     pane_write_overflow: bool,
@@ -122,12 +180,12 @@ struct Queue {
 impl Queue {
     fn cancel_drag(&mut self, gesture: &Gesture) {
         gesture.cancel();
-        self.jobs.retain(|job| !matches!(job, Ordered::DragResize(update) if update.gesture == *gesture));
+        self.jobs.retain(|queued| !matches!(&queued.job, Ordered::DragResize(update) if update.gesture == *gesture));
     }
 
-    fn pop(&mut self) -> Option<Ordered> {
+    fn pop(&mut self) -> Option<Queued> {
         let job = self.jobs.pop_front()?;
-        if let Ordered::PaneWrite(write) = &job {
+        if let Ordered::PaneWrite(write) = &job.job {
             self.pane_write_bytes -= write.size();
             if self.pane_write_bytes == 0 {
                 self.pane_write_overflow = false;
@@ -181,8 +239,8 @@ impl OrderedTx {
             if next.gesture.is_cancelled() {
                 return Err(mpsc::error::SendError(job));
             }
-            if let Some(i) = queue.jobs.iter().rposition(|job| {
-                matches!(job, Ordered::DragResize(old)
+            if let Some(i) = queue.jobs.iter().rposition(|queued| {
+                matches!(&queued.job, Ordered::DragResize(old)
                     if old.generation == next.generation && old.session == next.session
                         && old.window == next.window && old.target == next.target)
             }) {
@@ -190,9 +248,28 @@ impl OrderedTx {
                 queue.jobs.remove(i);
             }
         }
-        queue.jobs.push_back(job);
+        let route = match &job {
+            Ordered::Call(method, payload) | Ordered::RemoteCall(_, method, payload) => {
+                uses_server_focus(method, payload)
+            }
+            Ordered::Focus { method, payload, .. } => uses_server_focus(method, payload),
+            _ => false,
+        }
+        .then(|| queue.focus_route.clone());
+        queue.jobs.push_back(Queued { job, route });
         self.notify(&mut queue);
         Ok(())
+    }
+
+    pub(super) fn focus_route(&self) -> FocusRoute {
+        self.queue.lock().unwrap().focus_route.clone()
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn invalidate_focus_route(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        let retired = std::mem::take(&mut queue.focus_route);
+        *retired.0.lock().unwrap() = false;
     }
 
     pub(super) fn queue_pane_write(
@@ -218,11 +295,11 @@ impl OrderedTx {
         }
         let job = job();
         let added = match queue.jobs.back_mut() {
-            Some(Ordered::PaneWrite(last)) => last.append(job),
+            Some(Queued { job: Ordered::PaneWrite(last), .. }) => last.append(job),
             _ => Err(job),
         };
         if let Err(job) = added {
-            queue.jobs.push_back(Ordered::PaneWrite(job));
+            queue.jobs.push_back(Queued { job: Ordered::PaneWrite(job), route: None });
         }
         queue.pane_write_bytes += charge;
         self.notify(&mut queue);
@@ -237,7 +314,7 @@ impl OrderedTx {
 
     pub(super) fn pane_drop_pending(&self) -> bool {
         let queue = self.queue.lock().unwrap();
-        queue.pane_drop_active || queue.jobs.iter().any(|job| matches!(job, Ordered::PaneDrop(_)))
+        queue.pane_drop_active || queue.jobs.iter().any(|queued| matches!(queued.job, Ordered::PaneDrop(_)))
     }
 
     pub(super) fn serial(&self) -> u64 {
@@ -253,7 +330,7 @@ impl OrderedTx {
     }
 
     pub(super) fn retain_drags(&self, mut valid: impl FnMut(&crate::drag_resize::DragUpdate) -> bool) {
-        self.queue.lock().unwrap().jobs.retain(|job| match job {
+        self.queue.lock().unwrap().jobs.retain(|queued| match &queued.job {
             Ordered::DragResize(update) if !valid(update) => {
                 update.gesture.cancel();
                 false
@@ -267,13 +344,13 @@ impl OrderedRx {
     async fn recv<T>(
         &mut self,
         submit_drag: impl Fn(&crate::drag_resize::DragUpdate) -> T,
-    ) -> Option<(Ordered, Option<T>)> {
+    ) -> Option<(Queued, Option<T>)> {
         loop {
             let next = {
                 let mut queue = self.queue.lock().unwrap();
                 queue.pop().map(|job| {
                     // Replacement and scope invalidation must see every resize until it is sent.
-                    let answer = match &job {
+                    let answer = match &job.job {
                         Ordered::DragResize(update) => update.gesture.submit_if_live(|| {
                             #[cfg(test)]
                             if let Some(before_submit) = self.before_drag_submit.take() {
@@ -304,7 +381,7 @@ impl OrderedRx {
     fn discard_pane_input(&self, failed: FailedPaneInput) {
         let pane = Arc::new(failed);
         let mut check = None;
-        for job in &mut self.queue.lock().unwrap().jobs {
+        for Queued { job, .. } in &mut self.queue.lock().unwrap().jobs {
             if let Ordered::KeyAfterFocus { key, discard, .. } = job {
                 match key.target(pane.connection, &pane.session) {
                     Some(QueuedKeyTarget::Pane(block)) if block == pane.block => discard.certain = true,
@@ -336,6 +413,7 @@ impl OrderedRx {
             .lock()
             .unwrap()
             .pop()
+            .map(|queued| queued.job)
             .ok_or_else(|| if self.wake.is_closed() { TryRecvError::Disconnected } else { TryRecvError::Empty })
     }
 }
@@ -435,7 +513,7 @@ pub(super) async fn run_ordered(
     control_id: u64,
 ) {
     let mut stall = Stall::default();
-    while let Some((job, answer)) = rx
+    while let Some((Queued { job, route }, answer)) = rx
         .recv(|update| {
             let (method, payload) = update.request();
             (method, worker.request_on_connection(update.generation, method, payload))
@@ -444,12 +522,16 @@ pub(super) async fn run_ordered(
     {
         let (method, result, report_error) = match job {
             Ordered::Call(method, payload) => {
-                let result = worker.call(&method, payload).await;
-                (method, result, false)
+                let Some(answer) = FocusRoute::submit(route, || worker.request(&method, payload)) else { continue };
+                (method, answer.await, false)
             }
             Ordered::RemoteCall(connection, method, payload) => {
-                let result = worker.call_on_connection(connection, &method, payload).await;
-                (method, result, false)
+                let Some(answer) =
+                    FocusRoute::submit(route, || worker.request_on_connection(connection, &method, payload))
+                else {
+                    continue;
+                };
+                (method, answer.await, false)
             }
             Ordered::DragResize(update) => {
                 let Some((method, answer)) = answer else { continue };
@@ -494,12 +576,55 @@ pub(super) async fn run_ordered(
                 ("block.method".to_owned(), result, false)
             }
             Ordered::Focus { connection, method, payload, sent, completed, ignore_missing } => {
-                let answer = worker.request_on_connection(connection, method, payload);
-                let _ = sent.send(());
+                let Some(answer) =
+                    FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
+                else {
+                    continue;
+                };
+                let presenter = completed.as_ref().is_some_and(|focus| focus.read.is_some());
+                // A script can change focus any time before it finishes running.
+                let script = if presenter && method == "client.action" {
+                    Some(sent)
+                } else {
+                    let _ = sent.send(());
+                    None
+                };
                 let result = answer.await;
-                let reported = completed.is_some_and(|completed| completed.finish(&result, &worker, &replies));
+                let reported = if let Some(completed) = completed {
+                    if presenter {
+                        completed.finish_presenter(method, &result, &worker, &replies).await
+                    } else {
+                        completed.finish(&result, &worker, &replies)
+                    }
+                } else {
+                    false
+                };
+                if let Some(sent) = script {
+                    let _ = sent.send(());
+                }
                 let report = !reported && (!ignore_missing || !result.as_ref().is_err_and(focus_target_gone));
                 (method.to_owned(), result, report)
+            }
+            #[cfg(any(test, feature = "terminal-bench"))]
+            Ordered::PostRestoreView { token, connection, session } => {
+                // Read after the ordered mutations, not from a view already in flight at Restore.
+                let view = worker
+                    .call_on_connection(connection, "session.view", json!({"session_id": session}))
+                    .await
+                    .ok()
+                    .map(session::unwrap_view)
+                    .filter(|view| {
+                        view["revision"].is_u64()
+                            && rex_core::view::SessionView::of(view).supersedes(&session, 0)
+                            && matches!(view.get("windows"), Some(Value::Array(_) | Value::Null))
+                    });
+                let _ = replies.send(Msg::PostRestoreView { token, control_id, connection, session, view });
+                continue;
+            }
+            Ordered::BindingKey { key, answered, focus } => {
+                key.send().await;
+                focus.observe(&worker, &replies, answered.await == Ok(false)).await;
+                continue;
             }
             Ordered::KeyAfterFocus { key, sent, discard, .. } => {
                 // Keep a discarded key's receipt in order so later focus cannot pass surviving input.
@@ -523,25 +648,43 @@ pub(super) async fn run_ordered(
                 }
                 continue;
             }
-            Ordered::MoveTab(job) => {
-                job.run(&worker).await;
+            Ordered::MoveTab(job, focus) => {
+                let unknown = job.run(&worker).await;
+                if let Some(focus) = focus {
+                    focus.observe(&worker, &replies, unknown).await;
+                }
                 continue;
             }
-            Ordered::TransferTab(job) => {
-                job.run(&worker, &replies, control_id).await;
+            Ordered::TransferTab(job, focus) => {
+                let unknown = job.run(&worker, &replies, control_id).await;
+                if let Some(focus) = focus {
+                    focus.observe(&worker, &replies, unknown).await;
+                }
                 continue;
             }
-            Ordered::Close(close) => {
-                close.run(&replies, &attachments).await;
+            Ordered::Close(close, focus) => {
+                let unknown = close.run(&replies, &attachments).await;
+                if let Some(focus) = focus {
+                    focus.observe(&worker, &replies, unknown).await;
+                }
                 continue;
             }
             Ordered::Navigate(job) => {
                 job.run(&attachments, &replies).await;
                 continue;
             }
-            Ordered::NewShell { connection, session, method, has_command, create, settled, completed } => {
-                let result = create.await;
-                completed.finish_revision(result.as_ref().copied());
+            Ordered::NewShell { connection, session, method, has_command, create, pick, settled, completed } => {
+                let Some(result) = create.await else { continue };
+                let revision = result.as_ref().map(|created| created.revision);
+                if matches!(revision, Ok(None)) && completed.read.is_some() {
+                    completed.observe(&worker, &replies, false).await;
+                } else {
+                    completed.finish_revision(revision);
+                }
+                if let Some(navigation) = pick {
+                    let created = result.as_ref().ok().and_then(|r| r.window_id.clone().zip(r.revision));
+                    let _ = replies.send(Msg::MainTabCreated { control_id, connection, navigation, created });
+                }
                 if let Err(error) = result {
                     let notice = if session::create::is_create_unconfirmed(&error)
                         && let Some(thing) = super::CreatedThing::for_method(method)
@@ -557,11 +700,14 @@ pub(super) async fn run_ordered(
                 let _ = settled.send(());
                 continue;
             }
-            Ordered::UndoClose { connection, navigation, sent, settled } => {
+            Ordered::UndoClose { connection, navigation, sent, settled, focus } => {
                 if let Ok(mut attach) = attachments.begin(connection).await {
                     let answer = worker.request_on_connection(connection, session::close::UNDO_METHOD, json!({}));
                     let _ = sent.send(());
                     let result = answer.await;
+                    if let Some(focus) = focus {
+                        focus.observe(&worker, &replies, result.as_ref().is_err_and(control::is_outcome_unknown)).await;
+                    }
                     let outcome = match result {
                         Err(e) if control::is_unanswered(&e) => stall.toast("Undo Close", &e).map(UndoOutcome::Failed),
                         result => {
@@ -580,11 +726,14 @@ pub(super) async fn run_ordered(
                 }
                 continue;
             }
-            Ordered::MoveToNewTab { connection, session, block, create } => {
+            Ordered::MoveToNewTab { connection, session, block, create, focus } => {
                 let moved = match create {
                     Ok(create) => session::move_to_new_window(&worker, connection, &session, &block, create).await,
                     Err(error) => Err(error),
                 };
+                if let Some(focus) = focus {
+                    focus.observe(&worker, &replies, moved.as_ref().is_err_and(control::is_outcome_unknown)).await;
+                }
                 if moved.as_ref().is_err_and(session::create::is_create_unconfirmed) {
                     reconcile_view(&worker, control_id, connection, session, &replies);
                 }
@@ -608,8 +757,11 @@ pub(super) async fn run_ordered(
                 }
                 continue;
             }
-            Ordered::MoveIntoCurrentTab { connection, session, blocks, anchor } => {
+            Ordered::MoveIntoCurrentTab { connection, session, blocks, anchor, focus } => {
                 let moved = session::move_into_window(&worker, connection, &session, &blocks, &anchor).await;
+                if let Some(focus) = focus {
+                    focus.observe(&worker, &replies, moved.as_ref().is_err_and(control::is_outcome_unknown)).await;
+                }
                 let msg = match moved {
                     Err(e) if control::is_unanswered(&e) => stall.toast("Move into Current Tab", &e),
                     Err(e) => Some(format!("Couldn't move the panes here: {e:#}")),
@@ -648,6 +800,14 @@ impl Workspace {
     /// and a failure shows as a toast.
     pub fn call(&self, method: &str, payload: Value) {
         let Some(ctl) = self.installed_control().cloned() else { return };
+        let route = if uses_server_focus(method, &payload) {
+            if self.main_stage_requires_address() {
+                return;
+            }
+            self.ordered_tx.as_ref().map(OrderedTx::focus_route)
+        } else {
+            None
+        };
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         // Keep menu and keyboard reorders on their usual RPC path while making
         // an in-flight reorder visible to the transfer eligibility check.
@@ -655,8 +815,18 @@ impl Workspace {
         let connection = self.remote_control.dispatch_connection();
         self.rt.spawn(async move {
             let result = match connection {
-                Some(connection) => ctl.call_on_connection(connection, &method, payload).await,
-                None => ctl.call(&method, payload).await,
+                Some(connection) => {
+                    let Some(answer) =
+                        FocusRoute::submit(route, || ctl.request_on_connection(connection, &method, payload))
+                    else {
+                        return;
+                    };
+                    answer.await
+                }
+                None => {
+                    let Some(answer) = FocusRoute::submit(route, || ctl.request(&method, payload)) else { return };
+                    answer.await
+                }
             };
             if let Err(e) = result {
                 let _ = tx.send(Msg::Status(format!("{method}: {e:#}")));
@@ -670,6 +840,9 @@ impl Workspace {
 
     /// Like `call`, but in order with the other ordered calls.
     pub fn call_ordered(&self, method: &str, payload: Value) {
+        if self.main_stage_requires_address() && uses_server_focus(method, &payload) {
+            return;
+        }
         if let Some(tx) = &self.ordered_tx {
             let job = match self.remote_control.dispatch_connection() {
                 Some(connection) => Ordered::RemoteCall(connection, method.to_owned(), payload),

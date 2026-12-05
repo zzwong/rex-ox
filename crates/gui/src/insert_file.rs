@@ -26,7 +26,7 @@ impl FileChoice {
             && ws.file_target_ready()
             && self.target.is_current(ws)
             && ws.current_control(self.target.connection)
-            && self.tab.as_deref() == ws.snapshot().active_window_id()
+            && self.tab.as_deref() == ws.main_tab_id()
             && self.focused.as_deref() == ws.chosen_pane()
     }
 }
@@ -51,6 +51,7 @@ impl Workspace {
         !self.is_switching()
             && self.switches.host.is_none()
             && self.last_direct_epoch() == self.accepted_epoch()
+            && !self.main_tab_creation_pending()
             && self.pending_pane_focus().is_none_or(|focus| focus.block.is_some() && !focus.unanswered())
     }
 
@@ -75,7 +76,8 @@ impl Workspace {
             return;
         }
         let focused = self.chosen_pane().map(str::to_owned);
-        let target = self.pane_paste_target(self.surface.target.clone().or_else(|| focused.clone()));
+        let block = self.surface.target.clone().or_else(|| focused.clone());
+        let target = if self.has_presenter_windows() && block.is_none() { None } else { self.pane_paste_target(block) };
         let Some(target) = target.filter(|_| self.file_target_ready()) else {
             self.insert_file_notice("Insert File needs a live terminal pane that isn't switching.", cx);
             return;
@@ -84,7 +86,7 @@ impl Workspace {
             origin: cx.entity_id(),
             target,
             navigation: self.navigation,
-            tab: self.snapshot().active_window_id().map(str::to_owned),
+            tab: self.main_tab_id().map(str::to_owned),
             focused,
             retired: Cell::new(false),
         });

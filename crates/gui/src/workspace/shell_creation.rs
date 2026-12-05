@@ -1,13 +1,83 @@
 use gpui_kit::Context;
-use rex_core::session;
-use serde_json::json;
+use rex_core::session::{
+    self,
+    create::{Direction, NewLayer, NewSplit, NewWindow, Side},
+};
+use serde_json::{Value, json};
 
-use super::{Ordered, Workspace, shell_creation_error};
+use super::{Ordered, Workspace, ordered_queue::FocusRoute, shell_creation_error};
+
+pub(super) type CreateShell =
+    std::pin::Pin<Box<dyn Future<Output = Option<anyhow::Result<session::create::ShellCreated>>> + Send>>;
+
+pub(super) enum ShellPlace {
+    Tab,
+    Split(Direction, Side),
+    Floating,
+}
 
 #[cfg(test)]
 mod tests;
 
+pub(super) struct MainTabCreation {
+    scope: super::ShownCommandTarget,
+    navigation: u64,
+    created: Option<(String, u64)>,
+}
+
+impl MainTabCreation {
+    fn is_current(&self, ws: &Workspace) -> bool {
+        self.navigation == ws.navigation && self.scope.is_current(ws) && ws.presenters.keeps_main_tab()
+    }
+}
+
 impl Workspace {
+    pub(super) fn main_tab_creation_pending(&self) -> bool {
+        self.surface.main_tab_creation.as_ref().is_some_and(|choice| choice.is_current(self))
+    }
+
+    pub(super) fn confirm_main_tab_creation(&mut self, navigation: u64, created: Option<(String, u64)>) {
+        if !self
+            .surface
+            .main_tab_creation
+            .as_ref()
+            .is_some_and(|choice| choice.navigation == navigation && choice.is_current(self))
+        {
+            return;
+        }
+        let Some(created) = created else {
+            self.surface.main_tab_creation = None;
+            return;
+        };
+        self.surface.main_tab_creation.as_mut().unwrap().created = Some(created);
+        if self.reconcile_main_tab_creation() {
+            self.sync_main_tab_shelf();
+        } else if self.surface.main_tab_creation.is_some() {
+            self.refresh_view();
+        }
+    }
+
+    pub(super) fn reconcile_main_tab_creation(&mut self) -> bool {
+        let Some(choice) = self.surface.main_tab_creation.take().filter(|choice| choice.is_current(self)) else {
+            return false;
+        };
+        let Some((tab, revision)) = &choice.created else {
+            self.surface.main_tab_creation = Some(choice);
+            return false;
+        };
+        if self.snapshot().revision() < *revision {
+            self.surface.main_tab_creation = Some(choice);
+            return false;
+        }
+        if self.snapshot().window(tab).is_none() {
+            return false;
+        }
+        self.choose_main_tab(tab);
+        self.sidebar_swipe.reset();
+        self.local_pane_focus = None;
+        true
+    }
+
     /// Makes a session to show after the last one closed. Every window
     /// showing that session gets here at once, and the server lets two
     /// sessions share a label, so each window creates one and then all keep
@@ -79,12 +149,52 @@ impl Workspace {
     }
 
     /// Makes a new shell in the source pane's directory when known.
-    pub(super) fn call_beside_focus<T: session::create::ShellCreate + 'static>(
+    pub(super) fn call_beside_focus(&mut self, place: ShellPlace, cx: &mut Context<Self>) {
+        let addressed = self.main_stage_requires_address();
+        match place {
+            ShellPlace::Tab => self.queue_shell(NewWindow::new(self.shown_id(), Value::Null), false, cx),
+            ShellPlace::Split(direction, side) => {
+                let mut split = NewSplit::new(self.shown_id(), Value::Null, direction, side);
+                split.focus = Some(true);
+                split.anchor_id = if addressed {
+                    let Some(block) = self.displayed_command_block() else { return };
+                    Some(block)
+                } else {
+                    self.target_block()
+                };
+                let implicit = split.anchor_id.is_none();
+                self.queue_shell(split, implicit, cx);
+            }
+            ShellPlace::Floating => {
+                let window_id = if addressed {
+                    let Some(tab) = self.main_tab_id().filter(|tab| self.presented_tab(tab).is_none()) else { return };
+                    Some(tab.to_owned())
+                } else {
+                    None
+                };
+                let implicit = window_id.is_none();
+                self.queue_shell(
+                    NewLayer {
+                        session_id: self.shown_id().to_owned(),
+                        layout: Value::Null,
+                        bounds: [0.15, 0.12, 0.7, 0.72],
+                        window_id,
+                        focus: Some(true),
+                    },
+                    implicit,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn queue_shell<T: session::create::ShellCreate + 'static>(
         &mut self,
         input: T,
+        implicit: bool,
         cx: &mut Context<Self>,
     ) {
-        self.selecting_focus();
+        let navigation = self.selecting_focus();
         let connection = self.accepted_epoch();
         let Some((tx, ctl)) =
             self.ordered_tx.clone().zip(self.installed_control()).filter(|_| self.current_control(connection))
@@ -99,19 +209,38 @@ impl Workspace {
         let argv = self.startup_argv(self.endpoint());
         let has_command = argv.is_some();
         let session = input.session_id().to_owned();
+        let route = implicit.then(|| tx.focus_route());
         let create = ctl.prepare_creation(connection).map(|action| action.with(input));
-        let create = Box::pin(async move { create?.shell_revision(source.as_deref(), argv.as_deref()).await });
+        let create = Box::pin(async move {
+            let create = match create {
+                Ok(create) => create.prepare_shell(source.as_deref(), argv.as_deref()).await,
+                Err(error) => return Some(Err(error)),
+            };
+            let answer = FocusRoute::submit(route, || create.request_shell_created())?;
+            Some(answer.await)
+        });
+        let pick = if T::METHOD == "session.new_window" && self.presenters.keeps_main_tab() {
+            self.surface.main_tab_creation =
+                self.shown_command_target().map(|scope| MainTabCreation { scope, navigation, created: None });
+            self.surface.main_tab_creation.as_ref().map(|_| navigation)
+        } else {
+            None
+        };
         let settled = self.focus_order.track(connection);
         let completed = self.expect_pane_focus(None, None);
-        let _ = tx.send(Ordered::NewShell {
+        let queued = tx.send(Ordered::NewShell {
             connection,
             session,
             method: T::METHOD,
             has_command,
             create,
+            pick,
             settled,
             completed,
         });
+        if queued.is_err() && pick.is_some() {
+            self.surface.main_tab_creation = None;
+        }
     }
 
     pub(super) fn refresh_unconfirmed_tab(&mut self, session: &str) {

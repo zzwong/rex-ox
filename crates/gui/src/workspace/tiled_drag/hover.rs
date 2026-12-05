@@ -287,6 +287,10 @@ impl Workspace {
     }
 
     fn hover_pill(&self, capture: &Capture) -> Option<String> {
+        // Hover switches are temporary server focus changes, not main-window tab choices.
+        if self.presenters.keeps_main_tab() {
+            return None;
+        }
         let PaneDropStripHit::Tab(id) = self.pane_drop_strip_hit(capture.active_pointer()?)? else { return None };
         (self.pane_drop_capabilities().focus_window
             && (id == capture.window || self.cross_tab_tile_drop_supported())
@@ -364,9 +368,8 @@ impl Workspace {
         let Some(Drag::Tiled(capture)) = &self.surface.drag else { return false };
         // Freeze the submission before deciding if an undo is necessary.
         capture.hover.stop();
-        let view = self.snapshot();
         let restore = self.tiled_capture_current(capture)
-            && view.active_window_id().is_some_and(|active| {
+            && self.main_tab_id().is_some_and(|active| {
                 capture.hover.can_restore(&capture.window, active, self.navigation == capture.navigation)
             });
         let request = restore.then(|| Focus::new(capture, capture.hover.pending_origin(), capture.window.clone()));

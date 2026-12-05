@@ -63,7 +63,7 @@ impl Destination {
 }
 
 impl MoveTab {
-    pub(super) async fn run(self, ctl: &Control) {
+    pub(super) async fn run(self, ctl: &Control) -> bool {
         let result = transfer(
             &self.session,
             &self.tab,
@@ -72,7 +72,9 @@ impl MoveTab {
             |input| async move { self.create?.with(input).session_id().await },
         )
         .await;
+        let unknown = result.as_ref().is_err_and(rex_core::control::is_outcome_unknown);
         let _ = self.done.send(result);
+        unknown
     }
 }
 
@@ -93,7 +95,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if self.snapshot().active_window_id() == Some(&tab) {
+        let moves_stage = self.main_tab_id() == Some(&tab);
+        if moves_stage {
             self.selecting_focus();
         }
         let (done, receipt) = oneshot::channel();
@@ -110,7 +113,8 @@ impl Workspace {
             create,
             done,
         };
-        if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::MoveTab(job)).is_ok()) {
+        let focus = moves_stage.then(|| self.expect_compound_focus()).flatten();
+        if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::MoveTab(job, focus)).is_ok()) {
             self.toast("Couldn't move the tab: not connected", true);
             cx.notify();
             return;

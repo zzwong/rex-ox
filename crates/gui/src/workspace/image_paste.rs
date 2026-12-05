@@ -295,7 +295,7 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
-        if !self.surface.key.allows_stage_input() {
+        if !self.surface.key.allows_stage_input() || self.main_window_input_pending() {
             return;
         }
         if self.has_presenter_windows() {

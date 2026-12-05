@@ -1379,7 +1379,7 @@ impl Workspace {
 
     fn pill_infos(&self) -> Vec<PillInfo> {
         let snapshot = self.snapshot();
-        let active = snapshot.active_window_id().unwrap_or_default();
+        let active = self.main_tab_id().unwrap_or_default();
         let now = Instant::now();
         session::windows(snapshot.raw())
             .enumerate()

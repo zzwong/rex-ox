@@ -592,10 +592,10 @@ impl Workspace {
                 let block = self.float_target(f);
                 Some(BtnHit {
                     key: key.to_owned(),
+                    enabled: self.float_button_enabled(btn, &block),
                     block,
                     btn,
                     bounds,
-                    enabled: self.float_button_enabled(btn),
                     float: true,
                 })
             }
@@ -619,16 +619,18 @@ impl Workspace {
     pub(crate) fn float_button_cursors(
         &self,
         frame: Bounds<Pixels>,
+        float: &Float,
     ) -> impl Iterator<Item = (Bounds<Pixels>, CursorStyle)> {
+        let block = self.float_target(float);
         self.float_header_layout(bar(frame), true).buttons.into_iter().map(move |(btn, bounds)| {
-            let cursor = if self.float_button_enabled(btn) { CursorStyle::PointingHand } else { CursorStyle::Arrow };
+            let cursor =
+                if self.float_button_enabled(btn, &block) { CursorStyle::PointingHand } else { CursorStyle::Arrow };
             (bounds.intersect(&frame), cursor)
         })
     }
 
-    fn float_button_enabled(&self, btn: HeaderBtn) -> bool {
-        let has_target = btn != HeaderBtn::Dock || self.stage_tab().and_then(Self::tiled_anchor).is_some();
-        has_target && self.surface.key.allows_stage_input()
+    fn float_button_enabled(&self, btn: HeaderBtn, block: &str) -> bool {
+        self.surface.key.allows_stage_input() && (btn != HeaderBtn::Dock || self.tiled_anchor(block).is_some())
     }
 
     /// The block a floating card's buttons act on: its focused pane, or its first.
@@ -1056,7 +1058,7 @@ impl Workspace {
                         crate::bounds::painted(format!("{name}:{block}"), b, window);
                     }
                 }
-                let enabled = self.float_button_enabled(btn);
+                let enabled = self.float_button_enabled(btn, &block);
                 let hover = self.btn_hover(&f.layer, btn, enabled, now, moving);
                 let look = Look {
                     hover,
@@ -1133,7 +1135,7 @@ impl Workspace {
     /// left unanswered holds the ones queued behind it until its deadline,
     /// then warns that the server didn't answer a close that worked. The
     /// server drops the layer once its last pane closes.
-    fn close_float(&self, layer: &str, pane: &str) {
+    fn close_float(&mut self, layer: &str, pane: &str) {
         let mut blocks = self.surface.placement.layer_blocks(layer);
         if blocks.is_empty() {
             blocks.push(pane.to_owned());

@@ -17,16 +17,17 @@ use rex_core::{
 use serde_json::{Value, json};
 
 use crate::{
+    closing::{CloseOthers, UndoableClose},
     commands::{UNDO_CLOSE_DISCONNECTED, asks_first, opens_list},
     dirs::{self, Purpose, RecentPaths, Step},
     fuzzy::Match,
     icons::IconName,
     motion::{Feel, Spring},
-    rename::{RestoreBinding, SessionName, Target},
+    rename::{RenameScope, RestoreBinding, SessionName, Target},
     settings::{ActivityKind, ActivityRule, Settings, SoundChoice, ToolbarLayout},
     switcher::{Entry as PickerEntry, PickerLabels, PickerSpeech, PickerSurface, SelectionKey},
     tab_menu::TabMoveUnavailable,
-    workspace::{Command, Workspace},
+    workspace::{Command, ShownCommandTarget, Workspace},
 };
 
 mod browse_effects;
@@ -76,6 +77,12 @@ const SLIDE: f32 = 28.0;
 const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum CloseConfirmation {
+    Ordinary(Command),
+    Presenter { scope: ShownCommandTarget, others: Option<(CloseOthers, Vec<String>)> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Run(Command),
     RestoreLent(crate::float_shelf::Tab, crate::float_shelf::Lent),
@@ -112,7 +119,7 @@ pub enum Action {
     Rename(Target, String),
     RestoreSessionName(String, RestoreBinding),
     /// Run a command that asked first.
-    Confirmed(Command),
+    Confirmed(Box<CloseConfirmation>),
     RestartServer(crate::server_restart::Target),
     /// A row of an upload or download's step.
     Transfer(crate::workspace::file_transfer::Choice),
@@ -323,6 +330,7 @@ pub struct Palette {
     /// What the last frame showed, including a reason that can add a second line.
     availability: CommandAvailability,
     restore_name: Option<RestoreBinding>,
+    rename_scope: RenameScope,
     opened: Instant,
     /// The list's sideways offset as it slides in over, or back from
     /// under, another.
@@ -414,6 +422,7 @@ impl Palette {
             viewport,
             availability: CommandAvailability::default(),
             restore_name: None,
+            rename_scope: RenameScope::default(),
             opened: Instant::now(),
             slide: Spring::pixels(0.0, Feel::Move),
             keyboard_pointer: Some(window.mouse_position()),
@@ -611,32 +620,52 @@ impl Workspace {
         }
     }
 
-    fn confirm_question(&mut self, cmd: &Command) -> Option<(String, &'static str)> {
-        let active = session::active_window(self.snapshot().raw());
-        let yes = confirm_title(cmd);
-        let found = match cmd {
-            Command::CloseSession => {
-                return crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))
-                    .map(|q| (q, yes));
-            }
-            Command::CloseOtherTabs => match self.snapshot().windows().count().saturating_sub(1) {
-                0 => None,
-                1 => Some(("Close the other tab?".to_owned(), yes)),
-                n => Some((format!("Close the {n} other tabs?"), yes)),
-            },
-            Command::CloseOtherPanes => match active.map_or(0, |w| session::window_blocks(w).count()).saturating_sub(1)
-            {
-                0 => None,
-                1 => Some(("Close the other pane in this tab?".to_owned(), yes)),
-                n => Some((format!("Close the {n} other panes in this tab?"), yes)),
-            },
-            _ => None,
+    fn confirm_question(&mut self, cmd: &Command) -> Option<(String, Action)> {
+        let confirmation = if self.has_presenter_windows() {
+            CloseConfirmation::Presenter { scope: self.shown_command_target()?, others: None }
+        } else {
+            CloseConfirmation::Ordinary(cmd.clone())
         };
-        if found.is_none() {
-            let why = if *cmd == Command::CloseOtherTabs { "No other tabs" } else { "No other panes" };
-            self.toast(why, false);
+        if *cmd == Command::CloseSession {
+            let question =
+                crate::closing::close_question(&self.session_label(), self.session_tab_count(self.shown_id()))?;
+            return Some((question, Action::Confirmed(Box::new(confirmation))));
         }
-        found
+        let CloseConfirmation::Presenter { scope, .. } = confirmation else {
+            let count = match cmd {
+                Command::CloseOtherTabs => self.snapshot().windows().count(),
+                Command::CloseOtherPanes => self.stage_tab().map_or(0, |tab| session::window_blocks(tab.raw()).count()),
+                _ => return None,
+            };
+            let question = self.close_others_question(*cmd == Command::CloseOtherPanes, count.saturating_sub(1))?;
+            return Some((question, Action::Confirmed(Box::new(confirmation))));
+        };
+        let tab = self.stage_tab()?;
+        let pane = match cmd {
+            Command::CloseOtherTabs => None,
+            Command::CloseOtherPanes => Some(tab.focused_block_id()?.to_owned()),
+            _ => return None,
+        };
+        let keep = CloseOthers { tab: tab.id()?.to_owned(), pane };
+        let targets = keep.targets(self.snapshot())?;
+        let panes = keep.pane.is_some();
+        let count = targets.len();
+        let others = Some((keep, targets.into_iter().map(str::to_owned).collect()));
+        let question = self.close_others_question(panes, count)?;
+        Some((question, Action::Confirmed(Box::new(CloseConfirmation::Presenter { scope, others }))))
+    }
+
+    fn close_others_question(&mut self, panes: bool, count: usize) -> Option<String> {
+        Some(match (panes, count) {
+            (_, 0) => {
+                self.toast(if panes { "No other panes" } else { "No other tabs" }, false);
+                return None;
+            }
+            (false, 1) => "Close the other tab?".to_owned(),
+            (false, n) => format!("Close the {n} other tabs?"),
+            (true, 1) => "Close the other pane in this tab?".to_owned(),
+            (true, n) => format!("Close the {n} other panes in this tab?"),
+        })
     }
 
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -677,6 +706,9 @@ impl Workspace {
             palette.prior_focus.clone_from(&previous.prior_focus);
         }
         palette.quick_switch = quick_switch;
+        if matches!(mode, Mode::Rename(_)) {
+            palette.rename_scope = RenameScope::capture(self);
+        }
         if let Some(route) = quick_switch {
             let activity = match route {
                 QuickSwitch::Session => None,
@@ -775,8 +807,11 @@ impl Workspace {
             cx.notify();
             return;
         };
+        let rename_scope =
+            if matches!(mode, Mode::Rename(_)) { RenameScope::capture(self) } else { RenameScope::default() };
         let Some(p) = self.palette.as_mut() else { return };
         p.push(mode.clone(), items, typed_only, placeholder, window, cx);
+        p.rename_scope = rename_scope;
         self.sync_rename_step(cx);
         self.load_palette_tailnet(cx);
         if mode == Mode::Sessions {
@@ -1000,7 +1035,7 @@ impl Workspace {
             Command::RenameSession => Mode::Rename(Target::Session(self.shown_id().to_owned())),
             Command::RenamePane => Mode::Rename(Target::Pane(self.target_block()?)),
             Command::RenameTab => {
-                let w = self.snapshot().active_window()?.id()?;
+                let w = self.main_tab_id()?;
                 Mode::Rename(Target::Tab(w.to_owned()))
             }
             Command::GoToDirectory => Mode::Dirs(Purpose::Go),
@@ -1150,6 +1185,7 @@ impl Workspace {
             Mode::Transfer(page) => Some(page.clone()),
             _ => None,
         });
+        let rename_scope = self.palette.as_ref().map_or_else(RenameScope::default, |p| p.rename_scope.clone());
         self.close_palette(window, cx);
         match action {
             Action::Run(Command::MoveTabToNewWindow) => self.move_active_tab_to_new_window(tab_move_time, cx),
@@ -1187,14 +1223,14 @@ impl Workspace {
             }
             Action::Go(session, aim) => self.go_to_place(session, aim, cx),
             Action::GoObserved { host, session, tab } => self.choose_observed_place(&host, session, tab, window, cx),
-            Action::Rename(target, label) => self.apply_rename(target, label),
+            Action::Rename(target, label) => self.apply_rename(target, label, &rename_scope),
             Action::RestoreSessionName(id, binding) => {
                 self.set_session_name(&id, SessionName::Generated(binding));
             }
             Action::Forward(host, port) => self.start_forward(host, port, cx),
             Action::ForwardHint(..) | Action::RefreshForwardHints(_) => unreachable!(),
             Action::StopForward(block) => self.stop_forward(&block, cx),
-            Action::Confirmed(cmd) => self.run_confirmed(cmd),
+            Action::Confirmed(close) => self.run_confirmed(*close),
             Action::RestartServer(target) => self.restart_server(target, window, cx),
             Action::Transfer(choice) => {
                 if let Some(page) = transfer {
@@ -1382,33 +1418,46 @@ impl Workspace {
         cx.notify();
     }
 
-    fn apply_rename(&mut self, target: Target, label: String) {
-        let s = json!(self.shown_id());
-        match &target {
-            Target::Tab(w) => {
-                self.call("session.set_window_label", json!({"session_id": s, "window_id": w, "label": label}))
-            }
-            Target::Session(id) => {
-                if !self.set_session_name(id, SessionName::Custom(&label)) {
-                    return;
-                }
-            }
-            Target::Pane(b) => {
-                self.call("session.set_block_label", json!({"session_id": s, "block_id": b, "label": label}))
-            }
+    fn apply_rename(&mut self, target: Target, label: String, scope: &RenameScope) {
+        if self.set_target_name(&target, &label, scope) {
+            self.renamed = Some((target.row_key(), Instant::now()));
         }
-        self.renamed = Some((target.row_key(), Instant::now()));
     }
 
     /// Runs a command that closes shells, once the palette has asked.
-    fn run_confirmed(&mut self, cmd: Command) {
+    fn run_confirmed(&mut self, confirmation: CloseConfirmation) {
+        let (scope, others) = match confirmation {
+            CloseConfirmation::Ordinary(cmd) => return self.run_ordinary_close(cmd),
+            CloseConfirmation::Presenter { scope, others } => (scope, others),
+        };
+        if !scope.is_current(self) {
+            self.toast("The session or connection changed. Open the confirmation again.", false);
+            return;
+        }
+        let Some((keep, captured)) = others else {
+            return self.close_session(&scope.session, true);
+        };
+        let Some(live) = keep.targets(self.snapshot()) else {
+            self.toast("The tab or pane to keep is no longer in place.", false);
+            return;
+        };
+        let jobs: Vec<_> = captured
+            .iter()
+            .filter(|id| live.contains(&id.as_str()))
+            .map(|id| UndoableClose::other(keep.clone(), &scope.session, id, scope.connection))
+            .collect();
+        for job in jobs {
+            self.queue_close(job);
+        }
+    }
+
+    fn run_ordinary_close(&mut self, cmd: Command) {
         let s = json!(self.shown_id());
-        let active = session::active_window(self.snapshot().raw());
+        let active = self.stage_tab().map(|tab| tab.raw());
         let calls: Vec<(&str, Value)> = match cmd {
             Command::CloseSession => {
                 let shown = self.shown_id().to_owned();
-                self.close_session(&shown, true);
-                Vec::new()
+                return self.close_session(&shown, true);
             }
             Command::CloseOtherTabs => {
                 let keep = active.and_then(|w| w["window_id"].as_str()).unwrap_or_default();
@@ -1419,7 +1468,7 @@ impl Workspace {
                     .collect()
             }
             Command::CloseOtherPanes => {
-                let keep = self.focused_block().unwrap_or_default();
+                let keep = active.and_then(|w| w["focused_block_id"].as_str()).unwrap_or_default();
                 active
                     .into_iter()
                     .flat_map(session::window_blocks)

@@ -114,7 +114,10 @@ fn a_dead_key_does_not_lend_its_sequence_to_a_later_commit() {
             is_held: false,
             prefer_character_input: false,
         };
-        assert!(matches!(ServerKey::forward(&ev, Some(physical), &key, &prefix, composing), ServerKey::ForwardAsInput));
+        assert!(matches!(
+            (composing, ServerKey::forward(&ev, Some(physical), &key, &prefix, composing)),
+            (_, ServerKey::ForwardAsInput)
+        ));
     }
 }
 

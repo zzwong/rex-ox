@@ -29,22 +29,20 @@ impl SurfaceTarget {
 }
 
 impl Workspace {
-    pub(in crate::workspace) fn has_presenter_windows(&self) -> bool {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            !self.presenter_windows.handles.is_empty()
-        }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        {
-            false
-        }
+    pub(crate) fn has_presenter_windows(&self) -> bool {
+        // Admission retires the loan before GPUI closes the native window.
+        self.presenters.has_assignments()
+    }
+
+    pub(crate) fn main_stage_requires_address(&self) -> bool {
+        self.has_presenter_windows() || self.post_restore.is_some()
     }
 
     pub(in crate::workspace) fn surface_presents(&self, surface: Presenter, block: &str) -> bool {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             let view = self.snapshot();
-            self.presenters.presents(&self.presenter_identity(), view, view.active_window_id(), surface, block)
+            self.presenters.presents(&self.presenter_identity(), view, self.main_tab_id(), surface, block)
         }
         #[cfg(not(any(test, feature = "terminal-bench")))]
         {
@@ -70,7 +68,7 @@ impl Workspace {
         if self.has_presenter_windows() {
             let view = self.snapshot();
             return matches!(
-                self.presenters.presented_blocks(&self.presenter_identity(), view, view.active_window_id()).get(block),
+                self.presenters.presented_blocks(&self.presenter_identity(), view, self.main_tab_id()).get(block),
                 Some(Presenter::Window(_))
             );
         }
@@ -84,7 +82,10 @@ impl Workspace {
             return None;
         }
         // A relative focus operation has not named a pane yet. Never fall back to server focus.
-        if self.pending_pane_focus().is_some_and(|focus| focus.block.is_none()) {
+        if self.main_window_input_pending()
+            || self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
+            || self.focus_order.pane_input_pending(self.accepted_epoch())
+        {
             return None;
         }
         self.surface_target(Presenter::Main, self.chosen_pane()?)

@@ -883,12 +883,14 @@ fn a_lent_float_leaves_a_restore_capsule() {
         assert_eq!(ws.surface.float_shelf.slots().len(), 1, "the minimized capsule stays");
 
         open(cx);
+        let token = loan.token;
         restore(loan, cx);
         assert!(
             workspace.read(cx).unwrap().surface.placement.float_of("back-pane").is_none(),
             "a stale target restored a new loan"
         );
-        assert!(rx.try_recv().is_err(), "restoring the window is local");
+        assert!(matches!(rx.try_recv(), Ok(Ordered::PostRestoreView { token: read_for, .. }) if read_for == token));
+        assert!(rx.try_recv().is_err(), "restoring the window must not mutate Rex");
     });
 }
 

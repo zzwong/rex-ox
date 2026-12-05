@@ -117,6 +117,38 @@ fn the_main_stage_removes_only_the_lent_float() {
 }
 
 #[test]
+fn review_focus_minimize_finds_the_main_float_under_peer_focus() {
+    with_test_workspace(module_path!(), "review_focus_minimize_finds_the_main_float_under_peer_focus", |handle, cx| {
+        let (rt, _, mut peer) = handle
+            .update(cx, |ws, window, cx| {
+                let fixture = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                let mut view = view();
+                view["windows"][0]["focused_block_id"] = json!("near");
+                show_test_snapshot(ws, view.clone());
+                ws.open_test_presenter("other", cx);
+                window.activate_window();
+                view["revision"] = json!(2);
+                view["active_window_id"] = json!("other");
+                show_test_snapshot(ws, view);
+                let (tx, mut rx) = crate::workspace::ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let _earlier = ws.focus_order.track(ws.accepted_epoch());
+                ws.command(crate::workspace::Command::MinimizePane, cx);
+                assert!(matches!(rx.try_recv(), Ok(crate::workspace::Ordered::Focus { method: "session.set_layer_state", payload, .. })
+                    if payload["layer_id"] == "stays" && payload["state"] == "minimized"),
+                    "minimizing the visible float must enqueue a mutation for its layer");
+                fixture
+            })
+            .unwrap();
+        // No mutation was run: the queue is observed above instead of starting its worker.
+        rt.block_on(async {
+            use futures::StreamExt;
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), peer.next()).await.is_err());
+        });
+    });
+}
+
+#[test]
 fn explicit_stage_scope() {
     with_test_workspace(module_path!(), "explicit_stage_scope", |handle, cx| {
         handle
@@ -428,7 +460,7 @@ fn dock_button_on_a_background_stage_with_no_tiled_pane_is_disabled() {
             let dock = |ws: &Workspace, block| {
                 let card = ws.surface.placement.float_of(block).unwrap();
                 let bounds = ws.painted_bounds(block).unwrap_or(card.bounds);
-                ws.float_button_cursors(card.bounds)
+                ws.float_button_cursors(card.bounds, card)
                     .find_map(|(button, cursor)| {
                         ws.button_at(button.center()).filter(|hit| hit.btn == HeaderBtn::Dock).map(|hit| (hit, cursor))
                     })

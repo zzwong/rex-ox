@@ -11,6 +11,7 @@ use super::{
     file_transfer, image_paste, open_workspace,
     ordered_queue::Ordered,
     pane_focus::focus_direction_payload,
+    shell_creation::ShellPlace,
     switching::{SwitchIntent, TabTarget},
 };
 use crate::{commands::Fold, find::FindDirection, term::CopyStep};
@@ -246,6 +247,17 @@ pub enum Command {
 impl Workspace {
     /// The pane a command acts on: the one it was aimed at, or the focused one.
     pub fn target_block(&self) -> Option<String> {
+        if !self.main_stage_requires_address() {
+            return self.target_block_ordinary();
+        }
+        self.surface.target.clone().or_else(|| self.main_focused_block().map(str::to_owned))
+    }
+
+    pub(super) fn displayed_command_block(&self) -> Option<String> {
+        self.target_block().filter(|block| self.surface_presents(super::presenters::Presenter::Main, block))
+    }
+
+    fn target_block_ordinary(&self) -> Option<String> {
         self.surface.target.clone().or_else(|| self.focused_block())
     }
 
@@ -361,7 +373,9 @@ impl Workspace {
             Command::Close => {
                 if self.target_block().is_some() {
                     self.command(Command::ClosePane, cx);
-                } else if session::active_window(self.snapshot().raw()).is_some() {
+                } else if self.stage_focused_block().is_some_and(|block| self.main_pane_is_lent(block)) {
+                    self.hint_lent_pane(cx);
+                } else if self.main_tab_id().is_some() {
                     self.command(Command::CloseCurrentTab, cx);
                 } else {
                     self.command_in(Command::CloseWindow, window, cx);
@@ -475,7 +489,7 @@ impl Workspace {
             Command::ShowProgramResume => self.open_resume_card(window, cx),
             Command::RestartServer => self.ask_server_restart(window, cx),
             Command::RenameTab => {
-                if let Some(w) = session::active_window(self.snapshot().raw()).and_then(|w| w["window_id"].as_str()) {
+                if let Some(w) = self.main_tab_id() {
                     let target = crate::rename::Target::Tab(w.to_owned());
                     self.start_rename(target, window, cx);
                 }
@@ -542,8 +556,25 @@ impl Workspace {
         }
         use crate::anything::Aim;
         self.leader = None;
+        // These commands derive a mutation from the stage's pane or tab. Don't
+        // capture that address until the same fence used for typing clears.
+        if self.main_window_input_pending()
+            && matches!(
+                cmd,
+                Command::NewFloat
+                    | Command::Zoom
+                    | Command::SplitRight
+                    | Command::SplitDown
+                    | Command::SplitLeft
+                    | Command::SplitUp
+                    | Command::SplitBestFit
+                    | Command::MinimizeFloats
+            )
+        {
+            return;
+        }
         let s = json!(self.shown_id());
-        use session::create::{Direction, NewLayer, NewSplit, NewWindow, Side};
+        use session::create::{Direction, NewWindow, Side};
         let (method, payload) = match cmd {
             Command::ModeExit => {
                 self.key_state.exit();
@@ -588,7 +619,7 @@ impl Workspace {
                 return;
             }
             Command::NewTab => {
-                return self.call_beside_focus(NewWindow::new(self.shown_id(), Value::Null), cx);
+                return self.call_beside_focus(ShellPlace::Tab, cx);
             }
             Command::SplitRight | Command::SplitDown | Command::SplitLeft | Command::SplitUp => {
                 let vertical = matches!(cmd, Command::SplitDown | Command::SplitUp);
@@ -600,11 +631,7 @@ impl Workspace {
                 let side =
                     if matches!(cmd, Command::SplitLeft | Command::SplitUp) { Side::Before } else { Side::After };
                 let direction = if vertical { Direction::Vertical } else { Direction::Horizontal };
-                let mut split = NewSplit::new(self.shown_id(), Value::Null, direction, side);
-                split.focus = Some(true);
-                // Focus may change while the new pane's cwd is being read.
-                split.anchor_id = self.target_block();
-                return self.call_beside_focus(split, cx);
+                return self.call_beside_focus(ShellPlace::Split(direction, side), cx);
             }
             Command::SplitBestFit => {
                 let wide = self
@@ -620,6 +647,11 @@ impl Workspace {
             }
             Command::CloseTab(window) => ("session.close_window", json!({"session_id": s, "window_id": window})),
             Command::Zoom => {
+                if self.main_stage_requires_address() {
+                    let Some(block) = self.displayed_command_block() else { return };
+                    self.submit_focus("session.zoom_block", json!({"session_id": s, "block_id": block}));
+                    return;
+                }
                 let payload = match &self.surface.target {
                     Some(block) => json!({"session_id": s, "block_id": block}),
                     None => json!({"session_id": s}),
@@ -635,12 +667,13 @@ impl Workspace {
                 return;
             }
             Command::ResizePane(direction, amount) => {
-                let Some(block) = self.focused_block() else { return };
-                let Some(active) = session::active_window(self.snapshot().raw()) else { return };
+                let block = if self.presenters.has_assignments() { self.target_block() } else { self.focused_block() };
+                let Some(block) = block else { return };
+                let Some(tab) = self.stage_tab() else { return };
                 let gap = self.gap();
                 // A view update can change the split tree or zoom before the stage is redrawn.
                 let placement = crate::split::place_window_with_previews(
-                    active,
+                    tab.raw(),
                     self.surface.stage_area,
                     gap,
                     self.geometry_previews(),
@@ -874,18 +907,7 @@ impl Workspace {
                 t.clear_selection();
                 ("block.method", json!({"session_id": s, "block_id": block, "method": method, "args": {}}))
             }
-            Command::NewFloat => {
-                return self.call_beside_focus(
-                    NewLayer {
-                        session_id: self.shown_id().to_owned(),
-                        layout: Value::Null,
-                        bounds: [0.15, 0.12, 0.7, 0.72],
-                        window_id: None,
-                        focus: Some(true),
-                    },
-                    cx,
-                );
-            }
+            Command::NewFloat => return self.call_beside_focus(ShellPlace::Floating, cx),
             Command::MinimizePane => {
                 let Some(layer) = self.target_block().and_then(|b| self.floating_layer_id(&b)) else {
                     self.toast("Only a floating pane can be minimized", false);
@@ -898,8 +920,9 @@ impl Workspace {
             }
             Command::RestoreFloat(layer) => {
                 if let (Some(tab), Some(tx)) = (self.shelf_tab().cloned(), self.ordered_tx.clone())
-                    && session::active_window(self.snapshot().raw())
-                        .is_some_and(|w| crate::float_shelf::minimized_layers(w).any(|l| l.id == layer))
+                    && self
+                        .stage_tab()
+                        .is_some_and(|w| crate::float_shelf::minimized_layers(w.raw()).any(|l| l.id == layer))
                 {
                     self.selecting_focus();
                     let completed = self.surface.find.as_mut().map(|find| {
@@ -941,15 +964,24 @@ impl Workspace {
                     cx.notify();
                     return;
                 };
-                ("session.swap_blocks", json!({"session_id": s, "block_id": block, "other_block_id": other}))
+                let payload = json!({"session_id": s, "block_id": block, "other_block_id": other});
+                if self.presenters.has_assignments() {
+                    self.queue_focus_mutation("session.swap_blocks", payload);
+                    return;
+                }
+                ("session.swap_blocks", payload)
             }
             Command::MinimizeFloats => {
-                let layers: Vec<String> = session::active_window(self.snapshot().raw())
-                    .and_then(|w| w["layers"].as_array())
+                let tab = self.stage_tab();
+                let lent = tab.and_then(|tab| tab.id()).map_or_else(Default::default, |id| self.stage_lent_layers(id));
+                let layers: Vec<String> = tab
+                    .and_then(|tab| tab.raw()["layers"].as_array())
                     .into_iter()
                     .flatten()
                     .filter(|l| l["kind"] != "tiled" && l["state"] != "minimized")
-                    .filter_map(|l| l["layer_id"].as_str().map(str::to_owned))
+                    .filter_map(|l| l["layer_id"].as_str())
+                    .filter(|id| !lent.contains(id))
+                    .map(str::to_owned)
                     .collect();
                 if layers.is_empty() {
                     self.toast("No floating panes", false);
@@ -958,7 +990,7 @@ impl Workspace {
                 }
                 self.selecting_focus();
                 for layer in layers {
-                    self.call_ordered(
+                    self.queue_focus_mutation(
                         "session.set_layer_state",
                         json!({"session_id": s, "layer_id": layer, "state": "minimized"}),
                     );
@@ -966,15 +998,16 @@ impl Workspace {
                 return;
             }
             Command::BalanceSplits => {
-                let Some(layout) = session::active_window(self.snapshot().raw()).and_then(|w| {
-                    w["layers"].as_array()?.iter().find(|l| l["kind"] == "tiled").map(|l| l["layout"].clone())
+                let Some(layout) = self.stage_tab().and_then(|w| {
+                    w.raw()["layers"].as_array()?.iter().find(|l| l["kind"] == "tiled").map(|l| &l["layout"])
                 }) else {
                     return;
                 };
-                let resizes = crate::split::balance(&layout);
+                let resizes = crate::split::balance(layout);
                 if resizes.is_empty() {
                     self.toast("No splits to balance", false);
                     cx.notify();
+                    return;
                 }
                 for split in resizes {
                     self.call_ordered(
@@ -1004,15 +1037,17 @@ impl Workspace {
             Command::MovePaneToNewTab => {
                 let Some(block) = self.target_block() else { return };
                 self.selecting_focus();
-                if let Some((tx, ctl)) = self.ordered_tx.as_ref().zip(self.installed_control()) {
+                if let Some((tx, ctl)) = self.ordered_tx.clone().zip(self.installed_control()) {
                     let create = ctl
                         .prepare_creation(self.accepted_epoch())
                         .map(|action| action.with(NewWindow::new(self.shown_id(), session::shell_layout(None))));
+                    let focus = self.expect_compound_focus();
                     let _ = tx.send(Ordered::MoveToNewTab {
                         connection: self.accepted_epoch(),
                         session: self.shown_id().to_owned(),
                         block,
                         create,
+                        focus,
                     });
                 }
                 return;
@@ -1021,9 +1056,8 @@ impl Workspace {
                 // The panes land beside the tab in front's own, in their own
                 // order, and the server closes the tab they leave once it is
                 // empty.
-                let here = session::active_window(self.snapshot().raw())
-                    .and_then(|w| w["window_id"].as_str().map(str::to_owned));
-                if here.as_deref() == Some(source.as_str()) {
+                let here = self.stage_tab();
+                if here.and_then(|tab| tab.id()) == Some(source.as_str()) {
                     self.toast("That tab is the current tab", false);
                     cx.notify();
                     return;
@@ -1039,19 +1073,21 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                let anchor = session::active_window(self.snapshot().raw()).and_then(session::tab_anchor);
+                let anchor = here.and_then(|tab| session::tab_anchor(tab.raw()));
                 let Some(anchor) = anchor else {
                     self.toast("No tiled pane in this tab to move them beside", false);
                     cx.notify();
                     return;
                 };
                 self.selecting_focus();
-                if let Some(tx) = &self.ordered_tx {
+                if let Some(tx) = self.ordered_tx.clone() {
+                    let focus = self.expect_compound_focus();
                     let _ = tx.send(Ordered::MoveIntoCurrentTab {
                         connection: self.accepted_epoch(),
                         session: self.shown_id().to_owned(),
                         blocks,
                         anchor,
+                        focus,
                     });
                 }
                 return;
@@ -1077,20 +1113,14 @@ impl Workspace {
                 return;
             }
             Command::CloseCurrentTab => {
-                let Some(w) = session::active_window(self.snapshot().raw()).and_then(|w| w["window_id"].as_str())
-                else {
-                    return;
-                };
+                let Some(w) = self.main_tab_id() else { return };
                 ("session.close_window", json!({"session_id": s, "window_id": w}))
             }
             Command::MoveTab(forward) => {
                 let mut ids: Vec<&str> =
                     session::windows(self.snapshot().raw()).filter_map(|w| w["window_id"].as_str()).collect();
                 self.tab_reorder.project(self.shown_id(), &mut ids, |id| id);
-                let Some(active) = session::active_window(self.snapshot().raw()).and_then(|w| w["window_id"].as_str())
-                else {
-                    return;
-                };
+                let Some(active) = self.main_tab_id() else { return };
                 let Some(at) = ids.iter().position(|w| *w == active) else { return };
                 let Some(payload) = move_tab_payload(&ids, at, forward, &s) else { return };
                 ("session.move_window", payload)

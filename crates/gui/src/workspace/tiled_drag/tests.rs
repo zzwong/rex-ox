@@ -750,6 +750,45 @@ fn expired_and_withdrawn_questions_do_not_open_after_tiled_release() {
 }
 
 #[test]
+fn new_tab_drop_waits_for_focus_correction_before_animating_in_main() {
+    with_drag_stage("new_tab_drop_waits_for_focus_correction_before_animating_in_main", |ws, cx, _, _, _| {
+        let mut after_close = json!({"session_id":"s", "revision":2, "active_window_id":"w", "windows":[
+            {"window_id":"w", "focused_block_id":"target", "layers":[{
+                "layer_id":"base", "kind":"tiled", "blocks":[{"block_id":"target"}], "layout":{"block_id":"target"}
+            }]},
+            {"window_id":"new", "focused_block_id":"source", "layers":[{
+                "layer_id":"base-new", "kind":"tiled", "blocks":[{"block_id":"source"}], "layout":{"block_id":"source"}
+            }]}
+        ]});
+        ws.update(cx, |ws, _, _| {
+            ws.motion = crate::motion::Style::Snappy;
+            ws.surface.tiled_drop_presentation.submitted_transfer(
+                "source".into(),
+                "w".into(),
+                None,
+                Some(at(300., 25.)),
+                1,
+                Instant::now(),
+            );
+            assert!(ws.apply_view(after_close.clone()));
+        })
+        .unwrap();
+        draw(ws, cx);
+        let state = ws.read(cx).unwrap();
+        assert_eq!(state.surface.stage_window.as_deref(), Some("w"));
+        assert!(state.surface.placement.bounds_of("source").is_none());
+        after_close["active_window_id"] = json!("new");
+        after_close["revision"] = json!(3);
+        ws.update(cx, |ws, _, _| assert!(ws.apply_view(after_close))).unwrap();
+        draw(ws, cx);
+        let state = ws.read(cx).unwrap();
+        assert_eq!(state.surface.stage_window.as_deref(), Some("new"));
+        assert_eq!(state.surface.tiled_drop_presentation.raised(), Some("source"));
+        assert!(!state.surface.pane_motion["source"].settled());
+    });
+}
+
+#[test]
 fn lift_tracks_source_motion_without_reordering_drop_targets() {
     with_drag_stage("lift_tracks_source_motion_without_reordering_drop_targets", |ws, cx, _, _, target| {
         let gutter = point(target.right() + px(4.), target.center().y);
@@ -761,7 +800,8 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
                 "source".into(),
                 "target".into(),
                 protocol::Action::Swap,
-                ws.snapshot(),
+                ws.view_floor(),
+                ws.pane_drop_tab_in(ws.snapshot()),
                 Instant::now(),
             );
             ws.surface.tiled_drop_presentation = presentation;

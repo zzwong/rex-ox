@@ -349,6 +349,22 @@ fn observed_place(host: &str, name: &str, session: &str, title: &str, detail: St
 }
 
 fn push_current_host(ws: &Workspace, include_current_session: bool, out: &mut Vec<Place>) {
+    if !ws.main_stage_requires_address() {
+        return push_current_host_ordinary(ws, include_current_session, out);
+    }
+    push_presenter_host(ws, include_current_session, out);
+}
+
+fn push_presenter_host(ws: &Workspace, include_current_session: bool, out: &mut Vec<Place>) {
+    let first = out.len();
+    push_current_host_ordinary(ws, include_current_session, out);
+    let focused = ws.main_focused_block();
+    for place in out[first..].iter_mut().filter(|place| place.session == ws.shown_id()) {
+        place.here = place.pane.is_some() && place.pane.as_deref() == focused;
+    }
+}
+
+fn push_current_host_ordinary(ws: &Workspace, include_current_session: bool, out: &mut Vec<Place>) {
     let recent = recent_panes(ws.history.recent());
     let snapshot = ws.snapshot().raw();
     let focused = session::focused_block(snapshot);

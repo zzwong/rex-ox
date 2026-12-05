@@ -1,6 +1,7 @@
 use std::{collections::HashMap, time::Instant};
 
 use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Pixels, Point, WeakEntity, Window};
+use rex_core::view::SessionView;
 
 use crate::{
     motion::{BoundsSpring, Feel, Spring},
@@ -10,6 +11,7 @@ use crate::{
 use super::{
     Drag, EmptyPreedit, TypedBy, Workspace, drag_geometry, mouse_reports, pane_gestures,
     presenters::{Scope, Token},
+    shell_creation::MainTabCreation,
     terminal_keys, tiled_drag, window_resize,
 };
 
@@ -50,6 +52,9 @@ pub struct Surface {
     pub tab_shift: Spring,
     pub tab_fade: Spring,
     pub window_fade: Spring,
+    /// The main window's choice while a tab presenter exists.
+    pub(super) selected_tab: Option<String>,
+    pub(super) main_tab_creation: Option<MainTabCreation>,
     /// The tab the stage last drew, to tell a tab switch from a pane change.
     pub stage_window: Option<String>,
     /// The pane the shown tab has zoomed, as last laid out, so a zoom or a
@@ -150,6 +155,10 @@ pub struct Surface {
 }
 
 impl Surface {
+    pub(super) fn selected_tab_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
+        self.selected_tab.as_deref().and_then(|tab| view.window(tab)?.id()).or_else(|| view.active_window_id())
+    }
+
     pub fn new(focus: FocusHandle, window: &Window) -> Self {
         Self {
             key: SurfaceKey::Main,
@@ -190,6 +199,8 @@ impl Surface {
             scroll_rows: HashMap::new(),
             scroll_geometry: None,
             scroll_focus: None,
+            selected_tab: None,
+            main_tab_creation: None,
             stage_window: None,
             float_shelf: Default::default(),
             ghosts: Vec::new(),
@@ -251,6 +262,13 @@ impl Workspace {
                 self.presenters.scope(token).is_some()
                     && (self.surface.key == key || self.parked_surfaces.contains_key(&key))
             }
+        }
+    }
+
+    pub(super) fn main_surface(&self) -> &Surface {
+        match self.surface.key {
+            SurfaceKey::Main => &self.surface,
+            entered => &self.parked_surfaces[&entered],
         }
     }
 

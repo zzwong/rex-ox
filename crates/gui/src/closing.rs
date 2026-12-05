@@ -187,12 +187,36 @@ pub(crate) enum EmptyAfter {
     Shown(u64),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CloseOthers {
+    pub tab: String,
+    pub pane: Option<String>,
+}
+
+impl CloseOthers {
+    pub(crate) fn targets<'v>(&self, view: rex_core::view::SessionView<'v>) -> Option<Vec<&'v str>> {
+        let tab = view.window(&self.tab)?;
+        match &self.pane {
+            None => Some(view.windows().filter_map(|w| w.id()).filter(|id| *id != self.tab).collect()),
+            Some(pane) if tab.blocks().any(|block| block.id() == Some(pane)) => {
+                Some(tab.blocks().filter_map(|block| block.id()).filter(|id| *id != pane).collect())
+            }
+            Some(_) => None,
+        }
+    }
+
+    pub(crate) fn address(&self) -> (&'static str, &'static str) {
+        if self.pane.is_some() { ("block.close", "block_id") } else { ("session.close_window", "window_id") }
+    }
+}
+
 pub(crate) struct UndoableClose {
     method: &'static str,
     payload: Value,
     connection: u64,
     empty_confirmed: bool,
     presenter: Option<PresenterToken>,
+    keep: Option<CloseOthers>,
 }
 
 struct CloseFailure {
@@ -215,7 +239,19 @@ impl CloseFailure {
 
 impl UndoableClose {
     pub(crate) fn new(method: &'static str, payload: Value, connection: u64) -> Self {
-        Self { method, payload: session::close::undoable(payload), connection, empty_confirmed: false, presenter: None }
+        Self {
+            method,
+            payload: session::close::undoable(payload),
+            connection,
+            empty_confirmed: false,
+            presenter: None,
+            keep: None,
+        }
+    }
+
+    pub(crate) fn other(keep: CloseOthers, session: &str, target: &str, connection: u64) -> Self {
+        let (method, field) = keep.address();
+        Self { keep: Some(keep), ..Self::new(method, json!({"session_id": session, (field): target}), connection) }
     }
 
     #[cfg(any(test, feature = "terminal-bench"))]
@@ -228,7 +264,25 @@ impl UndoableClose {
         Self { empty_confirmed: confirmed, ..Self::new("session.destroy", payload, connection) }
     }
 
-    pub(crate) async fn run(self, replies: &mpsc::UnboundedSender<Msg>, attachments: &crate::attachments::Attachments) {
+    pub(crate) fn may_change_stage_focus(&self, ws: &Workspace) -> bool {
+        if self.presenter.is_some() || self.payload["session_id"] != ws.shown_id() {
+            return false;
+        }
+        match self.method {
+            "block.close" => self.payload["block_id"]
+                .as_str()
+                .is_some_and(|block| ws.snapshot().window_of(block).and_then(|tab| tab.id()) == ws.main_tab_id()),
+            "session.close_window" => self.payload["window_id"].as_str() == ws.main_tab_id(),
+            "session.destroy" => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) async fn run(
+        self,
+        replies: &mpsc::UnboundedSender<Msg>,
+        attachments: &crate::attachments::Attachments,
+    ) -> bool {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
         if let Err(CloseFailure { error, outcome_unknown }) = self.request(attachments, &session, replies).await {
@@ -239,7 +293,9 @@ impl UndoableClose {
             if method == "session.destroy" {
                 let _ = replies.send(Msg::SessionKept { connection, session });
             }
+            return outcome_unknown;
         }
+        false
     }
 
     async fn request(
@@ -250,6 +306,25 @@ impl UndoableClose {
     ) -> Result<(), CloseFailure> {
         let mut attach = attachments.begin(self.connection).await?;
         let view = attach.attach_without_ownership(session).await?;
+        if let Some(keep) = &self.keep {
+            // The queue can wait behind another mutation. Check both IDs in Rex's view, not its focus.
+            let view = rex_core::view::SessionView::of(&view);
+            let (_, field) = keep.address();
+            let targets = (view.session_id() == Some(session)).then(|| keep.targets(view)).flatten();
+            let Some(targets) = targets else {
+                attach.release_idle(session).await;
+                return Err(anyhow::anyhow!("The tab or pane to keep is no longer in place.").into());
+            };
+            if !self.payload[field].as_str().is_some_and(|id| targets.contains(&id)) {
+                attach.release_idle(session).await;
+                return Ok(());
+            }
+            return attach
+                .close(self.method, session, self.payload)
+                .await
+                .map(|_| ())
+                .map_err(CloseFailure::from_close);
+        }
         if self.method == "session.destroy" {
             // An earlier close on this queue may have emptied the session.
             if !self.empty_confirmed && session::windows(&view).next().is_none() {

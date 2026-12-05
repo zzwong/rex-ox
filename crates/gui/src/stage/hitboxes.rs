@@ -63,7 +63,7 @@ impl Workspace {
                     add(region, StageCursor::Fixed(handle.cursor()));
                 }
             }
-            for (region, cursor) in self.float_button_cursors(frame) {
+            for (region, cursor) in self.float_button_cursors(frame, f) {
                 add(region, StageCursor::Fixed(cursor));
             }
         }

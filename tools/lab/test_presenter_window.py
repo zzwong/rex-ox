@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
-from presenter_window import PresenterLab, check_bytes, compare, marker_windows, raised_windows, read_frames
+from presenter_window import LiveLab, PresenterLab, check_bytes, compare, marker_windows, raised_windows, read_frames
 from terminal_bench import Events
 
 
@@ -85,6 +85,30 @@ class PresenterWindowTests(unittest.TestCase):
             calls = [item.args[0] for item in display.result.call_args_list]
             self.assertIn("bannerBlocked = true", calls[0])
             self.assertIn("bannerBlocked = false", calls[-1])
+
+    def test_live_retirement_waits_for_a_new_restore_admission(self):
+        with TemporaryDirectory() as root:
+            trace = Path(root) / "paint"
+            prior = "100 post-restore-admitted 1\n101 post-restore-admitted 2\n"
+            trace.write_text(prior)
+            app = object.__new__(LiveLab)
+            app.main_surface, app.presenter, app.trace = 1, 3, trace
+            app.restore_admissions = 1
+            waits = []
+
+            def wait(predicate, description, **_options):
+                waits.append(description)
+                if len(waits) == 1:
+                    self.assertTrue(predicate(), "the presenter is already gone")
+                else:
+                    self.assertFalse(predicate(), "a previous admission cannot clear this cycle")
+                    trace.write_text(prior + "102 post-restore-admitted 1\n")
+                    self.assertTrue(predicate())
+
+            app.wait = wait
+            app.windows = lambda: []
+            app.retired()
+            self.assertEqual(len(waits), 2, "native retirement is not a Restore admission")
 
     def test_group_raise_distinguishes_a_single_surface_from_both_windows(self):
         group = {1, 2}

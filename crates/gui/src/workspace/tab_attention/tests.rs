@@ -22,8 +22,8 @@ fn tab_attention_view() -> Value {
 #[::core::prelude::v1::test]
 fn tab_attention_resolves_only_targets_in_the_current_view() {
     let view = tab_attention_view();
-    let target = |window, block| attention_target(SessionView::of(&view), window, block);
-    assert_eq!(target(None, None), Some("front"));
+    let target = |window, block| attention_target(SessionView::of(&view), window, block, Some("back"));
+    assert_eq!(target(None, None), Some("back"));
     assert_eq!(target(Some("back"), None), Some("back"));
     assert_eq!(target(None, Some("floating")), Some("back"));
     assert_eq!(target(Some("back"), Some("floating")), Some("back"));
@@ -52,6 +52,7 @@ fn with_tab_attention(remove_report: bool, test: impl FnOnce(&mut ShownTabAttent
     let mut state = ShownTabAttention {
         view: SessionView::of(&view),
         session: "s",
+        front: SessionView::of(&view).active_window_id(),
         window_active: true,
         settings: &crate::settings::Settings::default(),
         activity: &activity,

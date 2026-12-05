@@ -33,6 +33,26 @@ use surface_target::SurfaceTarget;
 #[path = "surface_target.rs"]
 pub(super) mod surface_target;
 
+pub(super) struct PostRestore {
+    #[cfg(any(test, feature = "terminal-bench"))]
+    token: PresenterToken,
+    connection: u64,
+    session: String,
+    // The read is ordered after any presenter work queued before retirement.
+    fence: Option<u64>,
+    #[cfg(any(test, feature = "terminal-bench"))]
+    read: RestoreRead,
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreRead {
+    Initial,
+    Retry,
+    NeedsRefresh,
+    Refreshing,
+}
+
 #[cfg(any(test, feature = "terminal-bench"))]
 const MIN_WIDTH: f32 = 460.0;
 #[cfg(any(test, feature = "terminal-bench"))]
@@ -157,9 +177,167 @@ impl Workspace {
             let retire = self.presenters.on_window_closed_or_restored(token);
             if !retire.is_empty() {
                 self.reconcile_presenter_windows(retire, cx);
+                self.presenter_closed(token);
                 self.refresh_parked_frames();
                 cx.notify();
             }
+        }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn native_presenter_closed(&mut self, token: Token) -> bool {
+        let closed = self.presenter_windows.window_closed(&mut self.presenters, token);
+        if closed {
+            self.presenter_closed(token);
+        }
+        closed
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn presenter_closed(&mut self, token: Token) {
+        self.reconcile_presenter_scope();
+        self.sync_main_tab_shelf();
+        self.guard_retired_stage(Some(token));
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn guard_retired_stage(&mut self, retired: Option<Token>) {
+        let Some(token) = retired.filter(|_| !self.has_presenter_windows()) else { return };
+        let connection = self.accepted_epoch();
+        let session = self.shown_id().to_owned();
+        self.post_restore = Some(PostRestore { token, connection, session, fence: None, read: RestoreRead::Initial });
+        self.reset_main_key_capture();
+        self.read_post_restore(RestoreRead::Initial);
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn read_post_restore(&mut self, attempt: RestoreRead) {
+        let Some(guard) = &self.post_restore else { return };
+        let (token, connection, session) = (guard.token, guard.connection, guard.session.clone());
+        let queued = session == self.shown_id()
+            && self.current_control(connection)
+            && self
+                .ordered_tx
+                .as_ref()
+                .is_some_and(|tx| tx.send(super::Ordered::PostRestoreView { token, connection, session }).is_ok());
+        self.post_restore.as_mut().unwrap().read = if queued { attempt } else { RestoreRead::NeedsRefresh };
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn refresh_post_restore(&mut self, token: Token, cx: &mut Context<Self>) {
+        if self
+            .post_restore
+            .as_ref()
+            .is_some_and(|guard| guard.token == token && guard.read == RestoreRead::NeedsRefresh)
+        {
+            self.read_post_restore(RestoreRead::Refreshing);
+            cx.notify();
+        }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(crate) fn post_restore_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let guard = self.post_restore.as_ref().filter(|guard| guard.session == self.shown_id())?;
+        let label = match guard.read {
+            RestoreRead::NeedsRefresh => "Input is paused. Rex could not confirm the active tab after Restore.",
+            RestoreRead::Refreshing => "Input is paused while Rex checks the active tab.",
+            _ => return None,
+        };
+        let token = guard.token;
+        let enabled = guard.read == RestoreRead::NeedsRefresh && self.current_control(guard.connection);
+        let refresh = crate::settings_window::kit::button(
+            "post-restore-refresh",
+            "Refresh",
+            crate::settings_window::kit::ButtonStyle::Accent,
+            enabled,
+            theme,
+            cx.listener(move |ws, _, _, cx| ws.refresh_post_restore(token, cx)),
+        );
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(12.))
+                .py(px(6.))
+                .bg(color(theme.raised))
+                .child(div().flex_1().child(label))
+                .child(crate::bounds::watching(div().flex_none().child(refresh), "post-restore-refresh")),
+        )
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn reset_main_key_capture(&mut self) {
+        self.surface.typed_by = None;
+        self.surface.marked_text = None;
+        self.surface.empty_preedit = EmptyPreedit::Idle;
+        self.surface.held_terminal_keys.clear();
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn post_restore_view(
+        &mut self,
+        token: Token,
+        control_id: u64,
+        connection: u64,
+        session: String,
+        view: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.incarnation() != control_id || self.shown_id() != session {
+            return;
+        }
+        let current = self.current_control(connection);
+        let Some(guard) = self.post_restore.as_mut().filter(|guard| {
+            guard.token == token
+                && guard.connection == connection
+                && guard.session == session
+                && guard.read != RestoreRead::NeedsRefresh
+        }) else {
+            return;
+        };
+        // Only an ordered answer can prove the stage is past work queued before Restore.
+        if let Some(view) = view.filter(|_| current) {
+            guard.fence = Some(rex_core::view::SessionView::of(&view).revision());
+            guard.read = RestoreRead::NeedsRefresh;
+            self.apply_view(view);
+            self.reconcile_post_restore();
+        } else if current && guard.read == RestoreRead::Initial {
+            self.read_post_restore(RestoreRead::Retry);
+        } else {
+            guard.read = RestoreRead::NeedsRefresh;
+        }
+        self.badge_front_changed(cx);
+        cx.notify();
+    }
+
+    pub(super) fn reconcile_post_restore(&mut self) {
+        if self.post_restore.as_ref().is_some_and(|guard| {
+            let revision = self.view_floor();
+            let changed_stage = guard.connection != self.last_direct_epoch() || guard.session != self.shown_id();
+            (changed_stage || guard.fence.is_some_and(|fence| revision >= fence))
+                && self.last_direct_epoch() == self.accepted_epoch()
+                && !self.announced_after(self.shown_id(), revision)
+                && matches!(
+                    self.snapshot().raw().get("windows"),
+                    Some(serde_json::Value::Array(_) | serde_json::Value::Null)
+                )
+        }) {
+            self.post_restore = None;
+            #[cfg(feature = "terminal-bench")]
+            crate::terminal_bench::post_restore_admitted(self.main_surface().window_handle.window_id());
+        }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn reconcile_presenter_scope(&mut self) {
+        if !self.presenters.keeps_main_tab() {
+            self.surface.selected_tab = None;
+            self.surface.main_tab_creation = None;
+        }
+        if !self.presenters.has_assignments() {
+            self.clear_presenter_focus();
         }
     }
 
@@ -195,7 +373,7 @@ impl Workspace {
         if !self.surface.focus.is_focused(window) && !focus.is_focused(window) {
             return false;
         }
-        let Some(token) = self.snapshot().active_window_id().and_then(|tab| self.presented_tab(tab)) else {
+        let Some(token) = self.main_tab_id().and_then(|tab| self.presented_tab(tab)) else {
             return false;
         };
         if focus.is_focused(window) {
@@ -225,7 +403,7 @@ impl Workspace {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             // A close click painted for an old assignment must not close a restored tab.
-            if self.snapshot().active_window_id() != Some(tab)
+            if self.main_tab_id() != Some(tab)
                 || self.presented_tab(tab) != Some(token)
                 || self.presented_tab_close_pending(token)
             {
@@ -252,8 +430,23 @@ impl Workspace {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
             let identity = self.presenter_identity();
+            let active = self.presenters.is_active();
             let retire = self.presenters.on_view_admitted(&identity, &self.displayed);
-            if !retire.is_empty() || !self.presenter_windows.handles.is_empty() {
+            let view = self.displayed.snapshot();
+            // Adopt the fallback once, rather than tracking later peer focus.
+            if self.presenters.is_active()
+                && identity.matches_view(view)
+                && self.presenters.keeps_main_tab()
+                && self.surface.selected_tab.as_deref().is_none_or(|id| view.window(id).is_none())
+            {
+                self.surface.selected_tab = self.main_tab_id().map(str::to_owned);
+            }
+            let scope_changed = !retire.is_empty() || active != self.presenters.is_active();
+            if scope_changed {
+                self.reconcile_presenter_scope();
+                self.guard_retired_stage(retire.last().copied());
+            }
+            if scope_changed || !self.presenter_windows.handles.is_empty() {
                 // Some view installs have no GPUI context. Keep admission synchronous and hand off native effects.
                 let _ = self.msg_tx.send(Msg::ReconcilePresenters(retire));
             }
@@ -276,6 +469,8 @@ impl Workspace {
                 Transition::Lost => self.presenters.on_connection_lost(),
                 Transition::AcceptedBack { continuous: true } => self.presenters.on_same_client_resumed(),
             };
+            self.reconcile_presenter_scope();
+            self.guard_retired_stage(retire.last().copied());
             self.reconcile_presenter_windows(retire, cx);
         }
     }
@@ -306,7 +501,9 @@ impl Workspace {
         }
         #[cfg(any(test, feature = "terminal-bench"))]
         {
-            self.presenters.on_shown_session_changed();
+            let retire = self.presenters.on_shown_session_changed();
+            self.reconcile_presenter_scope();
+            self.guard_retired_stage(retire.last().copied());
             self.presenter_windows.retire_all(cx);
         }
     }
@@ -321,7 +518,7 @@ impl Workspace {
 impl Workspace {
     fn presenter_window_closed(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
         self.remove_surface(SurfaceKey::Presenter(token), cx);
-        if self.presenter_windows.window_closed(&mut self.presenters, token) {
+        if self.native_presenter_closed(token) {
             self.refresh_parked_frames();
             cx.notify();
             true
@@ -363,6 +560,9 @@ impl Workspace {
         let owner = cx.weak_entity();
         let owner_window = self.surface.window_handle;
         let theme = self.theme.clone();
+        let had_presenter = self.has_presenter_windows();
+        let already_pinned = self.presenters.keeps_main_tab();
+        let (input, ordered) = (&self.input, &self.ordered_tx);
         let handle = self.presenter_windows.open(
             &mut self.presenters,
             scope,
@@ -370,12 +570,29 @@ impl Workspace {
             self.displayed.snapshot(),
             cx,
             |token, cx| {
-                PresenterWindow::open(owner, owner_window, token, title, theme, cx)
+                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, cx)
                     .inspect_err(|error| crate::window_open::log_failure("the presenter window", error))
-                    .ok()
+                    .ok()?;
+                // Retire the old route before the successful loan becomes visible.
+                if !had_presenter {
+                    if let Some(input) = input {
+                        input.invalidate_unaddressed_keys();
+                    }
+                    if let Some(tx) = ordered {
+                        tx.invalidate_focus_route();
+                    }
+                }
+                Some(handle)
             },
         );
         let handle = handle?;
+        if !had_presenter {
+            self.reset_main_key_capture();
+            self.recover_switch_input(false, cx);
+        }
+        if !already_pinned && self.presenters.keeps_main_tab() {
+            self.surface.selected_tab = self.main_tab_id().map(str::to_owned);
+        }
         let _ = handle.update(cx, |presenter, window, cx| {
             if presenter.stage.is_none() {
                 // The first native draw runs before the assignment commits and
@@ -424,7 +641,7 @@ impl Workspace {
         if event.is_held {
             return true;
         }
-        if let Some(tab) = self.snapshot().active_window_id().map(str::to_owned) {
+        if let Some(tab) = self.main_tab_id().map(str::to_owned) {
             let scope = Scope::Tab(tab.clone());
             let identity = self.presenter_identity();
             match key {
@@ -459,6 +676,7 @@ impl Workspace {
                 _ => {}
             }
         }
+        cx.notify();
         true
     }
 }

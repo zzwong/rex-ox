@@ -17,7 +17,7 @@ impl Workspace {
     fn frame_owners(&self) -> impl Iterator<Item = (&str, SurfaceKey)> {
         let view = self.displayed.snapshot();
         let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
-        let main = Self::stage_tab_id(self.surface.scope.as_ref(), view);
+        let main = self.main_tab_id();
         self.presenters.presented_blocks(&identity, view, main).into_iter().filter_map(|(block, owner)| match owner {
             Presenter::Main => Some((block, SurfaceKey::Main)),
             Presenter::Window(token) => {

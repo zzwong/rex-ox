@@ -432,7 +432,7 @@ impl Creation<NewWindow> {
         source: Option<&str>,
         argv: Option<&[String]>,
     ) -> Result<Option<String>> {
-        let payload = self.beside(source, argv).await.request_payload().await?;
+        let payload = self.prepare_shell(source, argv).await.request_payload().await?;
         Ok(id(&payload["window_id"]))
     }
 
@@ -488,6 +488,11 @@ impl Creation<NewBlock> {
     }
 }
 
+pub struct ShellCreated {
+    pub revision: Option<u64>,
+    pub window_id: Option<String>,
+}
+
 impl<T: ShellCreate> Creation<T> {
     pub(super) fn with_layout(mut self, layout: Value) -> Self {
         *self.input.layout_mut() = layout;
@@ -496,17 +501,30 @@ impl<T: ShellCreate> Creation<T> {
 
     /// The optional cwd read must use the same connection as the creation.
     pub async fn shell_beside(self, source: Option<&str>, argv: Option<&[String]>) -> Result<T::Reply> {
-        self.beside(source, argv).await.send().await
+        self.prepare_shell(source, argv).await.send().await
     }
 
     /// Acknowledgement alone settles creation; a revision, when present,
     /// also lets the caller wait for the new focus before routing input.
     pub async fn shell_revision(self, source: Option<&str>, argv: Option<&[String]>) -> Result<Option<u64>> {
-        let reply = self.beside(source, argv).await.request_payload().await?;
-        Ok(reply["revision"].as_u64())
+        Ok(self.shell_created(source, argv).await?.revision)
     }
 
-    async fn beside(self, source: Option<&str>, argv: Option<&[String]>) -> Self {
+    pub async fn shell_created(self, source: Option<&str>, argv: Option<&[String]>) -> Result<ShellCreated> {
+        self.prepare_shell(source, argv).await.request_shell_created().await
+    }
+
+    /// Submit the prepared shell creation now, returning a future for its reply.
+    pub fn request_shell_created(self) -> impl Future<Output = Result<ShellCreated>> + Send + use<T> {
+        let answer = self.request_payload();
+        async move {
+            let reply = answer.await?;
+            Ok(ShellCreated { revision: reply["revision"].as_u64(), window_id: id(&reply["window_id"]) })
+        }
+    }
+
+    /// Read the optional cwd and fill in the shell layout without submitting the creation.
+    pub async fn prepare_shell(self, source: Option<&str>, argv: Option<&[String]>) -> Self {
         let cwd = match source {
             Some(block) => {
                 block_cwd_on_connection(&self.action.ctl, self.action.connection, self.input.session_id(), block).await

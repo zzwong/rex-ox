@@ -39,15 +39,18 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if let Some(tx) = &self.ordered_tx {
+        if let Some(tx) = self.ordered_tx.clone() {
+            let focus = self.expect_compound_focus();
             let sent = self.focus_order.track(connection);
             let settled = self.remote_control.track_undo();
-            let _ = tx.send(Ordered::UndoClose { connection, navigation: self.navigation, sent, settled });
+            let _ = tx.send(Ordered::UndoClose { connection, navigation: self.navigation, sent, settled, focus });
         }
     }
 
-    pub(crate) fn queue_close(&self, close: crate::closing::UndoableClose) -> bool {
-        self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::Close(close)).is_ok())
+    pub(crate) fn queue_close(&mut self, close: crate::closing::UndoableClose) -> bool {
+        let Some(tx) = self.ordered_tx.clone() else { return false };
+        let focus = close.may_change_stage_focus(self).then(|| self.expect_compound_focus()).flatten();
+        tx.send(Ordered::Close(close, focus)).is_ok()
     }
 
     /// Pin close and undo to the socket the workspace has accepted.
@@ -56,11 +59,11 @@ impl Workspace {
         self.current_control(connection).then_some(connection)
     }
 
-    pub(crate) fn queue_undoable_close(&self, connection: u64, method: &'static str, payload: Value) {
+    pub(crate) fn queue_undoable_close(&mut self, connection: u64, method: &'static str, payload: Value) {
         self.queue_close(crate::closing::UndoableClose::new(method, payload, connection));
     }
 
-    pub(crate) fn close_ordered(&self, method: &'static str, payload: Value) {
+    pub(crate) fn close_ordered(&mut self, method: &'static str, payload: Value) {
         if let Some(connection) = self.close_connection() {
             self.queue_undoable_close(connection, method, payload);
         }

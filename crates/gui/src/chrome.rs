@@ -191,10 +191,7 @@ impl Render for Workspace {
         } else {
             div().into_any_element()
         };
-        let presented = self
-            .snapshot()
-            .active_window_id()
-            .and_then(|tab| self.presented_tab(tab).map(|token| (tab.to_owned(), token)));
+        let presented = self.main_tab_id().and_then(|tab| self.presented_tab(tab).map(|token| (tab.to_owned(), token)));
         if self.presented_close_focus().is_some_and(|focus| focus.is_focused(window))
             && presented.as_ref().is_none_or(|(_, token)| !self.presented_tab_close_enabled(*token))
         {
@@ -290,11 +287,7 @@ impl Render for Workspace {
             && self.ssh_ask.is_none()
             && self.surface.menu.is_none()
             && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
-            && self
-                .snapshot()
-                .active_window()
-                .and_then(|w| w.focused_block_id())
-                .is_some_and(|block| self.is_terminal_block(block));
+            && self.stage_focused_block().is_some_and(|block| self.is_terminal_block(block));
         let copy_tab = self.surface.copy.is_some() && self.surface.focus.is_focused(window);
         // Onboarding footers need the raw event so Compose can claim Tab before they move focus.
         let raw_tab = terminal_tab || copy_tab || self.onboarding_footer_tab_target(window, cx);
@@ -374,10 +367,14 @@ impl Render for Workspace {
             .text_size(px(13.0));
         #[cfg(feature = "terminal-bench")]
         let root = root.child(crate::terminal_bench::tab_drag::input(cx));
-        let root = root
-            .child(title_strip::window_drag_input(cx))
-            .child(self.pane_drop_geometry_start())
-            .map(|d| if below { d.child(body).child(bar) } else { d.child(bar).child(body) });
+        let root = root.child(title_strip::window_drag_input(cx)).child(self.pane_drop_geometry_start());
+        let root = root.map(|d| {
+            let (above, below) = if below { (None, Some(bar)) } else { (Some(bar), None) };
+            let d = d.children(above);
+            #[cfg(any(test, feature = "terminal-bench"))]
+            let d = d.children(self.post_restore_notice(&interface, cx));
+            d.child(body).children(below)
+        });
 
         let root = root.children(self.folding_toolbar(&interface, now, &mut animating, reveal, viewport, window, cx));
         let root = root.children(overlays).children(self.onboarding_overlay(&interface, frame_origin, cx));
@@ -786,15 +783,13 @@ impl Workspace {
     /// The tab in front has been seen as it is now, while the window is.
     fn mark_seen(&mut self, window: &Window) {
         self.surface.window_active = window.is_window_active();
-        let front = self.snapshot().active_window_id().map(str::to_owned);
+        let front = self.main_tab_id().map(str::to_owned);
         self.release_unread_hold(front.as_deref());
         if !self.front_tab_counts_as_seen() {
             return;
         }
         let Some(id) = front else { return };
-        self.outcomes.remove(&id);
         self.remember_seen(&id);
-        self.look_at_tab(&id);
     }
 
     pub fn go_to_block(&mut self, block: &str, cx: &mut Context<Self>) {

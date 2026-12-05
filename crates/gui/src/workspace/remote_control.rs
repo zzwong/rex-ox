@@ -112,13 +112,15 @@ struct Destination {
 
 impl Destination {
     fn capture(ws: &Workspace, workspace: EntityId) -> Self {
+        let tab = ws.snapshot().active_window();
+        let pane = tab.and_then(|tab| Some(Location::new(ws.shown_id(), tab.id()?, tab.focused_block_id()?)));
         Self {
             workspace,
             incarnation: ws.incarnation(),
             navigation: ws.navigation,
             session: ws.shown_id().to_owned(),
-            tab: ws.snapshot().active_window_id().map(str::to_owned),
-            pane: ws.location(),
+            tab: tab.and_then(|tab| tab.id()).map(str::to_owned),
+            pane,
         }
     }
 }
@@ -206,7 +208,7 @@ fn restrict_host(
 
 impl Workspace {
     pub(super) fn check_remote_send_key(&self, target: Option<&str>) -> Result<(), Refusal> {
-        let focused = self.focused_block();
+        let focused = self.server_focused_block();
         if target.is_some() && target != focused.as_deref() {
             return Err(Refusal::new(Code::Refused, "pane.send_key only works on the focused pane."));
         }
@@ -265,7 +267,7 @@ impl Workspace {
         target: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(block) = self.focused_block().filter(|block| self.is_terminal_block(block)) else { return };
+        let Some(block) = self.server_focused_block().filter(|block| self.is_terminal_block(block)) else { return };
         if target.is_some_and(|target| target != block) {
             return;
         }
@@ -358,7 +360,7 @@ impl Workspace {
             .filter(|(b, _)| !self.terminals.is_suppressed(b))
             .collect();
         let blocks: Vec<_> = block_tabs.keys().map(|b| (*b).to_owned()).collect();
-        let focused = self.focused_block().filter(|id| !self.terminals.is_suppressed(id));
+        let focused = self.server_focused_block().filter(|id| !self.terminals.is_suppressed(id));
         let sessions: Vec<_> = self.sessions.entries.iter().map(|e| e.id.clone()).collect();
         let mut tabs: HashMap<String, Vec<String>> = self
             .sessions
@@ -414,12 +416,12 @@ impl Workspace {
         if focus_relative
             && (self.is_switching()
                 || self.pending_pane_focus().is_some()
-                || self.focus_order.pending(self.accepted_epoch())
+                || self.focus_request_pending(self.accepted_epoch())
                 || self.remote_control.undo_pending())
         {
             return Err(refused("The window is changing its focused pane."));
         }
-        if focus_relative && self.focused_block().is_some_and(|id| self.terminals.is_suppressed(&id)) {
+        if focus_relative && self.server_focused_block().is_some_and(|id| self.terminals.is_suppressed(&id)) {
             return Err(refused(MOVED));
         }
         if scope == Some(Scope::Pane)
@@ -537,7 +539,7 @@ impl Pending {
                 ws.check_remote_send_key(block.as_deref())?;
                 // Do not let a relative key follow a later focus change in the input queue.
                 if block.is_none() {
-                    *block = ws.focused_block();
+                    *block = ws.server_focused_block();
                 }
             }
             _ => {}
