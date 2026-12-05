@@ -23,7 +23,7 @@ use crate::{
     settings::{Fade, PanePaddingColor, SelectionColorSource, Settings},
     split::Divider,
     term::{CursorShape, Frame, RowPaint, Span, Term},
-    theme::{alpha, color},
+    theme::{Theme, alpha, color},
     workspace::{Drag, Workspace},
 };
 
@@ -786,6 +786,9 @@ impl Workspace {
         }
 
         moving |= self.paint_float_shelf(window, cx);
+        if hits.stage.is_hovered(window) {
+            moving |= self.paint_lent_float_tooltip(now, &interface, window, cx);
+        }
         // An animated header can put a button under the pointer without a mouse event.
         let hovered_button = pointer.and_then(|p| self.button_at(p));
         if dragging.is_none() && hovered_button.as_ref().is_some_and(|hit| hit.enabled && !hit.float) {
@@ -845,11 +848,13 @@ impl Workspace {
                         let Some(block) = block(id.as_str()) else { continue };
                         (ShelfTitle::Block(block), shelf.chip_opacity(id))
                     }
+                    ShelfTarget::Lent(lent) => (ShelfTitle::Lent(&lent.block), 1.0),
                     ShelfTarget::Overflow => (ShelfTitle::Overflow(s.hidden), 1.0),
                 };
                 if crate::bounds::enabled() && shelf.hit(s.bounds.center()).is_some() {
                     let name = match &s.target {
                         ShelfTarget::Layer(id) => format!("minimized-float:{id}"),
+                        ShelfTarget::Lent(lent) => format!("lent-float:{}", lent.layer),
                         ShelfTarget::Overflow => "minimized-floats-overflow".to_owned(),
                     };
                     crate::bounds::painted(name, s.bounds, window);
@@ -870,6 +875,24 @@ impl Workspace {
             }
         });
         !shelf.silhouettes().is_empty()
+    }
+
+    fn paint_lent_float_tooltip(&self, now: Instant, theme: &Theme, window: &mut Window, cx: &mut App) -> bool {
+        if self.drag.is_some() || self.palette.is_some() || self.menu.is_some() || !window.is_window_active() {
+            return false;
+        }
+        let Some((bounds, since)) = self.float_shelf.lent_tooltip(window.mouse_position()) else { return false };
+        use crate::tooltip::{Card, DELAY, Side, place, show_for};
+        let Some(show) = show_for(now.duration_since(since).as_secs_f32() - DELAY.as_secs_f32(), self.motion) else {
+            return false;
+        };
+        let card = Card::new(float_shelf::RESTORE_LENT, None, show, theme, window);
+        let placed = place(bounds, card.size, self.stage_area, Side::Above);
+        card.paint(placed, show, theme.raised, theme.faint, window, cx);
+        if crate::bounds::enabled() {
+            crate::bounds::painted("lent-float-tooltip", Bounds { origin: placed.origin, size: card.size }, window);
+        }
+        show < 1.0
     }
 
     /// A thin bar along the top of a pane whose program is working: filled

@@ -142,6 +142,10 @@ impl Workspace {
     }
 
     pub(crate) fn restore_presented_tab(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
+        self.restore_presenter(token, cx);
+    }
+
+    pub(super) fn restore_presenter(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
         #[cfg(not(any(test, feature = "terminal-bench")))]
         let _ = (token, cx);
         #[cfg(any(test, feature = "terminal-bench"))]

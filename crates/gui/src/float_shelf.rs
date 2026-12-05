@@ -1,4 +1,4 @@
-//! Local geometry and presentation state for minimized floating layers.
+//! Local geometry and presentation state for minimized and lent floating layers.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,10 @@ use tokio::sync::oneshot;
 use crate::{
     motion::{BoundsSpring, Feel, Spring, Style},
     settings::MinimizedFloatCorner as Corner,
+    workspace::PresenterToken,
 };
+
+pub(crate) const RESTORE_LENT: &str = "Restore to This Window";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TabKey {
@@ -130,8 +133,17 @@ impl FindRestore {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lent {
+    pub layer: String,
+    pub block: String,
+    // A press belongs to the window it saw, not a newer loan of the same layer.
+    pub token: PresenterToken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Layer(String),
+    Lent(Lent),
     Overflow,
 }
 
@@ -150,11 +162,11 @@ fn is_top(corner: Corner) -> bool {
     matches!(corner, Corner::TopLeft | Corner::TopRight)
 }
 
-pub(crate) fn shelf_layout<'a>(
+pub(crate) fn shelf_layout(
     area: Bounds<Pixels>,
     corner: Corner,
     top_lane: f32,
-    ids: impl ExactSizeIterator<Item = &'a str>,
+    targets: impl ExactSizeIterator<Item = Target>,
 ) -> Vec<Slot> {
     const W: f32 = 175.0;
     const H: f32 = 30.0;
@@ -167,17 +179,18 @@ pub(crate) fn shelf_layout<'a>(
     if w < 46.0 || h < H {
         return Vec::new();
     }
-    let count = ids.len();
+    let count = targets.len();
     let visible = (1 + ((h - H) / STEP).floor() as usize).min(count);
     let x = if is_left(corner) { area.origin.x + px(INSET) } else { area.right() - px(INSET + w) };
-    ids.take(visible)
+    targets
+        .take(visible)
         .enumerate()
-        .map(|(index, id)| {
+        .map(|(index, target)| {
             let hidden = if index + 1 == visible && visible < count { count - index } else { 0 };
             let dy = px(index as f32 * STEP);
             let y = if is_top(corner) { area.origin.y + px(top) + dy } else { area.bottom() - px(H + INSET) - dy };
             Slot {
-                target: if hidden == 0 { Target::Layer(id.to_owned()) } else { Target::Overflow },
+                target: if hidden == 0 { target } else { Target::Overflow },
                 bounds: Bounds { origin: point(x, y), size: size(px(w), px(H)) },
                 hidden,
             }
@@ -328,6 +341,7 @@ pub(crate) struct FloatShelf {
     morphs: Vec<Morph>,
     silhouettes: Vec<Silhouette>,
     slots: Vec<Slot>,
+    lent_hover: Option<(PresenterToken, Instant)>,
 }
 
 impl FloatShelf {
@@ -341,6 +355,7 @@ impl FloatShelf {
             self.morphs.clear();
             self.silhouettes.clear();
             self.slots.clear();
+            self.lent_hover = None;
             self.accepted_tab = tab;
         }
     }
@@ -443,6 +458,24 @@ impl FloatShelf {
         &self.slots
     }
 
+    pub fn update_lent_hover(&mut self, at: Option<Point<Pixels>>, now: Instant) -> bool {
+        let token = match at.and_then(|at| self.hit(at)).map(|slot| &slot.target) {
+            Some(Target::Lent(lent)) => Some(lent.token),
+            _ => None,
+        };
+        if token == self.lent_hover.map(|(token, _)| token) {
+            return false;
+        }
+        self.lent_hover = token.map(|token| (token, now));
+        true
+    }
+
+    pub fn lent_tooltip(&self, at: Point<Pixels>) -> Option<(Bounds<Pixels>, Instant)> {
+        let (token, since) = self.lent_hover?;
+        let slot = self.hit(at)?;
+        matches!(&slot.target, Target::Lent(lent) if lent.token == token).then_some((slot.bounds, since))
+    }
+
     pub fn silhouettes(&self) -> &[Silhouette] {
         &self.silhouettes
     }
@@ -462,7 +495,7 @@ impl FloatShelf {
     pub fn covers(&self, slot: &Slot) -> bool {
         match &slot.target {
             Target::Layer(id) => self.chip_opacity(id) > 0.0,
-            Target::Overflow => true,
+            Target::Lent(_) | Target::Overflow => true,
         }
     }
 

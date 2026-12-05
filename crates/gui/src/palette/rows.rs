@@ -151,6 +151,22 @@ fn minimized_floats(ws: &Workspace) -> Vec<Item> {
         .collect()
 }
 
+fn shelf_overflow(ws: &Workspace) -> Vec<Item> {
+    use crate::float_shelf::RESTORE_LENT;
+    let mut rows = Vec::new();
+    if let Some(id) = ws.stage_tab().and_then(|w| w.id())
+        && let Some(tab) = ws.stage_shelf_tab(id)
+    {
+        rows.extend(ws.shelf_loans(id).into_iter().map(|lent| Item {
+            glyph: Glyph::Icon(IconName::ExternalLink),
+            sub: Some(RESTORE_LENT.to_owned()),
+            ..Item::new(&ws.block_presentation(&lent.block).title, Action::RestoreLent(tab.clone(), lent))
+        }));
+    }
+    rows.extend(minimized_floats(ws));
+    rows
+}
+
 pub fn themes(ws: &Workspace) -> Vec<Item> {
     let entries = crate::themes::catalog();
     let dark = ws.settings.effective_dark(ws.system_dark);
@@ -311,7 +327,7 @@ impl Workspace {
                     "Go to a session, tab, pane or program…".into(),
                 )
             }
-            Mode::RestoreFloats => (minimized_floats(self), all, "Restore Floating Window…".into()),
+            Mode::RestoreFloats => (shelf_overflow(self), all, "Restore Floating Window…".into()),
             Mode::Themes => (themes(self), all, "Select Theme…".into()),
             Mode::Modes => (mode_items(self.server_keymap.as_ref()), all, "Search modes...".into()),
             Mode::MoveToTab(block) => {

@@ -678,6 +678,54 @@ fn a_moving_float_has_no_resize_region_until_it_settles() {
 }
 
 #[test]
+fn a_lent_float_leaves_a_restore_capsule() {
+    with_floats("a_lent_float_leaves_a_restore_capsule", |workspace, cx, mut rx| {
+        let open = |cx: &mut App| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    ws.open_test_presenter_scope(
+                        crate::workspace::presenters::Scope::Layer {
+                            tab: "w".into(),
+                            layer: "back".into(),
+                            block: "back-pane".into(),
+                        },
+                        cx,
+                    );
+                })
+                .unwrap();
+            draw(workspace, cx);
+        };
+        open(cx);
+        let ws = workspace.read(cx).unwrap();
+        assert!(ws.placement.float_of("back-pane").is_none());
+        assert_eq!(ws.float_shelf.slots().len(), 2, "the lent float needs a restore capsule");
+        let [slot, minimized] = ws.float_shelf.slots() else { unreachable!() };
+        assert_eq!(minimized.target, float_shelf::Target::Layer("shelved".into()));
+        let float_shelf::Target::Lent(loan) = &slot.target else { panic!("missing capsule") };
+        let (loan, tab, point) = (loan.clone(), ws.shelf_tab().unwrap().clone(), slot.bounds.center());
+        assert!(ws.valid_shelf_target(&tab, &slot.target));
+        assert_eq!(ws.float_shelf.hit(point), Some(slot));
+
+        let restore = |loan, cx: &mut App| {
+            workspace.update(cx, |ws, _, cx| ws.restore_lent_float(&tab, loan, cx)).unwrap();
+            draw(workspace, cx);
+        };
+        restore(loan.clone(), cx);
+        let ws = workspace.read(cx).unwrap();
+        assert!(ws.placement.float_of("back-pane").is_some());
+        assert_eq!(ws.float_shelf.slots().len(), 1, "the minimized capsule stays");
+
+        open(cx);
+        restore(loan, cx);
+        assert!(
+            workspace.read(cx).unwrap().placement.float_of("back-pane").is_none(),
+            "a stale target restored a new loan"
+        );
+        assert!(rx.try_recv().is_err(), "restoring the window is local");
+    });
+}
+
+#[test]
 fn a_shelf_chip_over_a_resize_band_keeps_the_press() {
     with_floats("a_shelf_chip_over_a_resize_band_keeps_the_press", |workspace, cx, mut rx| {
         workspace

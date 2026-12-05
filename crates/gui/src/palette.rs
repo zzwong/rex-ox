@@ -78,6 +78,7 @@ const ADD_HOST_PLACEHOLDER: &str = "ssh://me@host, https://host, /sock";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Run(Command),
+    RestoreLent(crate::float_shelf::Tab, crate::float_shelf::Lent),
     SetTabLayout(ToolbarLayout),
     OpenStep(Mode),
     Switch(String),
@@ -1153,6 +1154,7 @@ impl Workspace {
         match action {
             Action::Run(Command::MoveTabToNewWindow) => self.move_active_tab_to_new_window(tab_move_time, cx),
             Action::Run(cmd) => self.command_in(cmd, window, cx),
+            Action::RestoreLent(tab, lent) => self.restore_lent_float(&tab, lent, cx),
             Action::SetTabLayout(target) => self.commit_toolbar_layout(target, window, cx),
             Action::Switch(id) => self.switch_to(id),
             Action::Tab(id) => self.command(Command::GoToTab(id), cx),

@@ -710,7 +710,15 @@ impl Workspace {
         let shelf_visible = tab.is_some_and(|w| w.fullscreen_zoomed_block_id().is_none());
         let shelf_tab = tab.and_then(|w| self.stage_shelf_tab(w.id()?));
         let slots = if shelf_visible && shelf_tab.is_some() {
-            float_shelf::shelf_layout(area, preview.unwrap_or(anchor), top_lane, minimized.iter().map(|l| l.id))
+            // Show the windows you can bring back before the minimized panes spill into overflow.
+            let mut targets: Vec<_> = tab
+                .and_then(|w| w.id())
+                .into_iter()
+                .flat_map(|id| self.shelf_loans(id))
+                .map(ShelfTarget::Lent)
+                .collect();
+            targets.extend(minimized.iter().map(|l| ShelfTarget::Layer(l.id.into())));
+            float_shelf::shelf_layout(area, preview.unwrap_or(anchor), top_lane, targets.into_iter())
         } else {
             Vec::new()
         };

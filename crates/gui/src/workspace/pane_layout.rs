@@ -4,6 +4,8 @@ use gpui_kit::{Context, Window};
 use rex_core::session;
 use serde_json::json;
 
+use crate::float_shelf::{self, Lent, Tab, Target};
+
 use super::{
     Workspace,
     presenters::{Identity, ResolvedScope, Scope},
@@ -54,7 +56,45 @@ impl Workspace {
         self.presenters.lent_layers(&identity, self.snapshot(), tab)
     }
 
-    pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<crate::float_shelf::Tab> {
+    pub(crate) fn shelf_loans(&self, tab: &str) -> Vec<Lent> {
+        if !self.presenters.has_assignments() {
+            return Vec::new();
+        }
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        self.presenters
+            .lent_layer_windows(&identity, self.snapshot(), tab)
+            .map(|(layer, block, token)| Lent { layer: layer.into(), block: block.into(), token })
+            .collect()
+    }
+
+    pub(crate) fn valid_shelf_target(&self, tab: &Tab, target: &Target) -> bool {
+        let Some(w) = self.stage_tab().filter(|w| w.fullscreen_zoomed_block_id().is_none()) else { return false };
+        let Some(id) = w.id() else { return false };
+        if self.stage_shelf_tab(id).as_ref() != Some(tab) {
+            return false;
+        }
+        let minimized = || float_shelf::minimized_layers(w.raw());
+        match target {
+            Target::Layer(layer) => minimized().any(|l| l.id == layer),
+            Target::Lent(lent) => self.lent_shelf_target_is_live(id, lent),
+            Target::Overflow => minimized().next().is_some() || !self.shelf_loans(id).is_empty(),
+        }
+    }
+
+    fn lent_shelf_target_is_live(&self, tab: &str, lent: &Lent) -> bool {
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        self.presenters.lent_layer_windows(&identity, self.snapshot(), tab).any(|(layer, block, token)| {
+            (layer, block, token) == (lent.layer.as_str(), lent.block.as_str(), lent.token)
+        })
+    }
+
+    pub(crate) fn restore_lent_float(&mut self, tab: &Tab, lent: Lent, cx: &mut Context<Self>) {
+        if self.valid_shelf_target(tab, &Target::Lent(lent.clone())) {
+            self.restore_presenter(lent.token, cx);
+        }
+    }
+
+    pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<Tab> {
         match self.stage_scope {
             None => self.shelf_tab().cloned(),
             Some(Scope::Tab(_)) => {

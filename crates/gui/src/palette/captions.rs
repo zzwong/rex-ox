@@ -192,7 +192,7 @@ pub(super) fn footer_hints_for(
         Some(Action::FollowedTheme) => "Close",
         Some(Action::Script(..)) => "Run",
         Some(Action::Rename(..)) => "Rename",
-        Some(Action::RestoreSessionName(..)) => "Restore",
+        Some(Action::RestoreLent(..) | Action::RestoreSessionName(..)) => "Restore",
         Some(Action::Forward(..) | Action::ForwardHint(..)) => "Forward",
         Some(Action::RefreshForwardHints(_)) => "Refresh",
         Some(Action::StopForward(_)) => "Stop",

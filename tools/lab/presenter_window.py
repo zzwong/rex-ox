@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I -B
-"""Check presenter window lifetime and terminal input in isolated labs."""
+"""Check presenter window lifetime, input and shelf restore in isolated labs."""
 
 import argparse
 from contextlib import ExitStack
@@ -65,6 +65,8 @@ def raised_windows(stack, cover, group):
 
 
 class PresenterLab(Trial):
+    request_audit = "--audit-ownership"
+
     def __init__(self, lab, args, enabled, stack):
         super().__init__(lab, args)
         self.enabled = enabled
@@ -98,7 +100,7 @@ class PresenterLab(Trial):
         control = self.lab.dir / "relay.json"
         control.write_text("{}\n")
         self.relay = self.lab.spawn("relay", [sys.executable, "-I", "-B", str(Path(kit.__file__).with_name("relay.py")),
-                                    str(self.relay_socket), str(self.lab.sock), str(control), "--audit-ownership"],
+                                    str(self.relay_socket), str(self.lab.sock), str(control), self.request_audit],
                                     self.lab.env(), log=log)
         wait_for(self.relay_socket, WAIT, "presenter relay listener")
 
@@ -931,6 +933,124 @@ new GLib.MainLoop(null, false).run();"""
         self.delivery("layer-window-has-only-its-float", U=PRESS + RELEASE, F=PRESS + RELEASE)
 
 
+class ShelfLab(KeysLab):
+    request_audit = "--audit-requests"
+
+    def fixtures(self):
+        super().fixtures()
+        # Check that ordinary minimized panes keep their controls beside the loan.
+        for i in range(14 if self.args.shelf_overflow else 1):
+            name = f"Minimized {i + 1}"
+            fixture = KeyFixture(self.lab.dir, name)
+            created = self.peer.call("session.new_layer", session_id=self.sid, window_id=self.tabs["U"],
+                                     bounds=[0.1, 0.1, 0.5, 0.5], layout=fixture.layout(name, self.lab.home), focus=False)
+            self.peer.call("session.set_layer_state", session_id=self.sid, layer_id=created["layer_id"], state="minimized")
+            self.panes[name] = single_block(created)
+            self.inputs[name] = fixture
+            self.expected[name] = b""
+
+    def run_shelf(self):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 45, 115, 730, 530)
+        self.workspace_ready(LABELS[0])
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["F"])
+        self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["F"], "focused float")
+        reply = self.peer.call("session.view", session_id=self.sid)
+        tab = next(w for w in reply.get("view", reply)["windows"] if w["window_id"] == self.tabs["U"])
+        layer = next(l for l in tab["layers"] if l["layout"].get("block_id") == self.panes["F"])["layer_id"]
+        capsule, card = "lent-float:" + layer, "float-card:" + layer
+        self.bounds.wait_for(card)
+        self.wait(lambda: list(self.streams.read().values()).count("data") == len(self.panes),
+                  "one terminal stream per pane")
+        grid = self.wait_grid()
+        old_card = self.bounds.wait_for(card)
+        self.capture("card-before")
+        original = self.shelf_state()
+        before = self.audit.stat().st_size
+        record = self.start_clip() if self.args.clip and not self.wayland else None
+        self.open(OPEN_LAYER)
+        self.move_resize(self.presenter, 820, 135, 530, 180)
+        self.focus(self.workspace)
+        self.bounds.wait_gone(card)
+        if self.args.case == "shelf-before":
+            require(capsule not in self.bounds.read(), "the baseline already draws a capsule")
+            self.capture("loan-before")
+            if self.args.shelf_overflow:
+                self.open_shelf_overflow("overflow-before")
+            emit("missing-capsule", status="reproduced")
+            return
+        self.bounds.wait_for(capsule)
+        require(self.shelf_state() == original, "lending changed server state or streams")
+        self.capture("loan-after")
+        x, y, _, _ = self.rect(self.workspace)
+        tx, ty = self.bounds.wait_for(capsule).center
+        # A Wayland surface can receive pointer enter without a motion event.
+        self.display.run([f"move:{x + tx - 10},{y + ty}", f"move:{x + tx},{y + ty}"])
+        self.bounds.wait_for("lent-float-tooltip")
+        self.capture("tooltip-after")
+        if self.args.shelf_overflow:
+            self.open_shelf_overflow("overflow-after")
+            self.click(self.workspace, "palette-row-0")
+        else:
+            self.click(self.workspace, capsule)
+        self.retired()
+        self.bounds.wait_gone(capsule)
+        self.bounds.wait_for(card)
+        try:
+            self.wait(lambda: self.bounds.read().get(card) == old_card, "float to return at its original bounds")
+        except BenchError:
+            emit("card-bounds", before=str(old_card), after=str(self.bounds.read().get(card)))
+            raise
+        require(self.shelf_state() == original, "restoring changed server state or streams")
+        requests = re.findall(r"\brequest-name (\S+)", self.audit.read_text()[before:])
+        # Opening a picker refreshes the session list, even before a row is selected.
+        inventory_reads = requests.count("session.list") if self.args.shelf_overflow else 0
+        require(len(requests) == inventory_reads, f"open or restore sent unexpected requests: {requests}")
+        self.capture("card-restored")
+        require(self.sample()["F"].grid == grid, "restoring changed the float PTY grid")
+        if record:
+            child, clip = record
+            require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", child.pid)
+            shutil.copyfile(clip, self.args.out / clip.name)
+        self.display.run(["text:restored"])
+        self.delivery("returned-pane-keeps-its-program", F=b"restored")
+        emit("capsule-restore", status="pass", requests=len(requests), inventory_reads=inventory_reads, grid=list(grid),
+             desktop="native-wayland" if self.wayland else "x11", streams=len(self.panes),
+             connected_guis=1, direct_gui_attachments=1, same_server_view=True, same_card=True,
+             overflow=self.args.shelf_overflow)
+
+    def open_shelf_overflow(self, shot):
+        self.click(self.workspace, "minimized-floats-overflow")
+        self.bounds.wait_for("palette-row-0")
+        self.capture(shot)
+
+    def wait_grid(self):
+        previous, since = None, 0
+
+        def settled():
+            nonlocal previous, since
+            grid = self.sample()["F"].grid
+            if grid != previous:
+                previous, since = grid, time.monotonic()
+            return time.monotonic() - since > 0.6 and grid
+
+        return self.wait(settled, "float PTY grid to settle")
+
+    def shelf_state(self):
+        return (self.peer.call("session.view", session_id=self.sid), self.attached(self.sid), self.gui_clients(),
+                self.streams.read(), self.streams.opened.copy())
+
+    def start_clip(self):
+        clip, progress = self.lab.dir / "show-and-restore.mp4", self.lab.dir / "record-progress"
+        child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
+            str(progress), "-f", "x11grab", "-framerate", "15", "-video_size", "1440x900",
+            "-i", self.env["DISPLAY"], "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", str(clip)], self.env)
+        self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
+        return child, clip
+
+
 def trial(args, enabled):
     lab = GuiLab(args.name + ("p" if enabled else "b"))
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -946,8 +1066,9 @@ def trial(args, enabled):
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
         path.write_text(json.dumps(settings))
+        shelf = args.case in {"shelf", "shelf-before"}
         keys = args.case != "lifetime"
-        app = (KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
+        app = (ShelfLab if shelf else KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
             with bus_log.open("wb") as output:
@@ -966,6 +1087,8 @@ def trial(args, enabled):
              revision=app.peer.selected_revision)
         app.fixtures()
         app.relay_up()
+        if shelf:
+            return app.run_shelf()
         if keys:
             return app.run_before() if args.case == "keys-before" else app.run_keys()
         return app.chrome_case() if args.chrome else app.run_cases()
@@ -982,14 +1105,18 @@ def main():
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
     parser.add_argument("--revision", type=int, choices=range(kit.API_MIN_REVISION, kit.API_MAX_REVISION + 1), required=True)
     parser.add_argument("--api-revision", type=kit.api_revision, help="optional revision cap; omit for default negotiation")
-    parser.add_argument("--clip", action="store_true", help="record the blocked main-window input on X11")
-    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before"), default="lifetime")
+    parser.add_argument("--clip", action="store_true", help="record the interaction on X11")
+    parser.add_argument("--shelf-overflow", action="store_true", help="check the shelf's overflow list")
+    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before"),
+                        default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
     if args.chrome and args.case != "lifetime":
-        parser.error("--chrome cannot be combined with a key routing case")
+        parser.error("--chrome requires --case lifetime")
+    if args.shelf_overflow and args.case not in {"shelf", "shelf-before"}:
+        parser.error("--shelf-overflow requires a shelf case")
     try:
         args.rex = dedicated_server(args.rex)
         binary = args.bin.read_bytes()

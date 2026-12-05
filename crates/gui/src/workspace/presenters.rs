@@ -154,15 +154,21 @@ impl Presenters {
 
     /// A suspended window holds its loan until recovery or retirement, even though it presents nothing.
     pub(crate) fn lent_layers<'v>(&self, identity: &Identity, view: SessionView<'v>, tab: &str) -> HashSet<&'v str> {
-        if !identity.matches_view(view) {
-            return HashSet::new();
-        }
-        self.in_view(identity, view)
-            .filter_map(|(_, scope)| match scope {
-                ResolvedScope::Layer { tab: owner, layer, .. } if owner == tab => Some(layer),
-                _ => None,
-            })
-            .collect()
+        self.lent_layer_windows(identity, view, tab).map(|(layer, _, _)| layer).collect()
+    }
+
+    pub(super) fn lent_layer_windows<'v>(
+        &self,
+        identity: &Identity,
+        view: SessionView<'v>,
+        tab: &str,
+    ) -> impl Iterator<Item = (&'v str, &'v str, Token)> {
+        self.in_view(identity, view).filter_map(move |(token, scope)| match scope {
+            ResolvedScope::Layer { tab: owner, layer, block } if owner == tab && identity.matches_view(view) => {
+                Some((layer, block, token))
+            }
+            _ => None,
+        })
     }
 
     pub(crate) fn presented_blocks<'a>(

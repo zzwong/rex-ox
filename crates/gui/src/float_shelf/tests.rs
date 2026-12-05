@@ -4,6 +4,15 @@ use serde_json::json;
 
 use super::*;
 
+fn shelf_layout<'a>(
+    area: Bounds<Pixels>,
+    corner: Corner,
+    top_lane: f32,
+    ids: impl ExactSizeIterator<Item = &'a str>,
+) -> Vec<Slot> {
+    super::shelf_layout(area, corner, top_lane, ids.map(|id| Target::Layer(id.into())))
+}
+
 fn at(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
 }

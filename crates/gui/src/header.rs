@@ -456,6 +456,7 @@ impl HeaderLayout {
 #[derive(Clone, Copy)]
 pub(crate) enum ShelfTitle<'a> {
     Block(&'a str),
+    Lent(&'a str),
     Overflow(usize),
 }
 
@@ -502,6 +503,9 @@ impl Workspace {
                 let icon =
                     self.header_mark(block, p.view, ground, None, true, opacity).unwrap_or(TitleIcon::Glyph(p.icon));
                 (p.title, icon)
+            }
+            ShelfTitle::Lent(block) => {
+                (self.block_presentation(block).title, TitleIcon::Glyph(crate::icons::IconName::ExternalLink))
             }
             ShelfTitle::Overflow(n) => (format!("+{n} more"), TitleIcon::Glyph(crate::icons::IconName::Layers2)),
         };

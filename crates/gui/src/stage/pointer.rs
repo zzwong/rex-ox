@@ -18,7 +18,7 @@ use crate::{
     contextmenu::Entry,
     drag_resize::{Target, divider_geometry, float_drag_start, float_geometry},
     float_resize::{self, FloatDrag},
-    float_shelf::{self, Press as ShelfPress, Release as ShelfRelease, Target as ShelfTarget},
+    float_shelf::{Press as ShelfPress, Release as ShelfRelease, Target as ShelfTarget},
     header,
     links::{self, Hover, Projection},
     settings::CustomSchemes,
@@ -298,18 +298,10 @@ const AUTOSCROLL: Duration = Duration::from_millis(50);
 
 impl Workspace {
     pub(crate) fn valid_shelf_press(&self, press: &ShelfPress) -> bool {
-        self.shelf_tab() == Some(&press.tab)
-            && !self.is_layer_stage()
-            && self.palette.is_none()
+        self.palette.is_none()
             && self.menu.is_none()
             && self.settings.minimized_float_corner == press.original()
-            && self.stage_tab().is_some_and(|w| {
-                w.fullscreen_zoomed_block_id().is_none()
-                    && match &press.target {
-                        ShelfTarget::Layer(id) => float_shelf::minimized_layers(w.raw()).any(|l| l.id == id),
-                        ShelfTarget::Overflow => float_shelf::minimized_layers(w.raw()).next().is_some(),
-                    }
-            })
+            && self.valid_shelf_target(&press.tab, &press.target)
     }
 
     pub(crate) fn cancel_shelf_press(&mut self) -> bool {
@@ -354,6 +346,7 @@ impl Workspace {
                     if phase == DispatchPhase::Capture {
                         ws.sidebar_swipe = Default::default();
                     } else {
+                        ws.lent_shelf_hover(None, cx);
                         ws.hover_focus.left();
                         let tiled_changed = ws.tiled_pointer_left();
                         ws.hover_link(None, false, cx);
@@ -1036,7 +1029,23 @@ impl Workspace {
         true
     }
 
+    fn lent_shelf_hover(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let at = at.filter(|_| self.drag.is_none() && self.palette.is_none() && self.menu.is_none());
+        if !self.float_shelf.update_lent_hover(at, Instant::now()) {
+            return;
+        }
+        cx.notify();
+        if at.is_some_and(|at| self.float_shelf.lent_tooltip(at).is_some()) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::tooltip::DELAY).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+    }
+
     fn mouse_move(&mut self, ev: &MouseMoveEvent, stage_hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.lent_shelf_hover(stage_hovered.then_some(ev.position), cx);
         if let Some(Drag::Report { block, held, .. }) = &self.drag {
             if let Some((button, press)) = held.first()
                 && self.can_move_terminal_mouse(press)
@@ -1180,6 +1189,7 @@ impl Workspace {
             Some(Drag::MinimizedFloat(press)) => {
                 let current = self.float_shelf.hit(ev.position);
                 let valid = stage_hovered && window.is_window_active() && self.valid_shelf_press(&press);
+                let tab = press.tab.clone();
                 match press.release(ev.position, self.stage_area, current, valid) {
                     ShelfRelease::Activate(ShelfTarget::Layer(id)) => {
                         if self.find.is_none() {
@@ -1187,6 +1197,7 @@ impl Workspace {
                         }
                         self.command(Command::RestoreFloat(id), cx);
                     }
+                    ShelfRelease::Activate(ShelfTarget::Lent(lent)) => self.restore_lent_float(&tab, lent, cx),
                     ShelfRelease::Activate(ShelfTarget::Overflow) => {
                         self.close_find(window, cx);
                         self.open_palette(crate::palette::Mode::RestoreFloats, window, cx);

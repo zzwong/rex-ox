@@ -1170,6 +1170,19 @@ The driver first runs with just the workspace, then repeats with the presenter e
 
 The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
 
+### Restore a floating pane from the shelf
+
+Use `--case shelf` with the same marker build and server pins. The driver opens
+its focused floating pane with **Ctrl+Shift+F10**, hovers over its shelf capsule
+for **Restore to This Window**, then clicks it. The floating card must return
+at its previous bounds. The driver compares the server view, clients,
+attachments, terminal streams and PTY grid, and types into the returned pane to
+check its program is still running. It saves the card, the capsule and the
+hover tooltip. On X11, add `--clip` to save the interaction. Use
+`--case shelf-before` with the earlier build to capture the missing capsule.
+Add `--shelf-overflow` to check that the overflow list can also bring the
+pane back when the shelf is crowded.
+
 ## Check desktop relaunch
 
 Run `tools/lab/desktop_activation.py` with a fresh lab name and a dedicated
