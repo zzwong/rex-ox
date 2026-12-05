@@ -1483,21 +1483,28 @@ fn notification_preflight_keeps_old_attention_and_owns_its_connecting_notice() {
                 sidebar_close: None,
                 notification_raise: Some(NotificationRaise::Requested),
             });
-            ws.toast = Some(Toast { host_switch_seq: Some(7), ..Toast::message("Connecting", false) });
+            let connecting = Toast { host_switch_seq: Some(7), ..Toast::message("Connecting", false) };
             let lifetime = Duration::from_secs(10);
-            ws.prune_toast(Instant::now(), lifetime);
-            assert!(ws.toast.is_some());
+            let now = connecting.start + lifetime * 2;
+            ws.toast = Some(connecting);
+            ws.question_notices.toast = Some(Toast::message("Question", false));
+            ws.prune_toast(now, lifetime);
+            assert_eq!(ws.toast.as_ref().unwrap().host_switch_seq, Some(7));
+            assert!(ws.question_notices.toast.is_none());
             assert!(!ws.front_tab_counts_as_seen());
 
-            let connecting = ws.toast.take();
+            let connecting = ws.toast.take().unwrap();
+            ws.toast = Some(Toast { host_switch_seq: Some(6), ..Toast::message("Stale", false) });
+            ws.prune_toast(ws.toast.as_ref().unwrap().start, lifetime);
+            assert!(ws.toast.is_none(), "a stale owner expires even at the start of the entrance");
             ws.toast("New notice", false);
             ws.choose_switch_target();
             ws.prune_toast(Instant::now(), lifetime);
             assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "New notice");
             assert!(ws.front_tab_counts_as_seen());
 
-            ws.toast = connecting;
-            ws.prune_toast(Instant::now(), lifetime);
+            ws.toast = Some(connecting);
+            ws.prune_toast(now, lifetime);
             assert!(ws.toast.is_none());
         })
         .unwrap();

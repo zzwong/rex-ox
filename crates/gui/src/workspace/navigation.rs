@@ -313,6 +313,7 @@ fn landing(raw: &Value, target: &Location) -> anyhow::Result<Landing> {
 
 impl Workspace {
     fn supersede_navigation(&mut self) {
+        self.switches.clear_startup_exact();
         self.cancel_tiled_navigation();
         self.cancel_resume_focus();
         self.navigation += 1;

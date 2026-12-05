@@ -618,7 +618,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if host.is_current {
+        if host.is_current && !matches!(self.status(), Link::Disconnected { .. } | Link::Connecting) {
             self.switch_to_tab(session, tab);
         } else {
             let label = self.observed_session_label(host, &session);

@@ -1,5 +1,226 @@
 use super::*;
-use attach_failure::RetryTarget;
+use attach_failure::{PendingAttach, RetryTarget, StartupFailure, Unconfirmed};
+use session::HostTarget;
+
+fn exact_targets() -> [HostTarget; 3] {
+    [
+        HostTarget::ExactSession { id: "other".into(), label: "Work".into() },
+        HostTarget::ExactTab { id: "fixture".into(), label: "Lab".into(), window: "wanted".into() },
+        HostTarget::ExactPane { id: "fixture".into(), label: "Lab".into(), block: "pane".into() },
+    ]
+}
+
+fn pick(ws: &mut Workspace, target: HostTarget, window: &mut Window, cx: &mut Context<Workspace>) {
+    ws.switch_host_to(ws.endpoint().to_owned(), "Lab".into(), target, window, cx);
+}
+
+#[::core::prelude::v1::test]
+fn disconnected_exact_choice_overrides_suspended_work_and_survives_deferred_reopen() {
+    with_test_workspace(
+        module_path!(),
+        "disconnected_exact_choice_overrides_suspended_work_and_survives_deferred_reopen",
+        |template, app| {
+            let rt = template.read(app).unwrap().rt.clone();
+            let sockets = crate::test_socket::private_tempdir_in(std::path::Path::new("/var/tmp"));
+            for (index, target) in exact_targets().into_iter().enumerate() {
+                let target_opening = Opening::Exact(ExactOpening::from_target(&target).unwrap());
+                for (case, suspended) in [
+                    None,
+                    Some(Opening::Pick(None)),
+                    Some(Opening::NewSession),
+                    Some(Opening::Transferred { id: "moved".into(), tab: "tab".into(), name: "work".into() }),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let endpoint = sockets.path().join(format!("server-{index}-{case}.sock"));
+                    let endpoint = endpoint.to_str().unwrap();
+                    let workspace = app
+                        .open_window(WindowOptions::default(), |window, cx| {
+                            cx.new(|cx| test_workspace_root_at(&rt, endpoint, window, cx))
+                        })
+                        .unwrap();
+                    workspace
+                        .update(app, |ws, window, cx| {
+                            if let Some(opening) = suspended.clone() {
+                                ws.first_run = true;
+                                ws.start_attach(RetryTarget::Original(opening));
+                                ws.pending_attach.as_mut().unwrap().suspend();
+                            }
+                            assert!(crate::host_link::disconnect(endpoint));
+                            ws.control_state.disconnect_here("Lab".into(), Some("held".into()));
+                            pick(ws, target.clone(), window, cx);
+                            assert!(matches!(ws.status(), Link::Connecting));
+                            if suspended.is_some() {
+                                assert!(!ws.first_run, "the walkthrough must not replace the explicit destination");
+                            }
+                            if suspended.is_none() {
+                                assert!(ws.pending_attach.is_none(), "replacement has not run yet");
+                                let [_, _, latest] = exact_targets();
+                                pick(ws, latest, window, cx);
+                            }
+                        })
+                        .unwrap();
+                    workspace
+                        .update(app, |ws, window, _| {
+                            assert_eq!(ws.endpoint(), endpoint);
+                            assert!(!crate::host_link::is_disconnected(endpoint));
+                            let pending = ws.pending_attach.as_ref().unwrap();
+                            assert_eq!(pending.target(), Some(RetryTarget::Original(target_opening.clone())));
+                            let attempt = pending.active_id().unwrap();
+                            assert!(!pending.transferred);
+                            if suspended.is_none() {
+                                let [_, _, latest] = exact_targets();
+                                assert_eq!(
+                                    ws.switches.take_startup_exact(Some(attempt)),
+                                    ExactOpening::from_target(&latest)
+                                );
+                            }
+                            window.remove_window();
+                        })
+                        .unwrap();
+                }
+            }
+        },
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StartupEnd {
+    Accept,
+    AlreadyLanded,
+    Fail,
+    Pause,
+    Supersede,
+}
+
+fn failed_startup(id: u64) -> Msg {
+    Msg::Failed { id, failure: StartupFailure::unconfirmed(Unconfirmed::Create), attach_outcome: None }
+}
+
+fn test_attachment(id: u64, ctl: Control, events: mpsc::UnboundedReceiver<control::Event>, landed: bool) -> Msg {
+    let view = json!({"session_id":"fixture", "revision":1,
+        "active_window_id": if landed { "wanted" } else { "previous" },
+        "windows":[{"window_id":"previous"},{"window_id":"wanted", "focused_block_id":"pane",
+            "layers":[{"blocks":[{"block_id":"pane", "flavor":"fixture"}]}]}]});
+    Msg::Attached {
+        id,
+        attachment: Attachment {
+            connection: ctl.connection(),
+            ctl,
+            events,
+            session_id: "fixture".into(),
+            view,
+            sessions: vec![],
+            seq: 0,
+            list_at: Instant::now(),
+            instance_id: None,
+        },
+        warning: None,
+        attach_outcome: None,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn connecting_choice_dispatches_once_only_after_its_current_attach() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_workspace(
+        module_path!(),
+        "connecting_choice_dispatches_once_only_after_its_current_attach",
+        |template, app| {
+            let startup_rt = template.read(app).unwrap().rt.clone();
+            let sockets = crate::test_socket::private_tempdir_in(std::path::Path::new("/var/tmp"));
+            for (index, (end, target, expected)) in [
+                (StartupEnd::Accept, 0, Some(("session.attach", json!({"session_id":"other"})))),
+                (
+                    StartupEnd::Accept,
+                    1,
+                    Some(("session.focus_window", json!({"session_id":"fixture", "window_id":"wanted"}))),
+                ),
+                (
+                    StartupEnd::Accept,
+                    2,
+                    Some(("session.focus_block", json!({"session_id":"fixture", "block_id":"pane"}))),
+                ),
+                (StartupEnd::AlreadyLanded, 1, None),
+                (StartupEnd::AlreadyLanded, 2, None),
+                (StartupEnd::Fail, 2, None),
+                (StartupEnd::Pause, 2, None),
+                (StartupEnd::Supersede, 2, None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let endpoint = sockets.path().join(format!("server-{index}.sock"));
+                let endpoint = endpoint.to_str().unwrap();
+                let workspace = app
+                    .open_window(WindowOptions::default(), |window, cx| {
+                        cx.new(|cx| test_workspace_root_at(&startup_rt, endpoint, window, cx))
+                    })
+                    .unwrap();
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let (ctl, events, mut peer) = rt.block_on(test_control_peer());
+                let (stale_ctl, stale_events, _stale_peer) = rt.block_on(test_control_peer());
+                workspace
+                    .update(app, |ws, window, cx| {
+                        ws.local_server = endpoint.to_owned();
+                        ws.start_attach(RetryTarget::Original(Opening::Pick(None)));
+                        ws.rt = rt.handle().clone();
+                        let id = ws.pending_attach.as_ref().and_then(PendingAttach::active_id).unwrap();
+                        pick(ws, exact_targets()[(target + 1) % 3].clone(), window, cx);
+                        pick(ws, exact_targets()[target].clone(), window, cx);
+                        assert!(ws.switches.next.is_none());
+                        ws.on_msg(failed_startup(0), cx);
+                        ws.on_msg(test_attachment(0, stale_ctl, stale_events, false), cx);
+                        assert!(ws.installed_control().is_none());
+                        assert!(matches!(ws.status(), Link::Connecting));
+                        match end {
+                            StartupEnd::Fail => ws.on_msg(failed_startup(id), cx),
+                            StartupEnd::Pause => ws.pause_active_connection("Lab".into(), window, cx),
+                            StartupEnd::Supersede => {
+                                ws.choose_switch_target();
+                            }
+                            _ => {}
+                        }
+                        let accepted = !matches!(end, StartupEnd::Fail | StartupEnd::Pause);
+                        ws.on_msg(test_attachment(id, ctl, events, matches!(end, StartupEnd::AlreadyLanded)), cx);
+                        assert_eq!(ws.installed_control().is_some(), accepted);
+                        assert!(ws.switches.take_startup_exact(Some(id)).is_none(), "{end:?}");
+                    })
+                    .unwrap();
+                let actual = rt.block_on(async {
+                    let mut calls = Vec::new();
+                    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+                        while let Some(Ok(message)) = peer.next().await {
+                            if message.is_close() {
+                                break;
+                            }
+                            let req: Value = serde_json::from_str(&message.into_text().unwrap()).unwrap();
+                            let method = req["method"].as_str().unwrap();
+                            if matches!(method, "session.attach" | "session.focus_window" | "session.focus_block") {
+                                calls.push((method.to_owned(), req["payload"].clone()));
+                            }
+                            let reply = json!({"type":"response", "id":req["id"], "seq":0, "result":{}});
+                            if peer.send(Message::text(reply.to_string())).await.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                    calls
+                });
+                assert_eq!(
+                    actual,
+                    expected.map(|(method, args)| (method.to_owned(), args)).into_iter().collect::<Vec<_>>(),
+                    "{end:?}"
+                );
+                workspace.update(app, |_, window, _| window.remove_window()).unwrap();
+            }
+        },
+    );
+}
 
 /// The variant of `status()`, its reason or resume session, and the endpoint, after each step.
 fn trace(ws: &Workspace) -> String {

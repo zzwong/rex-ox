@@ -5,10 +5,10 @@ use rex_core::session;
 use tokio::{runtime::Handle, sync::mpsc};
 
 use super::{
-    Link, Msg, Opening, Toast, Workspace, attach_failure,
+    ExactOpening, Link, Msg, Opening, Toast, Workspace, attach_failure,
     connection_receipt::{AttemptKey, AttemptKind},
     file_transfer,
-    switching::{PendingHostSwitch, SwitchIntent, same_exact_target},
+    switching::{PendingHostSwitch, SwitchIntent, same_in_flight_target},
     workspace_windows,
 };
 
@@ -22,9 +22,9 @@ pub(super) struct RestoreFallback {
     pub(super) failure: attach_failure::StartupFailure,
 }
 
-const HOST_SWITCH_TIMEOUT: Duration = Duration::from_secs(12);
+pub(super) const HOST_SWITCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// An SSH host may first need to log in and set up its forward.
-const SSH_HOST_SWITCH_TIMEOUT: Duration = Duration::from_secs(12 + rex_core::ssh::SETUP_TIMEOUT.as_secs());
+pub(super) const SSH_HOST_SWITCH_TIMEOUT: Duration = Duration::from_secs(12 + rex_core::ssh::SETUP_TIMEOUT.as_secs());
 
 /// Uses the host's display label, not the address or any connection details from the error.
 pub fn host_switch_error_toast(host_name: &str, error: &rex_core::session::HostSwitchError) -> String {
@@ -104,10 +104,7 @@ impl Workspace {
         self.connection_receipt.start_attempt(AttemptKey::Host(seq));
         let is_ssh = server.trim().starts_with("ssh://");
         if intent == SwitchIntent::Chosen && (is_ssh || !matches!(target, session::HostTarget::ExactPane { .. })) {
-            self.toast = Some(Toast {
-                host_switch_seq: Some(seq),
-                ..Toast::message(format!("Connecting to {host_name}…"), false)
-            });
+            self.show_host_switch_progress(seq, &host_name);
         }
         let canonical = rex_core::server::canonical_address(&server);
         let address = server.clone();
@@ -162,6 +159,15 @@ impl Workspace {
             notification_raise: None,
         });
         seq
+    }
+
+    fn show_host_switch_progress(&mut self, seq: u64, host_name: &str) {
+        if !self.toast.as_ref().is_some_and(|toast| toast.host_switch_seq == Some(seq)) {
+            self.toast = Some(Toast {
+                host_switch_seq: Some(seq),
+                ..Toast::message(format!("Connecting to {host_name}…"), false)
+            });
+        }
     }
 
     pub(super) fn cancel_host_switch(&mut self) {
@@ -228,7 +234,7 @@ impl Workspace {
         if crate::host_link::is_disconnected(self.endpoint()) {
             self.disconnect_here(window, cx);
         } else if matches!(self.status(), Link::Disconnected { .. }) && self.is_configured_target(self.endpoint()) {
-            self.reconnect_here(window, cx);
+            self.reconnect_here(None, window, cx);
         }
     }
 
@@ -251,16 +257,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Connects this window to its host again, reopening the session it held.
-    fn reconnect_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reconnect_here(&mut self, exact: Option<ExactOpening>, window: &mut Window, cx: &mut Context<Self>) {
         let Link::Disconnected { resume_session, .. } = self.status() else { return };
-        let opening = resume_session.clone().map_or(Opening::Pick(None), Opening::Restore);
+        let opening = match exact {
+            Some(exact) => Opening::Exact(exact),
+            None => resume_session.clone().map_or(Opening::Pick(None), Opening::Restore),
+        };
         self.reopen_host(opening, window, cx);
     }
 
     /// Reconnects this window to its host, for the banner's button.
     pub fn reconnect_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reconnect_here(window, cx);
+        self.reconnect_here(None, window, cx);
     }
 
     /// Ends the banner's reconnected check once it has been shown for its full time.
@@ -315,16 +323,24 @@ impl Workspace {
         if self.transfer_exit_pending(cx) {
             return;
         }
-        if let Some(pending) = self.switches.host.as_mut().filter(|pending| {
-            rex_core::server::same_server(&pending.address, &server) && same_exact_target(&pending.target, &target)
-        }) {
-            pending.sidebar_close = sidebar_close;
-            return;
-        }
         let host_name = crate::host_picker::redacted_endpoint_label(&server).unwrap_or(host_name);
         let same_host = rex_core::server::same_server(&server, self.endpoint());
+        let paused =
+            self.settings.is_host_paused(&server) || (same_host && matches!(self.status(), Link::Paused { .. }));
+        if !paused
+            && let Some(pending) = self.switches.host.as_mut().filter(|pending| {
+                rex_core::server::same_server(&pending.address, &server)
+                    && same_in_flight_target(&pending.target, &target)
+            })
+        {
+            pending.sidebar_close = sidebar_close;
+            let seq = pending.seq;
+            self.show_host_switch_progress(seq, &host_name);
+            cx.notify();
+            return;
+        }
         if !same_host
-            && !self.settings.is_host_paused(&server)
+            && !paused
             && self.confirm_transfer_host_change(
                 file_transfer::HostChange::Switch {
                     server: server.clone(),
@@ -340,9 +356,21 @@ impl Workspace {
         }
         if same_host && matches!(self.status(), Link::Disconnected { .. }) {
             // Choosing the host it shows is one way to connect to it again.
-            self.reconnect_host(window, cx);
+            self.reconnect_here(ExactOpening::from_target(&target), window, cx);
             cx.notify();
             return;
+        }
+        if same_host
+            && matches!(self.status(), Link::Connecting)
+            && let Some(exact) = ExactOpening::from_target(&target)
+        {
+            let id = self.pending_attach.as_ref().and_then(attach_failure::PendingAttach::active_id);
+            if id.is_some() || self.switches.deferred_reopen.is_some() {
+                self.choose_switch_target();
+                self.switches.hold_startup_exact(id, exact);
+                cx.notify();
+                return;
+            }
         }
         if same_host {
             if matches!(self.status(), Link::Paused { .. }) {
@@ -392,7 +420,7 @@ impl Workspace {
             return;
         }
         self.choose_switch_target();
-        if self.settings.is_host_paused(&server) {
+        if paused {
             self.toast(format!("Host “{host_name}” is paused"), true);
             cx.notify();
             return;

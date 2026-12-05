@@ -49,6 +49,11 @@ fn rex_active_tab_reads_are_not_stage_queries() {
             ],
             "workspace/remote_control.rs" => &["let tab = ws.snapshot().active_window();"],
             "workspace/switching.rs" => &["view.active_window().and_then(|w| w.id())"],
+            // Reconnect checks whether Rex already focused the exact target before sending another choice.
+            "workspace/session_switch.rs" => &[
+                "ExactPlace::Tab(tab) => view.active_window().and_then(rex_core::view::Window::id)",
+                "ExactPlace::Pane(pane) => view.active_window().is_some_and(|window|",
+            ],
             "workspace/navigation.rs" => &[
                 "view.active_window_id() != Some(tab_id)",
                 "SessionView::of(&view).active_window().unwrap()", // Inline protocol fixture.

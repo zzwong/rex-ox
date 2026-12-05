@@ -760,8 +760,46 @@ pub enum Opening {
     /// at a time, so a second window on the same session would only mirror
     /// the first.
     NewSession,
+    /// A selected destination that must be confirmed without opening another one.
+    Exact(ExactOpening),
     /// Exact ID: a missing destination must not open a different session.
     Transferred { id: String, tab: String, name: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExactOpening {
+    id: String,
+    label: String,
+    place: ExactPlace,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ExactPlace {
+    Session,
+    Tab(String),
+    Pane(String),
+}
+
+impl ExactOpening {
+    fn from_target(target: &session::HostTarget) -> Option<Self> {
+        use session::HostTarget::*;
+        let (id, label, place) = match target {
+            ExactSession { id, label } => (id, label, ExactPlace::Session),
+            ExactTab { id, label, window } => (id, label, ExactPlace::Tab(window.clone())),
+            ExactPane { id, label, block } => (id, label, ExactPlace::Pane(block.clone())),
+            _ => return None,
+        };
+        Some(Self { id: id.clone(), label: label.clone(), place })
+    }
+
+    fn host_target(self) -> session::HostTarget {
+        let Self { id, label, place } = self;
+        match place {
+            ExactPlace::Session => session::HostTarget::ExactSession { id, label },
+            ExactPlace::Tab(window) => session::HostTarget::ExactTab { id, label, window },
+            ExactPlace::Pane(block) => session::HostTarget::ExactPane { id, label, block },
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -776,6 +814,7 @@ impl Opening {
     fn initial_session<'a>(&'a self, sessions: &'a [session::SessionEntry]) -> anyhow::Result<InitialSession<'a>> {
         let existing = match self {
             Self::NewSession => return Ok(InitialSession::Create(None)),
+            Self::Exact(_) => anyhow::bail!("exact openings require target confirmation"),
             Self::Transferred { id, tab, name } => return Ok(InitialSession::Transfer { id, tab, name }),
             Self::Pick(Some(query)) => return Ok(InitialSession::Resolve(query)),
             Self::Pick(None) => sessions.first(),
@@ -880,7 +919,7 @@ pub fn workspace_windows(cx: &App) -> Vec<WindowHandle<Workspace>> {
 impl Workspace {
     fn walkthrough_on_open(opening: &Opening) -> bool {
         // The walkthrough must not take over a window opened on an explicit session.
-        !matches!(opening, Opening::Pick(Some(_))) && !crate::settings::Settings::file_exists()
+        !matches!(opening, Opening::Pick(Some(_)) | Opening::Exact(_)) && !crate::settings::Settings::file_exists()
     }
 
     fn start_opening(&mut self, opening: Opening) {
@@ -1531,6 +1570,12 @@ impl Workspace {
                     attachment.ctl.close();
                     return;
                 }
+                let choice = self.switches.take_startup_exact(Some(id));
+                if choice.is_some() {
+                    // An explicit destination takes precedence over the walkthrough.
+                    self.first_run = false;
+                }
+                let connection = attachment.connection;
                 let installed = self.finish_attached(attachment, cx);
                 self.connection_receipt.finish_attempt(
                     AttemptKey::Startup(id),
@@ -1540,9 +1585,16 @@ impl Workspace {
                 if let Some(warning) = warning {
                     self.toast(warning, true);
                 }
+                if self.current_control(connection)
+                    && let Some(choice) = choice
+                {
+                    self.apply_startup_exact(choice, cx);
+                }
             }
             Msg::Failed { id, failure, attach_outcome } => {
-                if self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
+                if let Some(pending) = self.pending_attach.as_mut().filter(|p| p.accepts(id)) {
+                    pending.suspend();
+                    self.switches.take_startup_exact(Some(id));
                     self.connection_receipt.fail_attempt(AttemptKey::Startup(id), attach_outcome, false);
                     self.connection_receipt.observe(ReceiptTransition::Disconnected, cx);
                     self.on_initial_failure(failure);
@@ -2640,6 +2692,7 @@ impl Workspace {
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.connection_receipt.supersede(AttemptKind::Session);
         self.switches.pause_fallback = None;
+        self.switches.deferred_reopen = None;
         if let Some(pending) = &mut self.pending_attach {
             pending.suspend();
         }
@@ -2699,27 +2752,53 @@ impl Workspace {
         if disconnected {
             crate::host_link::reconnect(self.endpoint());
         }
-        if let Some(target) = self.pending_attach.as_ref().and_then(attach_failure::PendingAttach::target) {
-            self.resume_initial_attach(target, cx);
-            return;
+        use attach_failure::{PendingAttach, RetryTarget};
+        if let Some(target) = self.pending_attach.as_ref().and_then(PendingAttach::target) {
+            if matches!(opening, Opening::Exact(_)) {
+                self.resume_initial_attach(RetryTarget::Original(opening), cx);
+                return;
+            }
+            if !matches!(target, RetryTarget::Original(Opening::Exact(_))) {
+                self.resume_initial_attach(target, cx);
+                return;
+            }
+            // An ordinary reopen must not replay an explicit focus interrupted by disconnect.
+            self.pending_attach = None;
         }
         let old_root = cx.entity();
         let (rt, local_server, server, cli) =
             (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
-        let presentation = self.surface.float_shelf.take_presentation();
+        let reopen = self.navigation;
+        self.switches.deferred_reopen = Some(reopen);
         let diagnostics_destination_epoch = self.diagnostics_destination_epoch;
         let image_paste = self.image_paste.clone();
         window.defer(cx, move |window, cx| {
-            let (transfer_notice, question_notices, file_choice) = old_root.update(cx, |ws, cx| {
+            let handoff = old_root.update(cx, |ws, cx| {
+                if ws.switches.deferred_reopen != Some(reopen) || !matches!(ws.status(), Link::Connecting) {
+                    return None;
+                }
+                ws.switches.deferred_reopen = None;
                 ws.drop_script_questions();
                 ws.connection_receipt.clear();
                 ws.retire_presenters(cx);
-                (ws.take_transfer_notice(cx), std::mem::take(&mut ws.question_notices), ws.file_choice.take())
+                Some((
+                    ws.take_transfer_notice(cx),
+                    std::mem::take(&mut ws.question_notices),
+                    ws.file_choice.take(),
+                    ws.switches.take_startup_exact(None),
+                    ws.surface.float_shelf.take_presentation(),
+                ))
             });
+            let Some((transfer_notice, question_notices, file_choice, choice, presentation)) = handoff else { return };
             window.replace_root(cx, move |window, cx| {
                 let first_run = Self::walkthrough_on_open(&opening);
                 let mut ws = Self::build_base(rt, local_server, server, Default::default(), first_run, cli, window, cx);
                 ws.start_opening(opening);
+                if let Some(choice) = choice
+                    && let Some(id) = ws.pending_attach.as_ref().and_then(PendingAttach::active_id)
+                {
+                    ws.switches.hold_startup_exact(Some(id), choice);
+                }
                 ws.image_paste = image_paste;
                 ws.file_choice = file_choice;
                 ws.question_notices = question_notices;

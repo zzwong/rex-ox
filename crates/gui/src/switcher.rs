@@ -447,10 +447,21 @@ impl Workspace {
                 }
             }
             Entry::Session { offline: true, .. } => {}
-            Entry::Session { is_current_host: true, id, .. } => {
+            Entry::Session { is_current_host: true, host_address, host_name, id, label, .. } => {
                 surface.close(self, window, cx);
                 if self.current_host_connected() {
                     self.switch_to(id);
+                } else if matches!(
+                    self.status(),
+                    crate::workspace::Link::Disconnected { .. } | crate::workspace::Link::Connecting
+                ) {
+                    self.switch_host_to(
+                        host_address,
+                        host_name,
+                        rex_core::session::HostTarget::ExactSession { id, label },
+                        window,
+                        cx,
+                    );
                 } else {
                     self.toast(format!("Not connected to {}", self.current_host_name()), true);
                 }

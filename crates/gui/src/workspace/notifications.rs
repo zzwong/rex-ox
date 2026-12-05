@@ -20,7 +20,7 @@ pub struct Toast {
     pub danger: bool,
     pub(crate) wrap: bool,
     pub(super) activity_state: Option<crate::activity::State>,
-    pub(super) host_switch_seq: Option<u64>,
+    pub(crate) host_switch_seq: Option<u64>,
     pub(crate) question_grant: Option<script_questions::Grant>,
     /// A second, quieter line under `text`: the versions a copy put on the
     /// clipboard.
@@ -325,14 +325,10 @@ impl Workspace {
 
     pub(crate) fn prune_toast(&mut self, now: Instant, lifetime: Duration) {
         self.question_notices.toast.take_if(|toast| now.duration_since(toast.start) > lifetime);
-        if self.toast.as_ref().is_some_and(|toast| {
-            now.duration_since(toast.start) > lifetime
-                || toast
-                    .host_switch_seq
-                    .is_some_and(|seq| self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq))
-        }) {
-            self.toast = None;
-        }
+        self.toast.take_if(|toast| match toast.host_switch_seq {
+            Some(seq) => self.switches.host.as_ref().is_none_or(|switch| switch.seq != seq),
+            None => now.duration_since(toast.start) > lifetime,
+        });
     }
 
     pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {

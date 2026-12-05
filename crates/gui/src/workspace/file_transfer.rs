@@ -973,6 +973,17 @@ mod tests {
                 "Switch Anyway",
             ),
             (HostChange::Reopen(Opening::Restore("s1".into())), "Reopen Anyway"),
+            (
+                HostChange::Reopen(Opening::Exact(
+                    crate::workspace::ExactOpening::from_target(&session::HostTarget::ExactPane {
+                        id: "s2".into(),
+                        label: "Work".into(),
+                        block: "b1".into(),
+                    })
+                    .unwrap(),
+                )),
+                "Reopen Anyway",
+            ),
         ] {
             let copying = Progress { phase: Phase::Copying, done: 0, total: 1 };
             let (_tx, progress) = watch::channel(copying);

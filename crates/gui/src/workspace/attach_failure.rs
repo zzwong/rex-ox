@@ -5,7 +5,7 @@ mod tests;
 
 use rex_core::{
     control::{self, Control, ProbeError},
-    session::{self, AttachOutcome, LaunchTarget, SessionEntry},
+    session::{self, AttachOutcome, HostSwitchError, LaunchTarget, SessionEntry},
     ssh::{SshError, SshProblem},
 };
 
@@ -20,7 +20,11 @@ use std::{
 };
 
 use super::connection_receipt::AttemptKey;
-use super::{Attachment, Command, InitialSession, Link, Msg, Opening, Workspace, move_tab};
+use super::{
+    Attachment, Command, InitialSession, Link, Msg, Opening, Workspace,
+    host_connection::{HOST_SWITCH_TIMEOUT, SSH_HOST_SWITCH_TIMEOUT},
+    move_tab,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum RetryTarget {
@@ -35,6 +39,7 @@ pub(super) enum RetryTarget {
 pub(super) enum Unconfirmed {
     Create,
     Transfer,
+    ExactFocus,
 }
 
 impl RetryTarget {
@@ -115,7 +120,11 @@ impl PendingAttach {
     }
 
     pub(super) fn accepts(&self, id: u64) -> bool {
-        self.id == id && self.task.is_some()
+        self.active_id() == Some(id)
+    }
+
+    pub(super) fn active_id(&self) -> Option<u64> {
+        self.task.as_ref().map(|_| self.id)
     }
 
     pub(super) fn suspend(&mut self) {
@@ -313,6 +322,23 @@ impl StartupFailure {
         Self { kind, detail, retry }
     }
 
+    fn exact(error: HostSwitchError, retry: RetryTarget) -> Self {
+        let (kind, detail) = match error {
+            HostSwitchError::Connect(ProbeError::UntrustedHostKey) => (
+                Kind::UnknownHostKey,
+                "Check the fingerprint with the host administrator before trusting the key.".into(),
+            ),
+            HostSwitchError::Connect(ProbeError::InvalidCertificate(cert)) => (Kind::Certificate, cert.detail().into()),
+            HostSwitchError::Connect(error) => (Kind::Other, error.label().into()),
+            HostSwitchError::SessionGone { .. } => (Kind::NamedSession, "That session no longer exists.".into()),
+            HostSwitchError::TabGone { .. } => (Kind::NamedSession, "That tab has closed or moved.".into()),
+            // The preflight cannot distinguish every focus refusal from a lost reply.
+            HostSwitchError::FocusFailed => return Self::unconfirmed(Unconfirmed::ExactFocus),
+            _ => (Kind::NamedSession, "Could not open the selected destination.".into()),
+        };
+        Self { kind, detail, retry }
+    }
+
     pub(super) fn unconfirmed(kind: Unconfirmed) -> Self {
         let detail = match kind {
             Unconfirmed::Create => {
@@ -321,8 +347,10 @@ impl StartupFailure {
             Unconfirmed::Transfer => {
                 "The tab moved, but the app could not confirm a request to open its new window. Use Change Host instead of repeating the request."
             }
+            Unconfirmed::ExactFocus => "Could not confirm selection of the requested tab or pane.",
         };
-        Self { kind: Kind::Other, detail: detail.into(), retry: RetryTarget::Unconfirmed(kind) }
+        let failure_kind = if kind == Unconfirmed::ExactFocus { Kind::NamedSession } else { Kind::Other };
+        Self { kind: failure_kind, detail: detail.into(), retry: RetryTarget::Unconfirmed(kind) }
     }
 
     pub(super) fn fallback_failed(mut self) -> Self {
@@ -501,9 +529,29 @@ async fn attempt(
     progress: Progress,
     argv: Option<&[String]>,
     attach_outcome: &mut Option<AttachOutcome>,
-) -> Result<(Attachment, Option<String>), StartupFailure> {
+) -> Result<(Attachment, Option<String>), Box<StartupFailure>> {
     *attach_outcome = None;
-    let Some(retry) = progress.target() else { return Err(StartupFailure::unconfirmed(Unconfirmed::Create)) };
+    let Some(retry) = progress.target() else { return Err(Box::new(StartupFailure::unconfirmed(Unconfirmed::Create))) };
+    if let RetryTarget::Original(Opening::Exact(exact)) = &retry {
+        let list_at = Instant::now();
+        let timeout = if server.trim().starts_with("ssh://") { SSH_HOST_SWITCH_TIMEOUT } else { HOST_SWITCH_TIMEOUT };
+        let session::AttachedHost { connection, ctl, events, session_id, view, sessions, seq, instance_id, .. } =
+            session::connect_host_target_observed(
+                server,
+                "rex-gui",
+                label,
+                exact.clone().host_target(),
+                timeout,
+                None,
+                attach_outcome,
+            )
+            .await
+            .map_err(|error| Box::new(StartupFailure::exact(error, retry)))?;
+        return Ok((
+            Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id },
+            None,
+        ));
+    }
     let mut phase = Phase::Connect;
     let attached = async {
         let (ctl, events) = Control::connect_as_labeled(server, "rex-gui", label).await.inspect_err(|_| {
@@ -588,7 +636,7 @@ async fn attempt(
             None,
         ))
     };
-    attached.await.map_err(|e| StartupFailure::classify(&e, phase, progress.target().unwrap_or(retry)))
+    attached.await.map_err(|e| Box::new(StartupFailure::classify(&e, phase, progress.target().unwrap_or(retry))))
 }
 
 impl Workspace {
@@ -624,6 +672,11 @@ impl Workspace {
     }
 
     pub(super) fn start_attach(&mut self, retry: RetryTarget) {
+        self.switches.deferred_reopen = None;
+        self.switches.clear_startup_exact();
+        if matches!(retry, RetryTarget::Original(Opening::Exact(_))) {
+            self.first_run = false;
+        }
         let (server, tx, label) = (self.endpoint().to_owned(), self.msg_tx.clone(), self.settings.client_label.clone());
         let argv = self.startup_argv(&server);
         let mut pending = PendingAttach::new(retry);
@@ -634,7 +687,7 @@ impl Workspace {
             let mut attach_outcome = None;
             let msg = match attempt(&server, label, progress, argv.as_deref(), &mut attach_outcome).await {
                 Ok((attachment, warning)) => Msg::Attached { id, attachment, warning, attach_outcome },
-                Err(failure) => Msg::Failed { id, failure, attach_outcome },
+                Err(failure) => Msg::Failed { id, failure: *failure, attach_outcome },
             };
             if let Err(tokio::sync::mpsc::error::SendError(Msg::Attached { attachment, .. })) = tx.send(msg) {
                 attachment.ctl.close();

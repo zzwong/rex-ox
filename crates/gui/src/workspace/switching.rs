@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
 use super::displayed::Displayed;
-use super::{Command, ExactSwitch, RestoreFallback, Workspace};
+use super::{Command, ExactOpening, ExactSwitch, RestoreFallback, Workspace};
 
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
@@ -89,6 +89,9 @@ pub(super) struct SwitchState {
     pub(super) host: Option<PendingHostSwitch>,
     pub(super) pause_fallback: Option<u64>,
     pub(super) restore_fallback: Option<RestoreFallback>,
+    pub(super) deferred_reopen: Option<u64>,
+    // A choice made before the replacement root exists has no attach ID yet.
+    startup_exact: Option<(Option<u64>, ExactOpening)>,
 }
 
 pub(super) enum ReconnectInput {
@@ -133,6 +136,18 @@ impl Workspace {
 }
 
 impl SwitchState {
+    pub(super) fn hold_startup_exact(&mut self, attempt: Option<u64>, target: ExactOpening) {
+        self.startup_exact = Some((attempt, target));
+    }
+
+    pub(super) fn take_startup_exact(&mut self, attempt: Option<u64>) -> Option<ExactOpening> {
+        self.startup_exact.take_if(|(owner, _)| *owner == attempt).map(|(_, target)| target)
+    }
+
+    pub(super) fn clear_startup_exact(&mut self) {
+        self.startup_exact = None;
+    }
+
     pub(super) fn begin_session(&mut self, navigation: u64) -> Option<u64> {
         if self.session_pending() {
             return None;
@@ -473,6 +488,15 @@ pub(super) fn same_exact_target(pending: &session::HostTarget, chosen: &session:
         (ExactTab { id: a, window: x, .. }, ExactTab { id: b, window: y, .. })
         | (ExactPane { id: a, block: x, .. }, ExactPane { id: b, block: y, .. }) => a == b && x == y,
         _ => false,
+    }
+}
+
+pub(super) fn same_in_flight_target(pending: &session::HostTarget, chosen: &session::HostTarget) -> bool {
+    use session::HostTarget::{CreateSession, Default};
+    match (pending, chosen) {
+        (Default, Default) => true,
+        (CreateSession(a), CreateSession(b)) => a == b,
+        _ => same_exact_target(pending, chosen),
     }
 }
 

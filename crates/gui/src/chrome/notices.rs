@@ -90,11 +90,9 @@ impl Workspace {
             return (card.is_some() || !remote.is_empty())
                 .then(|| notices(v_anchor, h_align).children(card).children(remote).into_any_element());
         };
-        let t = now.duration_since(toast.start);
-        *animating = true;
-        let enter = ease_out_cubic((t.as_secs_f32() / 0.28).min(1.0));
-        let exit = ease_out_cubic(((t.as_secs_f32() - (TOAST.as_secs_f32() - 0.35)) / 0.35).max(0.0));
-        let shown = enter * (1.0 - exit);
+        let (shown, toast_animating) =
+            toast_presentation(now.duration_since(toast.start), toast.host_switch_seq.is_some());
+        *animating |= toast_animating;
         let tone = if toast.danger { theme.danger } else { theme.accent };
         let question_grant = toast.question_grant.clone();
         let go = match (&toast.session, &toast.block) {
@@ -190,6 +188,34 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+fn toast_presentation(age: Duration, pending_switch: bool) -> (f32, bool) {
+    const ENTRANCE: Duration = Duration::from_millis(280);
+    let t = age.as_secs_f32();
+    let enter = ease_out_cubic((t / ENTRANCE.as_secs_f32()).min(1.0));
+    if pending_switch {
+        return (enter, age < ENTRANCE);
+    }
+    let exit = ease_out_cubic(((t - (TOAST.as_secs_f32() - 0.35)) / 0.35).max(0.0));
+    (enter * (1.0 - exit), true)
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn pending_switch_toast_animates_only_until_fully_shown() {
+        assert_eq!(toast_presentation(Duration::ZERO, true), (0.0, true));
+        let (opacity, animating) = toast_presentation(Duration::from_millis(100), true);
+        assert!(opacity > 0.0 && opacity < 1.0 && animating);
+        for age in [Duration::from_millis(280), TOAST - Duration::from_millis(1), TOAST * 5] {
+            assert_eq!(toast_presentation(age, true), (1.0, false));
+        }
+        let (opacity, animating) = toast_presentation(TOAST - Duration::from_millis(100), false);
+        assert!(opacity > 0.0 && opacity < 1.0 && animating);
     }
 }
 

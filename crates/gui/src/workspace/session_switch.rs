@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use crate::attachments::Socket;
 
 use super::{
-    CreatedThing, Msg, Workspace,
+    CreatedThing, ExactOpening, ExactPlace, Msg, Workspace,
     connection_receipt::AttemptKey,
     creation_error_toast,
     pane_focus::FocusErrors,
@@ -69,6 +69,27 @@ impl Workspace {
     pub(super) fn switch_to_exact_pane(&mut self, session: String, block: String) {
         self.choose_switch_target();
         self.show_session(session, SessionTarget::ExactPane(block));
+    }
+
+    pub(super) fn apply_startup_exact(&mut self, ExactOpening { id, place, .. }: ExactOpening, cx: &mut Context<Self>) {
+        let view = self.snapshot();
+        let landed = id == self.shown_id()
+            && match &place {
+                ExactPlace::Session => true,
+                ExactPlace::Tab(tab) => view.active_window().and_then(rex_core::view::Window::id) == Some(tab.as_str()),
+                ExactPlace::Pane(pane) => view.active_window().is_some_and(|window| {
+                    window.focused_block_id() == Some(pane.as_str())
+                        && window.blocks().any(|b| b.id() == Some(pane.as_str()))
+                }),
+            };
+        if landed {
+            return;
+        }
+        match place {
+            ExactPlace::Session => self.switch_to(id),
+            ExactPlace::Tab(tab) => self.go_to_anything_tab(id, tab, cx),
+            ExactPlace::Pane(pane) => self.switch_to_exact_pane(id, pane),
+        }
     }
 
     pub(super) fn tab_target_awaits_destination(&self) -> bool {

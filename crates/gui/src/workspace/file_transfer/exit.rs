@@ -67,6 +67,11 @@ impl Workspace {
             .is_some_and(|exits| exits.quitting || exits.closing.contains_key(&self.surface.window_handle.window_id()))
     }
 
+    #[cfg(test)]
+    pub(in crate::workspace) fn mark_test_transfer_exit(&self, cx: &mut App) {
+        cx.default_global::<TransferExits>().quitting = true;
+    }
+
     pub(crate) fn defer_transfer_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.transfer_exit_pending(cx) || self.confirm_transfer_host_change(HostChange::CloseWindow, window, cx) {
             return true;

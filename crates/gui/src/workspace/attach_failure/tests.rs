@@ -464,6 +464,133 @@ async fn assert_no_session_request(peer: &mut super::super::tests::TestPeer) {
     assert!(matches!(next, None | Some(Ok(Message::Close(_)))), "unexpected request: {next:?}");
 }
 
+#[::core::prelude::v1::test]
+fn exact_openings_attach_and_confirm_only_the_selected_destination() {
+    use crate::workspace::ExactOpening;
+    use session::HostTarget::*;
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        for target in [
+            ExactSession { id: "chosen".into(), label: "Work".into() },
+            ExactTab { id: "chosen".into(), label: "Work".into(), window: "wanted".into() },
+            ExactPane { id: "chosen".into(), label: "Work".into(), block: "pane".into() },
+        ] {
+            for found in [true, false] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                let retry = RetryTarget::Original(Opening::Exact(ExactOpening::from_target(&target).unwrap()));
+                let server = async {
+                    let mut peer = accept_test_peer(&listener, false).await;
+                    let session_missing = !found && matches!(target, ExactSession { .. });
+                    let mut rows = json!([{"session_id":"other", "label":"Other"}]);
+                    if !session_missing {
+                        rows.as_array_mut().unwrap().push(json!({"session_id":"chosen", "label":"Work"}));
+                    } else {
+                        // An empty inventory must also never lead to creation of main.
+                        rows = json!([]);
+                    }
+                    bootstrap_reply(&mut peer, rows).await;
+                    if !session_missing {
+                        let attach = request(&mut peer, "session.attach").await;
+                        assert_eq!(attach["payload"], json!({"session_id":"chosen"}));
+                        let mut view = json!({"session_id":"chosen", "revision":1, "active_window_id":"previous",
+                            "windows":[{"window_id":"previous"}]});
+                        if found {
+                            view["windows"].as_array_mut().unwrap().push(json!({"window_id":"wanted", "focused_block_id":"pane",
+                                "layers":[{"blocks":[{"block_id":"pane", "flavor":"com.superlogical.terminal.shell"}]}]}));
+                        }
+                        respond(&mut peer, attach, json!({"view":view})).await;
+                        match &target {
+                            ExactSession { .. } => {}
+                            ExactTab { .. } => {
+                                let focus = request(&mut peer, "session.focus_window").await;
+                                assert_eq!(focus["payload"], json!({"session_id":"chosen", "window_id":"wanted"}));
+                                if found {
+                                    respond(&mut peer, focus, json!({})).await;
+                                } else {
+                                    refuse(&mut peer, focus, "window_not_found").await;
+                                }
+                            }
+                            ExactPane { .. } if found => {
+                                let focus = request(&mut peer, "session.focus_block").await;
+                                assert_eq!(focus["payload"], json!({"session_id":"chosen", "block_id":"pane"}));
+                                respond(&mut peer, focus, json!({})).await;
+                            }
+                            ExactPane { .. } => {}
+                            _ => unreachable!(),
+                        }
+                        if found || matches!(target, ExactTab { .. }) {
+                            if found && !matches!(target, ExactSession { .. }) {
+                                view["active_window_id"] = json!("wanted");
+                            }
+                            let confirm = request(&mut peer, "session.view").await;
+                            assert_eq!(confirm["payload"], json!({"session_id":"chosen"}));
+                            respond(&mut peer, confirm, view).await;
+                        }
+                    }
+                    assert_no_session_request(&mut peer).await;
+                };
+                let client = async {
+                    let mut outcome = None;
+                    match attempt(&endpoint, None, Progress::new(retry.clone()), None, &mut outcome).await {
+                        Ok((attached, warning)) => {
+                            assert!(found, "a missing destination must not fall back");
+                            assert!(warning.is_none());
+                            assert_eq!(attached.session_id, "chosen");
+                            assert_eq!(outcome, Some(AttachOutcome::Replied));
+                            if !matches!(target, ExactSession { .. }) {
+                                assert_eq!(attached.view["active_window_id"], "wanted");
+                            }
+                            attached.ctl.close();
+                        }
+                        Err(failure) => {
+                            assert!(!found, "{target:?}: {failure:?}");
+                            assert!(failure.detail.contains(match target {
+                                ExactSession { .. } => "session no longer exists",
+                                ExactTab { .. } => "tab has closed or moved",
+                                _ => "Could not confirm selection",
+                            }));
+                        }
+                    }
+                };
+                tokio::join!(server, client);
+            }
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
+fn lost_exact_focus_reply_is_not_retried() {
+    use crate::workspace::ExactOpening;
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut peer = accept_test_peer(&listener, false).await;
+            bootstrap_reply(&mut peer, json!([{"session_id":"chosen", "label":"Work"}])).await;
+            let attach = request(&mut peer, "session.attach").await;
+            respond(&mut peer, attach, json!({"view":{"session_id":"chosen", "revision":1}})).await;
+            let _ = request(&mut peer, "session.focus_window").await;
+            peer.close(None).await.unwrap();
+        };
+        let client = async {
+            let target =
+                session::HostTarget::ExactTab { id: "chosen".into(), label: "Work".into(), window: "tab".into() };
+            let retry = RetryTarget::Original(Opening::Exact(ExactOpening::from_target(&target).unwrap()));
+            let Err(failure) = attempt(&endpoint, None, Progress::new(retry), None, &mut None).await else {
+                panic!("selection with no reply must not be installed");
+            };
+            assert_eq!(failure.retry, RetryTarget::Unconfirmed(Unconfirmed::ExactFocus));
+            assert!(!failure.presentation("Lab", &endpoint, false).actions.contains(&Action::Retry));
+        };
+        tokio::join!(server, client);
+        assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+    });
+}
+
 fn named(query: &str) -> Progress {
     Progress::new(RetryTarget::Original(Opening::Pick(Some(query.into()))))
 }
