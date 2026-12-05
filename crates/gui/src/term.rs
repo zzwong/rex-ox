@@ -16,6 +16,10 @@ use rex_core::pane::Pane;
 
 use crate::{images, links, sprites, theme};
 
+mod presentation;
+pub(crate) use presentation::CopyStep;
+pub use presentation::Mirrors;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub fg: u32,

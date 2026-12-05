@@ -382,7 +382,7 @@ impl Workspace {
                 }
             }
             _ => {
-                let note = self.term_errors.get(block).cloned();
+                let note = self.term_error(block).map(str::to_owned);
                 paint_waiting(note, target, r, now, theme, m, window, cx);
                 *moving = true;
             }
@@ -556,7 +556,7 @@ impl Workspace {
         let hovered_header = self.hovered_pane_header(pointer).map(str::to_owned);
         let terms = &self.terms;
         self.images.retain(|block, textures| {
-            let keep = terms.contains_key(block) && drawn.iter().any(|(b, _)| b == block);
+            let keep = terms.contains(block) && drawn.iter().any(|(b, _)| b == block);
             if !keep {
                 textures.clear(|image| {
                     let _ = window.drop_image(image);
@@ -1038,9 +1038,9 @@ impl Workspace {
                 cx,
             );
         }
-        let note = match (t.pane.exit_code, self.term_errors.get(block)) {
+        let note = match (t.pane.exit_code, self.term_error(block)) {
             (Some(code), _) => Some((format!("exited {code}"), if code == 0 { theme.ok } else { theme.danger })),
-            (None, Some(why)) => Some((why.clone(), theme.danger)),
+            (None, Some(why)) => Some((why.to_owned(), theme.danger)),
             _ => None,
         };
         if let Some((text, c)) = note {

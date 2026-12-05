@@ -13,7 +13,7 @@ use super::{
     pane_focus::focus_direction_payload,
     switching::{SwitchIntent, TabTarget},
 };
-use crate::{commands::Fold, find::FindDirection};
+use crate::{commands::Fold, find::FindDirection, term::CopyStep};
 
 /// What a sidebar action says in a layout without one.
 pub(super) const NO_SIDEBAR: &str = "Sessions and tabs are in the toolbar; the Left and Right layouts have the sidebar";
@@ -811,7 +811,7 @@ impl Workspace {
             }
             Command::InCopyMode(crate::copymode::Act::Search { .. }, _) => return,
             Command::InCopyMode(act, count) => {
-                self.in_copy_mode(cx, |copy, pane| copy.act_with_count(act, count, pane));
+                self.in_copy_mode(cx, CopyStep::Act(act, count));
                 return;
             }
             Command::FloatPane => {

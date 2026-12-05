@@ -32,7 +32,7 @@ use crate::{
     drag_resize::DragUpdate,
     motion::{BoundsSpring, Feel, Spring, Style},
     split::Placement,
-    term::Term,
+    term::Mirrors,
     theme::{Theme, alpha, color},
 };
 
@@ -452,7 +452,7 @@ pub struct Workspace {
     pub ending: HashSet<String>,
     /// What this window did lately that can empty the shown session.
     pub ends: crate::closing::Ends,
-    pub terms: HashMap<String, Term>,
+    pub terms: Mirrors,
     /// The textures of each drawn pane's kitty graphics images. They live in
     /// the window's atlas, so they are released through the window when a
     /// pane stops showing them.
@@ -1252,7 +1252,7 @@ impl Workspace {
             pending_create_notices: Vec::new(),
             ending: HashSet::new(),
             ends: Default::default(),
-            terms: HashMap::new(),
+            terms: Default::default(),
             images: HashMap::new(),
             images_due: None,
             resize_preview_due: None,

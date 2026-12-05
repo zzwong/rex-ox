@@ -13,7 +13,7 @@ use crate::workspace::{
     creation_tests::{answer, request},
     tests::{
         TestPeer, accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer,
-        focused_pane_view, install_test_switch, install_test_terminal_peer,
+        focused_pane_view, install_test_mirror, install_test_switch, install_test_terminal_peer,
         install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer, show_test_snapshot,
         with_test_native_input_workspace, with_test_workspace,
     },
@@ -306,7 +306,7 @@ fn late_open_and_close_are_ignored_for_a_retired_block() {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
                 ws.ensure_stream("b1");
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
-                ws.terms.insert("b1".into(), crate::term::Term::new(Pane::new(1).unwrap()));
+                install_test_mirror(ws, "b1", Pane::new(1).unwrap());
                 let retired = ws.terminals.test_follower("b1");
 
                 ws.on_view(json!({"session_id": "fixture", "revision": 1, "windows": []}));

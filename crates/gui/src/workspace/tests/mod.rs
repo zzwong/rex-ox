@@ -9,7 +9,7 @@ use gpui_kit::Modifiers;
 use serde_json::json;
 
 use super::{switching::SessionTarget, *};
-use crate::settings::ToolbarLayout;
+use crate::{settings::ToolbarLayout, term::Term};
 
 #[::core::prelude::v1::test]
 fn new_windows_and_empty_servers_create_but_existing_sessions_only_attach() {
@@ -208,6 +208,28 @@ pub(crate) fn replace_test_terminal_stream(ws: &mut Workspace, block: &str, snap
     ws.terminals.install_test_follower(block);
     ws.on_data(DataMsg::Open { block: block.to_owned(), nonce: 1 });
     ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: snapshot });
+}
+
+/// Shows a local mirror for `block` with no stream behind it, as a mirror
+/// kept across a fresh client is. Its follower, if any, is left alone.
+pub(crate) fn install_test_mirror(ws: &mut Workspace, block: &str, pane: Pane) {
+    ws.terms.insert(block.to_owned(), Term::new(pane));
+}
+
+/// A ready snapshot of a terminal showing `text`, as a stream's Open sends it.
+pub(crate) fn test_terminal_snapshot(cols: u16, rows: u16, text: &[u8]) -> Vec<u8> {
+    let options = ghostty_vt::terminal::Options { cols, rows, max_scrollback: 1000 };
+    let mut terminal = ghostty_vt::Terminal::new(options).unwrap();
+    terminal.vt_write(text);
+    ghostty_vt::snapshot::encode(&terminal).unwrap().to_vec()
+}
+
+/// The inbox, the number of followers and the block's own follower, so a
+/// fixture can check that drawing or selecting left registration alone.
+pub(crate) fn test_terminal_registration(ws: &Workspace, block: &str) -> String {
+    let follower = ws.terminals.follows(block).then(|| ws.terminals.test_follower(block).install());
+    let (inbox, installed) = (ws.terminals.inbox_generation(), ws.terminals.installed_count());
+    format!("inbox {inbox}, {installed} installed, {block}: {follower:?}")
 }
 
 pub(crate) fn focused_pane_view(flavor: &str) -> Value {
@@ -906,7 +928,7 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
                 if tap != Tap::Legacy {
                     terminal.vt_write(b"\x1b[>11u");
                 }
-                ws.terms.insert("b1".into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                install_test_mirror(ws, "b1", Pane::for_terminal(terminal).unwrap());
                 if tap == Tap::Blocked {
                     ws.take_keymap(&json!({"modes":[{"name":"nav", "blocked":[["a"]]}]}));
                     ws.key_state.enter("nav", false);
@@ -1037,7 +1059,7 @@ fn enter_scrolled_copy_mode(ws: &mut Workspace, window: &mut Window, cx: &mut Co
     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
     let mut pane = Pane::for_terminal(terminal).unwrap();
     pane.scroll_to_top();
-    ws.terms.insert("b1".into(), Term::new(pane));
+    install_test_mirror(ws, "b1", pane);
     ws.command_in(Command::CopyMode, window, cx);
     assert!(ws.copy.is_some());
     assert!(ws.terms["b1"].pane.scrolled().is_some());

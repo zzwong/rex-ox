@@ -191,6 +191,11 @@ impl Workspace {
         });
     }
 
+    /// Why a block's terminal isn't showing, if its stream or snapshot failed.
+    pub(crate) fn term_error(&self, block: &str) -> Option<&str> {
+        self.term_errors.get(block).map(String::as_str)
+    }
+
     pub fn can_resize_immediately(&self, block: &str) -> bool {
         self.clock.elapsed() >= RESIZE_SETTLE
             && self.drag.is_none()

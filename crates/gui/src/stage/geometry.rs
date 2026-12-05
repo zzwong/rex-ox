@@ -779,11 +779,11 @@ impl Workspace {
             if self.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
                 self.scroll_rows.remove(block);
             }
-            if let Some(t) = self.terms.get_mut(block) {
+            if let Some(mut t) = self.terms.present(block) {
                 if route != Some(ScrollRoute::Precise) {
                     t.clear_fraction();
                 }
-                if let Some(next) = t.pane.tick_images(now_ms) {
+                if let Some(next) = t.tick_images(now_ms) {
                     images_next = Some(images_next.map_or(next, |n| n.min(next)));
                 }
             }
@@ -829,14 +829,14 @@ impl Workspace {
             self.toast("Selection cleared", false);
         }
         if let Some(c) = self.copy.as_mut()
-            && let Some(t) = self.terms.get_mut(&c.block)
+            && let Some(mut t) = self.terms.present(&c.block)
         {
-            c.refresh_interactive(&mut t.pane);
+            t.refresh_copy_search(c);
             self.find_busy |= c.search_busy();
         }
         // Find and leaving copy mode can change which rows this layout draws.
         for (block, _) in &placement.panes {
-            if let Some(t) = self.terms.get_mut(block) {
+            if let Some(mut t) = self.terms.present(block) {
                 #[cfg(feature = "terminal-bench")]
                 let _timer = crate::terminal_bench::Phase::Refresh.start();
                 t.refresh();
@@ -963,9 +963,9 @@ impl Workspace {
     ) -> Wake {
         self.painted_grids.retain(|block, _| self.painted.iter().any(|(drawn, _)| drawn == block));
         let mut wakes = Wake::default();
-        for (block, t) in self.terms.iter_mut() {
+        for (block, mut t) in self.terms.present_each() {
             if !self.painted.iter().any(|(drawn, _)| drawn == block) {
-                t.resize_preview.forget();
+                t.forget_resize_preview();
             }
         }
         // A copy costs up to a few milliseconds, so a frame takes at most
@@ -986,7 +986,7 @@ impl Workspace {
             let inset = self.pane_inset(block, *r);
             let previewable =
                 self.settings.smooth_terminal_resizing && !self.resize_preview_blocked(block, focused.as_deref());
-            let Some(t) = self.terms.get_mut(block).filter(|term| term.pane.ready()) else {
+            let Some(mut t) = self.terms.present(block).filter(|term| term.pane.ready()) else {
                 self.painted_grids.remove(block);
                 continue;
             };
@@ -995,19 +995,18 @@ impl Workspace {
                 t.refresh();
             }
             let drawn = m.grid_for(*r, inset);
-            t.resize_preview.episode.observe(drawn, now);
+            t.observe_drawn_grid(drawn, now);
             let mirror = t.pane.terminal().map_or((0, 0), |term| (term.cols().unwrap_or(0), term.rows().unwrap_or(0)));
             let mut wake = None;
             if previewable
                 && drawn.0 > 0
                 && drawn.1 > 0
                 && t.resize_preview.episode.showing(now, drawn, mirror)
-                && resize_preview::eligible(t)
+                && resize_preview::eligible(&t)
             {
                 #[cfg(feature = "terminal-bench")]
                 let _timer = crate::terminal_bench::Phase::Refresh.start();
-                let key = t.preview_source_key();
-                let step = t.resize_preview.prepare_source(&t.pane, key, now, &mut encode);
+                let step = t.prepare_resize_preview(now, &mut encode);
                 wakes.again |= step.again;
                 wake = step.wake;
                 if let Some(distance) = t.resize_preview.rebuild_distance(drawn, cell_px) {
@@ -1015,7 +1014,7 @@ impl Workspace {
                     rebuilds.push(((unfocused, Reverse(distance)), i, drawn));
                 }
             } else {
-                t.resize_preview.clear();
+                t.clear_resize_preview();
             }
             grids.push((i, inset, stamp, wake));
         }
@@ -1026,12 +1025,13 @@ impl Workspace {
             #[cfg(feature = "terminal-bench")]
             let _timer = crate::terminal_bench::Phase::Refresh.start();
             let block = &self.painted[i].0;
-            self.terms.get_mut(block).unwrap().resize_preview.rebuild(drawn, cell_px);
+            let mut t = self.terms.present(block).expect("mirror retained from painted-grid preparation");
+            t.rebuild_resize_preview(drawn, cell_px);
         }
 
         for (i, inset, stamp, wake) in grids {
             let (block, r) = &self.painted[i];
-            let t = &self.terms[block];
+            let t = self.terms.get(block).expect("mirror retained from painted-grid preparation");
             let preview = t.resize_preview.term();
             let projected = preview.is_some();
             if projected {

@@ -1,8 +1,7 @@
 use gpui_kit::{Context, KeyDownEvent, Window};
-use rex_core::pane::Pane;
 
 use super::{KeyRepeat, Workspace};
-use crate::keys::Physical;
+use crate::{keys::Physical, term::CopyStep};
 
 impl Workspace {
     pub(super) fn copy_mode_key(
@@ -22,9 +21,7 @@ impl Workspace {
                         self.command_in(command.clone(), window, cx);
                     }
                 }
-                Some(KeyRepeat::CopyKey) => self.in_copy_mode(cx, |copy, pane| {
-                    copy.key_typed(&copy_keys::key_name(k), k.modifiers.control, k.key_char.as_deref(), pane)
-                }),
+                Some(KeyRepeat::CopyKey) => self.in_copy_mode(cx, CopyStep::Key(k)),
                 _ => return false,
             }
             return true;
@@ -56,24 +53,17 @@ impl Workspace {
             }
             Route::Character | Route::Default(_) => {
                 self.remember_key(k, physical, KeyRepeat::CopyKey);
-                self.in_copy_mode(cx, |copy, pane| {
-                    copy.key_typed(&copy_keys::key_name(k), k.modifiers.control, k.key_char.as_deref(), pane)
-                });
+                self.in_copy_mode(cx, CopyStep::Key(k));
             }
         }
         true
     }
 
-    /// Runs `f` on copy mode and its pane, then copies or leaves as it says.
-    pub(crate) fn in_copy_mode(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&mut crate::copymode::CopyMode, &mut Pane) -> crate::copymode::Outcome,
-    ) {
+    pub(crate) fn in_copy_mode(&mut self, cx: &mut Context<Self>, step: CopyStep<'_>) {
         use crate::copymode::Outcome;
         let Some(mut copy) = self.copy.take() else { return };
-        let Some(t) = self.terms.get_mut(&copy.block) else { return };
-        match f(&mut copy, &mut t.pane) {
+        let Some(mut t) = self.terms.present(&copy.block) else { return };
+        match t.copy_mode_step(&mut copy, step) {
             Outcome::Stay => self.copy = Some(copy),
             Outcome::Copy(text) => {
                 t.refresh();
@@ -88,9 +78,8 @@ impl Workspace {
     pub fn leave_copy_mode(&mut self, copy: crate::copymode::CopyMode, cx: &mut Context<Self>) {
         self.cancel_copy_find(&copy.block, cx);
         self.scroll_rows.remove(&copy.block);
-        if let Some(t) = self.terms.get_mut(&copy.block) {
-            t.clear_fraction();
-            copy.restore(&mut t.pane);
+        if let Some(mut t) = self.terms.present(&copy.block) {
+            t.leave_copy_mode(copy);
         }
     }
 }

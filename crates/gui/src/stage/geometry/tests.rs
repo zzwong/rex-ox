@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use gpui_kit::{Bounds, point, px, size};
+use gpui_kit::{AppContext, Bounds, point, px, size};
 
 use super::{
     FONT_FAMILY, GAP, GAP_COMPACT, GridView, MIN_PANE_COLS, MIN_PANE_ROWS, PaddingPaper, Paper, badge_corner,
@@ -17,8 +17,115 @@ use crate::{
         program_header_bg,
         tests::{box_at, drag_narrower, edge_row, mouse_term, painted_view, preview_workspace, test_metrics},
     },
-    term::{Frame, RowPaint},
+    term::{Frame, RowPaint, Term},
+    workspace::tests::{
+        feed_test_terminal, install_test_mirror, replace_test_terminal_stream, show_test_snapshot,
+        test_terminal_registration, test_terminal_snapshot, with_test_workspace,
+    },
 };
+
+/// The mirror's painted text, a row per line.
+fn frame_text(t: &Term) -> String {
+    let rows = t.frame.rows.iter().map(|row| row.spans.iter().map(|s| s.text.as_str()).collect::<String>());
+    rows.collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
+    let name = "drawing_and_previewing_keep_the_mirror_and_its_follower";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        let draw = |cx: &mut gpui_kit::App| {
+            cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        };
+        cx.update_window(workspace.into(), |_, window, cx| {
+            window.resize(size(px(960.), px(600.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+        let (registration, stamp) = workspace
+            .update(cx, |ws, _, _| {
+                show_test_snapshot(
+                    ws,
+                    serde_json::json!({"active_window_id": "w", "windows": [{
+                        "window_id": "w", "focused_block_id": "b1", "layers": [{"layer_id": "base", "kind": "tiled",
+                            "layout": {"block_id": "b1", "flavor": "com.superlogical.terminal.shell"}}],
+                    }]}),
+                );
+                let snapshot = test_terminal_snapshot(20, 3, b"a line long enough to wrap\r\n$ ");
+                replace_test_terminal_stream(ws, "b1", snapshot);
+                feed_test_terminal(ws, "b1", b"marker");
+                (test_terminal_registration(ws, "b1"), ws.terms["b1"].view_stamp().unwrap())
+            })
+            .unwrap();
+        draw(cx);
+        let text = workspace
+            .update(cx, |ws, _, _| {
+                assert!(ws.painted.iter().any(|(block, _)| block == "b1"), "the fixture draws its pane");
+                let t = &ws.terms["b1"];
+                assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "draw keeps the mirror's identity");
+                let text = frame_text(t);
+                // Spans leave out blank cells.
+                assert!(text.ends_with("$marker"), "{text:?}");
+                text
+            })
+            .unwrap();
+        draw(cx);
+        workspace
+            .update(cx, |ws, _, _| {
+                let t = &ws.terms["b1"];
+                assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "redraw keeps the mirror's identity");
+                assert_eq!(frame_text(t), text, "another frame keeps the mirror's text");
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+
+                let m = test_metrics(8.0, 20.0);
+                ws.metrics = Some(m.clone());
+                let narrower = drag_narrower(ws, &m, Instant::now());
+                assert!(narrower.projected, "the narrower pane draws a preview");
+                let t = &ws.terms["b1"];
+                assert!(t.resize_preview.term().is_some_and(|p| p.frame.cols < 20));
+                assert!(t.pane.ready());
+                assert_eq!(t.frame.cols, 20, "the preview reflows a copy, never the mirror");
+                assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "preview keeps the mirror's identity");
+                assert_eq!(frame_text(t), text);
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn a_new_open_still_clears_find_copy_and_painted_pins() {
+    let name = "a_new_open_still_clears_find_copy_and_painted_pins";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                show_test_snapshot(ws, crate::stage::tests::preview_view());
+                let snapshot = test_terminal_snapshot(20, 3, b"needle needle\r\n$ ");
+                replace_test_terminal_stream(ws, "b1", snapshot.clone());
+                let m = test_metrics(8.0, 20.0);
+                ws.metrics = Some(m.clone());
+                ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
+                ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
+                assert!(ws.painted_grids.contains_key("b1"));
+
+                ws.command_on("b1", crate::workspace::Command::CopyMode, window, cx);
+                let pane = &ws.terms["b1"].pane;
+                ws.copy.as_mut().unwrap().search_for("needle", false, pane);
+                assert!(ws.copy.as_ref().unwrap().hits().is_some());
+                ws.last_find = "needle".into();
+                ws.open_find(window, cx);
+                assert_eq!(ws.find.as_ref().unwrap().total, 2);
+
+                replace_test_terminal_stream(ws, "b1", snapshot);
+                assert!(!ws.painted_grids.contains_key("b1"), "a new snapshot unpins the painted grid");
+                let f = ws.find.as_ref().unwrap();
+                assert!(f.hits.is_empty() && f.total == 0, "Find lets go of the old grid");
+                assert!(ws.copy.as_ref().unwrap().hits().is_none(), "copy mode lets go of the old grid");
+                assert!(ws.terms["b1"].pane.ready());
+            })
+            .unwrap();
+    });
+}
 
 #[test]
 fn fractional_hit_inverts_translation_inside_only_the_painted_clip() {
@@ -148,7 +255,7 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
                         view,
                     );
                     for block in &blocks {
-                        ws.terms.insert(block.clone(), mouse_term(b"one two three four five six\r\n$ "));
+                        install_test_mirror(ws, block, mouse_term(b"one two three four five six\r\n$ ").pane);
                     }
                     let now = Instant::now();
                     let clip = box_at(0.0, 0.0, 2000.0, 2000.0);
