@@ -1,4 +1,4 @@
-//! The panes of the active tab, drawn as one scene so the focus ring, the
+//! The panes of a stage's scope, drawn as one scene so the focus ring, the
 //! dimming and panes opening or closing can move between them.
 
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use crate::{
     header,
     motion::{BoundsSpring, Spring},
     term::CursorShape,
-    workspace::Workspace,
+    workspace::{SurfaceKey, Workspace},
 };
 
 mod geometry;
@@ -95,6 +95,7 @@ pub struct StageHits {
 
 struct Stage {
     ws: Entity<Workspace>,
+    key: SurfaceKey,
     stage_bounds_moving: bool,
 }
 
@@ -110,7 +111,11 @@ struct StageFrame {
 }
 
 pub fn stage(ws: Entity<Workspace>, stage_bounds_moving: bool) -> impl IntoElement {
-    Stage { ws, stage_bounds_moving }
+    stage_for_surface(ws, SurfaceKey::Main, stage_bounds_moving)
+}
+
+pub(crate) fn stage_for_surface(ws: Entity<Workspace>, key: SurfaceKey, stage_bounds_moving: bool) -> impl IntoElement {
+    Stage { ws, key, stage_bounds_moving }
 }
 
 impl Element for Stage {
@@ -153,14 +158,16 @@ impl Element for Stage {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        Some(self.ws.update(cx, |ws, cx| {
-            let hits = ws.layout_stage(bounds, self.stage_bounds_moving, window, cx);
-            ws.prepare_stage(hits, window, cx)
-        }))
+        self.ws.update(cx, |ws, cx| {
+            ws.with_surface_in(self.key, window, |ws, window| {
+                let hits = ws.layout_stage(bounds, self.stage_bounds_moving, window, cx);
+                ws.prepare_stage(hits, window, cx)
+            })
+        })
     }
 
     fn a11y_synthetic_children(&mut self, frame: &mut Self::PrepaintState, builder: &mut A11ySubtreeBuilder) {
-        let frame = frame.as_mut().unwrap();
+        let Some(frame) = frame.as_mut() else { return };
         for header in frame.nodes.drain(..) {
             let id = builder.synthetic_node_id(&header.key);
             if builder.push_child(id, header.node)
@@ -181,18 +188,23 @@ impl Element for Stage {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let mut frame = frame.take().unwrap();
-        #[cfg(feature = "terminal-a11y-viewport-lab")]
-        if let Some(mut viewport) = frame.viewport_fixture.take() {
-            viewport.paint(window, cx);
-        }
-        for (id, action) in frame.actions.drain(..) {
-            let ws = self.ws.downgrade();
-            window.on_a11y_action(id, AccessibleAction::Click, move |_, window, cx| {
-                let _ = ws.update(cx, |ws, cx| ws.activate_header_action(&action, window, cx));
+        let Some(mut frame) = frame.take() else { return };
+        self.ws.update(cx, |ws, cx| {
+            ws.with_surface_in(self.key, window, |ws, window| {
+                #[cfg(feature = "terminal-a11y-viewport-lab")]
+                if let Some(mut viewport) = frame.viewport_fixture.take() {
+                    viewport.paint(window, cx);
+                }
+                for (id, action) in frame.actions.drain(..) {
+                    let workspace = cx.entity().downgrade();
+                    let key = self.key;
+                    window.on_a11y_action(id, AccessibleAction::Click, move |_, window, cx| {
+                        key.update(&workspace, cx, |ws, cx| ws.activate_header_action(&action, window, cx));
+                    });
+                }
+                ws.paint_stage(bounds, frame, window, cx);
             });
-        }
-        self.ws.update(cx, |ws, cx| ws.paint_stage(bounds, frame, window, cx));
+        });
     }
 }
 
@@ -258,9 +270,10 @@ impl Workspace {
             return;
         }
         self.surface.resize_preview_due = Some(due);
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
-            let _ = this.update(cx, |ws, cx| {
+            key.update(&this, cx, |ws, cx| {
                 if ws.surface.resize_preview_due == Some(due) {
                     ws.surface.resize_preview_due = None;
                 }

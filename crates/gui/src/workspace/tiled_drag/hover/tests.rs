@@ -2,6 +2,7 @@ use super::*;
 
 fn focus(from: &str, alternate: Option<SwitchFrom>, to: &str) -> Focus {
     Focus {
+        surface: crate::workspace::SurfaceKey::Main,
         incarnation: 1,
         connection: 1,
         session: "fixture".into(),

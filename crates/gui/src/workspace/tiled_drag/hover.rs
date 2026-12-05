@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{Context, Task, Window};
+use gpui_kit::{AppContext, Context, Task, Window};
 use rex_core::{control::Control, session, view::SessionView};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -197,6 +197,7 @@ impl SwitchFrom {
 
 #[derive(Clone)]
 pub(crate) struct Focus {
+    surface: crate::workspace::SurfaceKey,
     incarnation: u64,
     connection: u64,
     session: String,
@@ -216,6 +217,7 @@ impl Focus {
 
     fn new(capture: &Capture, alternate: Option<SwitchFrom>, to: String) -> Self {
         Self {
+            surface: capture.surface,
             incarnation: capture.incarnation,
             connection: capture.connection,
             session: capture.session.clone(),
@@ -301,9 +303,13 @@ impl Workspace {
         if !capture.hover.point_at(tab, Instant::now()) {
             return;
         }
-        capture.hover.timer = Some(cx.spawn_in(window, async move |this, cx| {
+        let key = self.surface.key;
+        let handle = window.window_handle();
+        capture.hover.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DWELL).await;
-            let _ = this.update_in(cx, |ws, window, cx| ws.fire_tiled_hover(window, cx));
+            let _ = cx.update_window(handle, |_, window, cx| {
+                key.update(&this, cx, |ws, cx| ws.fire_tiled_hover(window, cx));
+            });
         }));
     }
 
@@ -372,6 +378,10 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn on_tiled_hover(&mut self, request: Focus, result: anyhow::Result<bool>) {
+        self.with_surface(request.surface, |ws| ws.apply_tiled_hover(request, result));
+    }
+
+    fn apply_tiled_hover(&mut self, request: Focus, result: anyhow::Result<bool>) {
         if request.incarnation != self.incarnation()
             || request.session != self.shown_id()
             || !self.current_control(request.connection)

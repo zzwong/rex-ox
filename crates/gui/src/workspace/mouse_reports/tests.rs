@@ -9,7 +9,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::workspace::{
-    Msg,
+    Msg, SurfaceKey,
+    pane_layout::tests::{park, retire, second_stage},
+    presenters::Scope,
     tests::{
         TestPeer, accept_test_peer, connect_test_peer, feed_test_terminal, focused_pane_view, install_test_mirror,
         with_test_workspace,
@@ -26,6 +28,7 @@ enum AfterReconnect {
     ChangedMode,
     AmbiguousFormat,
     MirrorFormatChanged,
+    MirrorModeChangedAndBack,
     Busy,
     BusyRefused,
     PendingPaste,
@@ -65,14 +68,18 @@ async fn answer(peer: &mut TestPeer, request: &Value, payload: Value) {
 }
 
 fn exercise_recovery(name: &'static str, after: AfterReconnect) {
+    exercise_recovery_on(name, after, false, false);
+}
+
+fn exercise_recovery_on(name: &'static str, after: AfterReconnect, parked: bool, retire_before_reply: bool) {
     with_test_workspace(module_path!(), name, move |workspace, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (error_tx, mut errors) = mpsc::unbounded_channel();
-        let press = workspace
-            .update(app, |ws, _, _| {
+        let (entity, tab) = workspace
+            .update(app, |ws, _, cx| {
                 crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                 ws.rt = rt.handle().clone();
                 ws.msg_tx = tx;
@@ -93,9 +100,13 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                     install_test_mirror(ws, block, Pane::for_terminal(terminal).unwrap());
                     ws.terminals.install_test_follower(block);
                 }
-                ws.press_terminal_mouse("b1", PRESS.to_vec(), false).unwrap()
+                (cx.entity(), ws.snapshot().active_window_id().unwrap().to_owned())
             })
             .unwrap();
+        let key = if parked { park(second_stage(&entity, app), Scope::Tab(tab), app) } else { SurfaceKey::Main };
+        let press = entity.update(app, |ws, _| {
+            ws.with_surface(key, |ws| ws.press_terminal_mouse("b1", PRESS.to_vec(), false)).unwrap().unwrap()
+        });
         rt.block_on(async {
             let press = expect_report(&mut peer, PRESS).await;
             answer(&mut peer, &press, json!({})).await;
@@ -111,8 +122,14 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
         workspace
             .update(app, |ws, _, _| {
                 assert!(!ws.is_connected());
-                ws.release_terminal_mouse("b1", press, RELEASE.to_vec());
-                assert_eq!(ws.surface.mouse_reports.pending.len(), 1);
+                ws.with_surface(key, |ws| {
+                    ws.release_terminal_mouse("b1", press, RELEASE.to_vec());
+                    assert_eq!(ws.surface.mouse_reports.pending.len(), 1);
+                })
+                .unwrap();
+                if parked {
+                    assert!(ws.surface.mouse_reports.pending.is_empty());
+                }
             })
             .unwrap();
         let (connection, mut peer) = rt.block_on(async {
@@ -177,6 +194,9 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                 timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap()
             });
             assert!(matches!(&checked, Msg::MouseModeChecked(_)));
+            if retire_before_reply {
+                retire(&entity, key, app);
+            }
             let _paste = workspace
                 .update(app, |ws, _, cx| {
                     let paste =
@@ -184,6 +204,10 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                     if after == AfterReconnect::MirrorFormatChanged {
                         // Resetting an already clear flag still changes the encoder's format.
                         ws.terminals.feed_fixture_locally("b1", b"\x1b[?1005l");
+                    }
+                    if after == AfterReconnect::MirrorModeChangedAndBack {
+                        feed_test_terminal(ws, "b1", b"\x1b[?1002l");
+                        feed_test_terminal(ws, "b1", b"\x1b[?1002h");
                     }
                     if matches!(after, AfterReconnect::Busy | AfterReconnect::BusyRefused) {
                         ws.input.as_ref().unwrap().write("s", "b1", b"earlier input");
@@ -229,7 +253,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
             }
         }
         rt.block_on(async {
-            if after.expects_release() {
+            if after.expects_release() && !retire_before_reply {
                 let release = expect_report(&mut peer, RELEASE).await;
                 answer(&mut peer, &release, json!({})).await;
             }
@@ -276,6 +300,36 @@ fn a_live_release_waiting_for_its_press_survives_a_mode_change() {
 #[::core::prelude::v1::test]
 fn a_recovered_view_releases_only_in_the_original_pane() {
     exercise_recovery("a_recovered_view_releases_only_in_the_original_pane", AfterReconnect::SamePane);
+}
+
+#[::core::prelude::v1::test]
+fn a_recovered_mouse_release_returns_to_its_parked_surface() {
+    exercise_recovery_on(
+        "a_recovered_mouse_release_returns_to_its_parked_surface",
+        AfterReconnect::SamePane,
+        true,
+        false,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_mouse_mode_reply_for_a_retired_surface_does_not_recover_a_release() {
+    exercise_recovery_on(
+        "a_mouse_mode_reply_for_a_retired_surface_does_not_recover_a_release",
+        AfterReconnect::SamePane,
+        true,
+        true,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_stream_mouse_mode_change_invalidates_a_parked_release() {
+    exercise_recovery_on(
+        "a_stream_mouse_mode_change_invalidates_a_parked_release",
+        AfterReconnect::MirrorModeChangedAndBack,
+        true,
+        false,
+    );
 }
 
 #[::core::prelude::v1::test]

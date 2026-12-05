@@ -9,6 +9,8 @@ use tokio::{
     sync::{Semaphore, oneshot},
 };
 
+use crate::workspace::SurfaceKey;
+
 use super::{
     IMAGE_LIMIT, IMAGE_READ_ERROR, IMAGE_TOO_LARGE, PasteStarted, PasteTarget, UNSUPPORTED_FORMAT, Workspace,
     check_image, image_name,
@@ -116,6 +118,7 @@ impl CapturedClipboard {
 
 pub(super) fn capture(
     rt: Handle,
+    key: SurfaceKey,
     allow_image: bool,
     recovering: bool,
     cx: &mut Context<Workspace>,
@@ -150,7 +153,7 @@ pub(super) fn capture(
             selection => selection,
         };
         if let Ok((target, text)) = destination.await {
-            let _ = this.update(cx, |ws, cx| {
+            let _ = key.update(&this, cx, |ws, cx| {
                 if target.is_current(ws) {
                     ws.paste_from_pane_clipboard(target, selection, text, cx);
                 }
@@ -277,9 +280,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let rt = self.rt.clone();
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             let selection = pending.resolve(rt).await;
-            let _ = this.update(cx, |ws, cx| {
+            let _ = key.update(&this, cx, |ws, cx| {
                 if !target.is_current(ws) {
                     return;
                 }
@@ -300,9 +304,10 @@ impl Workspace {
         let name = image_name(format).ok_or(UNSUPPORTED_FORMAT)?;
         let claim = self.image_paste.start()?;
         let rt = self.rt.clone();
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             let result = source.read(rt).await;
-            let _ = this.update(cx, |ws, cx| {
+            let _ = key.update(&this, cx, |ws, cx| {
                 if !target.is_current(ws) {
                     return;
                 }
@@ -329,9 +334,10 @@ impl Workspace {
     ) {
         let Some(reservation) = self.reserve_pane_paste(&target, text.started, text.bracketed) else { return };
         let rt = self.rt.clone();
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             let result = source.read(rt).await.and_then(decode_text);
-            let _ = this.update(cx, |ws, cx| {
+            let _ = key.update(&this, cx, |ws, cx| {
                 if !target.is_current(ws) {
                     return;
                 }

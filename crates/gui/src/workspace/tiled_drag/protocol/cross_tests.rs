@@ -24,6 +24,7 @@ fn tile_route(zone: Zone) -> Route {
 
 fn job(ctl: &Control, active: &str, route: Route) -> PaneDrop {
     PaneDrop {
+        surface: SurfaceKey::Main,
         connection: ctl.connection(),
         session: SESSION.into(),
         origin: "tab".into(),

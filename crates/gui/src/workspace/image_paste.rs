@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
-    Command, FocusView, Msg, Ordered, SwitchIntent, Workspace, connection_receipt::InputBinding,
+    Command, FocusView, Msg, Ordered, SurfaceKey, SwitchIntent, Workspace, connection_receipt::InputBinding,
     pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget, presenters::Presenter,
     shortcut_for_press,
 };
@@ -59,6 +59,7 @@ impl Drop for InProgress {
 }
 
 pub(super) struct QueuedPaste {
+    key: SurfaceKey,
     connection: u64,
     session: String,
     block: Option<String>,
@@ -146,6 +147,7 @@ impl QueuedPaste {
         let (started, completion) = oneshot::channel();
         replies
             .send(Msg::PanePaste(PanePaste {
+                key: self.key,
                 control_id,
                 connection: self.connection,
                 session: self.session.clone(),
@@ -179,6 +181,7 @@ pub(super) enum PasteContent {
 }
 
 pub struct PanePaste {
+    key: SurfaceKey,
     control_id: u64,
     connection: u64,
     session: String,
@@ -195,6 +198,7 @@ impl PanePaste {
             && ws.current_control(self.connection)
             && self.session == ws.shown_id()
             && !self.started.is_closed()
+            && ws.has_surface(self.key)
         {
             if let Some((focus, view)) = self.refreshed {
                 ws.on_front_view(view, cx);
@@ -202,7 +206,9 @@ impl PanePaste {
                     ws.local_pane_focus = None;
                 }
             }
-            ws.start_pane_paste(self.block, self.content, Some(self.started), &self.skip_text_in, cx);
+            ws.with_surface(self.key, |ws| {
+                ws.start_pane_paste(self.block, self.content, Some(self.started), &self.skip_text_in, cx);
+            });
         }
     }
 }
@@ -277,6 +283,9 @@ impl Workspace {
     }
 
     pub(crate) fn queue_pane_clipboard(&mut self, allow_image: bool, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         self.leader = None;
         self.queue_pane_paste(self.surface.target.clone(), PasteContent::Clipboard { allow_image }, cx);
     }
@@ -286,6 +295,9 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         if self.has_presenter_windows() {
             let target = match block {
                 Some(block) if self.main_pane_is_lent(&block) => {
@@ -335,6 +347,7 @@ impl Workspace {
             Err(message) => return self.show_clipboard_error(Err(message), cx),
         };
         let paste = QueuedPaste {
+            key: self.surface.key,
             connection,
             session: self.shown_id().to_owned(),
             prior_focus,
@@ -361,7 +374,8 @@ impl Workspace {
     ) -> Result<PasteContent, &'static str> {
         match content {
             PasteContent::Clipboard { allow_image } => {
-                reader::capture(self.rt.clone(), allow_image, recovering, cx).map(PasteContent::Captured)
+                reader::capture(self.rt.clone(), self.surface.key, allow_image, recovering, cx)
+                    .map(PasteContent::Captured)
             }
             content => Ok(content),
         }

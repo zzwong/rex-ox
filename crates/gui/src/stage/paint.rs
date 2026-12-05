@@ -82,10 +82,7 @@ fn sample_window_fade(
 /// The terminal a pane is drawn from: its resize preview while the pane's
 /// grid view is projected, otherwise the mirror.
 fn shown_term(t: &Term, projected: bool) -> &Term {
-    match t.resize_preview.term() {
-        Some(preview) if projected => preview,
-        _ => t,
-    }
+    if projected { t.resize_preview.term().unwrap_or(t) } else { t }
 }
 
 pub(crate) fn ready_terminal_frame(term: Option<&Term>, terminal: bool) -> Option<&Frame> {
@@ -167,14 +164,15 @@ const TRAIL: Duration = Duration::from_millis(150);
 impl Workspace {
     /// Redraws at `due`, when an image animation's next frame is, unless a
     /// redraw is already waiting for an earlier time.
-    pub(super) fn redraw_images_at(&mut self, due: Instant, cx: &mut Context<Self>) {
+    pub(crate) fn redraw_images_at(&mut self, due: Instant, cx: &mut Context<Self>) {
         if self.surface.images_due.is_some_and(|d| d <= due) {
             return;
         }
         self.surface.images_due = Some(due);
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
-            let _ = this.update(cx, |ws, cx| {
+            let _ = key.update(&this, cx, |ws, cx| {
                 if ws.surface.images_due == Some(due) {
                     ws.surface.images_due = None;
                 }
@@ -329,7 +327,7 @@ impl Workspace {
                 // marks, links, the input method's text and the copy cursor
                 // are all at mirror cells, and the preview never shows
                 // while one of them would be drawn.
-                let preview = t.resize_preview.term().filter(|_| projected);
+                let preview = if projected { t.resize_preview.term() } else { None };
                 let marks = self
                     .surface
                     .find
@@ -398,9 +396,10 @@ impl Workspace {
             let blink_gen = self.surface.cursor_blink_gen;
             if self.surface.cursor_blink_armed != Some(blink_gen) {
                 self.surface.cursor_blink_armed = Some(blink_gen);
+                let key = self.surface.key;
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |ws, cx| {
+                    let _ = key.update(&this, cx, |ws, cx| {
                         if ws.surface.cursor_blink_gen == blink_gen && ws.surface.cursor_blink_armed == Some(blink_gen)
                         {
                             ws.surface.cursor_blink_armed = None;
@@ -502,13 +501,14 @@ impl Workspace {
         let interface = self.interface_theme();
         let opacity = self.settings.opacity;
         let window_dim = sample_window_fade(
-            &mut self.window_fade,
+            &mut self.surface.window_fade,
             self.settings.fade_inactive_windows,
             window.is_visible().then(|| window.is_window_active()),
             style,
             now,
         );
-        moving |= self.font_moving || self.surface.find_busy || !self.window_fade.settled();
+        let interactive = self.surface.key.allows_stage_input();
+        moving |= (interactive && self.font_moving) || self.surface.find_busy || !self.surface.window_fade.settled();
         moving |= hits.layout_moving || !self.surface.tab_fade.settled();
         let focused = self.stage_focused_block().map(str::to_owned);
         let shift = hits.shift;
@@ -742,7 +742,7 @@ impl Workspace {
 
         moving |= self.paint_trail(drawn, &m, now, window);
 
-        if let Some(shine) = &self.shine {
+        if interactive && let Some(shine) = &self.shine {
             let t = now.duration_since(shine.start).as_secs_f32() / SHINE.as_secs_f32();
             if t >= 1.0 {
                 self.shine = None;
@@ -815,20 +815,24 @@ impl Workspace {
         if pointer.is_some() {
             self.paint_tooltip(bounds, &interface, now, &mut moving, window, cx);
         }
-        self.register_mouse(bounds, &hits, window, cx);
-        let handle_ws = cx.entity();
-        window.handle_input(&self.surface.focus, ElementInputHandler::new(bounds, handle_ws.clone()), cx);
-        // The sidebar's Activity list can have the keys, for Esc; what is
-        // typed still goes to the pane under it.
-        if self.activity_sidebar {
-            let list = self.sidebar_scroll.bounds();
-            window.handle_input(&self.activity_focus, ElementInputHandler::new(list, handle_ws), cx);
+        self.register_mouse(&hits, window, cx);
+        if self.stage_input_in(window) {
+            let handle_ws = cx.entity();
+            window.handle_input(&self.surface.focus, ElementInputHandler::new(bounds, handle_ws.clone()), cx);
+            // The sidebar's Activity list can have the keys, for Esc; what is
+            // typed still goes to the pane under it.
+            if self.activity_sidebar {
+                let list = self.sidebar_scroll.bounds();
+                window.handle_input(&self.activity_focus, ElementInputHandler::new(list, handle_ws), cx);
+            }
         }
         if moving {
             window.request_animation_frame();
         }
         drop(glyph_tiles);
-        self.trim_after_initial_paint(window, drawn, !moving);
+        if interactive {
+            self.trim_after_initial_paint(window, drawn, !moving);
+        }
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::finish_frame(window.window_handle().window_id());
     }
@@ -938,7 +942,7 @@ impl Workspace {
             .and_then(|t| t.headline_where(|r| crate::notify::activity_state_enabled(&self.settings, r.state)))
             .and_then(|h| crate::pane_decor::pane_bar(mode, h.state, h.progress).map(|bar| (h.state, bar)));
         let Some((state, bar)) = shown else {
-            self.progress.remove(block);
+            self.surface.progress.remove(block);
             return false;
         };
         let theme = &self.theme;
@@ -949,7 +953,7 @@ impl Workspace {
         }
         match bar {
             Bar::Fill(p) => {
-                let s = self.progress.entry(block.to_owned()).or_insert_with(|| Spring::new(0.0, Feel::Move));
+                let s = self.surface.progress.entry(block.to_owned()).or_insert_with(|| Spring::new(0.0, Feel::Move));
                 s.set(f32::from(p) / 100.0);
                 let v = s.step(self.motion, now).clamp(0.0, 1.0);
                 let Some(track) = track else { return false };
@@ -970,8 +974,12 @@ impl Workspace {
                         linear_gradient(90.0, linear_color_stop(clear, 0.0), linear_color_stop(color(tone), 1.0)),
                     ));
                 });
-                self.stage_ambient = true;
-                false
+                if self.surface.key.allows_stage_input() {
+                    self.stage_ambient = true;
+                    false
+                } else {
+                    true
+                }
             }
         }
     }

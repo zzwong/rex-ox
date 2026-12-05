@@ -7,7 +7,7 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use super::{Msg, ShownLease, Workspace};
+use super::{Msg, ShownLease, SurfaceKey, Workspace};
 pub(crate) use rex_core::pane::MouseMode;
 
 #[cfg(test)]
@@ -44,6 +44,7 @@ struct Check {
 }
 
 pub(crate) struct CheckedMode {
+    surface: SurfaceKey,
     check: Check,
     block: String,
     mode: Option<MouseMode>,
@@ -152,8 +153,10 @@ impl Workspace {
         // Attachment confirmation is independent of whether its layout wins the revision check.
         let installed = self.apply_view(view);
         if confirmed && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw()) {
-            self.surface.mouse_reports.recovered = Some(connection);
-            self.check_recovered_mouse_modes();
+            self.for_each_surface(|ws| {
+                ws.surface.mouse_reports.recovered = Some(connection);
+                ws.check_recovered_mouse_modes();
+            });
         }
         installed
     }
@@ -166,6 +169,7 @@ impl Workspace {
         self.surface
             .mouse_reports
             .retain(|report| report.press_connection == connection || report.recovery_mode.is_some());
+        let surface = self.surface.key;
         self.surface.mouse_reports.batch += 1;
         let check = Check { connection, batch: self.surface.mouse_reports.batch };
         let mut blocks = HashSet::new();
@@ -187,13 +191,16 @@ impl Workspace {
             let tx = self.msg_tx.clone();
             self.rt.spawn(async move {
                 let mode = response.await.ok().and_then(|reply| MouseMode::of_response(&reply));
-                let _ = tx.send(Msg::MouseModeChecked(CheckedMode { check, block, mode }));
+                let _ = tx.send(Msg::MouseModeChecked(CheckedMode { surface, check, block, mode }));
             });
         }
     }
 
     pub(super) fn restore_mouse_releases(&mut self, checked: CheckedMode) {
-        let CheckedMode { check, block, mode } = checked;
+        self.with_surface(checked.surface, |ws| ws.apply_mouse_mode(checked));
+    }
+
+    fn apply_mouse_mode(&mut self, CheckedMode { check, block, mode, .. }: CheckedMode) {
         if !self.current_control(check.connection) {
             return;
         }

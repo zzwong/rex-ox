@@ -5,7 +5,7 @@ use gpui_kit::{
     Pixels, Point, SharedString, Size, Styled, Window, canvas, div, prelude::FluentBuilder, px, quad,
 };
 
-use super::{Drag, Workspace, pane_gestures::ReleaseSuppression};
+use super::{Drag, SurfaceKey, Workspace, pane_gestures::ReleaseSuppression};
 use crate::{
     history::Location,
     stage::{RADIUS, float_drawn_bounds},
@@ -21,6 +21,7 @@ pub(super) mod protocol;
 mod tests;
 
 pub struct Capture {
+    surface: SurfaceKey,
     connection: u64,
     incarnation: u64,
     session: String,
@@ -201,6 +202,9 @@ impl Workspace {
     }
 
     pub(crate) fn can_drag_tiled(&self, block: &str) -> bool {
+        if !self.surface.key.allows_stage_input() {
+            return false;
+        }
         let caps = self.pane_drop_capabilities();
         if !(caps.move_block || caps.swap_blocks) || self.terminals.is_suppressed(block) {
             return false;
@@ -229,6 +233,7 @@ impl Workspace {
         self.title_press = false;
         let title = self.block_presentation(&source).title.into();
         self.surface.drag = Some(Drag::Tiled(Box::new(Capture {
+            surface: self.surface.key,
             connection: self.accepted_epoch(),
             incarnation: self.incarnation(),
             session: self.shown_id().to_owned(),

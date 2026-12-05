@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Capture, Target, Zone, tiled_contains};
-use crate::workspace::{Msg, Ordered, Workspace};
+use crate::workspace::{Msg, Ordered, SurfaceKey, Workspace};
 
 mod cross_tab;
 pub(crate) use cross_tab::PendingDrops;
@@ -159,6 +159,7 @@ impl Route {
 
 #[derive(Clone)]
 pub struct PaneDrop {
+    surface: SurfaceKey,
     connection: u64,
     session: String,
     origin: String,
@@ -187,10 +188,32 @@ pub enum CrossView {
 
 pub enum Update {
     Methods(MethodCache),
-    Ready { control_id: u64, job: PaneDrop, preflight: Value, ready: oneshot::Sender<Submission> },
-    Holder { control_id: u64, pending: u64, block: String, window: Option<String> },
-    CrossFinished { control_id: u64, job: PaneDrop, view: CrossView, error: Option<String> },
-    Failed { control_id: u64, connection: u64, session: String, rejected_source: Option<String>, message: String },
+    Ready {
+        control_id: u64,
+        job: PaneDrop,
+        preflight: Value,
+        ready: oneshot::Sender<Submission>,
+    },
+    Holder {
+        control_id: u64,
+        pending: u64,
+        block: String,
+        window: Option<String>,
+    },
+    CrossFinished {
+        control_id: u64,
+        job: PaneDrop,
+        view: CrossView,
+        error: Option<String>,
+    },
+    Failed {
+        surface: SurfaceKey,
+        control_id: u64,
+        connection: u64,
+        session: String,
+        rejected_source: Option<String>,
+        message: String,
+    },
 }
 
 fn tiled_layer(window: Window<'_>) -> Option<&Value> {
@@ -373,6 +396,7 @@ impl PaneDrop {
 
     fn report_failure(self, replies: &mpsc::UnboundedSender<Msg>, control_id: u64, rejected: bool, message: String) {
         let _ = replies.send(Msg::PaneDrop(Update::Failed {
+            surface: self.surface,
             control_id,
             connection: self.connection,
             session: self.session,
@@ -441,6 +465,7 @@ impl Workspace {
             Target::NewTab => Route::NewTab,
         };
         let mut job = PaneDrop {
+            surface: capture.surface,
             connection: capture.connection,
             session: capture.session.clone(),
             origin: capture.window.clone(),
@@ -486,6 +511,20 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn on_pane_drop_update(&mut self, update: Update) {
+        let key = match &update {
+            Update::Ready { job, .. } => Some(job.surface),
+            Update::Failed { surface, .. } => Some(*surface),
+            _ => None,
+        };
+        if let Some(key) = key {
+            self.with_surface(key, |ws| ws.apply_pane_drop_update(update));
+        } else {
+            // Authorized drops still have to reconcile server state when their window is gone.
+            self.apply_pane_drop_update(update);
+        }
+    }
+
+    fn apply_pane_drop_update(&mut self, update: Update) {
         match update {
             Update::Methods(cache)
                 if cache.matches(self.incarnation(), self.accepted_epoch())
@@ -543,7 +582,7 @@ impl Workspace {
             Update::CrossFinished { control_id, job, view, error } => {
                 self.finish_cross_tab_drop(control_id, &job, view, error);
             }
-            Update::Failed { control_id, connection, session, rejected_source, message }
+            Update::Failed { control_id, connection, session, rejected_source, message, .. }
                 if control_id == self.incarnation()
                     && connection == self.accepted_epoch()
                     && self.installed_control().is_some_and(|ctl| ctl.connection() == connection)
@@ -593,6 +632,7 @@ mod tests {
 
     fn drop_job(connection: u64, zone: Zone) -> PaneDrop {
         PaneDrop {
+            surface: SurfaceKey::Main,
             connection,
             session: SESSION.into(),
             origin: "tab".into(),
@@ -863,8 +903,9 @@ mod tests {
                 bounded(peer.send(Message::text(error.to_string()))).await.unwrap();
             }
             let result = bounded(results.recv()).await;
-            let Some(Msg::PaneDrop(Update::Failed { control_id, connection, session, rejected_source, message })) =
-                result
+            let Some(Msg::PaneDrop(Update::Failed {
+                control_id, connection, session, rejected_source, message, ..
+            })) = result
             else {
                 panic!("expected the drop failure");
             };
@@ -894,7 +935,7 @@ mod tests {
         let error = json!({"type": "response", "id": id, "error": {"code": "refused", "message": "view refused"}});
         bounded(peer.send(Message::text(error.to_string()))).await.unwrap();
         assert!(
-            matches!(bounded(results.recv()).await, Some(Msg::PaneDrop(Update::Failed { control_id: ID, connection, session, rejected_source: None, message }))
+            matches!(bounded(results.recv()).await, Some(Msg::PaneDrop(Update::Failed { control_id: ID, connection, session, rejected_source: None, message, .. }))
             if connection == ctl.connection() && session == SESSION && message.contains("view refused"))
         );
         finish(worker, ctl, peer, results).await;

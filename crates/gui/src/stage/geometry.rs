@@ -583,13 +583,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> StageHits {
+        let interactive = self.surface.key.allows_stage_input();
         self.note_stage_frame(window);
-        // A text size change eases in, and the grid follows it.
-        let size = self.font_size.step(self.motion, Instant::now());
-        self.font_moving = !self.font_size.settled();
+        // Main owns the text-size animation. A parked window can draw the
+        // target even if Main isn't drawing frames.
+        let size = if interactive {
+            let size = self.font_size.step(self.motion, Instant::now());
+            self.font_moving = !self.font_size.settled();
+            size
+        } else {
+            self.font_size.target()
+        };
         // Consume the window sample even if the grid is still interpolating.
         let discrete_window_change = self.sample_window_resize(window);
-        let discrete_resize = discrete_window_change && !self.font_moving && !stage_bounds_moving;
+        let discrete_resize = interactive && discrete_window_change && !self.font_moving && !stage_bounds_moving;
         let family = self.settings.font_family.as_deref().unwrap_or(FONT_FAMILY);
         if self.surface.metrics.as_ref().is_none_or(|m| m.needs_measure(family, size, &self.settings)) {
             self.surface.metrics = Some(Metrics::measure(window.text_system(), family, size, &self.settings));
@@ -622,8 +629,10 @@ impl Workspace {
         let old_area = self.surface.stage_area;
         let area_moved = area != old_area;
         if area_moved {
-            self.cancel_tiled_drag();
-            self.cancel_geometry_capture();
+            if interactive {
+                self.cancel_tiled_drag();
+                self.cancel_geometry_capture();
+            }
             for motion in self.surface.pane_motion.values_mut() {
                 motion.remap(old_area, area);
             }
@@ -757,7 +766,9 @@ impl Workspace {
             )
             .collect();
         let restored = self.surface.float_shelf.layout(endpoints, slots, self.motion, now);
-        self.sync_find_restore(window, cx);
+        if interactive {
+            self.sync_find_restore(window, cx);
+        }
         if tab_changed {
             self.reset_scrolling();
         }
@@ -780,6 +791,9 @@ impl Workspace {
         };
         // Programs that size images by cell get device pixels.
         let cell = ((metrics.cell_w.as_f32() * scale).round() as u32, (metrics.line_h.as_f32() * scale).round() as u32);
+        if interactive {
+            self.retire_lent_size_candidates();
+        }
         let mut sized_from_confirmed = HashSet::new();
         if discrete_resize {
             let confirmed = confirmed.as_ref().unwrap_or(&placement);
@@ -793,12 +807,14 @@ impl Workspace {
         let mut images_next: Option<u64> = None;
         let mut relaid = false;
         for (block, rect) in &placement.panes {
-            self.ensure_stream(block);
+            if interactive {
+                self.ensure_stream(block);
+            }
             let route = self.scroll_route_for(block);
             if self.surface.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
                 self.surface.scroll_rows.remove(block);
             }
-            if let Some(mut t) = self.terminals.present(block) {
+            if interactive && let Some(mut t) = self.terminals.present(block) {
                 if route != Some(ScrollRoute::Precise) {
                     t.clear_fraction();
                 }
@@ -807,8 +823,11 @@ impl Workspace {
                 }
             }
             // A locally moved card can differ in size if it started clipped.
-            if !sized_from_confirmed.contains(block.as_str()) && !self.held_float_affects_pane(&placement, block) {
-                let (cols, rows) = grid_for(&placement, block, *rect);
+            let (cols, rows) = grid_for(&placement, block, *rect);
+            if interactive
+                && !sized_from_confirmed.contains(block.as_str())
+                && !self.held_float_affects_pane(&placement, block)
+            {
                 self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
             }
             if placement.float_of(block).is_some_and(|f| restored.contains(&f.layer)) {
@@ -833,34 +852,8 @@ impl Workspace {
         if let Some(next) = images_next {
             self.redraw_images_at(Instant::now() + Duration::from_millis(next.saturating_sub(now_ms)), cx);
         }
-        // Copy mode belongs to the pane it started in.
-        if self.surface.copy.as_ref().is_some_and(|c| self.stage_focused_block() != Some(c.block.as_str()))
-            && let Some(copy) = self.surface.copy.take()
-        {
-            self.leave_copy_mode(copy, cx);
-        }
-        let find_moved = self.find_layout(window, cx);
-        self.surface.find_busy = find_moved || self.surface.find.as_ref().is_some_and(|f| f.busy);
-        if let Some(c) = self.surface.copy.as_mut()
-            && c.anchor.is_some()
-            && let Some(t) = self.terminals.get(&c.block)
-            && c.sync(&t.pane)
-        {
-            self.toast("Selection cleared", false);
-        }
-        if let Some(c) = self.surface.copy.as_mut()
-            && let Some(mut t) = self.terminals.present(&c.block)
-        {
-            t.refresh_copy_search(c);
-            self.surface.find_busy |= c.search_busy();
-        }
-        // Find and leaving copy mode can change which rows this layout draws.
-        for (block, _) in &placement.panes {
-            if let Some(mut t) = self.terminals.present(block) {
-                #[cfg(feature = "terminal-bench")]
-                let _timer = crate::terminal_bench::Phase::Refresh.start();
-                t.refresh();
-            }
+        if interactive {
+            self.layout_stage_terminal_views(&placement, window, cx);
         }
         let gone: Vec<String> =
             self.surface.pane_motion.keys().filter(|b| placement.bounds_of(b).is_none()).cloned().collect();
@@ -907,7 +900,7 @@ impl Workspace {
             .filter(|f| several && self.settings.highlight_active_pane && placement.bounds_of(f).is_some());
         self.surface.ring.aim(ring_block, self.settings.highlight_animation);
         for (block, rect) in &placement.panes {
-            if (self.sidebar_resize.is_some() || self.geometry_affects_pane(&placement, block))
+            if ((interactive && self.sidebar_resize.is_some()) || self.geometry_affects_pane(&placement, block))
                 && let Some(s) = self.surface.pane_motion.get_mut(block)
             {
                 s.snap(*rect);
@@ -937,6 +930,38 @@ impl Workspace {
         let stage = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cursors = self.stage_cursor_hits(&drawn, shift, window);
         StageHits { stage, cursors, drawn, shift, layout_moving }
+    }
+
+    fn layout_stage_terminal_views(&mut self, placement: &Placement, window: &mut Window, cx: &mut Context<Self>) {
+        // Copy mode belongs to the pane it started in.
+        if self.surface.copy.as_ref().is_some_and(|c| self.stage_focused_block() != Some(c.block.as_str()))
+            && let Some(copy) = self.surface.copy.take()
+        {
+            self.leave_copy_mode(copy, cx);
+        }
+        let find_moved = self.find_layout(window, cx);
+        self.surface.find_busy = find_moved || self.surface.find.as_ref().is_some_and(|f| f.busy);
+        if let Some(c) = self.surface.copy.as_mut()
+            && c.anchor.is_some()
+            && let Some(t) = self.terminals.get(&c.block)
+            && c.sync(&t.pane)
+        {
+            self.toast("Selection cleared", false);
+        }
+        if let Some(c) = self.surface.copy.as_mut()
+            && let Some(mut t) = self.terminals.present(&c.block)
+        {
+            t.refresh_copy_search(c);
+            self.surface.find_busy |= c.search_busy();
+        }
+        // Find and leaving copy mode can change which rows this layout draws.
+        for (block, _) in &placement.panes {
+            if let Some(mut t) = self.terminals.present(block) {
+                #[cfg(feature = "terminal-bench")]
+                let _timer = crate::terminal_bench::Phase::Refresh.start();
+                t.refresh();
+            }
+        }
     }
 
     pub fn painted_bounds(&self, block: &str) -> Option<Bounds<Pixels>> {
@@ -994,10 +1019,13 @@ impl Workspace {
         now: Instant,
     ) -> Wake {
         self.surface.painted_grids.retain(|block, _| self.surface.painted.iter().any(|(drawn, _)| drawn == block));
+        let interactive = self.surface.key.allows_stage_input();
         let mut wakes = Wake::default();
-        for (block, mut t) in self.terminals.present_each() {
-            if !self.surface.painted.iter().any(|(drawn, _)| drawn == block) {
-                t.forget_resize_preview();
+        if interactive {
+            for (block, mut t) in self.terminals.present_each() {
+                if !self.surface.painted.iter().any(|(drawn, _)| drawn == block) {
+                    t.forget_resize_preview();
+                }
             }
         }
         // A copy costs up to a few milliseconds, so a frame takes at most
@@ -1016,6 +1044,15 @@ impl Workspace {
                 continue;
             }
             let inset = self.pane_inset(block, *r);
+            if !interactive {
+                // This stage borrows the mirror, not Main's fractional scroll or resize episode.
+                if self.terminals.get(block).is_some_and(|t| t.pane.ready()) {
+                    grids.push((i, inset, None, None));
+                } else {
+                    self.surface.painted_grids.remove(block);
+                }
+                continue;
+            }
             let previewable =
                 self.settings.smooth_terminal_resizing && !self.resize_preview_blocked(block, focused.as_deref());
             let Some(mut t) = self.terminals.present(block).filter(|term| term.pane.ready()) else {
@@ -1064,7 +1101,7 @@ impl Workspace {
         for (i, inset, stamp, wake) in grids {
             let (block, r) = &self.surface.painted[i];
             let t = self.terminals.get(block).expect("mirror retained from painted-grid preparation");
-            let preview = t.resize_preview.term();
+            let preview = if interactive { t.resize_preview.term() } else { None };
             let projected = preview.is_some();
             if projected {
                 let deadline = t.resize_preview.episode.deadline(now);

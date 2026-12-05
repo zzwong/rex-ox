@@ -252,6 +252,9 @@ impl Workspace {
     /// Runs `cmd` on `block` rather than on the focused pane, so a click
     /// on another pane's button needn't wait for the server to move focus.
     pub fn command_on(&mut self, block: &str, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         let before = self.surface.target.replace(block.to_owned());
         self.command_in(cmd, window, cx);
         self.surface.target = before;
@@ -274,6 +277,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::palette::Mode;
+        if !self.stage_input_in(window) {
+            return;
+        }
         let cmd = match cmd {
             Command::Setting(name, None) if crate::setting_actions::find(name).is_some_and(|d| d.needs_value()) => {
                 Command::OpenSettingStep(name)
@@ -531,6 +537,9 @@ impl Workspace {
     }
 
     pub fn command(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         use crate::anything::Aim;
         self.leader = None;
         let s = json!(self.shown_id());

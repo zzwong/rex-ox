@@ -238,6 +238,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.stage_input_in(window) {
+            return false;
+        }
         if self.pending_terminal_link.is_some() {
             return true;
         }
@@ -341,14 +344,20 @@ impl Workspace {
         // The workspace's default mouse-down focus runs after the terminal's
         // handler and would otherwise take focus straight back from the card.
         window.prevent_default();
-        let me = window.window_handle().window_id();
+        let key = self.surface.key;
+        let owner = window.window_handle();
         let this = cx.entity().downgrade();
         // Interceptors run before key bindings, so Tab and the app's own
         // chords never reach the pane under the prompt either.
         let keys = cx.intercept_keystrokes(move |ev, window, cx| {
-            if window.window_handle().window_id() == me {
-                let _ = this.update(cx, |ws, cx| ws.consent_key(&ev.keystroke, window, cx));
+            if window.window_handle() != owner {
+                return;
             }
+            key.update(&this, cx, |ws, cx| {
+                if ws.stage_input_in(window) {
+                    ws.consent_key(&ev.keystroke, window, cx);
+                }
+            });
         });
         self.surface.hovered_link = None;
         self.surface.link_hover_key = None;

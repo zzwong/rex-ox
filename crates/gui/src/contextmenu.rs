@@ -348,6 +348,9 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         // A replaced tab or session menu must stop taking keys before this one opens.
         self.close_tab_menu(cx);
         self.cancel_resume_focus();
@@ -370,6 +373,9 @@ impl Workspace {
 
     /// Runs the picked row's action on the menu's pane, then closes.
     fn pick_menu(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         let target = self.surface.menu.as_ref().and_then(|m| m.target.clone());
         self.close_context_menu(cx);
         match target {
@@ -388,6 +394,9 @@ impl Workspace {
 
     /// Gives an open menu first say over a key. True when the menu took it.
     pub fn context_menu_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.stage_input_in(window) {
+            return false;
+        }
         let k = &ev.keystroke;
         let Some(m) = self.surface.menu.as_mut().filter(|m| !m.closing) else {
             return k.key == "escape" && self.resume_focus_escape();

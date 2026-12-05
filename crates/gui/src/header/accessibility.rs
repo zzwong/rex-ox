@@ -78,7 +78,7 @@ impl Workspace {
         window: &mut Window,
     ) -> Vec<HeaderNode> {
         let mut nodes = Vec::new();
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block();
         let hovered = self.hovered_pane_header(pointer);
         let mut append = |surface: Surface<'_>, block: &str, clip, layout: HeaderLayout, window: &mut Window| {
             let clip = window.content_mask().bounds.intersect(&clip);
@@ -138,8 +138,7 @@ impl Workspace {
             if self.surface.placement.float_of(block).is_none()
                 && let Some(hb) = self.painted_tiled_bar(block, *r)
             {
-                let allow =
-                    (focused.as_deref() == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
+                let allow = (focused == Some(block) || hovered == Some(block)).then(|| self.header_allow(block));
                 let layout = self.tiled_header_layout(block, hb, allow);
                 append(Surface::Tiled(block), block, *r, layout, window);
             }
@@ -149,7 +148,7 @@ impl Workspace {
                 continue;
             }
             let r = float_drawn_bounds(f, drawn, shift);
-            let show_buttons = focused.as_ref().is_some_and(|b| f.blocks.contains(b)) || hovered == Some(&f.layer);
+            let show_buttons = f.blocks.iter().any(|b| focused == Some(b)) || hovered == Some(&f.layer);
             append(
                 Surface::Floating(f),
                 &self.float_target(f),
@@ -168,13 +167,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // A queued action can arrive after the pane moved, or after a prompt or drag took over.
-        if self.surface.drag.is_some()
+        if !self.stage_input_in(window)
+            || self.surface.drag.is_some()
             || cx.has_active_drag()
             || window.has_active_prompt()
             || self.drag_obscured_by_overlay()
             || self.surface.float_shelf.occludes_point(target.at)
             || self.over_folding_toolbar(target.at, window)
-            || !self.snapshot().active_window().is_some_and(|w| w.blocks().any(|b| b.id() == Some(&target.block)))
+            || !self.stage_tab().is_some_and(|w| w.blocks().any(|b| b.id() == Some(&target.block)))
         {
             return;
         }

@@ -208,7 +208,7 @@ impl Workspace {
     }
 
     pub(crate) fn clear_scroll_overlays(&mut self, block: &str) -> bool {
-        let shine = self.shine.as_ref().is_some_and(|s| s.block == block);
+        let shine = self.surface.key.allows_stage_input() && self.shine.as_ref().is_some_and(|s| s.block == block);
         let flash = self.surface.opened_link.as_ref().is_some_and(|h| h.block == block);
         if shine {
             self.shine = None;
@@ -222,17 +222,21 @@ impl Workspace {
     pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
         self.surface.scroll_rows.remove(block);
         self.clear_scroll_overlays(block);
-        if let Some(mut t) = self.terminals.present(block) {
+        if self.surface.key.allows_stage_input()
+            && let Some(mut t) = self.terminals.present(block)
+        {
             t.clear_fraction();
         }
     }
 
     pub(crate) fn reset_scrolling(&mut self) {
         self.surface.scroll_rows.clear();
-        self.shine = None;
         self.surface.opened_link = None;
-        for (_, mut t) in self.terminals.present_each() {
-            t.clear_fraction();
+        if self.surface.key.allows_stage_input() {
+            self.shine = None;
+            for (_, mut t) in self.terminals.present_each() {
+                t.clear_fraction();
+            }
         }
     }
 

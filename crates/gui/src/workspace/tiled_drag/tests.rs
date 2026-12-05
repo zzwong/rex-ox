@@ -1154,6 +1154,7 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
                     ws.rt = rt.handle().clone();
                     crate::workspace::tests::show_test_session(ws, "s");
                     let failure = |control_id, connection, session: &str| protocol::Update::Failed {
+                        surface: SurfaceKey::Main,
                         control_id,
                         connection,
                         session: session.into(),
@@ -1182,6 +1183,7 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
                     ws.drop_connection(window, cx);
                     ws.toast = None;
                     ws.on_pane_drop_update(protocol::Update::Failed {
+                        surface: SurfaceKey::Main,
                         control_id: 3,
                         connection,
                         session: "s".into(),

@@ -312,20 +312,43 @@ impl Workspace {
         }
     }
 
-    pub(super) fn register_mouse(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        hits: &StageHits,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn register_mouse(&mut self, hits: &StageHits, window: &mut Window, cx: &mut Context<Self>) {
         let stage = hits.stage.clone();
         let this = cx.entity().downgrade();
+        let key = self.surface.key;
+        if !self.stage_input_in(window) {
+            // Keep hover-only chrome local without arming a gesture or changing focus.
+            window.on_mouse_event({
+                let this = this.clone();
+                move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        key.update(&this, cx, |ws, cx| {
+                            let at = stage.is_hovered(window).then_some(ev.position);
+                            ws.lent_shelf_hover(at, cx);
+                            if ws.header_pointer(at, cx) {
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble {
+                    key.update(&this, cx, |ws, cx| {
+                        ws.lent_shelf_hover(None, cx);
+                        if ws.header_pointer(None, cx) {
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            return;
+        }
         window.on_mouse_event({
             let (this, stage) = (this.clone(), stage.clone());
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    let _ = this.update(cx, |ws, cx| {
+                    let _ = key.update(&this, cx, |ws, cx| {
                         ws.sidebar_swipe.reset();
                         if (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
                             || ws.press_held_report(ev)
@@ -334,7 +357,7 @@ impl Workspace {
                         }
                     });
                 } else if stage.is_hovered(window) {
-                    let _ = this.update(cx, |ws, cx| ws.mouse_down(ev, window, cx));
+                    let _ = key.update(&this, cx, |ws, cx| ws.mouse_down(ev, window, cx));
                 }
             }
         });
@@ -343,7 +366,7 @@ impl Workspace {
         window.on_mouse_event({
             let this = this.clone();
             move |_: &MouseExitEvent, phase, window, cx| {
-                let _ = this.update(cx, |ws, cx| {
+                let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
                         ws.sidebar_swipe = Default::default();
                     } else {
@@ -368,11 +391,11 @@ impl Workspace {
                     if cx.has_active_drag() {
                         return;
                     }
-                    let _ = this.update(cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
+                    let _ = key.update(&this, cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
                     let stage_hovered = stage.is_hovered(window);
-                    let _ = this.update(cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
+                    let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
-                    let _ = this.update(cx, |ws, cx| {
+                    let _ = key.update(&this, cx, |ws, cx| {
                         if ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
                                 || !ws.sidebar_swipe.continues_on(ws.sidebar_swipe_target(ev.position, &stage, window)))
@@ -409,7 +432,7 @@ impl Workspace {
             move |ev: &MouseUpEvent, phase, window, cx| {
                 // Chrome may consume the release before it bubbles.
                 if phase == DispatchPhase::Capture {
-                    let _ = this.update(cx, |ws, cx| {
+                    let _ = key.update(&this, cx, |ws, cx| {
                         let stage_hovered = stage.is_hovered(window);
                         if ws.release_cancelled_pane_drag(ev.button)
                             || ws.release_tiled_drag(ev, stage_hovered, window, cx)
@@ -448,14 +471,14 @@ impl Workspace {
                     });
                 } else if !cx.has_active_drag() {
                     let stage_hovered = stage.is_hovered(window);
-                    let _ = this.update(cx, |ws, cx| ws.mouse_up(ev, stage_hovered, window, cx));
+                    let _ = key.update(&this, cx, |ws, cx| ws.mouse_up(ev, stage_hovered, window, cx));
                 }
             }
         });
         window.on_mouse_event({
             let (this, stage) = (this.clone(), stage.clone());
             move |ev: &PinchEvent, phase, window, cx| {
-                let _ = this.update(cx, |ws, cx| {
+                let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
                         ws.sidebar_swipe.pinch(ev.phase);
                     } else {
@@ -467,7 +490,7 @@ impl Workspace {
         window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
-                let _ = this.update(cx, |ws, cx| {
+                let _ = key.update(&this, cx, |ws, cx| {
                     if ws.pane_drag_captures_pointer() {
                         ws.sidebar_swipe.reset();
                         cx.stop_propagation();
@@ -487,7 +510,7 @@ impl Workspace {
                 if !hovered {
                     return;
                 }
-                let _ = this.update(cx, |ws, cx| {
+                let _ = key.update(&this, cx, |ws, cx| {
                     if !ws.surface.float_shelf.covers_point(ev.position)
                         && !matches!(ws.surface.drag, Some(Drag::MinimizedFloat(_)))
                     {
@@ -505,7 +528,6 @@ impl Workspace {
                 });
             }
         });
-        let _ = bounds;
     }
 
     fn capture_sidebar_swipe(
@@ -646,6 +668,9 @@ impl Workspace {
     }
 
     pub(crate) fn drop_on_stage(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         let point = window.mouse_position();
         if self.surface.float_shelf.occludes_point(point) {
             return;
@@ -1069,9 +1094,10 @@ impl Workspace {
         }
         cx.notify();
         if at.is_some_and(|at| self.surface.float_shelf.lent_tooltip(at).is_some()) {
+            let key = self.surface.key;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::tooltip::DELAY).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                let _ = key.update(&this, cx, |_, cx| cx.notify());
             })
             .detach();
         }
@@ -1295,6 +1321,9 @@ impl Workspace {
     }
 
     pub(crate) fn focus_pane(&mut self, block: &str, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            return;
+        }
         if self.should_focus_pane(block) {
             self.reset_cursor_blink_at(Instant::now());
             self.command(Command::FocusBlock(block.to_owned()), cx);
@@ -1311,6 +1340,9 @@ impl Workspace {
     }
 
     pub fn terminal_menu(&self, block: &str) -> Vec<Entry> {
+        if !self.surface.key.allows_stage_input() {
+            return Vec::new();
+        }
         let selected = self.terminals.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
         let terminal = self.block_presentation(block).view == rex_core::block_view::View::Terminal;
         let transfer = self.transfer_unavailable(Some(block));
@@ -1408,10 +1440,11 @@ impl Workspace {
     /// the pane scrolls and the selection grows.
     fn autoscroll(&mut self, block: String, cx: &mut Context<Self>) {
         self.surface.autoscrolling = true;
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSCROLL).await;
-                let more = this.update(cx, |ws, cx| {
+                let more = key.update(&this, cx, |ws, cx| {
                     let Some(selection) =
                         ws.surface.drag.as_ref().and_then(Drag::selection).filter(|s| s.block == block)
                     else {
@@ -1426,9 +1459,13 @@ impl Workspace {
                     }
                     true
                 });
-                if !matches!(more, Ok(true)) {
-                    let _ = this.update(cx, |ws, _| ws.surface.autoscrolling = false);
-                    break;
+                match more {
+                    Some(true) => {}
+                    Some(false) => {
+                        let _ = key.update(&this, cx, |ws, _| ws.surface.autoscrolling = false);
+                        break;
+                    }
+                    None => break,
                 }
             }
         })

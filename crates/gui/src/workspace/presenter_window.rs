@@ -340,6 +340,7 @@ impl Workspace {
             },
         );
         if handle.is_some() {
+            self.retire_lent_size_candidates();
             cx.notify();
         }
         handle

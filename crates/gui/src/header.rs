@@ -514,7 +514,7 @@ impl Workspace {
     }
 
     pub fn header_allow(&self, block: &str) -> Allow {
-        Allow::for_block(self.snapshot().active_window(), block)
+        Allow::for_block(self.stage_tab(), block)
     }
 
     /// Space above `block`'s grid when it's drawn at `r`.
@@ -608,7 +608,7 @@ impl Workspace {
                     block: block.to_owned(),
                     btn,
                     bounds,
-                    enabled: allow.enabled(btn),
+                    enabled: allow.enabled(btn) && self.surface.key.allows_stage_input(),
                     float: false,
                 })
             }
@@ -627,12 +627,17 @@ impl Workspace {
     }
 
     fn float_button_enabled(&self, btn: HeaderBtn) -> bool {
-        btn != HeaderBtn::Dock || self.tiled_anchor().is_some()
+        let has_target = btn != HeaderBtn::Dock || self.stage_tab().and_then(Self::tiled_anchor).is_some();
+        has_target && self.surface.key.allows_stage_input()
     }
 
     /// The block a floating card's buttons act on: its focused pane, or its first.
     pub fn float_target(&self, f: &Float) -> String {
-        self.focused_block().filter(|b| f.blocks.contains(b)).or_else(|| f.blocks.first().cloned()).unwrap_or_default()
+        self.stage_focused_block()
+            .filter(|id| f.blocks.iter().any(|block| block == id))
+            .or_else(|| f.blocks.first().map(String::as_str))
+            .unwrap_or_default()
+            .to_owned()
     }
 
     /// The tiled pane whose bar is shown at `p`.
@@ -686,9 +691,10 @@ impl Workspace {
         self.surface.btn_hover_at = Instant::now();
         if self.surface.hovered_btn.is_some() {
             // The tooltip comes up after a rest, which nothing else redraws for.
+            let key = self.surface.key;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::tooltip::DELAY).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
+                key.update(&this, cx, |_, cx| cx.notify());
             })
             .detach();
         }
@@ -703,9 +709,10 @@ impl Workspace {
             return;
         }
         self.surface.header_reveal = Some((block, Instant::now()));
+        let key = self.surface.key;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REVEAL).await;
-            let _ = this.update(cx, |ws, cx| {
+            key.update(&this, cx, |ws, cx| {
                 ws.expire_reveal();
                 cx.notify();
             });
@@ -730,8 +737,11 @@ impl Workspace {
     /// How far each button's hover has faded in.
     fn btn_hover(&mut self, key: &str, btn: HeaderBtn, enabled: bool, now: Instant, moving: &mut bool) -> f32 {
         let hovered = enabled && self.surface.hovered_btn.as_ref().is_some_and(|(k, b)| k == key && *b == btn);
-        let id = format!("hdr:{key}:{btn:?}");
-        let s = self.hovers.entry(id).or_insert_with(|| Spring::new(0.0, Feel::Quick));
+        let s = self
+            .surface
+            .header_button_hovers
+            .entry((key.to_owned(), btn))
+            .or_insert_with(|| Spring::new(0.0, Feel::Quick));
         s.set(if hovered { 1.0 } else { 0.0 });
         let v = s.step(self.motion, now);
         *moving |= !s.settled();
@@ -783,6 +793,9 @@ impl Workspace {
     }
 
     fn sidebar_toggle_rect(&self, block: &str, band: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        if !self.surface.key.allows_stage_input() {
+            return None;
+        }
         if self.toolbar.chrome_title_strip {
             return None;
         }
@@ -973,7 +986,7 @@ impl Workspace {
                         };
                         crate::bounds::painted(format!("{name}:{block}"), b, window);
                     }
-                    let enabled = allow.enabled(btn);
+                    let enabled = allow.enabled(btn) && self.surface.key.allows_stage_input();
                     let hover = self.btn_hover(block, btn, enabled, now, moving);
                     let look = Look {
                         hover,
@@ -1088,6 +1101,9 @@ impl Workspace {
 
     /// Runs a header button on the block it belongs to.
     pub fn run_header_button(&mut self, hit: &BtnHit, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         // The active tab can change before the next paint replaces the old card.
         if hit.float && self.floating_layer_id(&hit.block) != Some(hit.key.as_str()) {
             return;

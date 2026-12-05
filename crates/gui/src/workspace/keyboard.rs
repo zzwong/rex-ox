@@ -408,6 +408,9 @@ impl Workspace {
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         #[cfg(feature = "terminal-bench")]
         if self.presenter_lab_key(ev, window, cx) {
             return;
@@ -541,10 +544,11 @@ impl Workspace {
         by.set_physical_commit(ev, physical);
         if by.physical_commit.is_some() {
             let at = by.at;
+            let key = self.surface.key;
             // The ordinary text fallback runs before the platform returns to the event loop.
             // A later IME commit is not a physical key event.
             cx.spawn(async move |this, cx| {
-                let _ = this.update(cx, |ws, _| {
+                let _ = key.update(&this, cx, |ws, _| {
                     if let Some(by) = ws.surface.typed_by.as_mut().filter(|by| by.at == at) {
                         by.physical_commit = None;
                     }
@@ -751,7 +755,10 @@ pub fn bind_keys(cx: &mut App) {
 
 impl Workspace {
     pub fn tab_key(&mut self, back: bool, ev: Option<&KeyDownEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_menu_has_keys() || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented()) {
+        if !self.stage_input_in(window)
+            || self.tab_menu_has_keys()
+            || (ev.is_some_and(|ev| ev.is_held) && window.default_prevented())
+        {
             return;
         }
         if ev.is_none() && !self.overlay_action_takes_key("tab") {
@@ -837,8 +844,8 @@ impl Workspace {
 }
 
 impl EntityInputHandler for Workspace {
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        !self.tab_menu_has_keys()
+    fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.stage_input_in(window) && !self.tab_menu_has_keys()
     }
 
     fn text_for_range(
@@ -854,17 +861,23 @@ impl EntityInputHandler for Workspace {
     fn selected_text_range(
         &mut self,
         _ignore_disabled_input: bool,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: 0..0, reversed: false })
+        self.stage_input_in(window).then_some(UTF16Selection { range: 0..0, reversed: false })
     }
 
-    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+    fn marked_text_range(&self, window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        if !self.stage_input_in(window) {
+            return None;
+        }
         self.surface.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         self.surface.typed_by = None;
         self.surface.empty_preedit = EmptyPreedit::Idle;
         self.surface.marked_text = None;
@@ -878,7 +891,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab_menu_has_keys() {
+        if !self.accepts_text_input(window, cx) {
             return;
         }
         if !text.is_empty() {
@@ -914,10 +927,10 @@ impl EntityInputHandler for Workspace {
         _range: Option<Range<usize>>,
         text: &str,
         _selected: Option<Range<usize>>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.tab_menu_has_keys() {
+        if !self.accepts_text_input(window, cx) {
             return;
         }
         if self.has_presenter_windows() {
@@ -950,9 +963,12 @@ impl EntityInputHandler for Workspace {
         &mut self,
         _range: Range<usize>,
         _element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if !self.stage_input_in(window) {
+            return None;
+        }
         crate::stage::cursor_bounds(self)
     }
 

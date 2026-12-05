@@ -172,6 +172,16 @@ impl TerminalStreams {
         }
     }
 
+    pub(super) fn refresh_display_frame(&mut self, block: &str) {
+        if let Some(term) = self.terms.get_mut(block)
+            && term.pane.ready()
+            // Only the interactive draw can refresh a fractional viewport.
+            && term.fraction_bits() == 0
+        {
+            term.refresh();
+        }
+    }
+
     pub(super) fn ended(&mut self, block: String, why: String) {
         let snapshot_error = self.get(&block).filter(|t| !t.pane.ready()).and_then(|t| t.pane.error.as_ref());
         // A rejected snapshot explains the blank pane better than the stream ending.

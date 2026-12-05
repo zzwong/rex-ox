@@ -120,6 +120,7 @@ mod startup_trim;
 #[path = "stage/surface.rs"]
 mod surface;
 pub use surface::Surface;
+pub(crate) use surface::SurfaceKey;
 mod switching;
 mod tab_attention;
 pub(crate) use tab_attention::{MarkToggle, mark_toggle};
@@ -517,10 +518,8 @@ pub struct Workspace {
     pane_sizing: session::PaneSizing,
     pub link_pulse: Instant,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
-    pub hovers: HashMap<String, Spring>,
     pub row_springs: HashMap<String, (Instant, Spring)>,
     pub tab_highlight: Option<Spring>,
-    pub window_fade: Spring,
     /// The titlebar was pressed and a drag would move the window.
     pub title_press: bool,
     /// A press on the empty part of the sidebar's top row, which a drag
@@ -569,8 +568,6 @@ pub struct Workspace {
     /// The Ghostty config migration reading and writing its themes off the UI
     /// thread.
     ghostty_migration_task: Option<gpui_kit::Task<()>>,
-    /// How full each pane's progress bar is drawn, 0 to 1.
-    pub progress: HashMap<String, Spring>,
     pub settings: crate::settings::Settings,
     /// The settings as this window last read or wrote them, so a save
     /// writes only what changed here since.
@@ -578,7 +575,7 @@ pub struct Workspace {
     /// The terminal font size, which eases to a new size.
     pub font_size: Spring,
     pub font_moving: bool,
-    stage_scope: Option<presenters::Scope>,
+    parked_surfaces: HashMap<SurfaceKey, Surface>,
     /// A tab whose close button was clicked once, and when.
     pub armed_close: Option<(String, Instant)>,
     /// Explicit choices, including same-session tabs and cross-host preflights.
@@ -1207,10 +1204,8 @@ impl Workspace {
             pane_sizing: Default::default(),
             link_pulse: Instant::now(),
             sidebar_swipe: Default::default(),
-            hovers: HashMap::new(),
             row_springs: HashMap::new(),
             tab_highlight: None,
-            window_fade: Spring::new(0.0, Feel::Quick),
             title_press: false,
             sidebar_top_press: None,
             palette: None,
@@ -1238,7 +1233,6 @@ impl Workspace {
             status_interval: None,
             ambient_tick: None,
             ghostty_migration_task: None,
-            progress: HashMap::new(),
             font_size: Spring::new(settings.font_size.unwrap_or(crate::stage::FONT_SIZE), Feel::Move),
             keys: crate::keybind::Keymap::new(&settings.shortcuts),
             actions: crate::actions::ClientActions::new(),
@@ -1251,7 +1245,7 @@ impl Workspace {
             settings_base: settings.clone(),
             settings,
             font_moving: false,
-            stage_scope: None,
+            parked_surfaces: HashMap::new(),
             armed_close: None,
             navigation: 0,
             system_dark: is_dark(window.appearance()),
@@ -2092,8 +2086,7 @@ impl Workspace {
                 let live = self.installed_control().filter(|ctl| ctl.is_up()).map(Control::connection);
                 self.retain_key_releases(live);
                 self.clear_geometry_drags();
-                self.surface.float_shelf.accept_tab(None);
-                self.cancel_shelf_press();
+                self.clear_shelf_tabs();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
                 self.control_state.lost(why);
@@ -2113,9 +2106,8 @@ impl Workspace {
                 self.clear_geometry_drags();
                 self.reset_navigation();
                 self.drop_script_questions();
-                self.surface.held_terminal_keys.clear();
-                self.surface.float_shelf.accept_tab(None);
-                self.cancel_shelf_press();
+                self.retain_key_releases(None);
+                self.clear_shelf_tabs();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
                 self.switches.cancel_session();
@@ -2173,7 +2165,7 @@ impl Workspace {
                     self.retire_pane_gestures(|_| true);
                     self.cancel_navigation_step();
                     self.clear_geometry_drags();
-                    self.surface.held_terminal_keys.clear();
+                    self.retain_key_releases(None);
                     self.retire_file_choice_if_moved();
                     self.retire_resume_if_moved();
                 } else {
@@ -2232,7 +2224,7 @@ impl Workspace {
                     for (tab, pending) in &mut self.outcomes {
                         pending.close_pane(b, tab);
                     }
-                    self.close_tiled_source(b);
+                    self.for_each_surface(|ws| ws.close_tiled_source(b));
                     self.retire_pane_gestures(|block| block == b);
                     self.terminals.retire_follower(b);
                     self.theme_delivery.forget(b);
@@ -2363,8 +2355,7 @@ impl Workspace {
         self.local_pane_focus = None;
         self.displayed.on_accepted_back(continuous);
         self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);
-        self.surface.float_shelf.accept_tab(None);
-        self.cancel_shelf_press();
+        self.clear_shelf_tabs();
         self.queue_open_forward_cleanup();
         self.tab_reorder.disconnect();
         self.tab_transfers.connection_lost();
@@ -2527,15 +2518,23 @@ impl Workspace {
             self.displayed.snapshot().raw(),
             Instant::now(),
         );
-        let clear_preedit = (self.surface.typed_by.is_some() || self.surface.empty_preedit != EmptyPreedit::Idle)
-            && session::focused_block(arriving.raw()) != self.focused_block();
+        self.for_each_surface(|ws| {
+            if ws.surface.typed_by.is_none() && ws.surface.empty_preedit == EmptyPreedit::Idle {
+                return;
+            }
+            let focus_moved = if let Some(scope) = ws.surface.scope.as_ref() {
+                Self::stage_focus_in(Some(scope), arriving) != ws.stage_focused_block()
+            } else {
+                session::focused_block(arriving.raw()) != ws.focused_block()
+            };
+            if focus_moved {
+                ws.surface.typed_by = None;
+                ws.surface.empty_preedit = EmptyPreedit::Idle;
+            }
+        });
         let reset_swipe = arriving.active_window_id() != self.snapshot().active_window_id();
         self.displayed.install(admitted, |shown| {
             self.badge_views.insert(shown.to_owned(), Instant::now());
-            if clear_preedit {
-                self.surface.typed_by = None;
-                self.surface.empty_preedit = EmptyPreedit::Idle;
-            }
             if reset_swipe {
                 self.sidebar_swipe.reset();
             }
@@ -2543,22 +2542,7 @@ impl Workspace {
         self.presenters_view_installed();
         self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
-        let tab = self.displayed.snapshot().active_window().and_then(|window| {
-            let tab = crate::float_shelf::Tab::new(
-                self.control_state.accepted_epoch(),
-                self.control_state.endpoint(),
-                self.displayed.shown_id(),
-                window.id()?,
-            );
-            self.surface.float_shelf.note_focus(&tab, window.raw());
-            Some(tab)
-        });
-        self.surface.float_shelf.accept_tab(tab);
-        self.validate_tiled_drag();
-        self.reconcile_geometry_previews();
-        if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
-            self.cancel_shelf_press();
-        }
+        self.for_each_surface(Self::reconcile_surface_view);
         self.retire_resume_if_moved();
         let shown = self.displayed.shown_id().to_owned();
         self.observe_tab_order(&shown);
@@ -2592,9 +2576,40 @@ impl Workspace {
         }
         let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(self.accepted_epoch()));
         self.pane_sizing.observe_view(client.as_deref(), self.displayed.snapshot());
+        self.refresh_parked_frames();
         self.send_theme();
         self.read_onboarding_steps();
         true
+    }
+
+    fn reconcile_surface_view(&mut self) {
+        let view = self.displayed.snapshot();
+        let tab = Self::stage_tab_id(self.surface.scope.as_ref(), view)
+            .filter(|_| !self.is_layer_stage())
+            .and_then(|id| view.window(id))
+            .and_then(|window| {
+                let tab = crate::float_shelf::Tab::new(
+                    self.control_state.accepted_epoch(),
+                    self.control_state.endpoint(),
+                    self.displayed.shown_id(),
+                    window.id()?,
+                );
+                self.surface.float_shelf.note_focus(&tab, window.raw());
+                Some(tab)
+            });
+        self.surface.float_shelf.accept_tab(tab);
+        self.validate_tiled_drag();
+        self.reconcile_geometry_previews();
+        if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
+            self.cancel_shelf_press();
+        }
+    }
+
+    fn clear_shelf_tabs(&mut self) {
+        self.for_each_surface(|ws| {
+            ws.surface.float_shelf.accept_tab(None);
+            ws.cancel_shelf_press();
+        });
     }
 
     /// Drops this window's connection to its host, leaving nothing to draw
@@ -2621,8 +2636,7 @@ impl Workspace {
         self.tab_reorder.disconnect();
         self.tab_transfers = Default::default();
         self.clear_geometry_drags();
-        self.surface.float_shelf.accept_tab(None);
-        self.cancel_shelf_press();
+        self.clear_shelf_tabs();
         self.sidebar_control_since = None;
         self.clipboard_binding = None;
         if let Some(ctl) = self.control_state.take_for_disconnect() {
@@ -2632,7 +2646,7 @@ impl Workspace {
         self.ordered_tx = None;
         self.pane_drop_methods = None;
         self.pane_drop_pending = Default::default();
-        self.surface.tiled_drop_presentation = tiled_drag::Presentation::default();
+        self.for_each_surface(|ws| ws.surface.tiled_drop_presentation = tiled_drag::Presentation::default());
         self.reset_navigation();
         self.focus_order = FocusOrder::default();
         self.attachments = None;
@@ -2640,7 +2654,7 @@ impl Workspace {
         self.switches.attempt = None;
         self.recover_switch_input(false, cx);
         self.switches.choose();
-        self.surface.held_terminal_keys.clear();
+        self.retain_key_releases(None);
         self.retire_pane_gestures(|_| true);
         self.terminals.disconnect_here();
         self.theme_delivery.suspend();
@@ -2709,6 +2723,30 @@ impl Workspace {
         crate::last_session::remember(self.endpoint(), self.displayed.shown_id(), &self.settings.remote_hosts);
     }
 
+    fn reset_surface_for_switch(&mut self, different_session: bool) {
+        let surface = &mut self.surface;
+        if different_session {
+            // Tab order only applies within one session.
+            surface.stage_window = None;
+            surface.tab_shift.snap(0.0);
+            surface.tab_fade.snap(1.0);
+        }
+        surface.find = None;
+        surface.copy = None;
+        surface.held_terminal_keys.clear();
+        surface.mouse_reports.forget(|_| true);
+        surface.pane_motion.clear();
+        surface.tiled_drop_presentation = tiled_drag::Presentation::default();
+        surface.dim.clear();
+        surface.progress.clear();
+        surface.drag = None;
+        surface.hovered_divider = None;
+        surface.ring.clear();
+        surface.last_click = None;
+        surface.typed_by = None;
+        surface.empty_preedit = EmptyPreedit::Idle;
+    }
+
     fn install_switched_view(
         &mut self,
         session_id: String,
@@ -2733,18 +2771,12 @@ impl Workspace {
         self.sidebar_state.clear_refresh_needed(landing.destination());
         self.leave_outcomes();
         self.preview_theme(None, cx);
-        self.surface.find = None;
-        self.surface.copy = None;
         self.clear_geometry_drags();
         self.switches.finish_attachment();
         if different_session {
             self.pane_sizing.new_attachment();
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
-            // Tab order only applies within one session.
-            self.surface.stage_window = None;
-            self.surface.tab_shift.snap(0.0);
-            self.surface.tab_fade.snap(1.0);
         }
         self.sidebar_swipe.reset();
         let shown = self.displayed.show_switch(landing);
@@ -2754,14 +2786,12 @@ impl Workspace {
         }
         self.local_pane_focus = None;
         self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
-        self.surface.held_terminal_keys.clear();
-        self.surface.mouse_reports.forget(|_| true);
+        self.for_each_surface(|ws| ws.reset_surface_for_switch(different_session));
         self.terminals.retire_for_switch();
         self.theme_delivery.attached();
         // Activity is kept: it covers every session, and the
         // events for this one kept coming while it wasn't shown.
         self.outcomes.clear();
-        self.progress.clear();
         self.rename = None;
         // A question follows the attachment, not the session being shown.
         if !self.has_script_question_card() {
@@ -2772,18 +2802,9 @@ impl Workspace {
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
         self.leader = None;
-        self.surface.pane_motion.clear();
-        self.surface.tiled_drop_presentation = tiled_drag::Presentation::default();
-        self.surface.dim.clear();
         self.settling.clear();
-        self.surface.drag = None;
         self.tab_reorder.cancel();
-        self.surface.hovered_divider = None;
-        self.surface.ring.clear();
         self.armed_close = None;
-        self.surface.last_click = None;
-        self.surface.typed_by = None;
-        self.surface.empty_preedit = EmptyPreedit::Idle;
         self.displayed.reset_switch_admission();
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();

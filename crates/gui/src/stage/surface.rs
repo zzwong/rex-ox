@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Instant};
 
-use gpui_kit::{AnyWindowHandle, Bounds, FocusHandle, Pixels, Point, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, Pixels, Point, WeakEntity, Window};
 
 use crate::{
     motion::{BoundsSpring, Feel, Spring},
@@ -8,11 +8,39 @@ use crate::{
 };
 
 use super::{
-    Drag, EmptyPreedit, TypedBy, drag_geometry, mouse_reports, pane_gestures, terminal_keys, tiled_drag, window_resize,
+    Drag, EmptyPreedit, TypedBy, Workspace, drag_geometry, mouse_reports, pane_gestures,
+    presenters::{Scope, Token},
+    terminal_keys, tiled_drag, window_resize,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SurfaceKey {
+    #[default]
+    Main,
+    Presenter(Token),
+}
+
+impl SurfaceKey {
+    /// Parked stages are display-only. Main owns interactive stage and PTY state.
+    pub(crate) fn allows_stage_input(self) -> bool {
+        self == Self::Main
+    }
+
+    pub(crate) fn update<R>(
+        self,
+        workspace: &WeakEntity<Workspace>,
+        cx: &mut impl AppContext,
+        f: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,
+    ) -> Option<R> {
+        workspace.update(cx, |ws, cx| ws.with_surface(self, |ws| f(ws, cx))).ok().flatten()
+    }
+}
 
 /// Stage state for one window. The workspace owns the session and its terminal streams.
 pub struct Surface {
+    pub(crate) key: SurfaceKey,
+    pub(crate) scope: Option<Scope>,
+
     // Layout and motion
     pub placement: Placement,
     pub pane_motion: HashMap<String, BoundsSpring>,
@@ -21,6 +49,7 @@ pub struct Surface {
     pub ghosts: Vec<crate::stage::Ghost>,
     pub tab_shift: Spring,
     pub tab_fade: Spring,
+    pub window_fade: Spring,
     /// The tab the stage last drew, to tell a tab switch from a pane change.
     pub stage_window: Option<String>,
     /// The pane the shown tab has zoomed, as last laid out, so a zoom or a
@@ -38,6 +67,7 @@ pub struct Surface {
     /// Panes where they were last drawn.
     pub painted: Vec<(String, Bounds<Pixels>)>,
     pub painted_grids: HashMap<String, crate::stage::GridView>,
+    pub(crate) progress: HashMap<String, Spring>,
     /// Where the focused pane's cursor was last drawn, and the smear from
     /// its previous place while it fades.
     pub cursor_at: Option<(String, (u16, u16), Bounds<Pixels>)>,
@@ -73,6 +103,7 @@ pub struct Surface {
     /// The header button under the pointer, by the bar's key, and since when.
     pub hovered_btn: Option<(String, crate::header::HeaderBtn)>,
     pub btn_hover_at: Instant,
+    pub header_button_hovers: HashMap<(String, crate::header::HeaderBtn), Spring>,
     /// How far each tiled pane's header bar has come in, 0 to 1.
     pub header_shown: HashMap<String, Spring>,
     /// The tiled pane whose top edge the pointer is near.
@@ -121,6 +152,8 @@ pub struct Surface {
 impl Surface {
     pub fn new(focus: FocusHandle, window: &Window) -> Self {
         Self {
+            key: SurfaceKey::Main,
+            scope: None,
             images: HashMap::new(),
             images_due: None,
             resize_preview_due: None,
@@ -138,6 +171,7 @@ impl Surface {
             hovered_divider: None,
             hovered_btn: None,
             btn_hover_at: Instant::now(),
+            header_button_hovers: HashMap::new(),
             header_shown: HashMap::new(),
             header_hover: None,
             header_reveal: None,
@@ -161,8 +195,10 @@ impl Surface {
             ghosts: Vec::new(),
             tab_shift: Spring::pixels(0.0, Feel::Quick),
             tab_fade: Spring::new(1.0, Feel::Quick),
+            window_fade: Spring::new(0.0, Feel::Quick),
             painted: Vec::new(),
             painted_grids: HashMap::new(),
+            progress: HashMap::new(),
             autoscrolling: false,
             header_press: None,
             window_active: window.is_window_active(),
@@ -185,5 +221,85 @@ impl Surface {
             find_busy: false,
             window_handle: window.window_handle(),
         }
+    }
+}
+
+impl Workspace {
+    /// Native handlers can run outside the frame that registered them.
+    pub(crate) fn stage_input_in(&self, window: &Window) -> bool {
+        self.surface.key.allows_stage_input() && self.surface.window_handle == window.window_handle()
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "The presenter stage is not wired to a native window yet."))]
+    pub(crate) fn park_surface(&mut self, token: Token, focus: FocusHandle, window: &Window) -> Option<SurfaceKey> {
+        let scope = self.presenters.scope(token)?.clone();
+        let key = SurfaceKey::Presenter(token);
+        assert!(!self.has_surface(key));
+        let mut surface = Surface::new(focus, window);
+        surface.key = key;
+        surface.scope = Some(scope);
+        self.parked_surfaces.insert(key, surface);
+        self.refresh_parked_frames();
+        Some(key)
+    }
+
+    pub(crate) fn has_surface(&self, key: SurfaceKey) -> bool {
+        self.surface.key == key || self.parked_surfaces.contains_key(&key)
+    }
+
+    /// Enter at the callback boundary; stage methods then see the entered state.
+    /// GPUI delivers callbacks serially. A synchronous helper can reenter the
+    /// same surface, but must not dispatch another window's callback.
+    pub(crate) fn with_surface<R>(&mut self, key: SurfaceKey, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        if self.surface.key == key {
+            return Some(f(self));
+        }
+        let parked = self.parked_surfaces.get_mut(&key)?;
+        assert_eq!(self.surface.key, SurfaceKey::Main);
+        std::mem::swap(&mut self.surface, parked);
+        let result = f(self);
+        std::mem::swap(&mut self.surface, self.parked_surfaces.get_mut(&key).unwrap());
+        Some(result)
+    }
+
+    /// Workspace events update the main surface and every parked surface.
+    pub(crate) fn for_each_surface(&mut self, mut update: impl FnMut(&mut Self)) {
+        assert_eq!(self.surface.key, SurfaceKey::Main);
+        update(self);
+        if !self.parked_surfaces.is_empty() {
+            let keys: Vec<_> = self.parked_surfaces.keys().copied().collect();
+            for key in keys {
+                self.with_surface(key, &mut update);
+            }
+        }
+    }
+
+    pub(crate) fn with_surface_in<R>(
+        &mut self,
+        key: SurfaceKey,
+        window: &mut Window,
+        f: impl FnOnce(&mut Self, &mut Window) -> R,
+    ) -> Option<R> {
+        self.with_surface(key, |ws| (ws.surface.window_handle == window.window_handle()).then(|| f(ws, window)))
+            .flatten()
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "The presenter stage is not wired to a native window yet."))]
+    pub(crate) fn remove_surface(&mut self, key: SurfaceKey, cx: &mut App) {
+        assert_eq!(self.surface.key, SurfaceKey::Main, "retire surfaces between callbacks");
+        if key == SurfaceKey::Main {
+            return;
+        }
+        self.with_surface(key, |ws| {
+            ws.cancel_tiled_navigation();
+            ws.cancel_surface_geometry_drags();
+        });
+        let Some(surface) = self.parked_surfaces.remove(&key) else { return };
+        let owner = surface.window_handle;
+        // If the window already closed, its atlas is gone too. Never release
+        // these images through the window that happened to retire the surface.
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, _| crate::images::release_window_textures(surface.images, window));
+        });
     }
 }

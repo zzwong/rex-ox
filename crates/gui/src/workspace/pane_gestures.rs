@@ -2,7 +2,7 @@ use gpui_kit::{
     Context, DispatchPhase, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Styled, canvas, px,
 };
 
-use super::{GeometryCapture, Workspace, tiled_drag};
+use super::{GeometryCapture, SurfaceKey, Workspace, tiled_drag};
 
 pub enum Drag {
     Divider {
@@ -131,7 +131,11 @@ impl Workspace {
 
     pub(super) fn retire_pane_gestures(&mut self, removed: impl Fn(&str) -> bool) {
         self.sidebar_swipe.retire(&removed);
-        self.surface.mouse_reports.forget(&removed);
+        self.for_each_surface(|ws| ws.retire_surface_pane_gestures(&removed));
+    }
+
+    fn retire_surface_pane_gestures(&mut self, removed: &impl Fn(&str) -> bool) {
+        self.surface.mouse_reports.forget(removed);
         match &mut self.surface.drag {
             Some(Drag::Report { block, selection, .. }) => {
                 if selection.as_ref().is_some_and(|s| removed(&s.block)) {
@@ -149,15 +153,18 @@ impl Workspace {
 
 /// The stage can disappear before the release. Match it at the window until
 /// a new left press supersedes it.
-pub(crate) fn cancelled_release_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
+pub(crate) fn cancelled_release_input(key: SurfaceKey, cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let this = cx.entity().downgrade();
     canvas(
         |_, _, _| (),
         move |_, _, window, _| {
+            if !key.allows_stage_input() {
+                return;
+            }
             let pressed = this.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = pressed.update(cx, |ws, cx| {
+                    let _ = key.update(&pressed, cx, |ws, cx| {
                         ws.cancel_tiled_drag();
                         if ws.surface.left_drag_release.take().is_some() {
                             cx.notify();
@@ -168,7 +175,7 @@ pub(crate) fn cancelled_release_input(cx: &Context<Workspace>) -> impl IntoEleme
             let released = this.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = released.update(cx, |ws, cx| {
+                    let _ = key.update(&released, cx, |ws, cx| {
                         if ws.release_cancelled_pane_drag(ev.button) {
                             cx.stop_propagation();
                             cx.notify();

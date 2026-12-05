@@ -13,7 +13,7 @@ use ghostty_vt::{
     kitty::graphics::{Graphics, ImageFormat, PlacementIteration, PlacementIterator, RustPngDecoder, set_png_decoder},
     render::{ImageIterator, ImageLayer, ImagePlacement, KittyPlacementKind, Snapshot},
 };
-use gpui_kit::{Bounds, Pixels, RenderImage, point, size};
+use gpui_kit::{Bounds, Pixels, RenderImage, Window, point, size};
 
 /// How many bytes of images a mirror keeps per screen: the default of
 /// Ghostty and kitty, which programs that send images are tuned against.
@@ -333,6 +333,14 @@ impl Textures {
         for (_, tex) in self.map.drain() {
             release(tex.image);
         }
+    }
+}
+
+pub(crate) fn release_window_textures(textures: HashMap<String, Textures>, window: &mut Window) {
+    for mut pane in textures.into_values() {
+        pane.clear(|image| {
+            let _ = window.drop_image(image);
+        });
     }
 }
 

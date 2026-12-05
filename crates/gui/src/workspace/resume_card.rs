@@ -292,7 +292,8 @@ impl Workspace {
 
     fn resume_target_for(&self, block: &str) -> Option<Target> {
         let generation = self.accepted_epoch();
-        if !self.surface.window_active
+        if !self.surface.key.allows_stage_input()
+            || !self.surface.window_active
             || !self.current_control(generation)
             || self.is_switching()
             || self.switches.host.is_some()
@@ -331,6 +332,7 @@ impl Workspace {
         let Some(focus) = self.pending_pane_focus().filter(|f| f.block.as_deref() == Some(block)) else { return };
         let (focus, view) = (focus.revision.clone(), self.view_progress());
         let (navigation, incarnation) = (self.navigation, self.incarnation());
+        let key = self.surface.key;
         // Don't request records until both the focus reply and the shown view agree.
         let task = cx.spawn_in(window, async move |this, cx| {
             let deadline = cx.background_executor().timer(Duration::from_secs(20));
@@ -339,16 +341,18 @@ impl Workspace {
                 futures::future::Either::Left((true, _))
             );
             let _ = this.update_in(cx, |ws, window, cx| {
-                ws.cancel_resume_focus();
-                if confirmed
-                    && ws.current_navigation(navigation, target.generation)
-                    && ws.incarnation() == incarnation
-                    && ws.surface.focus.is_focused(window)
-                    && ws.resume_target().as_ref() == Some(&target)
-                    && !ws.announced_after(&target.session, ws.view_floor())
-                {
-                    ws.open_resume_card(window, cx);
-                }
+                ws.with_surface_in(key, window, |ws, window| {
+                    ws.cancel_resume_focus();
+                    if confirmed
+                        && ws.current_navigation(navigation, target.generation)
+                        && ws.incarnation() == incarnation
+                        && ws.surface.focus.is_focused(window)
+                        && ws.resume_target().as_ref() == Some(&target)
+                        && !ws.announced_after(&target.session, ws.view_floor())
+                    {
+                        ws.open_resume_card(window, cx);
+                    }
+                });
             });
         });
         self.pending_resume_focus = Some(PendingResumeFocus { target: pending_target, reached, _task: task });
@@ -407,6 +411,7 @@ impl Workspace {
         let requested = ticket.clone();
         let reply = reply.map(|reply| self.rt.spawn(reply));
         let abort = reply.as_ref().map(tokio::task::JoinHandle::abort_handle);
+        let key = self.surface.key;
         let task = cx.spawn(async move |this, cx| {
             let reply = async move {
                 match reply {
@@ -420,15 +425,15 @@ impl Workspace {
                 tokio::select! {
                     result = &mut reply, if waiting => {
                         waiting = false;
-                        if this.update(cx, |ws, cx| ws.finish_resume_lookup(&requested, result, cx)).is_err() {
+                        if key.update(&this, cx, |ws, cx| ws.finish_resume_lookup(&requested, result, cx)).is_none() {
                             break;
                         }
                     }
                     result = updates.changed() => {
-                        if result.is_err() || this.update(cx, |ws, cx| {
+                        if result.is_err() || key.update(&this, cx, |ws, cx| {
                             ws.refresh_resume_details();
                             cx.notify();
-                        }).is_err() {
+                        }).is_none() {
                             break;
                         }
                     }

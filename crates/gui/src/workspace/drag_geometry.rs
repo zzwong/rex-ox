@@ -48,16 +48,24 @@ pub(super) struct Previews {
 impl Workspace {
     fn geometry_tab(&self) -> Option<(u64, &str)> {
         let tab = self.shelf_tab()?;
-        if self.was_destroyed() || self.last_direct_epoch() != tab.connection {
+        let window = self.stage_tab()?.id()?;
+        // Resizing still uses the active tab's command routing.
+        if self.was_destroyed()
+            || self.is_layer_stage()
+            || self.last_direct_epoch() != tab.connection
+            || self.snapshot().active_window_id() != Some(window)
+        {
             return None;
         }
-        Some((tab.connection, self.snapshot().active_window_id()?))
+        Some((tab.connection, window))
     }
 
     pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
         if self.surface.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
             self.surface.stage_frame = None;
-            return self.cancel_tiled_drag() | self.cancel_geometry_capture();
+            if self.surface.key.allows_stage_input() {
+                return self.cancel_tiled_drag() | self.cancel_geometry_capture();
+            }
         }
         false
     }
@@ -82,7 +90,7 @@ impl Workspace {
             generation,
             window: window.to_owned(),
             target,
-            gesture: Gesture::new(),
+            gesture: Gesture::on_surface(self.surface.key),
             grab,
             area: self.surface.stage_area,
             other_button_released: false,
@@ -212,15 +220,31 @@ impl Workspace {
     }
 
     pub(super) fn clear_geometry_drags(&mut self) {
-        self.cancel_tiled_drag();
+        // Close the tiled-navigation gates before locking the resize queue, so a
+        // hover preflight that finishes meanwhile cannot still send its focus change.
+        self.for_each_surface(|ws| ws.cancel_tiled_navigation());
         if let Some(tx) = &self.ordered_tx {
             tx.cancel_drags();
         }
+        self.for_each_surface(|ws| {
+            ws.cancel_geometry_capture();
+            for preview in ws.surface.drag_previews.targets.values() {
+                preview.gesture.cancel();
+            }
+            ws.surface.drag_previews = Previews::default();
+        });
+    }
+
+    // Retiring one window must not cancel another window's queued resize.
+    pub(super) fn cancel_surface_geometry_drags(&mut self) {
         self.cancel_geometry_capture();
         for preview in self.surface.drag_previews.targets.values() {
-            preview.gesture.cancel();
+            if let Some(tx) = &self.ordered_tx {
+                tx.cancel_drag(&preview.gesture);
+            } else {
+                preview.gesture.cancel();
+            }
         }
-        self.surface.drag_previews = Previews::default();
     }
 
     pub(super) fn reconcile_geometry_previews(&mut self) {
@@ -271,6 +295,9 @@ impl Workspace {
         // A resize RPC doesn't carry the original window/layer for a split. Keep
         // validating queued finals even after navigation has hidden their previews.
         tx.retain_drags(|update| {
+            if update.gesture.surface != self.surface.key {
+                return true;
+            }
             if update.session != self.shown_id() || update.generation != self.accepted_epoch() {
                 return false;
             }
@@ -286,7 +313,7 @@ impl Workspace {
     }
 
     pub(crate) fn current_divider(&self, divider: &Divider, target: &Target) -> Option<Divider> {
-        let window = self.snapshot().active_window()?;
+        let window = self.stage_tab()?;
         place_window_with_previews(window.raw(), self.surface.stage_area, self.gap(), self.geometry_previews())
             .dividers
             .into_iter()
@@ -341,6 +368,18 @@ impl Workspace {
         result: anyhow::Result<u64>,
         unanswered_notice: Option<String>,
     ) {
+        self.with_surface(update.gesture.surface, |ws| {
+            ws.apply_drag_resize_result(control_id, update, result, unanswered_notice);
+        });
+    }
+
+    fn apply_drag_resize_result(
+        &mut self,
+        control_id: u64,
+        update: DragUpdate,
+        result: anyhow::Result<u64>,
+        unanswered_notice: Option<String>,
+    ) {
         if !self.drag_result_is_current(control_id, &update) {
             return;
         }
@@ -388,18 +427,11 @@ impl Workspace {
         result: anyhow::Result<Value>,
         cx: &mut gpui_kit::Context<Self>,
     ) {
-        let still_waiting = |ws: &Self| {
-            ws.drag_result_is_current(control_id, &update)
-                && ws
-                    .surface
-                    .drag_previews
-                    .targets
-                    .get(&update.target)
-                    .is_some_and(|preview| preview.released && preview.matches(&update.gesture, update.sample))
-        };
-        if control_id != self.incarnation() || !self.current_control(update.generation) {
+        let key = update.gesture.surface;
+        if !self.has_surface(key) || control_id != self.incarnation() || !self.current_control(update.generation) {
             return;
         }
+        // View admission belongs to the workspace, not to the gesture's surface.
         let failure = match result {
             Ok(view) => {
                 self.on_front_view(view, cx);
@@ -407,10 +439,19 @@ impl Workspace {
             }
             Err(error) => format!("{error:#}"),
         };
-        if still_waiting(self) {
-            self.surface.drag_previews.targets.remove(&update.target);
-            self.validate_divider_parent();
-            self.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
-        }
+        self.with_surface(key, |ws| {
+            if ws.drag_result_is_current(control_id, &update)
+                && ws
+                    .surface
+                    .drag_previews
+                    .targets
+                    .get(&update.target)
+                    .is_some_and(|preview| preview.released && preview.matches(&update.gesture, update.sample))
+            {
+                ws.surface.drag_previews.targets.remove(&update.target);
+                ws.validate_divider_parent();
+                ws.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
+            }
+        });
     }
 }

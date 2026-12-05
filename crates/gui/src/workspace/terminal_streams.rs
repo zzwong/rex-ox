@@ -11,7 +11,7 @@ use rex_core::{
 };
 use serde_json::json;
 
-use super::{Msg, Workspace, connection_receipt::StreamBinding};
+use super::{Msg, SurfaceKey, Workspace, connection_receipt::StreamBinding, presenters::ResolvedScope};
 
 mod collection;
 pub use collection::FollowerHandle;
@@ -78,8 +78,10 @@ impl Workspace {
         let msg = join(data).message;
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
             let block = block_of(&msg);
-            self.reset_pane_scroll(block);
-            self.surface.painted_grids.remove(block);
+            self.for_each_surface(|ws| {
+                ws.reset_pane_scroll(block);
+                ws.surface.painted_grids.remove(block);
+            });
             self.retire_pane_gestures(|b| b == block);
         }
         match msg {
@@ -87,27 +89,56 @@ impl Workspace {
                 if let Some(open) = self.terminals.prepare_open(block, nonce, &self.display_defaults.args) {
                     let block = open.block();
                     self.load_activity(block);
-                    if let Some(f) = self.surface.find.as_mut().filter(|f| f.block == block) {
-                        f.forget_terminal();
-                    }
-                    if let Some(c) = self.surface.copy.as_mut().filter(|c| c.block == block) {
-                        c.forget_terminal();
-                    }
+                    self.for_each_surface(|ws| {
+                        if let Some(f) = ws.surface.find.as_mut().filter(|f| f.block == block) {
+                            f.forget_terminal();
+                        }
+                        if let Some(c) = ws.surface.copy.as_mut().filter(|c| c.block == block) {
+                            c.forget_terminal();
+                        }
+                    });
                     self.terminals.install_open(open);
                 }
             }
             DataMsg::Chunk { block, bytes } => {
                 let pending_swipe = self.sidebar_swipe.pending_on(&block);
-                let route = (pending_swipe || self.surface.scroll_rows.contains_key(&block))
-                    .then(|| self.scroll_route_for(&block))
-                    .flatten();
+                let mut main_route = None;
+                let mut parked_routes = Vec::new();
+                self.for_each_surface(|ws| {
+                    let key = ws.surface.key;
+                    if ws.surface.scroll_rows.contains_key(&block) || (key == SurfaceKey::Main && pending_swipe) {
+                        let route = ws.scroll_route_for(&block);
+                        if key == SurfaceKey::Main {
+                            main_route = route;
+                        } else if let Some(route) = route {
+                            parked_routes.push((key, route));
+                        }
+                    }
+                });
                 self.terminals.feed_chunk(&block, &bytes);
-                self.check_mouse_report_mode(&block);
-                if route.is_some() && route != self.scroll_route_for(&block) {
+                let view = self.displayed.snapshot();
+                if self.parked_scopes(view).any(|scope| match scope {
+                    ResolvedScope::Tab(tab) => {
+                        view.window(tab).is_some_and(|w| w.blocks().any(|b| b.id() == Some(&block)))
+                    }
+                    ResolvedScope::Layer { block: pane, .. } => pane == block,
+                }) {
+                    self.terminals.refresh_display_frame(&block);
+                }
+                // One mirror feeds all stages. Each can hold a different gesture over it.
+                self.for_each_surface(|ws| ws.check_mouse_report_mode(&block));
+                if main_route.is_some() && main_route != self.scroll_route_for(&block) {
                     self.surface.scroll_rows.remove(&block);
                     if pending_swipe {
                         self.sidebar_swipe.reset();
                     }
+                }
+                for (key, route) in parked_routes {
+                    self.with_surface(key, |ws| {
+                        if ws.scroll_route_for(&block) != Some(route) {
+                            ws.surface.scroll_rows.remove(&block);
+                        }
+                    });
                 }
             }
             DataMsg::Closed { block, why } => {
@@ -130,6 +161,34 @@ impl Workspace {
                 }
                 self.terminals.ended(block, why);
             }
+        }
+    }
+
+    fn parked_scopes<'v>(&self, view: SessionView<'v>) -> impl Iterator<Item = ResolvedScope<'v>> {
+        self.parked_surfaces.values().filter_map(move |s| s.scope.as_ref()?.resolve_in(view))
+    }
+
+    /// Publish existing mirror frames when a display-only scope opens or its view changes.
+    pub(super) fn refresh_parked_frames(&mut self) {
+        if self.parked_surfaces.is_empty() {
+            return;
+        }
+        let view = self.displayed.snapshot();
+        let mut blocks = std::collections::HashSet::new();
+        for scope in self.parked_scopes(view) {
+            match scope {
+                ResolvedScope::Tab(tab) => {
+                    if let Some(tab) = view.window(tab) {
+                        blocks.extend(tab.blocks().filter_map(|block| block.id()));
+                    }
+                }
+                ResolvedScope::Layer { block, .. } => {
+                    blocks.insert(block);
+                }
+            }
+        }
+        for block in blocks {
+            self.terminals.refresh_display_frame(block);
         }
     }
 
@@ -209,9 +268,10 @@ impl Workspace {
                 }
                 _ => {
                     self.settling.insert(block.to_owned(), ((cols, rows), now));
+                    let key = self.surface.key;
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(RESIZE_SETTLE).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        let _ = key.update(&this, cx, |_, cx| cx.notify());
                     })
                     .detach();
                     return;

@@ -271,13 +271,15 @@ impl Workspace {
     }
 
     pub(super) fn retain_key_releases(&mut self, connection: Option<u64>) {
-        self.surface.held_terminal_keys.retain(|_, held| {
-            held.surface
-                .as_ref()
-                .map(|target| target.connection)
-                .or_else(|| held.input.as_ref().map(KeyHold::connection))
-                == connection
-                && connection.is_some()
+        self.for_each_surface(|ws| {
+            ws.surface.held_terminal_keys.retain(|_, held| {
+                held.surface
+                    .as_ref()
+                    .map(|target| target.connection)
+                    .or_else(|| held.input.as_ref().map(KeyHold::connection))
+                    == connection
+                    && connection.is_some()
+            });
         });
     }
 

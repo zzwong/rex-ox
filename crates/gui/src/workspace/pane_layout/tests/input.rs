@@ -1,0 +1,279 @@
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui_kit::{
+    App, AppContext, ClipboardItem, Context, Entity, EntityInputHandler, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window,
+    WindowHandle, point, px,
+};
+use rex_core::pane::PanePoint;
+use tokio::{runtime::Runtime, time::timeout};
+
+use super::{
+    Scope, SecondStage, SurfaceKey, Workspace, draw, draw_second, layer_scope, park, ready_pane, retire, second_stage,
+    view,
+};
+use crate::{
+    attachments::Attachments,
+    header::{BtnHit, HeaderBtn},
+    settings::{CustomSchemes, HeaderMode, LinkHandling, Settings},
+    workspace::{
+        Command, ordered_queue,
+        tests::{
+            TestPeer, install_test_terminal_peer, show_test_snapshot, with_test_clipboard_workspace,
+            with_test_workspace,
+        },
+        tiled_drag::protocol::MethodCache,
+    },
+};
+
+struct Stages {
+    ws: Entity<Workspace>,
+    second: WindowHandle<SecondStage>,
+    key: SurfaceKey,
+    rt: Runtime,
+    peer: TestPeer,
+}
+
+impl Stages {
+    fn new(main: WindowHandle<Workspace>, scope: Scope, cx: &mut App) -> Self {
+        let (ws, rt, peer) = main
+            .update(cx, |ws, _, cx| {
+                let (rt, peer) = install_test_terminal_peer(ws);
+                ws.pane_drop_methods = Some(MethodCache::test_methods(ws.incarnation(), ws.accepted_epoch()));
+                show_test_snapshot(ws, view());
+                ws.settings.pane_headers = HeaderMode::Always;
+                for id in ["left", "right", "near", "far", "other-pane"] {
+                    let mut pane = ready_pane();
+                    if id == "left" {
+                        pane.feed_local(b"\x1b[?1003h\x1b[?1006h");
+                    } else if matches!(id, "right" | "other-pane") {
+                        pane.feed_local(b"\x1b]8;;demo:fixture\x1b\\link\x1b]8;;\x1b\\");
+                    }
+                    ws.terminals.install_fixture(id, pane);
+                    ws.terminals.install_test_follower(id);
+                }
+                let ctl = ws.installed_control().unwrap().clone();
+                let gate = Attachments::new(ctl.clone(), ws.accepted_epoch(), ws.shown_id().into());
+                let (tx, rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                rt.spawn(ordered_queue::run_ordered(rx, ctl, gate, ws.msg_tx.clone(), ws.incarnation()));
+                (cx.entity(), rt, peer)
+            })
+            .unwrap();
+        let second = second_stage(&ws, cx);
+        let key = park(second, scope, cx);
+        second
+            .update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| ws.with_surface(key, |ws| ws.surface.focus.focus(window, cx)));
+            })
+            .unwrap();
+        draw(main, cx);
+        draw_second(second, cx);
+        Self { ws, second, key, rt, peer }
+    }
+
+    fn key(&self, key: &'static str, cx: &mut App) -> bool {
+        cx.update_window(self.second.into(), |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+        })
+        .unwrap()
+    }
+
+    fn assert_no_request(&mut self) {
+        self.rt.block_on(async {
+            let next = timeout(Duration::from_millis(100), self.peer.next()).await;
+            assert!(next.is_err(), "parked input reached the mock peer: {next:?}");
+        });
+    }
+
+    fn gesture(&self, button: MouseButton, at: Point<Pixels>, end: Point<Pixels>, modifiers: Modifiers, cx: &mut App) {
+        cx.update_window(self.second.into(), |_, window, cx| {
+            for event in [
+                PlatformInput::MouseMove(MouseMoveEvent { position: at, modifiers, pressed_button: None }),
+                PlatformInput::MouseDown(MouseDownEvent { position: at, button, modifiers, ..Default::default() }),
+                PlatformInput::MouseMove(MouseMoveEvent { position: end, modifiers, pressed_button: Some(button) }),
+                PlatformInput::MouseUp(MouseUpEvent { position: end, button, modifiers, ..Default::default() }),
+            ] {
+                assert!(window.dispatch_event(event, cx).propagate, "parked stage consumed a pointer event");
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn parked_stage_does_not_take_text_before_or_after_retirement() {
+    with_test_workspace(module_path!(), "parked_stage_does_not_take_text_before_or_after_retirement", |main, cx| {
+        let mut stages = Stages::new(main, Scope::Tab("other".into()), cx);
+        let live = stages.key("x", cx);
+        retire(&stages.ws, stages.key, cx);
+        // Deliver to the same native window before it draws again.
+        let retired = stages.key("y", cx);
+        stages.assert_no_request();
+        assert!(!live, "the live parked stage registered a text handler");
+        assert!(!retired, "a retired stage kept its text handler");
+    });
+}
+
+fn try_link(ws: &mut Workspace, pane: &str, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    let at = ws.painted_bounds(pane).unwrap().center();
+    ws.activate_terminal_link(pane, PanePoint { x: 0, y: 0, at_top: true }, None, at, window, cx)
+}
+
+#[test]
+fn parked_link_does_not_install_a_prompt_or_capture_keys_after_retirement() {
+    with_test_workspace(
+        module_path!(),
+        "parked_link_does_not_install_a_prompt_or_capture_keys_after_retirement",
+        |main, cx| {
+            Settings::update_committed(|s| s.custom_schemes = CustomSchemes::AskFirst).unwrap();
+            let stages = Stages::new(main, Scope::Tab("other".into()), cx);
+            let opened = stages
+                .second
+                .update(cx, |_, window, cx| {
+                    stages.ws.update(cx, |ws, cx| {
+                        ws.settings.link_handling = LinkHandling::Click;
+                        ws.with_surface(stages.key, |ws| try_link(ws, "other-pane", window, cx)).unwrap()
+                    })
+                })
+                .unwrap();
+            let prompted = stages.ws.read(cx).pending_terminal_link.is_some();
+            retire(&stages.ws, stages.key, cx);
+            assert!(!stages.key("tab", cx), "the retired stage intercepted Tab");
+            assert!(!opened && !prompted, "the parked stage installed a workspace-wide prompt");
+            assert!(main.update(cx, |ws, window, cx| try_link(ws, "right", window, cx)).unwrap());
+            assert!(stages.ws.read(cx).pending_terminal_link.is_some());
+            assert!(!stages.key("tab", cx), "the main prompt must not consume the retired window's keys");
+            assert!(
+                cx.update_window(main.into(), |_, window, cx| {
+                    window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx)
+                })
+                .unwrap()
+            );
+            assert!(stages.ws.read(cx).pending_terminal_link.is_none());
+        },
+    );
+}
+
+#[test]
+fn parked_stage_input_leaves_the_main_stage_and_server_alone() {
+    with_test_clipboard_workspace(
+        module_path!(),
+        "parked_stage_input_leaves_the_main_stage_and_server_alone",
+        |main, app| {
+            let mut stages = app.update(|cx| Stages::new(main, Scope::Tab("main".into()), cx));
+            app.update(|cx| {
+                let before = stages.ws.update(cx, |ws, _| {
+                    ws.surface.marked_text = Some("main preedit".into());
+                    (ws.surface.placement.clone(), ws.surface.cursor_blink_at, ws.navigation, ws.consent_seq)
+                });
+                let (left, right, float, divider, button) = stages.ws.update(cx, |ws, _| {
+                    ws.with_surface(stages.key, |ws| {
+                        let bounds = |block| ws.painted_bounds(block).unwrap();
+                        let card = ws.surface.placement.float_of("far").unwrap().bounds;
+                        let button = ws
+                            .float_button_cursors(card)
+                            .find_map(|(b, _)| ws.button_at(b.center()).filter(|hit| hit.btn == HeaderBtn::Close))
+                            .unwrap();
+                        (
+                            bounds("left"),
+                            bounds("right"),
+                            card,
+                            ws.surface.placement.dividers[0].bounds.center(),
+                            button,
+                        )
+                    })
+                    .unwrap()
+                });
+                Settings::update_committed(|s| s.custom_schemes = CustomSchemes::AskFirst).unwrap();
+                cx.write_to_clipboard(ClipboardItem::new_string("parked paste".into()));
+                cx.update_window(stages.second.into(), |_, window, cx| {
+                    stages.ws.update(cx, |ws, cx| {
+                        // Native IME handlers run after paint, when the entered surface is Main.
+                        assert!(!ws.accepts_text_input(window, cx));
+                        assert_eq!(ws.marked_text_range(window, cx), None);
+                        ws.unmark_text(window, cx);
+                        ws.replace_and_mark_text_in_range(None, "parked preedit", None, window, cx);
+                        ws.replace_text_in_range(None, "parked commit", window, cx);
+                        ws.with_surface(stages.key, |ws| {
+                            assert!(!try_link(ws, "right", window, cx));
+                            assert!(ws.terminal_menu("right").is_empty());
+                            ws.open_find(window, cx);
+                            ws.command_on("left", Command::CopyMode, window, cx);
+                            ws.queue_pane_clipboard(true, cx);
+                            ws.command_on("left", Command::SplitRight, window, cx);
+                            ws.run_header_button(&BtnHit { enabled: true, ..button }, window, cx);
+                        })
+                        .unwrap();
+                    });
+                })
+                .unwrap();
+                assert!(!stages.key("x", cx));
+                let float_header = point(float.center().x, float.top() + px(8.));
+                let float_edge = point(float.right() - px(1.), float.center().y);
+                let tile_header = point(right.left() + px(17.), right.top() + px(8.));
+                for at in [tile_header, float_header, float_edge, divider, left.center()] {
+                    stages.gesture(MouseButton::Left, at, at + point(px(20.), px(15.)), Modifiers::default(), cx);
+                }
+                stages.gesture(MouseButton::Right, right.center(), right.center(), Modifiers::default(), cx);
+                stages.gesture(MouseButton::Middle, right.center(), right.center(), Modifiers::default(), cx);
+                cx.update_window(stages.second.into(), |_, window, cx| {
+                    let scroll = ScrollEvent {
+                        position: left.center(),
+                        delta: ScrollDelta::Lines(point(0., 1.)),
+                        ..Default::default()
+                    };
+                    assert!(window.dispatch_event(PlatformInput::Scroll(scroll), cx).propagate);
+                })
+                .unwrap();
+                let ws = stages.ws.read(cx);
+                assert_eq!(ws.surface.placement, before.0);
+                assert_eq!(ws.surface.cursor_blink_at, before.1);
+                assert_eq!(ws.navigation, before.2);
+                assert_eq!(ws.consent_seq, before.3);
+                assert_eq!(ws.surface.marked_text.as_deref(), Some("main preedit"));
+                assert!(
+                    ws.surface.drag.is_none()
+                        && ws.surface.menu.is_none()
+                        && ws.surface.copy.is_none()
+                        && ws.surface.find.is_none()
+                );
+                assert!(ws.pending_terminal_link.is_none() && ws.pending_pane_focus().is_none());
+                stages.ws.update(cx, |ws, _| {
+                    ws.with_surface(stages.key, |ws| {
+                        assert!(
+                            ws.surface.drag.is_none()
+                                && ws.surface.menu.is_none()
+                                && ws.surface.copy.is_none()
+                                && ws.surface.find.is_none()
+                        );
+                        assert!(ws.geometry_previews().is_empty());
+                    })
+                    .unwrap();
+                });
+            });
+            app.update(|cx| retire(&stages.ws, stages.key, cx));
+            stages.assert_no_request();
+        },
+    );
+}
+
+#[test]
+fn parked_float_layer_has_no_tiled_drag_handle() {
+    with_test_workspace(module_path!(), "parked_float_layer_has_no_tiled_drag_handle", |main, cx| {
+        let stages = Stages::new(main, layer_scope(), cx);
+        stages.ws.update(cx, |ws, _| {
+            assert!(ws.can_drag_tiled("right"), "the main tile should still have a handle");
+            ws.with_surface(stages.key, |ws| {
+                let at = ws.surface.stage_area.center();
+                assert_eq!(ws.pane_under(at), Some("far"));
+                assert!(ws.surface.placement.floats.is_empty());
+                assert!(!ws.can_drag_tiled("far"), "a layer stage is not a tiled pane");
+                assert!(!ws.arm_tiled_drag("far".into(), at));
+            })
+            .unwrap();
+        });
+        retire(&stages.ws, stages.key, cx);
+    });
+}

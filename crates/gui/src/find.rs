@@ -274,7 +274,7 @@ impl Workspace {
     pub(crate) fn active_find(&self) -> Option<&Find> {
         let find = self.surface.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
-        let focused = self.snapshot().active_window()?.focused_block_id()?;
+        let focused = self.stage_focused_block()?;
         (find.block == focused && self.terminals.contains(focused)).then_some(find)
     }
 
@@ -284,6 +284,9 @@ impl Workspace {
     }
 
     pub(crate) fn open_copy_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stage_input_in(window) {
+            return;
+        }
         let Some(copy) = self.surface.copy.as_mut() else { return };
         let Some(t) = self.terminals.get(&copy.block).and_then(|t| t.pane.terminal()) else { return };
         copy.clear_count();
@@ -299,7 +302,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.terminals.contains(&block) {
+        if !self.stage_input_in(window) || !self.terminals.contains(&block) {
             return;
         }
         self.cancel_tiled_drag();
@@ -313,12 +316,15 @@ impl Workspace {
             i.focus(window, cx);
             i.select_all(window, cx);
         });
-        let subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, _, cx| match ev {
-            InputEvent::Change => ws.find_restart(cx),
-            InputEvent::PressEnter { shift, .. } if ws.overlay_action_takes_key("enter") => {
-                ws.find_step(FindDirection::for_enter(*shift), cx);
-            }
-            _ => {}
+        let key = self.surface.key;
+        let subscription = cx.subscribe_in(&input, window, move |ws, _, ev: &InputEvent, _, cx| {
+            ws.with_surface(key, |ws| match ev {
+                InputEvent::Change => ws.find_restart(cx),
+                InputEvent::PressEnter { shift, .. } if ws.overlay_action_takes_key("enter") => {
+                    ws.find_step(FindDirection::for_enter(*shift), cx);
+                }
+                _ => {}
+            });
         });
         let now = Instant::now();
         let from_copy = self.surface.copy.as_ref().is_some_and(|c| c.block == block);
@@ -348,7 +354,9 @@ impl Workspace {
 
     pub(crate) fn sync_find_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut restore) = self.surface.find.as_mut().and_then(|f| f.float_restore.take()) else { return };
-        match restore.observe(self.shelf_tab(), self.snapshot().active_window().map(|w| w.raw())) {
+        let tab = self.stage_tab();
+        let shelf = tab.and_then(|tab| self.stage_shelf_tab(tab.id()?));
+        match restore.observe(shelf.as_ref(), tab.map(|w| w.raw())) {
             RestoreStatus::Focused => {
                 let had_focus =
                     self.surface.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
@@ -379,12 +387,16 @@ impl Workspace {
         let f = self.surface.find.take().unwrap();
         self.surface.last_find = f.needle;
         let input_focus = f.input.read(cx).focus_handle(cx);
-        let Some(handle) = self.surface.window_handle.downcast::<Workspace>() else { return };
+        let handle = self.surface.window_handle;
+        let workspace = cx.entity().downgrade();
+        let key = self.surface.key;
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |ws, window, cx| {
-                if ws.surface.find.is_none() && input_focus.is_focused(window) {
-                    ws.surface.focus.focus(window, cx);
-                }
+            let _ = handle.update(cx, |_, window, cx| {
+                key.update(&workspace, cx, |ws, cx| {
+                    if ws.surface.find.is_none() && input_focus.is_focused(window) {
+                        ws.surface.focus.focus(window, cx);
+                    }
+                });
             });
         });
     }
@@ -416,6 +428,7 @@ impl Workspace {
             return;
         }
         let f = self.surface.find.as_mut().unwrap();
+        let key = self.surface.key;
         let needle = f.input.read(cx).value().to_string();
         if f.needle != needle {
             f.feedback.live = None;
@@ -425,7 +438,7 @@ impl Workspace {
             f.feedback_timer = after.map(|after| {
                 cx.spawn(async move |workspace, cx| {
                     cx.background_executor().timer(after.saturating_duration_since(Instant::now())).await;
-                    let _ = workspace.update(cx, |_, cx| cx.notify());
+                    let _ = key.update(&workspace, cx, |_, cx| cx.notify());
                 })
             });
         }
@@ -478,13 +491,18 @@ impl Workspace {
         if window.is_a11y_active() && feedback_before != f.match_feedback() {
             window.request_animation_frame();
         }
-        if accepting && let Some(handle) = window.window_handle().downcast::<Workspace>() {
+        if accepting {
             let input = f.input.entity_id();
+            let handle = self.surface.window_handle;
+            let key = self.surface.key;
+            let workspace = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |ws, window, cx| {
-                    if ws.active_find().is_some_and(|f| f.input.entity_id() == input && f.ready_to_accept()) {
-                        ws.close_find(window, cx);
-                    }
+                let _ = handle.update(cx, |_, window, cx| {
+                    key.update(&workspace, cx, |ws, cx| {
+                        if ws.active_find().is_some_and(|f| f.input.entity_id() == input && f.ready_to_accept()) {
+                            ws.close_find(window, cx);
+                        }
+                    });
                 });
             });
         }

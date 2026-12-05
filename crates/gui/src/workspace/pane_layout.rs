@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::{Context, Window};
-use rex_core::session;
+use rex_core::{session, view::SessionView};
 use serde_json::json;
 
 use crate::float_shelf::{self, Lent, Tab, Target};
@@ -12,7 +12,7 @@ use super::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 impl Workspace {
     pub(crate) fn stage_tab(&self) -> Option<rex_core::view::Window<'_>> {
@@ -21,20 +21,24 @@ impl Workspace {
 
     pub(crate) fn stage_tab_entry(&self) -> Option<(usize, rex_core::view::Window<'_>)> {
         let view = self.snapshot();
-        let id = match &self.stage_scope {
-            None => view.active_window_id()?,
-            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => tab,
-        };
+        let id = Self::stage_tab_id(self.surface.scope.as_ref(), view)?;
         view.windows().enumerate().find(|(_, tab)| tab.id() == Some(id))
     }
 
+    pub(super) fn stage_tab_id<'a>(scope: Option<&'a Scope>, view: SessionView<'a>) -> Option<&'a str> {
+        match scope {
+            None => view.active_window_id(),
+            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => Some(tab),
+        }
+    }
+
     pub(crate) fn is_layer_stage(&self) -> bool {
-        matches!(self.stage_scope, Some(Scope::Layer { .. }))
+        matches!(self.surface.scope, Some(Scope::Layer { .. }))
     }
 
     pub(crate) fn stage_layer(&self) -> Option<(&str, &serde_json::Value)> {
         let view = self.snapshot();
-        let ResolvedScope::Layer { tab, layer, .. } = self.stage_scope.as_ref()?.resolve_in(view)? else {
+        let ResolvedScope::Layer { tab, layer, .. } = self.surface.scope.as_ref()?.resolve_in(view)? else {
             return None;
         };
         let raw = view.window(tab)?.raw()["layers"].as_array()?.iter().find(|l| l["layer_id"] == layer)?;
@@ -42,10 +46,15 @@ impl Workspace {
     }
 
     pub(crate) fn stage_focused_block(&self) -> Option<&str> {
-        if self.is_layer_stage() {
-            return self.stage_layer()?.1["block_id"].as_str();
+        Self::stage_focus_in(self.surface.scope.as_ref(), self.snapshot())
+    }
+
+    pub(super) fn stage_focus_in<'a>(scope: Option<&'a Scope>, view: SessionView<'a>) -> Option<&'a str> {
+        if let Some(scope @ Scope::Layer { .. }) = scope {
+            let ResolvedScope::Layer { block, .. } = scope.resolve_in(view)? else { return None };
+            return Some(block);
         }
-        self.stage_tab()?.focused_block_id()
+        view.window(Self::stage_tab_id(scope, view)?)?.focused_block_id()
     }
 
     pub(crate) fn stage_lent_layers(&self, tab: &str) -> HashSet<&str> {
@@ -54,6 +63,20 @@ impl Workspace {
         }
         let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
         self.presenters.lent_layers(&identity, self.snapshot(), tab)
+    }
+
+    pub(crate) fn retire_lent_size_candidates(&mut self) {
+        if self.settling.is_empty() || !self.presenters.has_assignments() {
+            return;
+        }
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        let view = self.displayed.snapshot();
+        for tab in view.windows().filter_map(|w| w.id()) {
+            for (_, block, _) in self.presenters.lent_layer_windows(&identity, view, tab) {
+                // A recalled pane must settle again even if it returns at the same size.
+                self.settling.remove(block);
+            }
+        }
     }
 
     pub(crate) fn shelf_loans(&self, tab: &str) -> Vec<Lent> {
@@ -95,7 +118,7 @@ impl Workspace {
     }
 
     pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<Tab> {
-        match self.stage_scope {
+        match self.surface.scope {
             None => self.shelf_tab().cloned(),
             Some(Scope::Tab(_)) => {
                 Some(crate::float_shelf::Tab::new(self.forward_connection()?, self.endpoint(), self.shown_id(), tab))
@@ -167,14 +190,13 @@ impl Workspace {
             .as_str()
     }
 
-    pub fn tiled_anchor(&self) -> Option<String> {
-        let window = self.snapshot().active_window()?;
+    pub(crate) fn tiled_anchor(window: rex_core::view::Window<'_>) -> Option<String> {
         window.tiled_zoomed_block_id().map(str::to_owned).or_else(|| session::tab_anchor(window.raw()))
     }
 
     /// Moves a floating block back into the tiled layout beside a tiled sibling.
     pub fn unfloat_block(&mut self, block: &str) -> bool {
-        let Some(anchor) = self.tiled_anchor() else { return false };
+        let Some(anchor) = self.snapshot().active_window().and_then(Self::tiled_anchor) else { return false };
         self.selecting_focus();
         self.call_ordered(
             "session.move_block",

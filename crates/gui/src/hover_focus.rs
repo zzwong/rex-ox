@@ -233,18 +233,18 @@ impl Workspace {
     /// Follows the pointer to `p` for focus follows mouse.
     pub fn hover_focus_moved(&mut self, p: Point<Pixels>, button_down: bool, over_panes: bool, cx: &mut Context<Self>) {
         let gate = self.hover_gate(button_down, over_panes);
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block().map(str::to_owned);
         if self.surface.hover_focus.moved(p, &self.surface.placement.panes, gate, focused.as_deref(), Instant::now())
             && !self.surface.hover_focus.ticking
         {
             self.surface.hover_focus.ticking = true;
+            let key = self.surface.key;
             cx.spawn(async move |this, cx| {
-                loop {
-                    let Ok(Some(due)) = this.update(cx, |ws, _| ws.surface.hover_focus.due()) else { break };
+                while let Some(Some(due)) = key.update(&this, cx, |ws, _| ws.surface.hover_focus.due()) {
                     cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
-                    let more = this.update(cx, |ws, cx| {
+                    let more = key.update(&this, cx, |ws, cx| {
                         let gate = ws.hover_gate(false, ws.surface.pointer.is_some());
-                        let focused = ws.focused_block();
+                        let focused = ws.stage_focused_block().map(str::to_owned);
                         let panes = &ws.surface.placement.panes;
                         if let Some(block) =
                             ws.surface.hover_focus.poll(Instant::now(), panes, gate, focused.as_deref())
@@ -258,11 +258,11 @@ impl Workspace {
                         }
                         ws.surface.hover_focus.due().is_some()
                     });
-                    if !matches!(more, Ok(true)) {
+                    if more != Some(true) {
                         break;
                     }
                 }
-                let _ = this.update(cx, |ws, _| ws.surface.hover_focus.ticking = false);
+                let _ = key.update(&this, cx, |ws, _| ws.surface.hover_focus.ticking = false);
             })
             .detach();
         }

@@ -5,34 +5,42 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::{Bounds, Pixels, Point};
 use serde_json::{Value, json};
 
-use crate::{float_resize::FloatDrag, split::Divider};
+use crate::{float_resize::FloatDrag, split::Divider, workspace::SurfaceKey};
 
 #[derive(Clone, Debug, Default)]
-pub struct Gesture(Arc<Mutex<bool>>);
+pub struct Gesture {
+    cancelled: Arc<Mutex<bool>>,
+    pub(crate) surface: SurfaceKey,
+}
 
 impl Gesture {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 
+    pub(crate) fn on_surface(surface: SurfaceKey) -> Self {
+        Self { surface, ..Self::default() }
+    }
+
     pub fn cancel(&self) {
-        *self.0.lock().unwrap() = true;
+        *self.cancelled.lock().unwrap() = true;
     }
 
     pub fn is_cancelled(&self) -> bool {
-        *self.0.lock().unwrap()
+        *self.cancelled.lock().unwrap()
     }
 
     /// Serialize the cancellation check with synchronous submission, not with the reply wait.
     pub(crate) fn submit_if_live<T>(&self, submit: impl FnOnce() -> T) -> Option<T> {
-        let cancelled = self.0.lock().unwrap();
+        let cancelled = self.cancelled.lock().unwrap();
         (!*cancelled).then(submit)
     }
 }
 
 impl PartialEq for Gesture {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
     }
 }
 

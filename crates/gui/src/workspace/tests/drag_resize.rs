@@ -1030,6 +1030,70 @@ fn chrome_release_clears_header_hover_without_waiting_for_motion() {
     });
 }
 
+fn parked_resize_confirmation(name: &'static str, read_reply: bool) {
+    use crate::{
+        float_shelf::Tab,
+        workspace::{
+            pane_layout::tests::{draw_second, park, retire, second_stage},
+            presenters::Scope,
+        },
+    };
+
+    with_divider(name, move |main, cx, _, _, mut rx| {
+        let entity = main.update(cx, |_, _, cx| cx.entity()).unwrap();
+        let second = second_stage(&entity, cx);
+        let key = park(second, Scope::Tab("w".into()), cx);
+        let grab = entity.read(cx).surface.placement.dividers[0].bounds.center();
+        draw_second(second, cx);
+        entity.update(cx, |ws, cx| {
+            let connection = ws.accepted_epoch();
+            let tab = Tab::new(connection, ws.endpoint(), SESSION, "w");
+            let target = ws.surface.placement.dividers[0].target();
+            let main_capture = ws.geometry_capture(target.clone(), grab, cx).unwrap();
+            assert!(ws.update_geometry_preview(&main_capture, Some(Geometry::Ratio(0.55)), true));
+            let Ordered::DragResize(main_update) = rx.try_recv().unwrap() else { panic!("expected main resize") };
+            ws.with_surface(key, |ws| {
+                ws.surface.float_shelf.accept_tab(Some(tab));
+                let divider = &ws.surface.placement.dividers[0];
+                let capture = ws.geometry_capture(target, divider.bounds.center(), cx).unwrap();
+                assert!(ws.update_geometry_preview(&capture, Some(Geometry::Ratio(0.65)), true));
+            })
+            .unwrap();
+            let Ordered::DragResize(update) = rx.try_recv().unwrap() else { panic!("expected parked resize") };
+            ws.on_drag_resize_result(CONTROL_ID, update.clone(), Ok(101), None);
+            ws.with_surface(key, |ws| {
+                assert!(ws.geometry_previews()[&update.target].submission.as_ref().unwrap().read_requested);
+            })
+            .unwrap();
+
+            let view = split_view(101, 0.65);
+            if read_reply {
+                ws.on_msg(Msg::DragViewResult { control_id: CONTROL_ID, update, result: Ok(view) }, cx);
+            } else {
+                ws.on_msg(Msg::View { control_id: CONTROL_ID, connection, session: SESSION.into(), view }, cx);
+            }
+            assert_eq!(ws.view_floor(), 101, "the workspace admitted the confirming view");
+            assert!(ws.toast.is_none(), "a confirmed resize must not show a failure");
+            ws.with_surface(key, |ws| {
+                assert!(ws.geometry_previews().is_empty(), "the parked preview must settle on view admission");
+            })
+            .unwrap();
+            assert_eq!(ws.geometry_previews()[&main_update.target].gesture, main_update.gesture);
+        });
+        retire(&entity, key, cx);
+    });
+}
+
+#[test]
+fn a_confirming_read_settles_the_originating_parked_resize() {
+    parked_resize_confirmation("a_confirming_read_settles_the_originating_parked_resize", true);
+}
+
+#[test]
+fn an_ordinary_view_settles_an_acknowledged_parked_resize() {
+    parked_resize_confirmation("an_ordinary_view_settles_an_acknowledged_parked_resize", false);
+}
+
 #[test]
 fn confirmation_view_marks_the_new_front_tab_seen() {
     with_divider("confirmation_view_marks_the_new_front_tab_seen", |ws, cx, _, _, mut rx| {
