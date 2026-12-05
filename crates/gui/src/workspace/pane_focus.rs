@@ -170,6 +170,10 @@ impl Workspace {
     }
 
     pub(crate) fn chosen_pane(&self) -> Option<&str> {
+        self.focused_input_pane().filter(|block| !self.main_pane_is_lent(block))
+    }
+
+    pub(super) fn focused_input_pane(&self) -> Option<&str> {
         self.pending_pane_focus()
             .and_then(|focus| focus.block.as_deref())
             .or_else(|| self.snapshot().active_window()?.focused_block_id())
@@ -177,7 +181,7 @@ impl Workspace {
 
     pub(crate) fn should_focus_pane(&self, block: &str) -> bool {
         // The visible focus can still be stale after relative navigation.
-        self.chosen_pane() != Some(block) || self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
+        self.focused_input_pane() != Some(block) || self.pending_pane_focus().is_some_and(|focus| focus.block.is_none())
     }
 
     /// Where the user is: this session, its active tab and that tab's

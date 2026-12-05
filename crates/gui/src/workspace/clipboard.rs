@@ -15,7 +15,7 @@ use rex_core::{
 };
 use serde_json::Value;
 
-use super::Workspace;
+use super::{Workspace, presenters::Presenter};
 
 const BLOCKED_NOTICE_INTERVAL: Duration = Duration::from_secs(10);
 const CLIPBOARD_HISTORY: usize = 1024;
@@ -114,6 +114,7 @@ struct ReadSource {
     control_incarnation: u64,
     connection: u64,
     copy: u64,
+    surface: Presenter,
 }
 
 impl Workspace {
@@ -153,12 +154,19 @@ impl Workspace {
         ((origin, self.shown_id().to_owned()), block.to_owned())
     }
 
-    fn accept_clipboard_write(&mut self, block: &str, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn accept_clipboard_write(&mut self, block: &str, window: &Window, cx: &mut Context<Self>) -> Option<Presenter> {
         // A native chooser takes activation; an unanswered request need not have a window.
+        #[cfg(any(test, feature = "terminal-bench"))]
+        if let Some(token) = self.active_presenter_token(cx) {
+            return (self.presenter_input_block(token) == Some(block)
+                && !self.was_destroyed()
+                && !self.pane_is_closed(block))
+            .then_some(Presenter::Window(token));
+        }
         if !window.is_window_active()
             || !cx.active_window().is_some_and(|active| active.window_id() == self.window_handle.window_id())
         {
-            return false;
+            return None;
         }
         let dialog_open = window.has_active_prompt()
             || self.palette.is_some()
@@ -166,19 +174,15 @@ impl Workspace {
             || self.has_waiting_question()
             || self.pending_terminal_link.is_some()
             || self.rename.is_some();
-        if !dialog_open
-            && self.chosen_pane() == Some(block)
-            && !self.was_destroyed()
-            && !self.terminals.is_suppressed(block)
-        {
-            return true;
+        if !dialog_open && self.chosen_pane() == Some(block) && !self.was_destroyed() && !self.pane_is_closed(block) {
+            return Some(Presenter::Main);
         }
         let now = cx.background_executor().now();
         if cx.default_global::<ClipboardState>().should_toast(self.clipboard_pane(block), now) {
             self.toast("Blocked a clipboard write from a background pane", false);
             cx.notify();
         }
-        false
+        None
     }
 
     fn write_osc_clipboard(&mut self, copy: u64, text: String, cx: &mut Context<Self>) {
@@ -195,7 +199,7 @@ impl Workspace {
             && self.current_control(source.connection)
             // A slow read must not undo a later clipboard write.
             && cx.global::<ClipboardState>().last_written < source.copy
-            && self.accept_clipboard_write(&source.block, window, cx)
+            && self.accept_clipboard_write(&source.block, window, cx) == Some(source.surface)
     }
 
     pub(super) fn on_clipboard_written(&mut self, ev: &Value, source: Source<'_>, cx: &mut Context<Self>) {
@@ -212,9 +216,7 @@ impl Workspace {
         {
             return;
         }
-        if !self.accept_clipboard_write(block, window, cx) {
-            return;
-        }
+        let Some(surface) = self.accept_clipboard_write(block, window, cx) else { return };
         // Focus can move between windows while another delivery is still queued.
         if let (Some(id), Some(binding)) = (id, &self.clipboard_binding)
             && !binding.history.borrow_mut().claim(self.shown_id(), block, id)
@@ -239,6 +241,7 @@ impl Workspace {
             control_incarnation: self.incarnation(),
             connection,
             copy,
+            surface,
         };
         cx.spawn(async move |_, cx| {
             let text = loop {
@@ -533,6 +536,40 @@ pub(super) mod tests {
             assert_eq!(clipboard(cx), "copied");
             assert_eq!(take_toast(&workspace, cx), None);
         });
+    }
+
+    #[::core::prelude::v1::test]
+    fn lent_pane_can_copy_only_with_its_presenter_active() {
+        use crate::workspace::presenters::Scope;
+
+        with_test_workspace_using(
+            module_path!(),
+            "lent_pane_can_copy_only_with_its_presenter_active",
+            true,
+            |handle, cx| {
+                let peer = Peer::new();
+                let workspace = open_fixture(handle, &peer, cx);
+                let presenter = workspace.update(cx, |ws, cx| {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["windows"][0]["layers"][0] = json!({
+                        "kind": "floating", "layer_id": "float", "layout": {"block_id": "focused"},
+                        "blocks": [{"block_id": "focused", "flavor": "fixture.clipboard"}]
+                    });
+                    crate::workspace::tests::show_test_snapshot(ws, view);
+                    ws.open_test_presenter_scope(
+                        Scope::Layer { tab: "front".into(), layer: "float".into(), block: "focused".into() },
+                        cx,
+                    )
+                });
+                cx.update_window(presenter, |_, window, _| window.activate_window()).unwrap();
+                assert_eq!(cx.active_window(), Some(presenter));
+                deliver(handle, "shown", "focused", "from presenter", cx);
+                assert_eq!(clipboard(cx), "from presenter");
+                handle.update(cx, |_, window, _| window.activate_window()).unwrap();
+                deliver(handle, "shown", "focused", "not from main", cx);
+                assert_eq!(clipboard(cx), "from presenter");
+            },
+        );
     }
 
     #[::core::prelude::v1::test]

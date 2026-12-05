@@ -1,35 +1,40 @@
 #!/usr/bin/env -S python3 -I -B
-"""Check the lab-only presenter shell against a one-workspace baseline."""
+"""Check presenter window lifetime and terminal input in isolated labs."""
 
 import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import tty
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lab as kit
+from addressed_key_probe import Fixture as ByteFixture, KITTY_QUERY, PRESS, RELEASE
 from core import wait_for
 from desktop_activation import Trial
 from gnome import Gnome
 from ownership_audit import identity_tag, workspace_welcomes
-from ownership_fixture import Fixture
+from ownership_fixture import Fixture, POLL, publish, read_record
 from ownership_gui import GuiLab, fresh_lab
 from ownership_probe import ControlPeer, ProbeFailure, dedicated_server, require, single_block, View
 from retention_soak import RelayConnections
 from smoke import BoundsFile, Failed
+from xtest import INT, XID
 from terminal_bench import BenchError, Events
 
 WAIT = 20
-OPEN, RESTORE = "ctrl+shift+F8", "ctrl+shift+F9"
+OPEN, RESTORE, OPEN_LAYER = "ctrl+shift+F8", "ctrl+shift+F9", "ctrl+shift+F10"
 LABELS = ("Lab Alpha", "Lab Beta")
 MINIMUM = (460, 96)
 
@@ -244,7 +249,7 @@ class PresenterLab(Trial):
         require(len(set(rows)) <= 1, "unexpected second presenter painted")
         return rows[-1] if rows else None
 
-    def open(self):
+    def open(self, chord=OPEN):
         if not self.enabled:
             require(not self.window_of_presenter(), "a baseline window opened a presenter")
             return
@@ -253,9 +258,9 @@ class PresenterLab(Trial):
         self.focus(self.workspace)
         if self.wayland:
             # Keep the press current while xdg-activation asks the compositor for a token.
-            self.display.run(["keydown:Control_L", "keydown:Shift_L", "keydown:F8"])
+            self.display.run(["keydown:Control_L", "keydown:Shift_L", "keydown:" + chord.split("+")[-1]])
         else:
-            self.display.run([OPEN])
+            self.display.run([chord])
         try:
             self.presenter = self.wait(self.window_of_presenter, "presenter to map")
             self.native(self.presenter)
@@ -263,10 +268,13 @@ class PresenterLab(Trial):
                 require(self.presenter == old, "opening the same tab replaced its native presenter")
             else:
                 self.surface = self.wait(lambda: self.read_presenter(after, "ready"), "presenter paint ID")
-            self.wait(lambda: self.focused() == self.presenter, "the presenter to receive focus")
+            self.wait_open_focus()
         finally:
             if self.wayland:
-                self.display.run(["keyup:F8", "keyup:Shift_L", "keyup:Control_L"])
+                self.display.run(["keyup:" + chord.split("+")[-1], "keyup:Shift_L", "keyup:Control_L"])
+
+    def wait_open_focus(self):
+        self.wait(lambda: self.focused() == self.presenter, "the presenter to receive focus")
 
     def window_of_presenter(self):
         windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[2].startswith("Presenter — ")]
@@ -511,6 +519,281 @@ class PresenterLab(Trial):
         require(not any(row[1] == self.child.pid for row in self.windows()), "a window outlived the workspace process")
 
 
+class KeyFixture(ByteFixture):
+    def layout(self, pane, home):
+        layout = super().layout(pane, home)
+        layout["block"]["options"]["command"][3] = str(Path(__file__).resolve())
+        return layout
+
+    def serve(self):
+        tty.setraw(0)
+        os.set_blocking(0, False)
+        data, kitty = b"", False
+        os.write(1, b"\x1b[?2004hLab input fixture.\r\n")
+        while (self.root / "active").exists():
+            request = read_record(self.request)
+            fresh = request is not None and request[0] > self.sequence
+            if fresh and request[1] and not kitty:
+                os.write(1, b"\x1b[>11u\x1b[?u")
+                reply = b""
+                deadline = time.monotonic() + WAIT
+                while len(reply) < len(KITTY_QUERY) and time.monotonic() < deadline:
+                    if select.select([0], [], [], POLL)[0]:
+                        reply += os.read(0, len(KITTY_QUERY) - len(reply))
+                require(reply == KITTY_QUERY, "PTY did not confirm kitty keyboard mode")
+                kitty = True
+            if select.select([0], [], [], 0 if fresh else POLL)[0]:
+                chunk = os.read(0, 513 - len(data))
+                if not chunk:
+                    return
+                data += chunk
+                require(len(data) <= 512, "PTY received too many bytes")
+                # Display printable fixture bytes, never interpret input as screen control sequences.
+                visible = "".join(chr(byte) if 32 <= byte < 127 else "." for byte in data)
+                os.write(1, f"\x1b[2K\rReceived {len(data)} bytes: {visible}".encode())
+            if fresh:
+                self.sequence = request[0]
+                publish(self.ack, [self.sequence, data.hex(), list(os.get_terminal_size(0)), kitty])
+
+
+def check_bytes(actual, expected):
+    require(actual.keys() == expected.keys(), "a PTY sample is missing")
+    for pane, data in actual.items():
+        require(expected[pane].startswith(data),
+                f"{pane} received {data.hex()}; expected prefix of {expected[pane].hex()}")
+    return actual == expected
+
+
+class KeysLab(PresenterLab):
+    def fixtures(self):
+        self.inputs = {name: KeyFixture(self.lab.dir, name) for name in ("T", "U", "F")}
+        self.expected = {name: b"" for name in self.inputs}
+        self.kitty = False
+        label = LABELS[0]
+        seed = self.peer.call("session.create", label=label, initial_windows=[
+            {"window_label": pane, "layout": self.inputs[pane].layout(pane, self.lab.home)} for pane in ("T", "U")
+        ])
+        self.sid = seed["session_id"]
+        self.sessions = {label: self.sid}
+        self.observe_sessions()
+        t, u = seed["initial_windows"]
+        self.tabs = {"T": t["window_id"], "U": u["window_id"]}
+        f = self.peer.call("session.new_layer", session_id=self.sid, window_id=self.tabs["U"],
+                           bounds=[0.2, 0.1, 0.5, 0.5], layout=self.inputs["F"].layout("F", self.lab.home), focus=False)
+        self.panes = {pane: single_block(reply) for pane, reply in zip(("T", "U", "F"), (t, u, f), strict=True)}
+        self.blocks = {label: self.panes["T"]}
+        for pane in ("U", "T"):
+            self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes[pane])
+        require(self.view().active == self.tabs["T"], "tab T is not active in the fixture")
+
+    def focus(self, wid):
+        if self.wayland:
+            super().focus(wid)
+        else:
+            self.display.activate(wid)
+
+    def wait_open_focus(self):
+        if not self.wayland:
+            self.focus(self.presenter)
+        super().wait_open_focus()
+
+    def focused(self):
+        if self.wayland:
+            return super().focused()
+        focus, revert = XID(), INT()
+        self.display.x.XGetInputFocus(self.display.dpy, focus, revert)
+        return focus.value
+
+    def paint(self, _label):
+        # The input fixture reports its independently measured kernel grid.
+        return self.sample()["T"].grid, None
+
+    def sample(self):
+        return {pane: fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt, self.kitty)
+                for pane, fixture in self.inputs.items()}
+
+    def view(self):
+        return View.read(self.peer, self.sid)
+
+    def delivery(self, case, **addition):
+        for pane, data in addition.items():
+            self.expected[pane] += data
+
+        def read():
+            report = self.sample()
+            actual = {p: v.data for p, v in report.items()}
+            return report if check_bytes(actual, self.expected) else None
+
+        try:
+            rows = self.wait(read, case + " exact bytes")
+        except BenchError:
+            emit(case, actual={p: v.data.hex() for p, v in self.sample().items()},
+                 expected={p: v.hex() for p, v in self.expected.items()})
+            raise
+        until = time.monotonic() + 0.35
+        while time.monotonic() < until:
+            require(read() is not None, "PTY bytes changed after the expected input arrived")
+        view = self.view()
+        owners = {pane: "workspace" if view.owners[self.panes[pane]] == self.identity else "other"
+                  for pane in self.panes}
+        require(self.attached(self.sid) == {self.identity}, "input changed direct GUI attachments")
+        emit(case, status="pass", bytes={p: v.data.hex() for p, v in rows.items()},
+             new_bytes={p: len(addition.get(p, b"")) for p in rows}, grids={p: list(v.grid) for p, v in rows.items()}, owners=owners,
+             direct_gui_attachments=1, connected_guis=list(self.gui_clients().values()).count("connected"))
+
+    def shot(self, name):
+        shutil.copyfile(kit.shot(self.lab, name, deadline=time.monotonic() + WAIT), self.args.out / (name + ".png"))
+
+    def clipboard(self, text):
+        if self.wayland:
+            self.display.set_clipboard_text(text)
+            return
+        self.lab.reap("clipboard")
+        log = self.lab.dir / "logs/clipboard.log"
+        log.unlink(missing_ok=True)
+        script = """imports.gi.versions.Gtk = '4.0';
+const {Gdk, GLib, Gtk} = imports.gi;
+Gtk.init();
+if (!Gdk.Display.get_default().get_clipboard().set_content(Gdk.ContentProvider.new_for_value(ARGV[0])))
+    throw new Error('could not set the lab clipboard');
+print('ready');
+new GLib.MainLoop(null, false).run();"""
+        child = self.lab.spawn("clipboard", ["gjs", "-c", script, text], dict(self.env, GDK_BACKEND="x11"))
+        self.lab.wait(lambda: "ready" in log.read_text().splitlines(), WAIT, "clipboard ready", child)
+
+    def enter(self, window, text, paste):
+        self.focus(window)
+        self.display.run(["text:" + text])
+        self.clipboard(paste)
+        self.display.run(["ctrl+shift+v"])
+        return text.encode() + b"\x1b[200~" + paste.encode() + b"\x1b[201~"
+
+    def start_windows(self):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 40, 120, 720, 530)
+        self.workspace_ready(LABELS[0])
+        self.open()
+        self.move_resize(self.presenter, 820, 135, 530, 180)
+        if self.wayland:
+            self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray._notification)"),
+                      "private desktop notification to clear")
+
+    def run_before(self):
+        self.start_windows()
+        self.focus(self.presenter)
+        self.display.run(["text:presenter"])
+        self.delivery("baseline-presenter-ignores-text")
+        self.shot("presenter-before")
+        self.focus(self.workspace)
+        self.display.run(["text:blocked"])
+        self.delivery("baseline-main-reaches-lent-pane", T=b"blocked")
+        self.shot("blocked-before")
+        self.focus(self.presenter)
+        self.display.run([RESTORE])
+        self.retired()
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["F"])
+        self.bounds.wait_for("pane-close:" + self.panes["F"], timeout=WAIT)
+        # The parent can only open the focused float's whole tab, not the float itself.
+        self.open()
+        self.move_resize(self.presenter, 820, 135, 530, 180)
+        self.focus(self.workspace)
+        self.display.run(["text:blocked"])
+        self.delivery("baseline-main-reaches-focused-float", F=b"blocked")
+        self.shot("blocked-float-before")
+
+    def run_keys(self):
+        self.start_windows()
+        self.focus(self.presenter)
+        self.display.run(["text:presenter"])
+        self.delivery("presenter-types-into-its-pane", T=b"presenter")
+        self.shot("presenter-after")
+        self.focus(self.workspace)
+        if self.args.clip and not self.wayland:
+            clip = self.lab.dir / "blocked.mp4"
+            progress = self.lab.dir / "record-progress"
+            child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
+                str(progress), "-f", "x11grab", "-framerate", "15", "-video_size", "1440x900",
+                "-i", self.env["DISPLAY"], "-t", "4", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+                "-pix_fmt", "yuv420p", str(clip)], self.env)
+            self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
+            self.display.run(["text:blocked"])
+            self.shot("blocked-after")
+            require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", child.pid)
+            shutil.copyfile(clip, self.args.out / clip.name)
+        else:
+            self.display.run(["text:blocked"])
+            self.shot("blocked-after")
+        self.delivery("blocked-whole-tab")
+        self.click(self.workspace, "pill:" + self.tabs["U"])
+        self.wait(lambda: self.view().active == self.tabs["U"], "tab U selected on the server")
+        self.bounds.wait_for("pane-split-right:" + self.panes["U"], timeout=WAIT)
+        self.delivery("text-and-bracketed-paste", U=self.enter(self.workspace, "main", "paste-main"),
+                      T=self.enter(self.presenter, "tab", "paste-tab"))
+        self.focus(self.workspace)
+        self.click(self.workspace, "pill:" + self.tabs["T"])
+        self.wait(lambda: self.view().active == self.tabs["T"], "tab T selected on the server")
+        self.bounds.wait_for("pane-split-right:" + self.panes["T"], timeout=WAIT)
+        # Retain the GUI's tab-selection reply while another client changes the active tab.
+        hold = {"method": "session.focus_window", "nth": 1, "ms": 10000}
+
+        # A long held key during the reply gate must still be exactly one press and release.
+        if self.wayland:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.peripherals.keyboard", "repeat", "false"],
+                           env=self.env, check=True, timeout=5)
+        else:
+            x = self.display.x
+            x.XAutoRepeatOff.argtypes = x.XFlush.argtypes
+            x.XAutoRepeatOff(self.display.dpy)
+            x.XFlush(self.display.dpy)
+        self.kitty = True
+        self.delivery("kitty-mode")
+        publish(self.lab.dir / "relay.json", {"hold": hold})
+        self.wait(lambda: str(hold) in self.audit.read_text(), "focus reply delay to arm")
+        self.click(self.workspace, "pill:" + self.tabs["U"])
+        self.wait(lambda: "holding the reply to session.focus_window" in self.audit.read_text()
+                  and "captured the held reply" in self.audit.read_text(), "native tab selection reply held")
+        self.wait(lambda: self.view().active == self.tabs["U"], "tab U selected on the server")
+        self.focus(self.presenter)
+        self.display.run(["keydown:j"])
+        try:
+            self.delivery("press-in-presenter", T=PRESS)
+            self.peer.call("session.focus_window", session_id=self.sid, window_id=self.tabs["T"])
+            require(self.view().active == self.tabs["T"], "peer did not change the active tab")
+            require("released the held reply" not in self.audit.read_text(), "focus reply arrived before the peer switched tabs")
+        finally:
+            self.display.run(["keyup:j"])
+        self.delivery("release-after-peer-focus", T=RELEASE)
+        self.wait(lambda: "released the held reply" in self.audit.read_text(), "held focus reply released")
+        emit("delayed-focus", status="pass", hold_ms=hold["ms"], peer_switched=True)
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["U"])
+        self.wait(lambda: self.view().active == self.tabs["U"], "main tab restored")
+        self.bounds.wait_for("pane-split-right:" + self.panes["U"], timeout=WAIT)
+        self.focus(self.workspace)
+        self.display.run(["j"])
+        self.delivery("main-kitty-pair", U=PRESS + RELEASE)
+        self.focus(self.presenter)
+        self.display.run([RESTORE])
+        self.retired()
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["F"])
+        self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["F"], "float focused")
+        self.bounds.wait_for("pane-close:" + self.panes["F"], timeout=WAIT)
+        self.open(OPEN_LAYER)
+        self.move_resize(self.presenter, 820, 135, 530, 180)
+        require(self.view().focus[self.tabs["U"]] == self.panes["F"], "presenter activation changed server focus")
+        self.focus(self.workspace)
+        self.display.run(["text:blocked", "ctrl+shift+v"])
+        self.delivery("lent-float-zero-new-bytes")
+        self.shot("blocked-float-after")
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["U"])
+        self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["U"], "tile focused beside the loan")
+        self.bounds.wait_for("pane-split-right:" + self.panes["U"], timeout=WAIT)
+        self.display.run(["j"])
+        self.focus(self.presenter)
+        self.display.run(["j"])
+        self.delivery("layer-window-has-only-its-float", U=PRESS + RELEASE, F=PRESS + RELEASE)
+
+
 def trial(args, enabled):
     lab = GuiLab(args.name + ("p" if enabled else "b"))
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -519,20 +802,22 @@ def trial(args, enabled):
         if args.backend == "gnome":
             Gnome(lab).start("1440x900", private_system_bus=True, setup_timeout=WAIT)
         else:
-            kit.x11_start(lab, None, "1440x900", handle_signals=False)
+            kit.x11_start(lab, f":{200 + secrets.randbelow(30000)}", "1440x900", handle_signals=False)
         path = lab.dir / "config/rex-gui/settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"onboarded": True, "color_scheme": "light", "pane_headers": "always"}))
-        app = PresenterLab(lab, args, enabled, stack)
+        keys = args.case != "lifetime"
+        app = (KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
             with bus_log.open("wb") as output:
                 bus = lab.spawn("dbus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
                                         f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
             app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
-            wm = lab.spawn("wm", [args.wm], app.env)
-            lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
-                     "X11 window manager advertising client-side decorations", wm)
+            if not keys:
+                wm = lab.spawn("wm", [args.wm], app.env)
+                lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
+                         "X11 window manager advertising client-side decorations", wm)
         app.display = stack.enter_context(kit.backend(lab, gnome_timeout=8))
         if not app.wayland:
             stack.callback(app.display.release_held)
@@ -541,10 +826,15 @@ def trial(args, enabled):
              revision=app.peer.selected_revision)
         app.fixtures()
         app.relay_up()
+        if keys:
+            return app.run_before() if args.case == "keys-before" else app.run_keys()
         return app.run_cases()
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--fixture":
+        KeyFixture(Path(sys.argv[2]), sys.argv[3]).serve()
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", help="short unused lab name")
     parser.add_argument("--bin", type=lambda p: Path(p).resolve(strict=True), required=True)
@@ -552,6 +842,8 @@ def main():
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
     parser.add_argument("--revision", type=int, choices=range(kit.API_MIN_REVISION, kit.API_MAX_REVISION + 1), required=True)
     parser.add_argument("--api-revision", type=kit.api_revision, help="optional revision cap; omit for default negotiation")
+    parser.add_argument("--clip", action="store_true", help="record the blocked main-window input on X11")
+    parser.add_argument("--case", choices=("lifetime", "keys", "keys-before"), default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
@@ -564,10 +856,14 @@ def main():
         args.out.mkdir(parents=True, exist_ok=False)
         emit("run", backend=args.backend, binary_sha256=digest(args.bin), expected_revision=args.revision,
              driver="lavapipe")
-        baseline = trial(args, False)
-        presented = trial(args, True)
-        compare(baseline, presented)
-        emit("baseline-comparison", status="pass", checkpoints=list(baseline))
+        if args.case == "lifetime":
+            baseline = trial(args, False)
+            presented = trial(args, True)
+            compare(baseline, presented)
+            emit("baseline-comparison", status="pass", checkpoints=list(baseline))
+        else:
+            trial(args, True)
+        emit("teardown", status="pass")
     except (BenchError, Failed, ProbeFailure, OSError, subprocess.SubprocessError, ValueError) as error:
         emit("failure", status="fail", error=str(error))
         return 1

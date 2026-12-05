@@ -11,13 +11,27 @@ use super::Workspace;
 #[cfg(any(test, feature = "terminal-bench"))]
 use super::{
     Msg,
-    presenters::{Identity, Presenters, Scope, Token},
+    image_paste::PasteContent,
+    keyboard::{EmptyPreedit, TypedBy},
+    presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token},
+    terminal_keys::{self, HeldKeys},
 };
+#[cfg(any(test, feature = "terminal-bench"))]
+use crate::keys::{self, Route};
 #[cfg(any(test, feature = "terminal-bench"))]
 use crate::{
     chrome,
     theme::{Theme, color},
 };
+#[cfg(any(test, feature = "terminal-bench"))]
+use rex_core::input::PhysicalKey;
+#[cfg(any(test, feature = "terminal-bench"))]
+use std::ops::Range;
+#[cfg(any(test, feature = "terminal-bench"))]
+use surface_target::SurfaceTarget;
+
+#[path = "surface_target.rs"]
+pub(super) mod surface_target;
 
 #[cfg(any(test, feature = "terminal-bench"))]
 const MIN_WIDTH: f32 = 460.0;
@@ -28,6 +42,7 @@ const MIN_HEIGHT: f32 = chrome::TITLE_H + 60.0;
 #[derive(Default)]
 pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
+    hinted: bool,
 }
 
 #[cfg(any(test, feature = "terminal-bench"))]
@@ -62,6 +77,9 @@ impl Windows {
             let _ = handle.update(cx, |presenter, window, cx| {
                 if presenter.suspended != suspended {
                     presenter.suspended = suspended;
+                    if suspended {
+                        presenter.clear_input();
+                    }
                     window.set_window_title(&presenter.label());
                     cx.notify();
                 }
@@ -146,12 +164,30 @@ impl Workspace {
             self.presenter_windows.retire_all(cx);
         }
     }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn presenter_identity(&self) -> Identity {
+        Identity::new(self.incarnation(), self.endpoint(), self.shown_id())
+    }
 }
 
 #[cfg(any(test, feature = "terminal-bench"))]
 impl Workspace {
-    fn presenter_identity(&self) -> Identity {
-        Identity::new(self.incarnation(), self.endpoint(), self.shown_id())
+    pub(super) fn active_presenter_token(&self, cx: &App) -> Option<Token> {
+        let active = cx.active_window()?.window_id();
+        self.presenter_windows
+            .handles
+            .iter()
+            .find_map(|(&token, handle)| (handle.window_id() == active).then_some(token))
+    }
+
+    pub(super) fn presenter_input_block(&self, token: Token) -> Option<&str> {
+        let view = self.snapshot();
+        let block = match self.presenters.scope(token)?.resolve_in(view)? {
+            ResolvedScope::Tab(tab) => view.window(tab)?.focused_block_id()?,
+            ResolvedScope::Layer { block, .. } => block,
+        };
+        self.surface_presents(Presenter::Window(token), block).then_some(block)
     }
 
     pub(crate) fn raise_presenters(&self, cx: &mut App) {
@@ -186,7 +222,12 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn open_test_presenter(&mut self, tab: &str, cx: &mut Context<Self>) -> AnyWindowHandle {
-        self.open_presenter(Scope::Tab(tab.into()), self.presenter_identity(), "Presenter — Fixture".into(), cx)
+        self.open_test_presenter_scope(Scope::Tab(tab.into()), cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_test_presenter_scope(&mut self, scope: Scope, cx: &mut Context<Self>) -> AnyWindowHandle {
+        self.open_presenter(scope, self.presenter_identity(), "Presenter — Fixture".into(), cx)
             .expect("fixture presenter window")
             .into()
     }
@@ -199,7 +240,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::terminal_bench::PresenterKey;
-        let Some(key) = PresenterKey::from_event(event) else { return false };
+        let key = PresenterKey::from_event(event);
+        let layer = event.keystroke.key == "f10" && {
+            // Both chords use the same opt-in as the lab's whole-tab control.
+            let mut open = event.clone();
+            open.keystroke.key = "f8".into();
+            matches!(PresenterKey::from_event(&open), Some(PresenterKey::Open))
+        };
+        if key.is_none() && !layer {
+            return false;
+        }
         window.prevent_default();
         cx.stop_propagation();
         if event.is_held {
@@ -209,11 +259,30 @@ impl Workspace {
             let scope = Scope::Tab(tab.clone());
             let identity = self.presenter_identity();
             match key {
-                PresenterKey::Open if !self.was_destroyed() && self.current_control(self.accepted_epoch()) => {
+                Some(PresenterKey::Open) | None
+                    if !self.was_destroyed() && self.current_control(self.accepted_epoch()) =>
+                {
+                    let scope = if layer {
+                        let view = self.snapshot();
+                        let Some(window) = view.window(&tab) else { return true };
+                        let Some(block) = window.focused_block_id() else { return true };
+                        let Some(layer) = window.raw()["layers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|layer| layer["kind"] == "floating" && layer["layout"]["block_id"] == block)
+                            .and_then(|layer| layer["layer_id"].as_str())
+                        else {
+                            return true;
+                        };
+                        Scope::Layer { tab: tab.clone(), layer: layer.into(), block: block.into() }
+                    } else {
+                        scope
+                    };
                     let title = format!("Presenter — {}", self.tab_title_by_id(&tab));
                     self.open_presenter(scope, identity, title.into(), cx);
                 }
-                PresenterKey::Restore => {
+                Some(PresenterKey::Restore) => {
                     if let Some(token) = self.presenters.assigned(&identity, &scope) {
                         let retire = self.presenters.on_window_closed_or_restored(token);
                         self.presenter_windows.reconcile(retire, &self.presenters, cx);
@@ -234,6 +303,11 @@ pub(super) struct PresenterWindow {
     theme: Theme,
     focus: FocusHandle,
     suspended: bool,
+    held: HeldKeys,
+    typed: Option<(Option<SurfaceTarget>, TypedBy)>,
+    composition: Option<Option<SurfaceTarget>>,
+    marked: Option<String>,
+    empty_preedit: EmptyPreedit,
     _closed: Subscription,
 }
 
@@ -284,21 +358,138 @@ impl PresenterWindow {
                 });
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                cx.observe_window_activation(window, |_, window, cx| {
+                cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     crate::activation::focus_changed(window, cx);
+                    if !window.is_window_active() {
+                        let held = std::mem::take(&mut this.held);
+                        this.clear_input();
+                        let owner = this.owner.clone();
+                        cx.defer(move |cx| {
+                            if let Some(owner) = owner.upgrade() {
+                                for (_, key) in held {
+                                    key.release_surface(owner.read(cx), Modifiers::default());
+                                }
+                            }
+                        });
+                    }
                     cx.notify();
                 })
                 .detach();
-                Self { owner, token, title, theme, focus, suspended: false, _closed: closed }
+                Self {
+                    owner,
+                    token,
+                    title,
+                    theme,
+                    focus,
+                    suspended: false,
+                    held: HeldKeys::new(),
+                    typed: None,
+                    composition: None,
+                    marked: None,
+                    empty_preedit: EmptyPreedit::Idle,
+                    _closed: closed,
+                }
             })
         })
+    }
+
+    fn clear_input(&mut self) {
+        self.held.clear();
+        self.typed = None;
+        self.composition = None;
+        self.marked = None;
+        self.empty_preedit = EmptyPreedit::Idle;
+    }
+
+    pub(super) fn input_target(&self, cx: &App) -> Option<SurfaceTarget> {
+        let owner = self.owner.upgrade()?;
+        let ws = owner.read(cx);
+        ws.surface_target(Presenter::Window(self.token), ws.presenter_input_block(self.token)?)
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "terminal-bench")]
+        if matches!(
+            crate::terminal_bench::PresenterKey::from_event(event),
+            Some(crate::terminal_bench::PresenterKey::Restore)
+        ) {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held {
+                self.restore(window, cx);
+            }
+            return;
+        }
+        if !window.is_window_active() {
+            return;
+        }
+        let k = &event.keystroke;
+        let target = self.input_target(cx);
+        self.typed = None;
+        if matches!(k.key.as_str(), "v" | "insert")
+            && k.modifiers == (Modifiers { control: k.key == "v", shift: true, ..Default::default() })
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+            if !event.is_held
+                && let Some(target) = target
+            {
+                let _ = self.owner.update(cx, |ws, cx| {
+                    ws.paste_on_surface(target, PasteContent::Clipboard { allow_image: true }, cx);
+                });
+            }
+            return;
+        }
+        let composing = self.empty_preedit.owns_key(k, self.marked.is_some());
+        if composing && self.composition.is_none() {
+            self.composition = Some(target.clone());
+        } else if !composing {
+            self.composition = None;
+        }
+        let physical = keys::current_physical();
+        let position = terminal_keys::down_code().map(|code| PhysicalKey { code, pair_release: !event.is_held });
+        match keys::route_key_down(event, physical, None) {
+            Route::LiteralText(key) => {
+                self.marked = None;
+                self.empty_preedit = EmptyPreedit::Idle;
+                let target = self.composition.take().unwrap_or(target);
+                let _ = self.owner.update(cx, |ws, cx| {
+                    ws.send_surface_key(&mut self.held, target, key, &[], None, cx);
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            _ if composing => {}
+            Route::Key(key) => {
+                let _ = self.owner.update(cx, |ws, cx| {
+                    ws.send_surface_key(&mut self.held, target, key, &[], position, cx);
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            Route::Text => {
+                let mut by = TypedBy::new(physical, event.is_held);
+                by.set_physical_commit(event, position);
+                self.typed = Some((target, by));
+            }
+            Route::Ignore => {}
+        }
+    }
+
+    fn key_up(&mut self, _: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((code, mods)) = terminal_keys::up_info()
+            && let Some(held) = self.held.remove(&code)
+            && let Some(owner) = self.owner.upgrade()
+        {
+            held.release_surface(owner.read(cx), mods);
+        }
     }
 
     fn label(&self) -> SharedString {
         if self.suspended { "Presenter — Reconnecting…".into() } else { self.title.clone() }
     }
 
-    fn restore(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn restore(&self, window: &mut Window, cx: &mut App) {
         if let Some(owner) = self.owner.upgrade() {
             let target = owner.update(cx, |ws, _| {
                 ws.presenter_windows.window_closed(&mut ws.presenters, self.token);
@@ -338,31 +529,32 @@ impl Render for PresenterWindow {
             .overflow_hidden()
             .bg(color(theme.bg))
             .text_color(color(theme.text))
-            .child(bar);
-        #[cfg(feature = "terminal-bench")]
-        let content = content
-            .on_key_down(cx.listener(|this, event, window, cx| {
-                if matches!(
-                    crate::terminal_bench::PresenterKey::from_event(event),
-                    Some(crate::terminal_bench::PresenterKey::Restore)
-                ) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        this.restore(window, cx);
-                    }
-                }
-            }))
+            .key_context("RawTab")
+            .on_key_down(cx.listener(Self::key_down))
+            .capture_key_up(cx.listener(Self::key_up))
+            .child(bar)
             .child(
                 canvas(|_, _, _| (), {
-                    let suspended = self.suspended;
-                    move |_, _, window, _| {
-                        crate::terminal_bench::presenter_frame(window.window_handle().window_id(), suspended)
+                    let focus = self.focus.clone();
+                    let entity = cx.entity();
+                    move |bounds, _, window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
                     }
                 })
-                .absolute()
-                .size(px(0.0)),
+                .flex_1()
+                .w_full(),
             );
+        #[cfg(feature = "terminal-bench")]
+        let content = content.child(
+            canvas(|_, _, _| (), {
+                let suspended = self.suspended;
+                move |_, _, window, _| {
+                    crate::terminal_bench::presenter_frame(window.window_handle().window_id(), suspended)
+                }
+            })
+            .absolute()
+            .size(px(0.0)),
+        );
         chrome::window_frame(
             crate::bounds::frames(content),
             theme,
@@ -370,6 +562,98 @@ impl Render for PresenterWindow {
             chrome::client_frame_insets(decorations),
             window,
         )
+    }
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+impl EntityInputHandler for PresenterWindow {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.composition = None;
+        self.marked = None;
+        self.typed = None;
+        self.empty_preedit = EmptyPreedit::Idle;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.typed.take();
+        let composition = self.composition.take();
+        self.empty_preedit =
+            if self.marked.take().is_some() { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
+        if !window.is_window_active() {
+            return;
+        }
+        let (target, by) = if let Some(target) = composition {
+            (target, None)
+        } else if let Some((target, by)) = typed {
+            (target, Some(by))
+        } else {
+            (self.input_target(cx), None)
+        };
+        let physical = by.as_ref().and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        let (keys, prefix) = TypedBy::commit(by, text);
+        let _ = self.owner.update(cx, |ws, cx| {
+            for key in keys {
+                ws.send_surface_key(&mut self.held, target.clone(), key, &prefix, physical, cx);
+            }
+        });
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active() {
+            return;
+        }
+        let has_mark = self.marked.is_some();
+        self.empty_preedit.mark(has_mark, text.is_empty());
+        if self.composition.is_none() && (!text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey) {
+            self.composition = Some(self.input_target(cx));
+        }
+        self.typed = None;
+        self.marked = (!text.is_empty()).then(|| text.into());
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
     }
 }
 

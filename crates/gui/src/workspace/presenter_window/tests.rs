@@ -145,6 +145,154 @@ fn admitted_resume_view_reactivates_only_the_surviving_window() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn main_key_cannot_reach_a_tab_presented_elsewhere() {
+    use futures::StreamExt;
+    use rex_core::keys::RexKey;
+
+    with_test_workspace(module_path!(), "main_key_cannot_reach_a_tab_presented_elsewhere", |owner, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("not pasted".into()));
+        let (rt, mut peer) = owner
+            .update(cx, |ws, window, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(
+                    ws,
+                    json!({"session_id": "fixture", "revision": 1, "active_window_id": "one",
+                        "windows": [{"window_id": "one", "focused_block_id": "pane", "layers": [{
+                            "kind": "tiled", "layout": {"block_id": "pane"}, "blocks": [
+                                {"block_id": "pane", "flavor": "com.superlogical.terminal.shell"}
+                            ]
+                        }]}]
+                    }),
+                );
+                present(ws, "one", cx);
+                window.activate_window();
+                ws.send_key_with_prefix(
+                    RexKey::named("f5"),
+                    &[],
+                    Some(PhysicalKey { code: 71, pair_release: true }),
+                    cx,
+                );
+                ws.release_terminal_key_code(71, Modifiers::default());
+                ws.queue_pane_clipboard(true, cx);
+                ws.replace_text_in_range(None, "not committed", window, cx);
+                assert_eq!(ws.chosen_pane(), None);
+                (rt, peer)
+            })
+            .unwrap();
+        let received =
+            rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(250), peer.next()).await });
+        assert!(received.is_err(), "main window sent input to a lent pane: {received:?}");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane() {
+    use futures::{SinkExt, StreamExt};
+    use rex_core::keys::RexKey;
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_workspace(
+        module_path!(),
+        "presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane",
+        |owner, cx| {
+            let (rt, mut peer, presenter) = owner
+                .update(cx, |ws, _, cx| {
+                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                    let view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one",
+                        "windows": ([("one", "pane"), ("two", "other")].map(|(tab, block)| json!({
+                            "window_id": tab, "focused_block_id": block, "layers": [{
+                                "kind": "tiled", "layout": {"block_id": block}, "blocks": [
+                                    {"block_id": block, "flavor": "com.superlogical.terminal.shell"}
+                                ]
+                            }]
+                        })))
+                    });
+                    show_test_snapshot(ws, view);
+                    let mut terminal = ghostty_vt::Terminal::new(Default::default()).unwrap();
+                    terminal.vt_write(b"\x1b[>11u");
+                    ws.terms.insert(
+                        "pane".into(),
+                        crate::term::Term::new(rex_core::pane::Pane::for_terminal(terminal).unwrap()),
+                    );
+                    (rt, peer, present(ws, "one", cx))
+                })
+                .unwrap();
+            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+            let key = |cx: &mut App, action| {
+                presenter
+                    .update(cx, |this, _, cx| {
+                        let target = this.input_target(cx).expect("admitted presenter input target");
+                        let position = PhysicalKey { code: 71, pair_release: action == "press" };
+                        this.owner
+                            .update(cx, |ws, cx| {
+                                assert!(ws.reports_key_releases(&target.block));
+                                ws.send_surface_key(
+                                    &mut this.held,
+                                    Some(target),
+                                    RexKey { action, ..RexKey::named("f5") },
+                                    &[],
+                                    Some(position),
+                                    cx,
+                                );
+                            })
+                            .unwrap();
+                    })
+                    .unwrap();
+            };
+            let read_key = |peer: &mut crate::workspace::tests::TestPeer, action: &str| {
+                let message = rt
+                    .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), peer.next()).await })
+                    .unwrap_or_else(|_| panic!("missing {action}"))
+                    .unwrap()
+                    .unwrap();
+                let wire: Value = serde_json::from_str(&message.into_text().unwrap()).unwrap();
+                assert_eq!(wire["method"], "client.key");
+                assert_eq!(wire["payload"]["block_id"], "pane");
+                assert_eq!(wire["payload"]["key"]["action"], action);
+                wire
+            };
+            let reply = |peer: &mut crate::workspace::tests::TestPeer, request: Value| {
+                rt.block_on(
+                    peer.send(Message::text(
+                        json!({"type":"response", "id": request["id"],
+                "seq":0, "payload":{"handled":false}})
+                        .to_string(),
+                    )),
+                )
+                .unwrap();
+            };
+            key(cx, "press");
+            let press = read_key(&mut peer, "press");
+            owner
+                .update(cx, |ws, _, _| {
+                    let mut view = ws.snapshot().raw().clone();
+                    view["active_window_id"] = json!("two");
+                    view["revision"] = json!(2);
+                    show_test_snapshot(ws, view);
+                })
+                .unwrap();
+            key(cx, "repeat");
+            presenter
+                .update(cx, |this, window, cx| {
+                    terminal_keys::TEST_UP.set(Some((71, Modifiers::default())));
+                    this.key_up(&KeyUpEvent { keystroke: Keystroke::parse("f5").unwrap() }, window, cx);
+                    terminal_keys::TEST_UP.set(None);
+                })
+                .unwrap();
+            reply(&mut peer, press);
+            let repeat = read_key(&mut peer, "repeat");
+            reply(&mut peer, repeat);
+            let release = read_key(&mut peer, "release");
+            reply(&mut peer, release);
+            assert!(
+                rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(100), peer.next()).await })
+                    .is_err()
+            );
+        },
+    );
+}
+
 fn back_fixture(
     owner: WindowHandle<Workspace>,
     resumed: bool,

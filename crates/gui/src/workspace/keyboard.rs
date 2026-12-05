@@ -8,7 +8,9 @@ use gpui_kit::{prelude::*, *};
 use rex_core::input::PhysicalKey;
 use serde_json::Value;
 
-use super::{ActionOrigin, Command, Msg, SwitchIntent, Workspace, terminal_keys};
+use super::{
+    ActionOrigin, Command, Msg, SwitchIntent, Workspace, presenter_window::surface_target::SurfaceTarget, terminal_keys,
+};
 use crate::{
     find::FindDirection,
     keybind::{KeyPress, Keymap, PressBinding},
@@ -28,6 +30,35 @@ pub(super) enum EmptyPreedit {
 pub const LEADER_WAIT: Duration = Duration::from_secs(4);
 /// How soon after its key press text still counts as typed by that key.
 const TYPED_BY_WINDOW: Duration = Duration::from_millis(250);
+
+impl EmptyPreedit {
+    pub(super) fn owns_key(&mut self, key: &Keystroke, has_mark: bool) -> bool {
+        let compose = key.key == "multi_key";
+        let state = std::mem::take(self);
+        // XKB withholds text on the key that changes visible preedit to
+        // invisible. An actual IME clear instead lets ordinary keys through.
+        let continues = state == Self::ClearedVisible
+            && (compose
+                || (key.key_char.is_none()
+                    && (key.key.starts_with("dead_") || matches!(keys::route(key, None), Route::Text))));
+        if state == Self::ComposingKey || continues {
+            *self = Self::NextKey;
+            return true;
+        }
+        state == Self::NextKey || compose || has_mark
+    }
+
+    pub(super) fn mark(&mut self, has_mark: bool, text_empty: bool) {
+        *self = if !text_empty {
+            Self::Idle
+        } else if has_mark || matches!(self, Self::AfterVisibleCommit | Self::ClearedVisible) {
+            Self::ClearedVisible
+        } else {
+            // Protect an invisible XKB mark and the key that completes or cancels it.
+            Self::ComposingKey
+        };
+    }
+}
 
 impl Workspace {
     pub(super) fn intercept_tab_menu_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
@@ -373,19 +404,7 @@ impl Workspace {
     }
 
     pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
-        let compose = key.key == "multi_key";
-        let state = std::mem::take(&mut self.empty_preedit);
-        // XKB withholds text on the key that changes visible preedit to
-        // invisible. An actual IME clear instead lets ordinary keys through.
-        let continues = state == EmptyPreedit::ClearedVisible
-            && (compose
-                || (key.key_char.is_none()
-                    && (key.key.starts_with("dead_") || matches!(keys::route(key, None), Route::Text))));
-        if state == EmptyPreedit::ComposingKey || continues {
-            self.empty_preedit = EmptyPreedit::NextKey;
-            return true;
-        }
-        state == EmptyPreedit::NextKey || compose || self.marked_text.is_some()
+        self.empty_preedit.owns_key(key, self.marked_text.is_some())
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -393,7 +412,8 @@ impl Workspace {
         if self.presenter_lab_key(ev, window, cx) {
             return;
         }
-        self.typed_by = None;
+        // Keep the target of an ongoing composition through its later key events.
+        let composing_target = self.typed_by.take().filter(|by| by.composition.is_some());
         if self.tab_menu_has_keys() {
             // Pending bindings can replay a raw key without the interceptor.
             window.prevent_default();
@@ -401,6 +421,14 @@ impl Workspace {
             return;
         }
         let composing = self.composition_owns_key(&ev.keystroke);
+        if composing {
+            self.typed_by = composing_target;
+            if self.typed_by.is_none() && self.has_presenter_windows() {
+                let mut by = TypedBy::new(None, false);
+                by.composition = Some(self.main_surface_target(cx));
+                self.typed_by = Some(by);
+            }
+        }
         #[cfg(feature = "terminal-bench")]
         crate::terminal_bench::key(&ev.keystroke.key, window.window_handle().window_id());
         // A key takes a tab's card down, wherever the keys go.
@@ -469,14 +497,18 @@ impl Workspace {
             self.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
         match keys::route_key_down(ev, physical, alt_press_shift) {
             Route::LiteralText(key) => {
-                self.typed_by = None;
+                let target = self.typed_by.take().and_then(|by| by.composition);
                 // Use the same focus as the stage's input handler. XKB leaves
                 // key_char empty while composing; a completed stroke commits
                 // its text in place of the mark, just like an IME commit.
                 if pane_has_focus {
                     self.marked_text = None;
                     self.empty_preedit = EmptyPreedit::Idle;
-                    self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
+                    if let Some(target) = target {
+                        self.send_main_surface_key(target, key, &[], None, cx);
+                    } else {
+                        self.send_key_with_prefix(key, &[], KeyDispatch::Unpaired.physical_key(ev), cx);
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -503,8 +535,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.note_pane_key();
-        if let Some((physical, expected)) = physical.zip(ev.keystroke.key_char.as_deref().and_then(printable_scalar)) {
-            by.physical_commit = Some((physical, expected));
+        if self.has_presenter_windows() {
+            by.target = Some(self.main_surface_target(cx));
+        }
+        by.set_physical_commit(ev, physical);
+        if by.physical_commit.is_some() {
             let at = by.at;
             // The ordinary text fallback runs before the platform returns to the event loop.
             // A later IME commit is not a physical key event.
@@ -619,6 +654,9 @@ pub(super) struct TypedBy {
     at: Instant,
     forward: Option<(char, Vec<String>)>,
     physical_commit: Option<(PhysicalKey, char)>,
+    // Some(None) is an input event that arrived without authority to send.
+    target: Option<Option<SurfaceTarget>>,
+    composition: Option<Option<SurfaceTarget>>,
 }
 
 fn printable_scalar(text: &str) -> Option<char> {
@@ -631,16 +669,31 @@ fn printable_scalar(text: &str) -> Option<char> {
 
 impl TypedBy {
     pub(super) fn new(physical: Option<Physical>, is_held: bool) -> Self {
-        Self { physical, is_held, at: Instant::now(), forward: None, physical_commit: None }
+        Self {
+            physical,
+            is_held,
+            at: Instant::now(),
+            forward: None,
+            physical_commit: None,
+            target: None,
+            composition: None,
+        }
     }
 
-    fn physical_key(&self, text: &str, down: Option<u32>) -> Option<PhysicalKey> {
+    pub(super) fn set_physical_commit(&mut self, ev: &KeyDownEvent, physical: Option<PhysicalKey>) {
+        self.physical_commit = physical.zip(ev.keystroke.key_char.as_deref().and_then(printable_scalar));
+    }
+
+    pub(super) fn physical_key(&self, text: &str, down: Option<u32>) -> Option<PhysicalKey> {
         let (physical, expected) = self.physical_commit?;
         (down == Some(physical.code) && printable_scalar(text) == Some(expected) && self.at.elapsed() < TYPED_BY_WINDOW)
             .then_some(physical)
     }
 
-    fn commit(typed_by: Option<Self>, text: &str) -> (impl Iterator<Item = rex_core::keys::RexKey>, Vec<String>) {
+    pub(super) fn commit(
+        typed_by: Option<Self>,
+        text: &str,
+    ) -> (impl Iterator<Item = rex_core::keys::RexKey>, Vec<String>) {
         // A longer or delayed commit has no one key behind it. A different
         // character may be a compose fallback delivered before the next key-down.
         let (physical, is_held, prefix) = typed_by
@@ -704,8 +757,11 @@ impl Workspace {
         if ev.is_none() && !self.overlay_action_takes_key("tab") {
             return;
         }
-        self.typed_by = None;
+        let composing_target = self.typed_by.take().filter(|by| by.composition.is_some());
         let composing = ev.is_some_and(|ev| self.composition_owns_key(&ev.keystroke));
+        if composing {
+            self.typed_by = composing_target;
+        }
         if self.resume_card_tab(window, cx) {
             return;
         }
@@ -817,7 +873,7 @@ impl EntityInputHandler for Workspace {
         &mut self,
         _range: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.tab_menu_has_keys() {
@@ -829,12 +885,24 @@ impl EntityInputHandler for Workspace {
         // XIM can send the empty preedit update after the commit.
         let had_mark = self.marked_text.take().is_some();
         self.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
-        let by = self.typed_by.take();
+        let mut by = self.typed_by.take();
         let physical =
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
+        let target = by.as_mut().and_then(|by| by.composition.take().or_else(|| by.target.take())).or_else(|| {
+            self.has_presenter_windows().then(|| {
+                // Losing activation clears TypedBy, including an unfinished marked commit.
+                (!had_mark).then(|| self.main_surface_target(cx)).flatten()
+            })
+        });
         let (keys, prefix) = TypedBy::commit(by, text);
         for key in keys {
-            self.send_key_with_prefix(key, &prefix, physical, cx);
+            if let Some(target) = &target {
+                if window.is_window_active() && self.chosen_pane().is_some() {
+                    self.send_main_surface_key(target.clone(), key, &prefix, physical, cx);
+                }
+            } else {
+                self.send_key_with_prefix(key, &prefix, physical, cx);
+            }
         }
         cx.notify();
     }
@@ -850,19 +918,18 @@ impl EntityInputHandler for Workspace {
         if self.tab_menu_has_keys() {
             return;
         }
-        self.typed_by = None;
+        if self.has_presenter_windows() {
+            let mut by =
+                self.typed_by.take().filter(|by| by.composition.is_some()).unwrap_or_else(|| TypedBy::new(None, false));
+            if by.composition.is_none() {
+                by.composition = Some(self.main_surface_target(cx));
+            }
+            self.typed_by = Some(by);
+        } else if self.typed_by.as_ref().is_none_or(|by| by.composition.is_none()) {
+            self.typed_by = None;
+        }
         let had_preedit = self.marked_text.is_some();
-        self.empty_preedit = if !text.is_empty() {
-            EmptyPreedit::Idle
-        } else if had_preedit
-            || matches!(self.empty_preedit, EmptyPreedit::AfterVisibleCommit | EmptyPreedit::ClearedVisible)
-        {
-            EmptyPreedit::ClearedVisible
-        } else {
-            // An invisible XKB mark protects the current key and the following
-            // completion or cancellation, which may arrive without a mark.
-            EmptyPreedit::ComposingKey
-        };
+        self.empty_preedit.mark(had_preedit, text.is_empty());
         if !text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey {
             self.note_pane_key();
         }

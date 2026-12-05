@@ -15,15 +15,7 @@ use super::displayed::Displayed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Tab(String),
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell opens whole tabs only.")
-    )]
-    Layer {
-        tab: String,
-        layer: String,
-        block: String,
-    },
+    Layer { tab: String, layer: String, block: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,10 +71,6 @@ impl Identity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Token(u64);
 
-#[cfg_attr(
-    all(not(test), feature = "terminal-bench"),
-    expect(dead_code, reason = "The lab shell has no pane content.")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Presenter {
     Main,
@@ -141,10 +129,6 @@ impl Presenters {
         self.availability == Availability::Active
     }
 
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell has no pane content.")
-    )]
     pub(crate) fn scope(&self, token: Token) -> Option<&Scope> {
         self.assignments.get(&token).map(|assignment| &assignment.scope)
     }
@@ -181,10 +165,6 @@ impl Presenters {
             .collect()
     }
 
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell has no pane content.")
-    )]
     pub(crate) fn presented_blocks<'a>(
         &self,
         identity: &Identity,
@@ -241,10 +221,6 @@ impl Presenters {
     }
 
     /// Use the same ownership map as sizing so input cannot disagree with the presented set.
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell has no pane content.")
-    )]
     pub(crate) fn presents(
         &self,
         identity: &Identity,
@@ -298,10 +274,6 @@ impl Presenters {
     }
 }
 
-#[cfg_attr(
-    all(not(test), feature = "terminal-bench"),
-    expect(dead_code, reason = "The lab shell has no pane content.")
-)]
 fn visit_leaves<'v>(node: &'v Value, visit: &mut impl FnMut(&'v str)) {
     if let Some(block) = node["block_id"].as_str() {
         visit(block);

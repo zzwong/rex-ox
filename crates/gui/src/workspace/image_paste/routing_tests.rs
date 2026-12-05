@@ -563,6 +563,64 @@ fn paste_reservation_cannot_cross_a_reconnect_after_target_validation() {
     );
 }
 
+#[::core::prelude::v1::test]
+fn a_presenter_paste_waiting_on_the_clipboard_cannot_cross_restore_or_reconnect() {
+    use crate::workspace::presenter_window::PresenterWindow;
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "a_presenter_paste_waiting_on_the_clipboard_cannot_cross_restore_or_reconnect",
+        |workspace, app| {
+            for restore in [true, false] {
+                let mut peer = Peer::new();
+                let (send, receive) = oneshot::channel();
+                let presenter = app.update(|cx| {
+                    fake_reader(cx, [Selection::Text(fake_source(receive))]);
+                    let presenter = workspace
+                        .update(cx, |ws, _, cx| {
+                            peer.install(ws);
+                            let mut view = ws.snapshot().raw().clone();
+                            view["windows"][0]["layers"][0]["layout"] = json!({"block_id": A});
+                            crate::workspace::tests::show_test_snapshot(ws, view);
+                            ws.open_test_presenter("w1", cx).downcast::<PresenterWindow>().unwrap()
+                        })
+                        .unwrap();
+                    let target = presenter.read(cx).unwrap().input_target(cx).expect("admitted presenter target");
+                    workspace
+                        .update(cx, |ws, _, cx| {
+                            ws.paste_on_surface(target, super::PasteContent::Clipboard { allow_image: false }, cx);
+                        })
+                        .unwrap();
+                    presenter
+                });
+                drive(app, &peer);
+                peer.expect_quiet();
+                if restore {
+                    app.update(|cx| presenter.update(cx, |this, window, cx| this.restore(window, cx)).unwrap());
+                } else {
+                    peer.disconnect();
+                    peer.socket = peer.rt.block_on(async {
+                        tokio::time::timeout(WAIT, async {
+                            let (stream, _) = peer.listener.accept().await.unwrap();
+                            let socket = accept_test_stream_with_limit(stream, true, 1_048_576).await;
+                            assert!(matches!(
+                                peer.events.recv().await,
+                                Some(control::Event::Back { resumed: true, .. })
+                            ));
+                            socket
+                        })
+                        .await
+                        .unwrap()
+                    });
+                }
+                send.send(Ok(b"not replayed".to_vec())).unwrap();
+                drive(app, &peer);
+                peer.expect_quiet();
+            }
+        },
+    );
+}
+
 // Keep these red reproductions separate from the supported timing contract below.
 #[::core::prelude::v1::test]
 #[ignore = "requires Copy Mode type-ahead during a clipboard read"]

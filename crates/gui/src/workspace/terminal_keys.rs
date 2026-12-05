@@ -7,21 +7,45 @@ use rex_core::{
     keys::RexKey,
 };
 
-use super::{Ordered, Workspace, switching::ReconnectInput};
+use super::{Ordered, Workspace, presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput};
 
 pub(super) struct HeldKey {
-    input: KeyHold,
+    input: Option<KeyHold>,
+    surface: Option<SurfaceTarget>,
     name: String,
     unshifted: u32,
 }
 
 impl HeldKey {
     pub(super) fn repeat(&self, key: &RexKey, prefix: &[String], ordered: bool) -> Option<DeferredFocusKey> {
+        let input = self.input.as_ref()?;
         if ordered {
-            self.input.repeat_ordered(key.to_json(), prefix)
+            input.repeat_ordered(key.to_json(), prefix)
         } else {
-            self.input.repeat(key.to_json(), prefix);
+            input.repeat(key.to_json(), prefix);
             None
+        }
+    }
+
+    fn release_key(&self, mods: Modifiers) -> RexKey {
+        RexKey {
+            key: self.name.clone(),
+            unshifted: self.unshifted,
+            shift: mods.shift,
+            ctrl: mods.control,
+            alt: mods.alt,
+            sup: mods.platform,
+            action: "release",
+            ..RexKey::default()
+        }
+    }
+
+    pub(super) fn release_surface(self, ws: &Workspace, mods: Modifiers) {
+        if self.surface.as_ref().is_some_and(|target| target.is_current(ws)) {
+            let release = self.release_key(mods);
+            if let Some(input) = self.input {
+                input.release(release.to_json());
+            }
         }
     }
 }
@@ -58,6 +82,16 @@ impl Workspace {
         physical: Option<PhysicalKey>,
         cx: &mut Context<Self>,
     ) {
+        if self.has_presenter_windows()
+            || (key.action == "repeat"
+                && physical
+                    .and_then(|key| self.held_terminal_keys.get(&key.code))
+                    .is_some_and(|held| held.surface.is_some()))
+        {
+            let target = self.main_surface_target(cx);
+            self.send_main_surface_key(target, key, prefix, physical, cx);
+            return;
+        }
         if self.switch_input_waiting() {
             self.hold_switch_input(ReconnectInput::Key(key, prefix.to_vec(), physical));
             self.note_pane_key();
@@ -113,7 +147,74 @@ impl Workspace {
         prefix: &[String],
         physical: Option<PhysicalKey>,
     ) {
-        self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
+        if !self.has_presenter_windows() {
+            self.send_key_after_focus_on(self.terminal_key_connection(), key, prefix, physical);
+        }
+    }
+
+    pub(super) fn send_main_surface_key(
+        &mut self,
+        target: Option<SurfaceTarget>,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut held = std::mem::take(&mut self.held_terminal_keys);
+        self.send_surface_key(&mut held, target, key, prefix, physical, cx);
+        self.held_terminal_keys = held;
+    }
+
+    pub(super) fn send_surface_key(
+        &mut self,
+        held: &mut HeldKeys,
+        target: Option<SurfaceTarget>,
+        key: RexKey,
+        prefix: &[String],
+        physical: Option<PhysicalKey>,
+        cx: &mut Context<Self>,
+    ) {
+        let repeat = key.action == "repeat";
+        if !repeat && let Some(physical) = physical {
+            held.remove(&physical.code);
+        }
+        let Some(mut target) = target else { return };
+        let prior = if repeat {
+            let Some(prior) = physical.and_then(|key| held.get(&key.code)) else { return };
+            let Some(original) = &prior.surface else { return };
+            target = original.clone();
+            Some(prior)
+        } else {
+            None
+        };
+        if !target.is_current(self) {
+            return;
+        }
+        self.prepare_terminal_input(&target.block, cx);
+        let Some(input) = &self.input else { return };
+        if let Some(prior) = prior.filter(|prior| prior.input.is_some()) {
+            prior.repeat(&key, prefix, false);
+        } else if let Some(mut physical) = physical {
+            physical.pair_release &= !repeat && prefix.is_empty() && self.reports_key_releases(&target.block);
+            let hold = input.physical_key_on_connection(
+                &target.session,
+                (target.connection, &target.block),
+                key.to_json(),
+                prefix,
+                physical,
+                true,
+            );
+            if !repeat {
+                held.insert(
+                    physical.code,
+                    HeldKey { input: hold, name: key.key, unshifted: key.unshifted, surface: Some(target.clone()) },
+                );
+            }
+        } else {
+            input.key_to_block_on_connection(target.connection, &target.session, &target.block, key.to_json(), prefix);
+        }
+        self.note_pane_key();
+        self.ends.typed(&target.block, Instant::now());
     }
 
     fn send_key_after_focus_on(
@@ -163,7 +264,14 @@ impl Workspace {
     }
 
     pub(super) fn retain_key_releases(&mut self, connection: Option<u64>) {
-        self.held_terminal_keys.retain(|_, held| Some(held.input.connection()) == connection);
+        self.held_terminal_keys.retain(|_, held| {
+            held.surface
+                .as_ref()
+                .map(|target| target.connection)
+                .or_else(|| held.input.as_ref().map(KeyHold::connection))
+                == connection
+                && connection.is_some()
+        });
     }
 
     pub(crate) fn forget_held_terminal_key(&mut self) {
@@ -174,7 +282,10 @@ impl Workspace {
 
     pub(crate) fn release_terminal_key(&mut self) {
         let Some((code, mods)) = up_info() else { return };
-        if !self.held_terminal_keys.contains_key(&code) && self.switches.reconnect_input.is_some() {
+        if !self.has_presenter_windows()
+            && !self.held_terminal_keys.contains_key(&code)
+            && self.switches.reconnect_input.is_some()
+        {
             self.hold_switch_input(super::switching::ReconnectInput::Release(code, mods));
             return;
         }
@@ -183,21 +294,19 @@ impl Workspace {
 
     pub(super) fn release_terminal_key_code(&mut self, code: u32, mods: Modifiers) {
         let Some(held) = self.held_terminal_keys.remove(&code) else { return };
-        let release = RexKey {
-            key: held.name,
-            unshifted: held.unshifted,
-            shift: mods.shift,
-            ctrl: mods.control,
-            alt: mods.alt,
-            sup: mods.platform,
-            action: "release",
-            ..RexKey::default()
-        };
+        if self.has_presenter_windows() || held.surface.is_some() {
+            if self.chosen_pane().is_some() {
+                held.release_surface(self, mods);
+            }
+            return;
+        }
+        let release = held.release_key(mods);
+        let Some(input) = held.input else { return };
         if self.focus_order.pane_input_pending(self.accepted_epoch()) {
-            let release = held.input.release_ordered(release.to_json());
+            let release = input.release_ordered(release.to_json());
             self.queue_ordered_key(release);
         } else {
-            held.input.release(release.to_json());
+            input.release(release.to_json());
         }
     }
 
@@ -208,7 +317,8 @@ impl Workspace {
     }
 
     pub(super) fn hold_terminal_key(&mut self, code: u32, key: RexKey, input: KeyHold) {
-        self.held_terminal_keys.insert(code, HeldKey { input, name: key.key, unshifted: key.unshifted });
+        self.held_terminal_keys
+            .insert(code, HeldKey { input: Some(input), surface: None, name: key.key, unshifted: key.unshifted });
     }
 }
 
@@ -220,7 +330,7 @@ pub(super) fn down_code() -> Option<u32> {
     gpui_linux::last_key_code()
 }
 
-fn up_info() -> Option<(u32, Modifiers)> {
+pub(super) fn up_info() -> Option<(u32, Modifiers)> {
     #[cfg(test)]
     if let Some(up) = TEST_UP.get() {
         return Some(up);

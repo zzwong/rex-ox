@@ -13,7 +13,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     Command, FocusView, Msg, Ordered, SwitchIntent, Workspace, connection_receipt::InputBinding,
-    pane_write::FailedPaneInput, shortcut_for_press,
+    pane_write::FailedPaneInput, presenter_window::surface_target::SurfaceTarget, presenters::Presenter,
+    shortcut_for_press,
 };
 use crate::keybind::{KeyPress, Keymap};
 
@@ -212,6 +213,7 @@ pub(super) struct PasteTarget {
     pub(super) server: String,
     pub(super) connection: u64,
     control: u64,
+    surface: Option<SurfaceTarget>,
 }
 
 impl PasteTarget {
@@ -220,7 +222,12 @@ impl PasteTarget {
     }
 
     fn pane_is_present(&self, ws: &Workspace) -> bool {
-        self.session_is_shown(ws) && ws.terminal_presence(&self.session, &self.block) == Some(true)
+        self.session_is_shown(ws)
+            && ws.terminal_presence(&self.session, &self.block) == Some(true)
+            && self.surface.as_ref().map_or_else(
+                || !ws.has_presenter_windows() || ws.surface_presents(Presenter::Main, &self.block),
+                |target| target.is_current(ws),
+            )
     }
 
     pub(super) fn is_current(&self, ws: &Workspace) -> bool {
@@ -239,8 +246,23 @@ impl Workspace {
             server: self.endpoint().to_owned(),
             connection: self.accepted_epoch(),
             control: self.incarnation(),
+            surface: None,
         };
         (!target.session.is_empty() && target.pane_is_present(self)).then_some(target)
+    }
+
+    pub(super) fn paste_on_surface(&mut self, surface: SurfaceTarget, content: PasteContent, cx: &mut Context<Self>) {
+        let target = PasteTarget {
+            block: surface.block.clone(),
+            session: surface.session.clone(),
+            server: self.endpoint().to_owned(),
+            connection: surface.connection,
+            control: self.incarnation(),
+            surface: Some(surface),
+        };
+        if target.is_current(self) {
+            self.start_target_paste(target, content, None, &[], cx);
+        }
     }
 
     pub(super) fn paste_key_intent(&self, press: Option<&KeyPress>) -> SwitchIntent {
@@ -264,6 +286,20 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_paste(&mut self, block: Option<String>, content: PasteContent, cx: &mut Context<Self>) {
+        if self.has_presenter_windows() {
+            let target = match block {
+                Some(block) if self.main_pane_is_lent(&block) => {
+                    self.hint_lent_pane(cx);
+                    None
+                }
+                Some(block) => self.surface_target(Presenter::Main, &block),
+                None => self.main_surface_target(cx),
+            };
+            if let Some(target) = target {
+                self.paste_on_surface(target, content, cx);
+            }
+            return;
+        }
         if block.is_none() && self.switch_input_waiting() {
             match self.capture_pane_paste(content, true, cx) {
                 Ok(content) => self.hold_switch_input(super::switching::ReconnectInput::Paste(content)),
@@ -344,6 +380,17 @@ impl Workspace {
             cx.notify();
             return;
         };
+        self.start_target_paste(target, content, started, skip_text_in, cx);
+    }
+
+    fn start_target_paste(
+        &mut self,
+        target: PasteTarget,
+        content: PasteContent,
+        started: Option<PasteStarted>,
+        skip_text_in: &[String],
+        cx: &mut Context<Self>,
+    ) {
         let allow_text = !skip_text_in.contains(&target.block);
         let text = match content {
             PasteContent::Captured(clipboard) => {
@@ -411,6 +458,9 @@ impl Workspace {
         started: Option<PasteStarted>,
         bracketed: bool,
     ) -> Option<PasteReservation> {
+        if !target.is_current(self) {
+            return None;
+        }
         let mut reservation = self.input.as_ref()?.reserve_paste_on_connection(
             target.connection,
             &target.session,
@@ -430,7 +480,7 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if reservation.fill(text) {
+        if target.is_current(self) && reservation.fill(text) {
             // Only accepted terminal input may end Copy Mode and clear its selection.
             self.prepare_terminal_input(&target.block, cx);
             self.note_pane_key();

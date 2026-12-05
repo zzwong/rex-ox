@@ -1,7 +1,7 @@
 import unittest
 
 from ownership_probe import ProbeFailure
-from presenter_window import compare, raised_windows, read_frames
+from presenter_window import check_bytes, compare, raised_windows, read_frames
 
 
 class PresenterWindowTests(unittest.TestCase):
@@ -28,6 +28,17 @@ class PresenterWindowTests(unittest.TestCase):
                 compare(baseline, {"open": dict(resources, **{field: extra})})
         with self.assertRaisesRegex(ProbeFailure, "same checkpoints"):
             compare(baseline, {})
+
+    def test_exact_bytes_do_not_accept_swaps_duplicates_or_extra_input(self):
+        expected = {"T": b"text", "U": b"\x1b[A", "F": b""}
+        self.assertTrue(check_bytes(expected, expected))
+        self.assertFalse(check_bytes(dict(expected, U=b"\x1b["), expected))
+        for bad in ({"T": b"text", "U": b"\x1b[A", "F": b"x"},
+                    dict(expected, T=b"texttext"), dict(expected, T=expected["U"], U=expected["T"])):
+            with self.subTest(wire=bad), self.assertRaises(ProbeFailure):
+                check_bytes(bad, expected)
+        with self.assertRaisesRegex(ProbeFailure, "missing"):
+            check_bytes({"T": b"text", "U": b"\x1b[A"}, expected)
 
     def test_group_raise_distinguishes_a_single_surface_from_both_windows(self):
         group = {1, 2}
