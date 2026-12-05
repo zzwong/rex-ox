@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui_kit::Modifiers;
 use serde_json::json;
 
-use super::*;
+use super::{switching::SessionTarget, *};
 use crate::settings::ToolbarLayout;
 
 #[::core::prelude::v1::test]
@@ -435,6 +435,7 @@ pub(crate) fn bootstrap_test_display(ws: &mut Workspace, session: &str, direct_e
 pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     let epoch = ws.last_direct_epoch();
     let landing = ws.displayed.begin_switch(session.into());
+    ws.displayed.rebind_switch_progress(&landing);
     let shown = ws.displayed.show_switch(landing);
     ws.displayed.confirm_switch(shown, epoch);
     ws.displayed.reset_switch_admission();

@@ -76,7 +76,7 @@ impl Workspace {
     }
 
     pub(crate) fn was_destroyed(&self) -> bool {
-        self.shown_destroyed
+        self.displayed.was_destroyed()
     }
 
     /// Back and a change of shown ID can replace this watch even at the same revision.

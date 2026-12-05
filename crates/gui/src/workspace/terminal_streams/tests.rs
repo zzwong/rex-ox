@@ -5,6 +5,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use super::{HashMap, Msg, Pane, record_stream_close};
 use crate::workspace::{
+    RecoveredDisplay, ShownLease,
     creation_tests::{answer, request},
     tests::{
         accept_test_terminal_generation, bootstrap_test_display, install_test_terminal_peer,
@@ -58,9 +59,12 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
             ws.on_view(view.clone());
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
             accept_test_terminal_generation(ws, true);
-            ws.shown_destroyed = true;
+            assert!(ws.displayed.mark_destroyed("fixture"));
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
-            ws.shown_destroyed = false;
+            assert_eq!(
+                ws.displayed.recover_current(ws.accepted_epoch(), true, ShownLease::Confirmed, true),
+                Some(RecoveredDisplay::Restored),
+            );
             ws.displayed.announce("fixture", 2);
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
             assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());

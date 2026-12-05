@@ -56,7 +56,7 @@ pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 use control_state::{Back, ControlState};
 mod displayed;
-use displayed::Displayed;
+use displayed::{Displayed, RecoveredDisplay, ShownInventory};
 mod copy_feedback;
 pub use copy_feedback::{Chip, Shine};
 mod copy_mode;
@@ -131,10 +131,7 @@ mod window_state;
 pub(crate) use move_tab::{pending_ssh_tunnels, quit_if_idle};
 use ordered_queue::{Ordered, OrderedTx, focus_target_gone, run_ordered};
 use pane_focus::{FocusCompletion, FocusOrder, FocusView, LocalPaneFocus};
-use switching::{
-    HANDOVER_TRIES, Handover, NotificationRaise, RestoreAttach, SessionCompletion, SessionTarget, SwitchIntent,
-    SwitchReply, SwitchState,
-};
+use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, SwitchIntent, SwitchReply, SwitchState};
 
 /// Results of work done on the network runtime.
 pub enum Msg {
@@ -436,13 +433,6 @@ pub struct Workspace {
     /// Rows of sessions that are gone, kept where they were while they
     /// fold away.
     pub leaving: Vec<(usize, SessionEntry)>,
-    /// Where the shown session was last in the list, for picking the one
-    /// that takes its place when it's gone; a snapshot may already lack it.
-    shown_at: usize,
-    /// A shown session missing from the list, being checked with the server.
-    probing: Option<String>,
-    /// A destroyed session loses its direct attachment even if Undo brings its ID back.
-    pub(crate) shown_destroyed: bool,
     pending_create_notices: Vec<String>,
     /// Sessions this window is closing, which leave without a warning and
     /// without first showing that they have no tabs.
@@ -1235,9 +1225,6 @@ impl Workspace {
             session_rows: HashMap::new(),
             session_folds: HashMap::new(),
             leaving: Vec::new(),
-            shown_at: 0,
-            probing: None,
-            shown_destroyed: false,
             pending_create_notices: Vec::new(),
             ending: HashSet::new(),
             ends: Default::default(),
@@ -1578,9 +1565,7 @@ impl Workspace {
         let attachments = Attachments::new(ctl.clone(), connection, session_id);
         self.attachments = Some(attachments.clone());
         let (tx, rx) = ordered_queue::channel();
-        self.switches.handover = None;
-        self.shown_destroyed = false;
-        self.switches.restore = RestoreAttach::Idle;
+        self.switches.finish_attachment();
         self.pending_create_notices.clear();
         self.tab_transfers = Default::default();
         self.rt.spawn(run_ordered(rx, ctl.clone(), attachments, self.msg_tx.clone(), bootstrap.incarnation()));
@@ -1706,7 +1691,7 @@ impl Workspace {
             Msg::ThemeAttachmentChecked { connection, session, view } => {
                 if self.current_control(connection)
                     && self.displayed.shown_id() == session
-                    && !self.shown_destroyed
+                    && !self.displayed.was_destroyed()
                     && self.theme_delivery.checked(view.is_some())
                 {
                     if let Some(view) = view {
@@ -1734,17 +1719,12 @@ impl Workspace {
                 } else {
                     AttachmentPhase::LeaseUnconfirmed
                 };
-                let Some(attached) = self.switches.recovered_view(
-                    connection,
-                    current,
-                    restoring,
-                    self.shown_destroyed,
-                    lease,
-                    view.is_ok(),
-                ) else {
-                    if current && restoring && self.switches.restore == RestoreAttach::Recovery(connection) {
-                        // When a restored session is still missing, an old lease can
-                        // survive a failed direct client-list check.
+                if !current || !self.switches.accepts_recovery(connection, restoring) {
+                    return;
+                }
+                let Some(recovered) = self.displayed.recover_current(connection, restoring, lease, view.is_ok()) else {
+                    if restoring {
+                        // An old lease can survive a failed direct client-list check.
                         let phases: &[_] = if matches!(lease_phase, AttachmentPhase::LeaseUnconfirmed) {
                             &[AttachmentPhase::LeaseUnconfirmed, AttachmentPhase::ViewUnavailable]
                         } else {
@@ -1754,14 +1734,10 @@ impl Workspace {
                     }
                     return;
                 };
-                if self.shown_destroyed {
-                    self.shown_destroyed = false;
-                    self.switches.finish_recovery();
-                    self.probing = None;
+                if recovered == RecoveredDisplay::Restored {
+                    self.switches.finish_attachment();
                 }
-                if attached {
-                    self.displayed.confirm_direct(connection);
-                }
+                let attached = recovered != RecoveredDisplay::Unconfirmed;
                 // A read can fail on a confirmed attachment, or succeed on an
                 // unconfirmed one. Only the direct attachment authorizes a send.
                 let check_defaults = self.theme_delivery.recovered(lease);
@@ -1963,16 +1939,15 @@ impl Workspace {
             Msg::ClientActions(list) => self.client_actions(list, cx),
             Msg::ServerVersion(v) => self.publish_server_version(v, cx),
             Msg::Probed { connection, session, gone } => {
-                if self.current_control(connection) && self.probing.as_deref() == Some(session.as_str()) {
-                    self.probing = None;
-                    if gone && session == self.displayed.shown_id() && !self.is_switching() {
-                        if !self.shown_destroyed {
-                            self.shown_destroyed = true;
-                            self.retire_tab_menu();
-                            self.cancel_navigation_step();
-                        }
-                        self.shown_session_closed();
+                let current = self.current_control(connection);
+                let switching = self.is_switching();
+                if let Some(newly_destroyed) = self.displayed.resolve_missing_probe(&session, current, gone, switching)
+                {
+                    if newly_destroyed {
+                        self.retire_tab_menu();
+                        self.cancel_navigation_step();
                     }
+                    self.shown_session_closed();
                 }
             }
             Msg::Status(s) => self.toast(s, true),
@@ -2315,13 +2290,10 @@ impl Workspace {
             Some("session_destroyed") => {
                 let id = ev["payload"]["session_id"].as_str().unwrap_or_default();
                 // The shown one is still ending until the window has moved on.
-                if id == self.displayed.shown_id() {
-                    self.shown_destroyed = true;
+                if self.displayed.mark_destroyed(id) {
                     self.retire_tab_menu();
                     self.recover_switch_input(false, cx);
-                    if self.switches.restore != RestoreAttach::Idle {
-                        self.switches.restore = RestoreAttach::Destroyed;
-                    }
+                    self.switches.cancel_restore_on_destroy();
                     self.retire_pane_gestures(|_| true);
                     self.cancel_navigation_step();
                     self.clear_geometry_drags();
@@ -2414,46 +2386,26 @@ impl Workspace {
     /// says it's gone, asks the server: a session this window just made
     /// may not be in the list yet.
     fn check_shown(&mut self) {
-        if let Some(at) = self.sessions.position(self.displayed.shown_id()) {
-            self.shown_at = at;
-            if self.shown_destroyed && self.sessions.is_loaded() {
-                self.probing = None;
-                if matches!(self.switches.restore, RestoreAttach::Destroyed)
-                    || matches!(self.switches.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == self.accepted_epoch())
+        match self.displayed.observe_inventory(&self.sessions) {
+            ShownInventory::Listed => return,
+            ShownInventory::ListedAfterDestroy => {
+                let connection = self.accepted_epoch();
+                let receipt = &mut self.connection_receipt;
+                if let Some((id, target)) =
+                    self.switches.inventory_restore(self.displayed.shown_id(), connection, || {
+                        receipt.supersede(AttemptKind::Session);
+                    })
                 {
-                    return;
-                }
-                // A restored ID can keep this window here until the handover's
-                // view is accepted. Never invalidate an explicit switch.
-                if self
-                    .switches
-                    .handover
-                    .as_ref()
-                    .is_some_and(|h| h.from == self.displayed.shown_id() && h.switch == self.switches.attempt)
-                {
-                    self.connection_receipt.supersede(AttemptKind::Session);
-                    self.switches.attempt = None;
-                }
-                if !self.is_switching() {
-                    let (id, target) = self
-                        .switches
-                        .next
-                        .take()
-                        .unwrap_or_else(|| (self.displayed.shown_id().to_owned(), SessionTarget::Restored));
                     self.show_session(id, target);
                 }
+                return;
             }
-            return;
+            ShownInventory::Missing => {}
         }
-        if !self.sessions.lost(self.displayed.shown_id(), self.is_switching())
-            || self.probing.as_deref() == Some(self.displayed.shown_id())
-        {
-            return;
-        }
-        let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, session, connection) =
-            (self.msg_tx.clone(), self.displayed.shown_id().to_owned(), self.accepted_epoch());
-        self.probing = Some(session.clone());
+        let switching = self.is_switching();
+        let Some(ctl) = self.control_state.installed() else { return };
+        let Some(session) = self.displayed.begin_missing_probe(&self.sessions, switching) else { return };
+        let (ctl, tx, connection) = (ctl.clone(), self.msg_tx.clone(), self.accepted_epoch());
         self.rt.spawn(async move {
             let r = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
             let gone = r.is_err_and(|e| e.to_string().starts_with("session_not_found"));
@@ -2464,42 +2416,17 @@ impl Workspace {
     /// The shown session is gone: show the one that took its place in the
     /// list, or the one before it, or a new one, but make at most one.
     fn shown_session_closed(&mut self) {
-        let h = match &mut self.switches.handover {
-            Some(h) if h.from == self.displayed.shown_id() => h,
-            _ => {
-                let warn = !self.ending.contains(self.displayed.shown_id());
-                self.toast(format!("{} was closed", self.session_label()), warn);
-                self.switches.handover.insert(Handover {
-                    from: self.displayed.shown_id().to_owned(),
-                    tries: 0,
-                    created: false,
-                    attempted: HashSet::new(),
-                    switch: None,
-                })
-            }
-        };
-        let next = self.sessions.successor(self.shown_at);
-        if h.tries >= HANDOVER_TRIES || (h.created && next.is_none()) {
-            return;
+        if !self.switches.is_handover_from(self.displayed.shown_id()) {
+            let warn = !self.ending.contains(self.displayed.shown_id());
+            self.toast(format!("{} was closed", self.session_label()), warn);
         }
-        match next {
-            Some(next) => {
-                let next = next.id.clone();
-                if !h.attempted.insert(next.clone()) {
-                    return;
-                }
-                h.tries += 1;
-                self.request_session_switch(next, None);
-            }
-            None => {
-                h.tries += 1;
-                h.created = true;
-                self.replace_last_session();
-            }
+        let successor = self.displayed.successor(&self.sessions);
+        match self.switches.next_after_destroy(self.displayed.shown_id(), successor) {
+            Some(DestroyedSuccessor::Switch(id)) => self.request_session_switch(id, None),
+            Some(DestroyedSuccessor::Create) => self.replace_last_session(),
+            None => return,
         }
-        if let Some(h) = &mut self.switches.handover {
-            h.switch = self.switches.attempt;
-        }
+        self.switches.record_handover_attempt();
     }
 
     fn on_block_event(&mut self, seq: u64, ev: &Value, source: clipboard::Source<'_>, cx: &mut Context<Self>) {
@@ -2582,12 +2509,12 @@ impl Workspace {
             self.probe_transfer_support(cx);
         }
         crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
-        let (restoring, restore_cancelled) = self.switches.reconnect(connection, self.shown_destroyed);
+        let (restoring, restore_cancelled) = self.switches.reconnect(connection, self.displayed.was_destroyed());
         let control_id = self.incarnation();
         if !restore_cancelled {
             self.connection_receipt.start_attempt(AttemptKey::Recovery { connection, control_id });
         }
-        self.probing = None;
+        self.displayed.retire_probe_on_back();
         self.show_pending_create_notices();
         self.ending.clear();
         self.ends = Default::default();
@@ -2925,7 +2852,7 @@ impl Workspace {
         self.record_held = false;
         let onboarding_done = self.onboarding_done.take_if(|done| *done != session_id);
         let shown = self.displayed.shown_id();
-        if self.sessions.lost(shown, false) || self.switches.handover.as_ref().is_some_and(|h| h.from == shown) {
+        if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
             self.ending.remove(shown);
         }
         self.ends = Default::default();
@@ -2940,16 +2867,15 @@ impl Workspace {
         self.find = None;
         self.copy = None;
         self.clear_geometry_drags();
-        self.switches.handover = None;
-        self.shown_destroyed = false;
-        self.switches.restore = RestoreAttach::Idle;
+        self.switches.finish_attachment();
         let different_session = self.shown_id() != session_id;
+        let landing = self.displayed.begin_switch(session_id);
         if different_session {
             self.pane_sizing.new_attachment();
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
         }
-        let landing = self.displayed.begin_switch(session_id);
+        self.displayed.rebind_switch_progress(&landing);
         if different_session {
             // Tab order only applies within one session.
             self.stage_window = None;

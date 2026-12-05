@@ -15,7 +15,7 @@ use rex_core::{
 use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
-use super::{Command, ExactSwitch, RestoreFallback, ShownLease, Workspace};
+use super::{Command, ExactSwitch, RestoreFallback, Workspace};
 
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
@@ -82,8 +82,8 @@ pub(super) struct SwitchState {
     /// A tab to show by position once the destination lands.
     pub(super) tab: Option<TabTarget>,
     pub(super) reconnect_input: Option<Vec<ReconnectInput>>,
-    pub(super) handover: Option<Handover>,
-    pub(super) restore: RestoreAttach,
+    handover: Option<Handover>,
+    restore: RestoreAttach,
     host_seq: u64,
     pub(super) host: Option<PendingHostSwitch>,
     pub(super) pause_fallback: Option<u64>,
@@ -224,26 +224,65 @@ impl SwitchState {
         (restoring, restore_cancelled)
     }
 
-    pub(super) fn recovered_view(
-        &self,
-        connection: u64,
-        current: bool,
-        restoring: bool,
-        shown_destroyed: bool,
-        lease: ShownLease,
-        view_ok: bool,
-    ) -> Option<bool> {
-        let attached = lease == ShownLease::Confirmed;
-        // A read from an inherited subscription alone cannot revive the window.
-        (current
-            && (!restoring || self.restore == RestoreAttach::Recovery(connection))
-            && (!shown_destroyed || (restoring && attached && view_ok)))
-            .then_some(attached)
+    pub(super) fn begin_restore(&mut self, connection: u64) {
+        self.restore = RestoreAttach::Switch(connection);
     }
 
-    pub(super) fn finish_recovery(&mut self) {
+    pub(super) fn cancel_restore_on_destroy(&mut self) {
+        if self.restore != RestoreAttach::Idle {
+            self.restore = RestoreAttach::Destroyed;
+        }
+    }
+
+    pub(super) fn accepts_recovery(&self, connection: u64, restoring: bool) -> bool {
+        !restoring || self.restore == RestoreAttach::Recovery(connection)
+    }
+
+    pub(super) fn blocks_tab_pick(&self) -> bool {
+        self.restore != RestoreAttach::Idle
+    }
+
+    pub(super) fn finish_attachment(&mut self) {
         self.restore = RestoreAttach::Idle;
         self.handover = None;
+    }
+
+    pub(super) fn is_handover_from(&self, shown: &str) -> bool {
+        self.handover.as_ref().is_some_and(|h| h.from == shown)
+    }
+
+    /// A restored inventory row can interrupt our own successor, never an explicit switch.
+    /// Supersede its receipt before retiring the attempt that owns it.
+    pub(super) fn inventory_restore(
+        &mut self,
+        shown: &str,
+        connection: u64,
+        supersede_handover: impl FnOnce(),
+    ) -> Option<(String, SessionTarget)> {
+        if self.restore == RestoreAttach::Destroyed
+            || matches!(self.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == connection)
+        {
+            return None;
+        }
+        if self.handover.as_ref().is_some_and(|h| h.from == shown && h.switch == self.attempt) {
+            supersede_handover();
+            self.attempt = None;
+        }
+        (!self.session_pending())
+            .then(|| self.next.take().unwrap_or_else(|| (shown.to_owned(), SessionTarget::Restored)))
+    }
+
+    pub(super) fn next_after_destroy(&mut self, shown: &str, successor: Option<&str>) -> Option<DestroyedSuccessor> {
+        if !self.is_handover_from(shown) {
+            self.handover = Some(Handover::new(shown));
+        }
+        self.handover.as_mut().and_then(|h| h.next(successor))
+    }
+
+    pub(super) fn record_handover_attempt(&mut self) {
+        if let Some(h) = &mut self.handover {
+            h.switch = self.attempt;
+        }
     }
 
     pub(super) fn next_host_seq(&mut self) -> u64 {
@@ -365,33 +404,59 @@ pub(super) fn tab_choice(tab: &TabTarget, switching: bool, view: &Value) -> TabC
 
 /// Moving off a shown session that's gone, which gives up rather than
 /// loop when the server keeps refusing.
-pub(super) struct Handover {
-    pub(super) from: String,
-    pub(super) tries: u8,
-    pub(super) created: bool,
-    pub(super) attempted: HashSet<String>,
-    pub(super) switch: Option<u64>,
+struct Handover {
+    from: String,
+    tries: u8,
+    created: bool,
+    attempted: HashSet<String>,
+    switch: Option<u64>,
 }
 
 impl Handover {
-    pub(super) fn reset_after_reconnect(&mut self) {
+    fn new(shown: &str) -> Self {
+        Self { from: shown.into(), tries: 0, created: false, attempted: HashSet::new(), switch: None }
+    }
+
+    fn next(&mut self, successor: Option<&str>) -> Option<DestroyedSuccessor> {
+        const TRIES: u8 = 3;
+        if self.tries >= TRIES || (self.created && successor.is_none()) {
+            return None;
+        }
+        let next = if let Some(id) = successor {
+            let id = id.to_owned();
+            if !self.attempted.insert(id.clone()) {
+                return None;
+            }
+            DestroyedSuccessor::Switch(id)
+        } else {
+            self.created = true;
+            DestroyedSuccessor::Create
+        };
+        self.tries += 1;
+        Some(next)
+    }
+
+    fn reset_after_reconnect(&mut self) {
         self.tries = 0;
         self.attempted.clear();
         self.switch = None;
     }
 }
 
-pub(super) const HANDOVER_TRIES: u8 = 3;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DestroyedSuccessor {
+    Switch(String),
+    Create,
+}
 
 /// Inventory can offer the restored ID once. Failure is not a new request to attach.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum RestoreAttach {
+enum RestoreAttach {
     #[default]
     Idle,
     Switch(u64),
     Recovery(u64),
-    // Neither the pending reply nor an inventory snapshot predating the
-    // destruction can revive the session. A new Undo or selection can try.
+    // Blocks reconnect recovery and inventory-triggered restoration until a new Undo or selection.
     Destroyed,
 }
 
@@ -491,7 +556,7 @@ impl Workspace {
     }
 
     pub(super) fn tab_pick_blocked(&self) -> bool {
-        self.was_destroyed() || self.switches.restore != RestoreAttach::Idle
+        self.was_destroyed() || self.switches.blocks_tab_pick()
     }
 }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::workspace::{
-    AttemptKey, Command, RestoreAttach, SessionTarget, ShownLease, ordered_queue,
+    AttemptKey, Command, ShownLease, ordered_queue,
+    switching::SessionTarget,
     tests::{destroy_test_shown, install_test_switch},
 };
 use tokio::runtime::{Builder, Runtime};
@@ -378,11 +379,13 @@ fn fallback_after_destroy_cancels_back_but_keeps_surviving_forward() {
         module_path!(),
         "fallback_after_destroy_cancels_back_but_keeps_surviving_forward",
         |handle, app| {
+            use crate::workspace::creation_tests::{answer, request};
+
             let rt = runtime();
-            let (ctl, _, _peer) = rt.block_on(test_control_peer());
+            let (ctl, _, mut peer) = rt.block_on(test_control_peer());
             handle
                 .update(app, |ws, window, cx| {
-                    let (mut worker, _) = install(ws, &rt, &ctl);
+                    let (mut worker, mut rx) = install(ws, &rt, &ctl);
                     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "s".into()));
                     ws.command_in(Command::NavigateBack, window, cx);
                     let back = next_step(&mut worker);
@@ -395,7 +398,6 @@ fn fallback_after_destroy_cancels_back_but_keeps_surviving_forward() {
                         1,
                         ws.sessions.epoch(),
                     );
-                    ws.probing = Some("other".into());
                     ws.on_server_event(
                         2,
                         &json!({"type":"session_destroyed", "payload":{"session_id":"other"}}),
@@ -403,7 +405,20 @@ fn fallback_after_destroy_cancels_back_but_keeps_surviving_forward() {
                         cx,
                     );
                     assert!(!held.is_live());
-                    ws.on_msg(Msg::Probed { connection: ctl.connection(), session: "other".into(), gone: true }, cx);
+                    let probed = rt.block_on(async {
+                        let rpc = tokio::time::timeout(Duration::from_secs(2), request(&mut peer)).await.unwrap();
+                        assert_eq!(rpc["method"], "session.view");
+                        assert_eq!(rpc["payload"], json!({"session_id":"other"}));
+                        answer(
+                            &mut peer,
+                            &rpc,
+                            json!({"error":{"code":"session_not_found","message":"fixture session gone"}}),
+                        )
+                        .await;
+                        next_msg(&mut rx).await
+                    });
+                    assert!(matches!(&probed, Msg::Probed { session, gone: true, .. } if session == "other"));
+                    ws.on_msg(probed, cx);
                     let (shown, _receipt) = oneshot::channel();
                     ws.on_msg(
                         Msg::Switched {
@@ -628,15 +643,15 @@ fn anything_tab_does_not_take_over_restore() {
             .update(app, |ws, window, cx| {
                 assert!(install_test_switch(ws, "s", view("s", "chosen", "y", 1), cx));
                 destroy_test_shown(ws, window, cx);
-                let restore = RestoreAttach::Recovery(1);
-                ws.switches.restore = restore;
+                ws.switches.begin_restore(1);
+                assert_eq!(ws.switches.reconnect(2, ws.was_destroyed()), (true, false));
                 ws.switches.attempt = Some(7);
                 let navigation = ws.navigation;
                 ws.go_to_anything_tab("s".into(), "chosen".into(), cx);
                 assert_eq!(ws.navigation, navigation);
                 assert_eq!(ws.switches.attempt, Some(7));
                 assert!(ws.switches.next.is_none());
-                assert!(ws.was_destroyed() && ws.switches.restore == restore);
+                assert!(ws.was_destroyed() && ws.switches.accepts_recovery(2, true));
                 assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Could not select that tab. Try again.");
             })
             .unwrap();

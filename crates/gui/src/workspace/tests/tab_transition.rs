@@ -86,10 +86,12 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
 fn tab_menu_probe_retires_even_a_live_other_tab() {
     with_test_workspace(module_path!(), "tab_menu_probe_retires_even_a_live_other_tab", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
-        let (ctl, _, _peer) = rt.block_on(test_control_peer());
+        let (ctl, _, mut peer) = rt.block_on(test_control_peer());
         handle
             .update(app, |ws, window, cx| {
-                let _rx = fixture(ws, &rt, &ctl);
+                let mut rx = fixture(ws, &rt, &ctl);
+                let entries = std::mem::take(&mut ws.sessions.entries);
+                assert!(ws.sessions.load(entries, 1, ws.sessions.epoch()));
                 let pos = point(px(50.), px(55.));
                 ws.open_session_menu("source", pos, window, cx);
                 let open = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -102,8 +104,18 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
                 let shown = ws.sessions.entries.remove(0);
                 ws.check_shown();
                 ws.assert_tab_menu_state(None, true, false);
-                ws.probing = Some("source".into());
-                ws.on_msg(Msg::Probed { connection: ctl.connection(), session: "source".into(), gone: true }, cx);
+                let probed = rt.block_on(async {
+                    let id = request(&mut peer, "session.view", json!({"session_id":"source"})).await;
+                    respond(
+                        &mut peer,
+                        id,
+                        json!({"error":{"code":"session_not_found","message":"fixture session gone"}}),
+                    )
+                    .await;
+                    tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap()
+                });
+                assert!(matches!(&probed, Msg::Probed { session, gone: true, .. } if session == "source"));
+                ws.on_msg(probed, cx);
                 ws.assert_tab_menu_state(None, false, false);
                 ws.sessions.entries.insert(0, shown);
                 ws.check_shown();

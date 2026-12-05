@@ -13,7 +13,7 @@ use super::{
     creation_error_toast,
     pane_focus::FocusErrors,
     switching::{
-        RestoreAttach, SessionTarget, SwitchIntent, TAB_PICK_FAILED, TabAfterSwitch, TabChoice, TabTarget, tab_choice,
+        SessionTarget, SwitchIntent, TAB_PICK_FAILED, TabAfterSwitch, TabChoice, TabTarget, tab_choice,
         tab_focus_missing, tab_pick_view,
     },
 };
@@ -170,11 +170,8 @@ impl Workspace {
                 SessionTarget::Restored => {}
             }
         }
-        if id == self.shown_id() {
-            self.probing = None;
-            if self.was_destroyed() {
-                self.switches.restore = RestoreAttach::Switch(self.accepted_epoch());
-            }
+        if self.displayed.begin_same_id_attach(&id) {
+            self.switches.begin_restore(self.accepted_epoch());
         }
         self.spawn_session_switch_to(target, |_| async move { Ok(id) });
     }
