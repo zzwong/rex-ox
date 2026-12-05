@@ -39,7 +39,6 @@ pub(crate) const NEW_TAB: &str = "New Tab";
 pub(crate) const CHANGE_SESSION: &str = "Change Session";
 pub(crate) const CLOSE_TAB: &str = "Close Tab";
 pub(crate) const PRESENTED_TAB: &str = "This tab is in its own window.";
-const RESTORE_TAB: &str = "Restore to This Window";
 
 pub const TOOLBAR_H: f32 = 38.0;
 /// What the toolbar folds down to when it can hide: a strip that drags the
@@ -1459,7 +1458,7 @@ impl Workspace {
         let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
-            .aria_label(RESTORE_TAB)
+            .aria_label(crate::commands::RESTORE_TAB_WINDOW)
             .size(px(side))
             .flex_shrink_0()
             .flex()
@@ -1470,7 +1469,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(alpha(theme.text, 0.12)))
             .child(compact(IconName::AppWindow))
-            .tooltip(crate::settings_window::kit::text_tooltip(RESTORE_TAB.into(), theme))
+            .tooltip(crate::settings_window::kit::text_tooltip(crate::commands::RESTORE_TAB_WINDOW.into(), theme))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |ws, _, window, cx| {
                 cx.stop_propagation();

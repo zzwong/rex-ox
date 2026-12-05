@@ -350,6 +350,28 @@ the original keeps its history. If a move isn't confirmed, check the session
 list. Rex has no conditional destroy, so the client leaves the destination
 alone rather than risk closing a program another client has put there.
 
+### Show Tab in Its Own Window
+
+Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
+The tab stays in the same session and order. Unlike **Move Tab to New
+Window**, this doesn't create a session or move any panes. Other clients
+keep their tabs and focus. The new window is movable and resizable and
+shows only the tab's panes and a title strip.
+
+The tab stays dimmed in the toolbar or sidebar. Select it to see a blank
+stage with **Close Tab**, or select another tab to work in both windows.
+Use **Restore to This Window** on the tab, in its menu, in the palette or
+in the title strip. Closing the tab window from its title bar also returns
+the tab without closing its programs. **Close Tab** closes the tab itself;
+**Undo Close** returns it to the main window.
+
+You can show one tab in its own window per workspace, including the only
+tab in a session. Showing it again raises the existing window. Restore it
+before using **Float Tab**. The window pauses while Rex reconnects and closes
+if you switch sessions or hosts, Rex starts a new client connection, the tab
+leaves the session, or the main window closes. It doesn't reopen when you
+relaunch the app.
+
 ### Empty sessions and appearance
 
 An empty session offers New Tab and Close Session. The palette also switches

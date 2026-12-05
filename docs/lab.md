@@ -1160,9 +1160,33 @@ menu must not carry into the pane, but a fresh sequence in the pane works.
 screenshots to an existing directory outside the lab. The driver stops
 the private server and display on exit.
 
-## Check the presenter window shell
+## Check Show Tab in Its Own Window
 
-The marker build accepts **Ctrl+Shift+F8** on a workspace to open a presenter window for its selected tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build.
+Build rex-gui with `--features terminal-bench` for the paint markers. Use
+`--case public` to click the normal tab menu, palette and Restore controls;
+this case does not enable the lab shortcuts. Run a toolbar layout (`--chrome
+above` or `--chrome below`) and `--chrome left` on X11 and native GNOME
+Wayland. Use preview.25 at r24 and
+stable 1.0.1 at default r30, and pass `--revision` to check the handshake.
+
+```sh
+cargo build --locked -p rex-gui --features terminal-bench
+tools/lab/presenter_window.py show-x30 --case public --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend x11 --chrome above --clip --out "$PWD/show-x30"
+```
+
+The report compares tab order, focus, layout, clients, direct attachments
+and live streams before and after opening the window. It checks exact bytes
+and actual PTY grids in the three panes, and checks the windows after peer
+closes, Undo Close, reconnects, session and host switches, relaunch and tab
+transfer. The second host is another private server on a Unix socket. Use a
+fresh name and output directory. Use `--case public-before` with a build
+that lacks the public action to capture the same menu and palette before the
+change. Review the stills and the silent X11 clip before sharing them.
+
+### Check the presenter window shell
+
+The marker build also accepts **Ctrl+Shift+F8** to open a presenter for the selected tab and **Ctrl+Shift+F9** to restore it. The driver enables these lab-only chords with `REX_LAB_PRESENTER=1` in its private profile.
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench

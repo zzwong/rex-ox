@@ -18,6 +18,10 @@ pub(crate) const NAVIGATE_BACK: &str = "Navigate Back";
 pub(crate) const NAVIGATE_FORWARD: &str = "Navigate Forward";
 pub(crate) const TOGGLE_SIDEBAR: &str = "Toggle Sidebar";
 pub(crate) const VISIBILITY_ACTION: &str = "client.visibility.toggle";
+pub(crate) const SHOW_TAB_WINDOW: &str = "Show Tab in Its Own Window";
+pub(crate) const RESTORE_TAB_WINDOW: &str = "Restore to This Window";
+pub(crate) const SHOW_TAB_WINDOW_ACTION: &str = "client.tab.show_in_own_window";
+pub(crate) const RESTORE_TAB_WINDOW_ACTION: &str = "client.tab.restore_to_this_window";
 
 /// Names outside menus and palette rows don't signal a second step.
 pub(crate) fn without_ellipsis(title: &str) -> &str {
@@ -133,6 +137,10 @@ pub enum Run {
     /// Moves every pane of the tab its `window_id` argument names into the
     /// tab in front.
     MoveIntoCurrentTab,
+    /// Takes an optional `window_id` in the shown session.
+    TabWindow {
+        restore: bool,
+    },
     /// Opens the picker or applies the theme `name` names.
     ChangeTheme,
     /// Opens the import dialog, optionally prefilled from `path`.
@@ -235,6 +243,8 @@ impl Entry {
             Run::Host(verb) => Some(Command::Host(*verb, None)),
             Run::MuteTab => Some(Command::ToggleMuteTab(None)),
             Run::TabUnread => Some(Command::MarkTabUnread(None)),
+            Run::TabWindow { restore: false } => Some(Command::ShowTabWindow(None)),
+            Run::TabWindow { restore: true } => Some(Command::RestoreTabWindow(None)),
             Run::FoldSession(verb) => Some(verb.command()),
             Run::ChangeTheme => Some(Command::ChooseTheme),
             Run::ImportTheme => Some(Command::ImportTheme),
@@ -1103,6 +1113,16 @@ fn registry() -> Vec<Entry> {
     ]);
     out.extend(copy_mode());
     out.push(Entry::hidden("pane.send_key", "Send Key", Run::SendKey).focused().repeats());
+    out.extend([
+        Entry::run_row(SHOW_TAB_WINDOW, Run::TabWindow { restore: false })
+            .named(SHOW_TAB_WINDOW_ACTION)
+            .session()
+            .shortcut(SHOW_TAB_WINDOW_ACTION),
+        Entry::run_row(RESTORE_TAB_WINDOW, Run::TabWindow { restore: true })
+            .named(RESTORE_TAB_WINDOW_ACTION)
+            .session()
+            .shortcut(RESTORE_TAB_WINDOW_ACTION),
+    ]);
     out
 }
 
@@ -2298,6 +2318,8 @@ mod tests {
             "Restart Server…",
             "Copy Config File Path",
             "Reload Config",
+            "Show Tab in Its Own Window",
+            "Restore to This Window",
         ];
         let settings = crate::settings::Settings {
             developer_mode: true,

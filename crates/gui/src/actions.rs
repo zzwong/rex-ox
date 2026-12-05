@@ -138,6 +138,13 @@ impl ClientActions {
                 let window = args.and_then(|a| a["window_id"].as_str()).filter(|w| !w.is_empty())?;
                 Some(Command::MoveIntoCurrentTab(window.to_owned()))
             }
+            Run::TabWindow { restore } => {
+                let tab = match optional_string(args, "window_id")? {
+                    Some("") => return None,
+                    id => id.map(str::to_owned),
+                };
+                Some(if *restore { Command::RestoreTabWindow(tab) } else { Command::ShowTabWindow(tab) })
+            }
             Run::ChangeTheme => match optional_string(args, "name")? {
                 None => entry.command(),
                 Some(name) => Some(Command::ApplyNamedTheme(name.to_owned())),
@@ -232,6 +239,9 @@ impl ClientActions {
                 ]}),
             )),
             Run::MoveIntoCurrentTab => Some(object_schema("window_id", json!({"type": "string", "minLength": 1}))),
+            Run::TabWindow { .. } => {
+                Some(optional_object_schema("window_id", json!({"type": "string", "minLength": 1})))
+            }
             Run::ChangeTheme => Some(optional_object_schema("name", json!({"type": "string"}))),
             Run::ImportTheme => Some(optional_object_schema("path", json!({"type": "string"}))),
             Run::SwitchAppearance => {
@@ -400,6 +410,7 @@ mod tests {
                 | Run::TabUnread
                 | Run::GoToTab
                 | Run::MoveIntoCurrentTab
+                | Run::TabWindow { .. }
                 | Run::Setting => assert!(actions.performs(name), "{name}"),
             }
         }
@@ -908,6 +919,8 @@ mod tests {
             ("client.help", "Rex Help"),
             ("client.quit", "Quit Rex"),
             ("pane.send_key", "Send Key"),
+            ("client.tab.show_in_own_window", "Show Tab in Its Own Window"),
+            ("client.tab.restore_to_this_window", "Restore to This Window"),
         ];
         let req = keymap_request(&ClientActions::new(), &crate::settings::default_shortcuts());
         for name in ["client.notice.dismiss", "pane.view_activity"] {
@@ -935,6 +948,13 @@ mod tests {
         got.sort_unstable();
         expected.sort_unstable();
         assert_eq!(got, expected);
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_window_actions_are_public() {
+        let actions = ClientActions::new();
+        assert!(actions.performs("client.tab.show_in_own_window"));
+        assert!(actions.performs("client.tab.restore_to_this_window"));
     }
 
     #[::core::prelude::v1::test]
@@ -1085,6 +1105,8 @@ mod tests {
             ("client.help", Some(Command::Help)),
             ("client.quit", Some(Command::Quit)),
             ("pane.send_key", None),
+            ("client.tab.show_in_own_window", Some(Command::ShowTabWindow(None))),
+            ("client.tab.restore_to_this_window", Some(Command::RestoreTabWindow(None))),
         ];
         for (name, cmd) in cases {
             assert_eq!(actions.command(name, None).as_ref(), cmd.as_ref(), "{name}");
@@ -1279,6 +1301,8 @@ mod tests {
             ("client.config.copy_path", Some("client.config.copy_path")),
             ("client.server.restart", Some("client.server.restart")),
             ("client.config.reload", Some("client.config.reload")),
+            ("client.tab.show_in_own_window", Some("client.tab.show_in_own_window")),
+            ("client.tab.restore_to_this_window", Some("client.tab.restore_to_this_window")),
         ];
         let defaults = crate::settings::default_shortcuts();
         let got: Vec<(&str, Option<String>)> = defaults
@@ -1460,6 +1484,14 @@ mod tests {
                         "type": "object", "properties": {"key": {"type": "string", "minLength": 1}},
                         "required": ["key"], "additionalProperties": false,
                     })
+                ),
+                (
+                    "client.tab.show_in_own_window",
+                    &json!({"type": "object", "properties": {"window_id": {"type": "string", "minLength": 1}}, "additionalProperties": false})
+                ),
+                (
+                    "client.tab.restore_to_this_window",
+                    &json!({"type": "object", "properties": {"window_id": {"type": "string", "minLength": 1}}, "additionalProperties": false})
                 ),
             ]
         );

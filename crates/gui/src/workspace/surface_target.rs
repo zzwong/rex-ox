@@ -27,7 +27,12 @@ impl SurfaceTarget {
     }
 
     pub(in crate::workspace) fn can_release(&self, ws: &Workspace) -> bool {
-        self.is_current(ws) || (self.surface == Presenter::Main && !ws.has_presenter_windows() && self.is_live(ws))
+        match self.surface {
+            Presenter::Main => self.is_current(ws) || (!ws.has_presenter_windows() && self.is_live(ws)),
+            // A queued blur release can run just after Restore removes the surface.
+            // It pairs with a press already sent to this exact address.
+            Presenter::Window(_) => self.is_live(ws),
+        }
     }
 
     pub(in crate::workspace) fn same_attachment(&self, ws: &Workspace) -> bool {
@@ -71,20 +76,12 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn surface_presents(&self, surface: Presenter, block: &str) -> bool {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            let view = self.snapshot();
-            let main = match surface {
-                Presenter::Main => self.main_tab_id(),
-                Presenter::Window(_) => None,
-            };
-            self.presenters.presents(&self.presenter_identity(), view, main, surface, block)
-        }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        {
-            let _ = (surface, block);
-            false
-        }
+        let view = self.snapshot();
+        let main = match surface {
+            Presenter::Main => self.main_tab_id(),
+            Presenter::Window(_) => None,
+        };
+        self.presenters.presents(&self.presenter_identity(), view, main, surface, block)
     }
 
     pub(in crate::workspace) fn surface_target(&self, surface: Presenter, block: &str) -> Option<SurfaceTarget> {
@@ -122,7 +119,6 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn main_pane_is_lent(&self, block: &str) -> bool {
-        #[cfg(any(test, feature = "terminal-bench"))]
         if self.has_presenter_windows() {
             let view = self.snapshot();
             return matches!(
@@ -150,12 +146,9 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn hint_lent_pane(&mut self, cx: &mut Context<Self>) {
-        #[cfg(any(test, feature = "terminal-bench"))]
         if !std::mem::replace(&mut self.presenter_windows.hinted, true) {
             self.toast("This pane is in another window. Switch to that window to type or paste.", false);
             cx.notify();
         }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = cx;
     }
 }

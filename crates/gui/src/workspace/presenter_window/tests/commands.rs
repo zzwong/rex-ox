@@ -1,6 +1,3 @@
-use futures::SinkExt;
-use tokio_tungstenite::tungstenite::Message;
-
 use super::*;
 use crate::workspace::tests::with_test_workspace_using;
 
@@ -234,7 +231,20 @@ fn close_once(name: &str, pane: bool, main_first: bool) {
             owner
                 .update(cx, |ws, _, cx| {
                     if pane {
-                        ws.close_ordered("block.close", json!({"session_id":"fixture", "block_id":TARGET}));
+                        let token = ws.presented_tab("presented").unwrap();
+                        ws.with_surface(SurfaceKey::Presenter(token), |ws| {
+                            ws.activate_presented_header(
+                                &crate::header::BtnHit {
+                                    btn: crate::header::HeaderBtn::Close,
+                                    bounds: Bounds::default(),
+                                    block: TARGET.into(),
+                                    key: TARGET.into(),
+                                    float: false,
+                                    enabled: true,
+                                },
+                                cx,
+                            );
+                        });
                     } else {
                         ws.command(Command::CloseTab("presented".into()), cx);
                     }
@@ -260,29 +270,6 @@ fn close_once(name: &str, pane: bool, main_first: bool) {
                 if pane { TARGET } else { "presented" }
             );
             answer_request(&mut peer, &close, json!({})).await;
-            if pane {
-                // Only Rex can distinguish a closed pane from a live, detached one.
-                let mut absent = commands_view(false);
-                absent["revision"] = 2.into();
-                let layer = &mut absent["windows"][1]["layers"][0];
-                layer["blocks"].as_array_mut().unwrap().remove(0);
-                layer["layout"] = json!({"block_id":ALT});
-                for _ in 0..2 {
-                    let preflight = next_routing_request(&mut peer).await;
-                    assert_eq!(preflight["method"], "session.attach");
-                    answer_request(&mut peer, &preflight, json!({"view":absent})).await;
-                    let stale_close = next_routing_request(&mut peer).await;
-                    assert_eq!(stale_close["method"], "block.close");
-                    assert_eq!(stale_close["payload"], close["payload"]);
-                    peer.send(Message::text(
-                        json!({"type":"response", "id":stale_close["id"],
-                            "error":{"code":"block_not_found", "message":"no such pane"}})
-                        .to_string(),
-                    ))
-                    .await
-                    .unwrap();
-                }
-            }
             no_input(&mut peer).await;
         });
         if !pane {
@@ -301,12 +288,77 @@ fn tab_close_once_from_main() {
     close_once("tab_close_once_from_main", false, true);
 }
 #[::core::prelude::v1::test]
-fn pane_close_succeeds_once_when_presenter_closes_first() {
-    close_once("pane_close_succeeds_once_when_presenter_closes_first", true, false);
+fn pane_close_sends_once_when_presenter_shortcut_is_first() {
+    close_once("pane_close_sends_once_when_presenter_shortcut_is_first", true, false);
 }
 #[::core::prelude::v1::test]
-fn pane_close_succeeds_once_when_main_closes_first() {
-    close_once("pane_close_succeeds_once_when_main_closes_first", true, true);
+fn pane_close_sends_once_when_presenter_header_is_first() {
+    close_once("pane_close_sends_once_when_presenter_header_is_first", true, true);
+}
+
+#[::core::prelude::v1::test]
+fn suspended_presenter_cannot_queue_close_session() {
+    with_presenter_test("suspended_presenter_cannot_queue_close_session", |owner, cx| {
+        let (rt, mut peer, presenter) = setup_commands(owner, cx, "session.close", false);
+        owner.update(cx, |ws, _, cx| ws.presenters_transition(Transition::Lost, cx)).unwrap();
+        press(presenter, cx, &binding_press());
+        rt.block_on(no_input(&mut peer));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn presenter_close_session_rechecks_its_tab_in_the_ordered_preflight() {
+    with_presenter_test("presenter_close_session_rechecks_its_tab_in_the_ordered_preflight", |owner, cx| {
+        let (rt, mut peer, presenter) = setup_commands(owner, cx, "session.close", false);
+        press(presenter, cx, &binding_press());
+        rt.block_on(async {
+            let attach = next_routing_request(&mut peer).await;
+            assert_eq!(attach["method"], "session.attach");
+            let view = main_tab_view(2, "main", &["main"]);
+            answer_request(&mut peer, &attach, json!({"view":view})).await;
+            let read = next_routing_request(&mut peer).await;
+            assert_eq!(read["method"], "session.view", "a refused close may refresh, but must not destroy");
+            answer_request(&mut peer, &read, json!({"view":view})).await;
+            no_input(&mut peer).await;
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn only_a_confirmed_pane_restore_releases_the_presenter_close_guard() {
+    with_presenter_test("only_a_confirmed_pane_restore_releases_the_presenter_close_guard", |owner, cx| {
+        let (_rt, _peer, _presenter) = setup_commands(owner, cx, "pane.close", false);
+        owner
+            .update(cx, |ws, _, cx| {
+                let (tx, mut jobs) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let epoch = ws.accepted_epoch();
+                ws.queue_tab_window_pane_close(epoch, TARGET);
+                assert!(matches!(jobs.try_recv(), Ok(Ordered::Close(..))));
+                let mut detached = commands_view(false);
+                detached["revision"] = json!(2);
+                let window = &mut detached["windows"][1];
+                window["focused_block_id"] = json!(ALT);
+                window["layers"][0]["layout"] = json!({"block_id":ALT});
+                window["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+                assert!(ws.apply_view(detached));
+                let mut reappeared = commands_view(false);
+                reappeared["revision"] = json!(3);
+                assert!(ws.apply_view(reappeared));
+                ws.queue_tab_window_pane_close(epoch, TARGET);
+                assert!(jobs.try_recv().is_err(), "a detached pane can reappear without Undo Close");
+
+                for (block, may_close) in [(ALT, false), (TARGET, true)] {
+                    let undone = super::super::super::undo_close::undo_result(Ok(
+                        json!({"session_id":"fixture", "block_id":block}),
+                    ));
+                    ws.finish_undo_close(ws.navigation + 1, undone, cx);
+                    ws.queue_tab_window_pane_close(epoch, TARGET);
+                    assert_eq!(matches!(jobs.try_recv(), Ok(Ordered::Close(..))), may_close);
+                }
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -543,6 +595,16 @@ back_to_live!(scroll_bottom, "client.scroll.bottom");
 back_to_live!(jump_next_prompt, "client.prompt.next");
 
 #[::core::prelude::v1::test]
+fn restore_shortcut_closes_only_its_tab_window() {
+    with_presenter_test("restore_shortcut_closes_only_its_tab_window", |owner, cx| {
+        let (_rt, _peer, presenter) = setup_commands(owner, cx, crate::commands::RESTORE_TAB_WINDOW_ACTION, false);
+        press(presenter, cx, &binding_press());
+        assert!(presenter.read(cx).is_err());
+        assert!(owner.read(cx).unwrap().presented_tab("presented").is_none());
+    });
+}
+
+#[::core::prelude::v1::test]
 fn disallowed_shortcuts_and_lua_sequences_send_nothing() {
     use crate::keybind::{Keymap, command};
     with_presenter_test("disallowed_shortcuts_and_lua_sequences_send_nothing", |owner, cx| {
@@ -572,6 +634,8 @@ fn disallowed_shortcuts_and_lua_sequences_send_nothing() {
                     | Command::Focus(_)
                     | Command::FocusNoWrap(_)
                     | Command::CloseCurrentTab
+                    | Command::CloseSession
+                    | Command::RestoreTabWindow(_)
             ) {
                 continue;
             }

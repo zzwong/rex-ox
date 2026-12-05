@@ -15,7 +15,6 @@ use crate::{
 /// the Above layout's toolbar as it grows out of it.
 pub const TITLE_H: f32 = 36.0;
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(crate) fn presenter_title_strip(
     title: SharedString,
     theme: &Theme,
@@ -38,7 +37,7 @@ pub(crate) fn presenter_title_strip(
         .hover(|s| s.bg(color(theme.raised)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(restore)
-        .child("Restore to This Window");
+        .child(crate::commands::RESTORE_TAB_WINDOW);
     div()
         .id("presenter-titlebar")
         .flex()

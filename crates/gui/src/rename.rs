@@ -241,15 +241,12 @@ impl Workspace {
         if !self.surface.key.allows_stage_input() {
             if let Some(r) = self.surface.presenter_rename.take() {
                 let label = r.input.read(cx).value().trim().to_owned();
-                #[cfg(any(test, feature = "terminal-bench"))]
                 if save
                     && label != r.original
                     && let Target::Pane(block) = r.target
                 {
                     self.finish_presenter_rename(&block, &label, &r.scope);
                 }
-                #[cfg(not(any(test, feature = "terminal-bench")))]
-                let _ = label;
                 self.surface.focus.focus(window, cx);
                 self.redraw_entered_stage(cx);
             }

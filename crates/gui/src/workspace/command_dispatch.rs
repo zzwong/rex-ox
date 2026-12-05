@@ -128,6 +128,8 @@ pub enum Command {
     MoveTab(bool),
     /// Transfer the current tab to a session in a new workspace window.
     MoveTabToNewWindow,
+    ShowTabWindow(Option<String>),
+    RestoreTabWindow(Option<String>),
     FloatTab(Option<String>),
     CloseOtherTabs,
     /// Mute or unmute a tab: the one named, or the one in front.
@@ -591,6 +593,18 @@ impl Workspace {
             Command::DismissNotice => return self.dismiss_toast(cx),
             Command::MoveTabToNewWindow => {
                 return self.move_active_tab_to_new_window(gpui_linux::x11_user_event_time(), cx);
+            }
+            cmd @ (Command::ShowTabWindow(_) | Command::RestoreTabWindow(_)) => {
+                let result = match cmd {
+                    Command::ShowTabWindow(tab) => self.show_tab_window(tab.as_deref(), cx),
+                    Command::RestoreTabWindow(tab) => self.restore_tab_window(tab.as_deref(), cx),
+                    _ => unreachable!(),
+                };
+                if let Err(message) = result {
+                    self.toast(message, false);
+                    cx.notify();
+                }
+                return;
             }
             Command::FloatTab(tab) => return self.float_tab(tab.as_deref(), cx),
             Command::Onboarding => {

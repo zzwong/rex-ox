@@ -270,7 +270,7 @@ fn same_id_undo_needs_attach_before_reviving_the_shown_view() {
                 Msg::UndoFinished {
                     connection,
                     navigation: ws.navigation,
-                    outcome: UndoOutcome::Restored(session.clone()),
+                    outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
                     settled: watch::channel(()).0,
                 },
                 cx,
@@ -321,7 +321,7 @@ fn pending_same_socket_undo_reply_must_not_revive_a_second_destroy() {
                 Msg::UndoFinished {
                     connection,
                     navigation: ws.navigation,
-                    outcome: UndoOutcome::Restored(session.clone()),
+                    outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
                     settled: watch::channel(()).0,
                 },
                 cx,
@@ -392,7 +392,7 @@ fn refuse_attach_after_undo(
         Msg::UndoFinished {
             connection: 1,
             navigation: ws.navigation,
-            outcome: UndoOutcome::Restored(session.clone()),
+            outcome: UndoOutcome::Restored { session: session.clone(), tab: None },
             settled: watch::channel(()).0,
         },
         cx,

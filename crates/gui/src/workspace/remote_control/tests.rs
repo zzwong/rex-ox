@@ -3,7 +3,7 @@ use crate::workspace::tests::{
     TestPeer, accept_test_peer, connect_test_peer, focused_pane_view, open_test_workspace, test_control_peer,
     with_test_clipboard_workspace,
 };
-use futures::StreamExt;
+use futures::{SinkExt, StreamExt};
 use std::path::{Path, PathBuf};
 use tokio::runtime::Runtime;
 
@@ -125,13 +125,15 @@ fn reconnect_peer(rt: &Runtime) -> (Control, u64, TestPeer) {
     })
 }
 
-fn zoomed(rt: &Runtime, peer: &mut TestPeer, call_id: &str) {
+fn zoomed(rt: &Runtime, peer: &mut TestPeer, call_id: &str) -> Value {
     let mut requests = [receive(rt, peer), receive(rt, peer)];
     requests.sort_by(|a, b| a["method"].as_str().cmp(&b["method"].as_str()));
     assert_eq!(requests[0]["method"], "client.reply");
     assert_eq!(requests[0]["payload"], json!({"call_id": call_id, "result": null}));
     assert_eq!(requests[1]["method"], "session.zoom_block");
     assert_eq!(requests[1]["payload"], json!({"session_id":"s1", "block_id":"b1"}));
+    let [_, zoom] = requests;
+    zoom
 }
 
 fn grant_fixture() -> (PathBuf, Settings, HostIdentity) {
@@ -246,10 +248,15 @@ fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
                         main["focused_block_id"] = json!("main-pane");
                         main["layers"][0]["layout"] = json!({"block_id":"main-pane"});
                         main["layers"][0]["blocks"][0]["block_id"] = json!("main-pane");
-                        view["windows"].as_array_mut().unwrap().push(main);
+                        let mut hidden = main.clone();
+                        hidden["window_id"] = json!("hidden");
+                        hidden["focused_block_id"] = json!("hidden-pane");
+                        hidden["layers"][0]["layout"] = json!({"block_id":"hidden-pane"});
+                        hidden["layers"][0]["blocks"][0]["block_id"] = json!("hidden-pane");
+                        view["windows"].as_array_mut().unwrap().extend([main, hidden]);
                         view["active_window_id"] = json!("main");
                         super::super::tests::show_test_snapshot(ws, view);
-                        for pane in ["b1", "main-pane"] {
+                        for pane in ["b1", "main-pane", "hidden-pane"] {
                             super::super::tests::seed_test_terminal_follower(ws, pane);
                         }
                         let (tx, rx) = ordered_queue::channel();
@@ -267,7 +274,11 @@ fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
                 presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
                 owner
                     .update(cx, |ws, _, cx| {
-                        for (id, action) in [("implicit-pane", "pane.zoom"), ("implicit-tab", "client.tab.close")] {
+                        for (id, action) in [
+                            ("implicit-pane", "pane.zoom"),
+                            ("implicit-tab", "client.tab.close"),
+                            ("implicit-show", crate::commands::SHOW_TAB_WINDOW_ACTION),
+                        ] {
                             ws.perform_requested(
                                 ws.accepted_epoch(),
                                 &json!({"call_id":id,"action":action,"session_id":"s1"}),
@@ -280,9 +291,51 @@ fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
             });
             reply_only(&rt, &mut peer, "implicit-pane", "refused");
             reply_only(&rt, &mut peer, "implicit-tab", "refused");
-            zoomed(&rt, &mut peer, "addressed");
+            reply_only(&rt, &mut peer, "implicit-show", "refused");
+            let shown = zoomed(&rt, &mut peer, "addressed");
+            rt.block_on(peer.send(tokio_tungstenite::tungstenite::Message::text(
+                json!({"type":"response", "id":shown["id"], "seq":0, "payload":{"revision":2}}).to_string(),
+            )))
+            .unwrap();
             let extra = rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await });
             assert!(extra.is_err(), "unexpected frame after one addressed dispatch: {extra:?}");
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let refusal = |ws: &Workspace, request: Value| {
+                            ws.remote_plan(&request, &settings, false, None).err().map(|why| why.code)
+                        };
+                        let rename = refusal(ws, json!({"action":"client.tab.rename", "session_id":"s1"}));
+                        let hidden = ws
+                            .perform(
+                                Plan::Command { command: Command::Zoom, block: Some("hidden-pane".into()) },
+                                window,
+                                cx,
+                            )
+                            .err()
+                            .map(|why| why.code);
+                        ws.perform(
+                            Plan::Command { command: Command::Zoom, block: Some("main-pane".into()) },
+                            window,
+                            cx,
+                        )
+                        .unwrap();
+                        ws.restore_tab_window(Some("w1"), cx).unwrap();
+                        let implicit_key = json!({"action":"pane.send_key", "session_id":"s1", "args":{"key":"a"}});
+                        let restoring = ws.remote_plan(&implicit_key, &settings, false, None).err();
+                        assert!(restoring.as_ref().is_some_and(|why| why.message.contains("restored tab")));
+                        let restoring = restoring.map(|why| why.code);
+                        assert_eq!(
+                            [rename, hidden, restoring],
+                            [Some(Code::Refused); 3],
+                            "relative rename, hidden target, relative input during Restore"
+                        );
+                    })
+                    .unwrap()
+            });
+            let main = receive(&rt, &mut peer);
+            assert_eq!(main["method"], "session.zoom_block");
+            assert_eq!(main["payload"]["block_id"], "main-pane");
             let source = settings.remote_control_source(LOCAL, LOCAL).unwrap();
             Settings::set_remote_control_grant(&path, &source, false).unwrap();
             app.update(|cx| {

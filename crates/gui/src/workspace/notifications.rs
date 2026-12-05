@@ -169,7 +169,6 @@ impl Workspace {
 
     fn activity_focus(&self, cx: &Context<Self>) -> crate::notify::ActivityFocus {
         use crate::notify::ActivityFocus;
-        #[cfg(any(test, feature = "terminal-bench"))]
         if self.active_presenter_token(cx).is_some() {
             return ActivityFocus::ReceivingWindow;
         }

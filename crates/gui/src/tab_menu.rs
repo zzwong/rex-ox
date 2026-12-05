@@ -7,6 +7,7 @@ use gpui_kit::{assets::IconName, prelude::*, *};
 use rex_core::{session, view::SessionView};
 
 use crate::{
+    commands::{RESTORE_TAB_WINDOW, SHOW_TAB_WINDOW},
     icons,
     palette::Mode,
     popover::{self, Reveal},
@@ -79,6 +80,7 @@ pub struct TabMenu {
     /// frame.
     width: Option<f32>,
     float_reason: Option<&'static str>,
+    presentation: TabPresentation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub enum Item {
     MoveLeft,
     MoveRight,
     MoveToNewWindow,
+    ShowInOwnWindow,
+    RestoreToThisWindow,
     Float,
     MoveIntoCurrent,
     Mute,
@@ -217,6 +221,19 @@ fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_wi
     list
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TabPresentation {
+    show_reason: Option<&'static str>,
+    can_restore: bool,
+}
+
+impl TabPresentation {
+    fn rows(self) -> impl Iterator<Item = Row> {
+        std::iter::once(Some((Item::ShowInOwnWindow, self.show_reason.is_none())))
+            .chain(self.can_restore.then_some(Some((Item::RestoreToThisWindow, true))))
+    }
+}
+
 struct MenuRows {
     items: Items,
     labels: Labels,
@@ -229,6 +246,7 @@ enum Labels {
         muted: bool,
         unavailable: Option<TabMoveUnavailable>,
         float_reason: Option<&'static str>,
+        presentation: TabPresentation,
     },
     Session {
         ask: bool,
@@ -253,6 +271,8 @@ fn tab_row(place: Place, item: Item, muted: bool, confirm: bool, others: usize) 
         Item::MoveLeft => (up.to_owned(), IconName::SquareArrowUp),
         Item::MoveRight => (down.to_owned(), IconName::SquareArrowDown),
         Item::MoveToNewWindow => ("Move Tab to New Window".to_owned(), IconName::ExternalLink),
+        Item::ShowInOwnWindow => (SHOW_TAB_WINDOW.to_owned(), IconName::AppWindow),
+        Item::RestoreToThisWindow => (RESTORE_TAB_WINDOW.to_owned(), IconName::ArrowLeft),
         Item::Float => ("Float Tab".to_owned(), IconName::Layers2),
         Item::MoveIntoCurrent => ("Move into Current Tab".to_owned(), IconName::SquareSplitHorizontal),
         Item::Mute if muted => ("Unmute Tab".to_owned(), IconName::Bell),
@@ -303,9 +323,11 @@ fn tab_hint(own_session: bool, item: Item, keys: &crate::keybind::Keymap) -> Opt
         Item::Unread | Item::Read => Command::MarkTabUnread(None),
         Item::CloseOthers => Command::CloseOtherTabs,
         Item::Close => Command::CloseCurrentTab,
+        Item::RestoreToThisWindow => Command::RestoreTabWindow(None),
         // A key can't name the tab these act on.
         Item::Go
         | Item::MoveToNewWindow
+        | Item::ShowInOwnWindow
         | Item::Float
         | Item::MoveIntoCurrent
         | Item::NewTab
@@ -515,6 +537,7 @@ impl Workspace {
             prior_focus,
             width: None,
             float_reason: None,
+            presentation: TabPresentation::default(),
         });
         if self.was_destroyed() {
             self.retire_tab_menu();
@@ -629,7 +652,7 @@ impl Workspace {
                 self.close_activity(window, cx);
             }
             self.close_tab_menu_restoring_focus(cx);
-            if matches!(item, Item::MoveToNewWindow | Item::Float) {
+            if matches!(item, Item::MoveToNewWindow | Item::ShowInOwnWindow | Item::RestoreToThisWindow | Item::Float) {
                 return;
             }
             if item == Item::Close {
@@ -666,6 +689,8 @@ impl Workspace {
                     self.move_tab_to_new_window(id, gpui_linux::x11_user_event_time(), cx);
                 }
             }
+            Item::ShowInOwnWindow => self.command(Command::ShowTabWindow(Some(id)), cx),
+            Item::RestoreToThisWindow => self.command(Command::RestoreTabWindow(Some(id)), cx),
             Item::Float => self.command(Command::FloatTab(Some(id)), cx),
             Item::MoveIntoCurrent => self.command(Command::MoveIntoCurrentTab(id), cx),
             Item::CloseOthers => {
@@ -821,7 +846,14 @@ impl Workspace {
             let others = tabs.len().saturating_sub(1);
             return tabs.iter().any(|t| t.id == id).then(|| MenuRows {
                 items: other_items(marked),
-                labels: Labels::Tab { other, others, muted, unavailable: None, float_reason: None },
+                labels: Labels::Tab {
+                    other,
+                    others,
+                    muted,
+                    unavailable: None,
+                    float_reason: None,
+                    presentation: TabPresentation::default(),
+                },
             });
         }
         let view = self.snapshot();
@@ -831,9 +863,16 @@ impl Workspace {
         let float_reason = self.can_float_tab(Some(id)).err();
         // A tab can only hand its panes to a different tab in front.
         let into_current = self.main_tab_id().is_some_and(|w| w != id);
+        let presentation = TabPresentation {
+            show_reason: self.tab_to_show_in_window(Some(id)).err(),
+            can_restore: self.tab_window_to_restore(Some(id)).is_some(),
+        };
+        let mut rows = items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none());
+        let before_float = rows.iter().position(|row| matches!(row, Some((Item::Float, _)))).unwrap();
+        rows.splice(before_float..before_float, presentation.rows());
         Some(MenuRows {
-            items: items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none()),
-            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason },
+            items: rows,
+            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason, presentation },
         })
     }
 
@@ -881,9 +920,10 @@ impl Workspace {
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
         let confirmation = match labels {
-            Labels::Tab { float_reason, .. } => {
-                if m.float_reason != float_reason {
+            Labels::Tab { float_reason, presentation, .. } => {
+                if m.float_reason != float_reason || m.presentation != presentation {
                     m.float_reason = float_reason;
+                    m.presentation = presentation;
                     m.width = None;
                 }
                 Item::CloseOthers
@@ -895,11 +935,12 @@ impl Workspace {
         };
         let (place, confirming, keys) = (m.place, m.confirming, &self.keys);
         let row = |item: Item| match labels {
-            Labels::Tab { other, others, muted, unavailable, float_reason } => {
+            Labels::Tab { other, others, muted, unavailable, float_reason, presentation } => {
                 let mut text = tab_row(place, item, muted, confirming, others);
                 let reason = match item {
                     Item::MoveToNewWindow => unavailable.map(TabMoveUnavailable::message),
                     Item::Float => float_reason,
+                    Item::ShowInOwnWindow => presentation.show_reason,
                     _ => None,
                 };
                 text.hint = reason.map(str::to_owned).or_else(|| tab_hint(!other, item, keys));
@@ -931,7 +972,7 @@ fn row_width(text: &RowText, shape: &mut impl FnMut(&str, f32) -> f32) -> f32 {
 }
 
 /// The card's width: the widest row, at least `WIDTH`, and `REASON_WIDTH` when
-/// a move row explains itself. A window narrower than its edge margin allows
+/// a disabled row explains itself. A window narrower than its edge margin allows
 /// caps it, and only then does a row's label truncate.
 fn menu_width(
     rows: &[RowText],
@@ -995,7 +1036,9 @@ fn menu_card(
     let width = match *width {
         Some(width) => width,
         None => {
-            let has_reason = [Item::MoveToNewWindow, Item::Float].into_iter().any(|i| list.contains(&Some((i, false))));
+            let has_reason = [Item::MoveToNewWindow, Item::Float, Item::ShowInOwnWindow]
+                .into_iter()
+                .any(|i| list.contains(&Some((i, false))));
             let rows: Vec<RowText> = list.iter().flatten().map(|(item, _)| text(*item)).collect();
             let measured = menu_width(&rows, has_reason, viewport, |text, size| {
                 crate::toolbar::text_width(window, text, size, FontWeight::NORMAL)
@@ -1043,7 +1086,12 @@ fn menu_card(
                     .text_color(if enabled { alpha(theme.muted, 0.9) } else { color(theme.muted) })
                     .child(h)
             }));
-        let row = if item == Item::Float { crate::bounds::watching(row, "tab-menu-float") } else { row };
+        let row = match item {
+            Item::Float => crate::bounds::watching(row, "tab-menu-float"),
+            Item::ShowInOwnWindow => crate::bounds::watching(row, "tab-menu-show-window"),
+            Item::RestoreToThisWindow => crate::bounds::watching(row, "tab-menu-restore-window"),
+            _ => row,
+        };
         if !enabled {
             return row.into_any_element();
         }

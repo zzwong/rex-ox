@@ -156,7 +156,6 @@ impl Workspace {
 
     fn accept_clipboard_write(&mut self, block: &str, window: &Window, cx: &mut Context<Self>) -> Option<Presenter> {
         // A native chooser takes activation; an unanswered request need not have a window.
-        #[cfg(any(test, feature = "terminal-bench"))]
         if let Some(token) = self.active_presenter_token(cx) {
             return (self.presenter_input_block(token) == Some(block)
                 && !self.was_destroyed()

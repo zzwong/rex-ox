@@ -340,7 +340,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn retain_addressed_main_keys(&mut self) {
         // Keep the original address until key-up, even if the key can no longer be repeated.
         self.surface.held_terminal_keys.retain(|_, key| key.surface.is_some());

@@ -41,7 +41,6 @@ pub(super) enum Ordered {
         ignore_missing: bool,
         error_notice: Option<&'static str>,
     },
-    #[cfg(any(test, feature = "terminal-bench"))]
     PostRestoreView {
         token: super::PresenterToken,
         connection: u64,
@@ -266,7 +265,6 @@ impl OrderedTx {
         self.queue.lock().unwrap().focus_route.clone()
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn invalidate_focus_route(&self) {
         let mut queue = self.queue.lock().unwrap();
         let retired = std::mem::take(&mut queue.focus_route);
@@ -620,7 +618,6 @@ pub(super) async fn run_ordered(
                 }
                 (method.to_owned(), result, report)
             }
-            #[cfg(any(test, feature = "terminal-bench"))]
             Ordered::PostRestoreView { token, connection, session } => {
                 // Read after the ordered mutations, not from a view already in flight at Restore.
                 let view = worker

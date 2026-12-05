@@ -9,6 +9,7 @@ launch is source only; older entries describe development before that launch.
 
 - Click a localhost link in a remote terminal to forward the port and open it on this computer.
 - Drop up to 16 files onto a local or remote terminal pane to insert their paths without pressing Enter. Drops that include a folder still ask before copying to a remote pane's folder.
+- Show a tab in its own window from the tab menu or palette, and restore it without moving the tab or closing its programs.
 - Use Float Tab from the tab menu or palette to move a tab into a floating card without restarting its programs. A split tab keeps its panes and layout together. If the move stops partway, the app reports how many panes moved.
 - New windows, splits, and floats in rex-tui start in the focused shell's working directory when Rex can report it.
 - Rex shows desktop notifications in Flatpak without extra permissions. Click an alert to go to its pane while Rex is running (#1222).

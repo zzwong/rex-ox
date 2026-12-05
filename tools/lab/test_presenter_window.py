@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
+from presenter_public import PublicTabLab
 from presenter_sizing import exact_requests, resize_requests
 from presenter_window import (LiveLab, PresenterLab, check_bytes, compare, marker_windows, palette_frames,
                               raised_windows, read_frames)
@@ -130,6 +131,18 @@ class PresenterWindowTests(unittest.TestCase):
             app.windows = lambda: []
             app.retired()
             self.assertEqual(len(waits), 2, "native retirement is not a Restore admission")
+
+    def test_public_window_identity_survives_suspension_but_rejects_duplicates(self):
+        app = object.__new__(PublicTabLab)
+        app.child = SimpleNamespace(pid=8)
+        rows = [(1, 8, "Rex", False), (2, 7, "Other — Tab Window", False)]
+        app.windows = lambda: rows
+        self.assertIsNone(app.find_presenter())
+        rows.append((3, 8, "Lab Presented — Tab Window — Reconnecting…", False))
+        self.assertEqual(app.find_presenter(), 3)
+        rows.append((4, 8, "Lab Main — Tab Window", False))
+        with self.assertRaisesRegex(ProbeFailure, "more than one tab window"):
+            app.find_presenter()
 
     def test_group_raise_distinguishes_a_single_surface_from_both_windows(self):
         group = {1, 2}

@@ -1135,9 +1135,8 @@ fn undo_close_after_floating_still_restores_the_earlier_close() {
             Some("previously-closed".into())
         );
         f.reply(undo, restored);
-        assert!(
-            matches!(f.next(), Msg::UndoFinished { outcome: UndoOutcome::Restored(session), .. } if session == SESSION)
-        );
+        assert!(matches!(f.next(), Msg::UndoFinished { outcome: UndoOutcome::RestoredPane { session, block }, .. }
+                if session == SESSION && block == "previously-closed"));
         f.quiet();
         f.close(app);
     });

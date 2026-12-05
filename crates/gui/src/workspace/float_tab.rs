@@ -744,6 +744,9 @@ impl Workspace {
     }
 
     fn plan_float_tab(&self, source: Option<&str>) -> Result<Plan, &'static str> {
+        if source.or_else(|| self.main_tab_id()).is_some_and(|tab| self.presented_tab(tab).is_some()) {
+            return Err("Restore the tab to this window first.");
+        }
         let connection = self.accepted_epoch();
         if self.float_tab.running.is_some() {
             return Err("Another tab is already being floated.");

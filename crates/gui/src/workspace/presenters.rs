@@ -1,10 +1,5 @@
 //! Local window assignments; the server's admitted view still owns the layout.
 
-#![cfg_attr(
-    not(any(test, feature = "terminal-bench")),
-    expect(dead_code, reason = "Presenter ownership has no normal-build consumers yet.")
-)]
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rex_core::{server::canonical_address, view::SessionView};
@@ -15,7 +10,15 @@ use super::displayed::Displayed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Tab(String),
-    Layer { tab: String, layer: String, block: String },
+    #[cfg_attr(
+        not(any(test, feature = "terminal-bench")),
+        expect(dead_code, reason = "Only whole tabs have a public action.")
+    )]
+    Layer {
+        tab: String,
+        layer: String,
+        block: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -139,6 +142,12 @@ impl Presenters {
 
     pub(super) fn has_assignments(&self) -> bool {
         !self.assignments.is_empty()
+    }
+
+    pub(super) fn tab_window(&self, identity: &Identity) -> Option<Token> {
+        self.assignments.iter().find_map(|(&token, assignment)| {
+            (&assignment.identity == identity && matches!(assignment.scope, Scope::Tab(_))).then_some(token)
+        })
     }
 
     pub(super) fn keeps_main_tab(&self) -> bool {

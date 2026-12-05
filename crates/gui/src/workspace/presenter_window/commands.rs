@@ -1,6 +1,6 @@
 //! Shortcuts in a presenter may only use addresses from that surface.
 
-use gpui_kit::{AnyElement, Context, KeyDownEvent, Window};
+use gpui_kit::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
 use rex_core::session::create::Direction;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -94,8 +94,13 @@ impl PresenterWindow {
     pub(super) fn shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(owner) = self.owner.upgrade() else { return true };
         let key = SurfaceKey::Presenter(self.token);
+        let mut restore = false;
         let used = owner.update(cx, |ws, cx| {
             let binding = self.shortcuts.resolve(ws, ev);
+            if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
+                restore = matches!(ws.presenters.scope(self.token), Some(super::Scope::Tab(id)) if tab.as_ref().is_none_or(|tab| tab == id));
+                return true;
+            }
             let allow_image = matches!(binding, PressBinding::Command(Command::Paste))
                 && ws.paste_key_intent(KeyPress::new(&ev.keystroke, keys::current_physical()).as_ref())
                     == crate::workspace::SwitchIntent::Chosen;
@@ -114,7 +119,9 @@ impl PresenterWindow {
             })
             .unwrap_or(true)
         });
-        if used {
+        if restore {
+            self.restore(window, cx);
+        } else if used {
             cx.notify();
         }
         used
@@ -142,10 +149,19 @@ impl Workspace {
             }
             return;
         };
-        if cmd == Command::CloseCurrentTab {
-            self.close_ordered("session.close_window", json!({"session_id": self.shown_id(), "window_id":tab}));
-            cx.notify();
-            return;
+        match cmd {
+            Command::CloseCurrentTab | Command::CloseSession => {
+                let Some(connection) = self.presented_close_connection(token, tab) else { return };
+                let (session, tab) = (self.shown_id().to_owned(), tab.to_owned());
+                if cmd == Command::CloseSession {
+                    self.close_session_from_presenter(session, tab, connection);
+                } else {
+                    self.queue_presented_tab_close(&session, &tab, connection);
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
         }
         let Some(target) = target.or_else(|| self.presenter_command_target(token)) else { return };
         let block = target.block.as_str();
@@ -193,7 +209,7 @@ impl Workspace {
                 }
             }
             Command::ClosePane => {
-                self.close_ordered("block.close", json!({"session_id": session, "block_id": block}));
+                self.queue_tab_window_pane_close(target.connection, block);
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(mut term) = self.terminals.present(block) else { return };
@@ -387,9 +403,21 @@ impl Workspace {
         // The stage is inside the presenter title strip, not the workspace chrome.
         let origin = stage.origin - gpui_kit::point(gpui_kit::px(self.gap()), gpui_kit::px(self.gap()));
         let mut animating = false;
+        let reselect = self.surface.presenter_pane_focus.as_ref().filter(|focus| focus.needs_reselection).map(|_| {
+            div()
+                .absolute()
+                .bottom(px(8.))
+                .left(px(8.))
+                .p(px(6.))
+                .rounded(px(4.))
+                .bg(crate::theme::color(theme.raised))
+                .child("Select a pane to resume typing.")
+                .into_any_element()
+        });
         self.pane_rename_overlay(&theme, origin, stage.size, cx)
             .into_iter()
             .chain(self.find_overlay(&theme, origin, std::time::Instant::now(), &mut animating, stage.size, cx))
+            .chain(reselect)
             .collect()
     }
 

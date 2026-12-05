@@ -168,6 +168,7 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
         | Run::TabUnread
         | Run::GoToTab
         | Run::MoveIntoCurrentTab
+        | Run::TabWindow { .. }
         | Run::ChangeTheme
         | Run::ImportTheme
         | Run::SwitchAppearance => {
@@ -178,7 +179,11 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
                 return Err(Refusal::new(Code::Internal, format!("{name} has no command for those arguments.")));
             };
             match &command {
-                Command::MuteTab { window, .. } => check_attention_target(shown, window.as_ref(), None)?,
+                Command::MuteTab { window, .. }
+                | Command::ShowTabWindow(window)
+                | Command::RestoreTabWindow(window) => {
+                    check_attention_target(shown, window.as_ref(), None)?;
+                }
                 Command::TabUnread { window, block, .. } => {
                     check_attention_target(shown, window.as_ref(), block.as_ref())?;
                 }
@@ -955,6 +960,24 @@ mod tests {
             shown_and_check(json!({"action": action, "args": {"window_id": "w2"}})),
             refusal(Code::Refused, "client.tab.float takes no arguments.")
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn tab_window_actions_are_scoped_to_the_shown_session() {
+        use crate::commands::{RESTORE_TAB_WINDOW_ACTION, SHOW_TAB_WINDOW_ACTION};
+        for (action, command) in [
+            (SHOW_TAB_WINDOW_ACTION, Command::ShowTabWindow(Some("w2".into()))),
+            (RESTORE_TAB_WINDOW_ACTION, Command::RestoreTabWindow(Some("w2".into()))),
+        ] {
+            assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);
+            assert_eq!(
+                shown_and_check(json!({"action":action,"session_id":"s1","block_id":"b9","args":{"window_id":"w2"}})),
+                run(command, None)
+            );
+            assert!(foreign(action, "s2", "b9").is_err());
+            assert!(shown_and_check(json!({"action":action,"args":{"window_id":"w3"}})).is_err());
+            assert!(shown_and_check(json!({"action":action,"args":{"window_id":""}})).is_err());
+        }
     }
 
     #[::core::prelude::v1::test]

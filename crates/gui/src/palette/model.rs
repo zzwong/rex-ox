@@ -88,18 +88,16 @@ pub(super) enum Line {
 /// The lines for `shown`, with typed groups ordered by their best match.
 pub(super) fn grouped(items: &[Item], shown: &mut [(usize, Match)], typed: bool) -> Vec<Line> {
     let heading = |i: usize| items[i].group.heading(typed);
-    if typed {
-        // The first hit determines the group's order. The stable sort keeps
-        // the title hits before the fallback hits within each group.
-        let mut order = Vec::new();
-        for (i, _) in shown.iter() {
-            let h = heading(*i);
-            if !order.contains(&h) {
-                order.push(h);
-            }
+    // The first row determines the group's position, even when a later
+    // registry entry belongs to an earlier group. Keep rank within each group.
+    let mut order = Vec::new();
+    for (i, _) in shown.iter() {
+        let h = heading(*i);
+        if !order.contains(&h) {
+            order.push(h);
         }
-        shown.sort_by_key(|(i, _)| order.iter().position(|h| *h == heading(*i)));
     }
+    shown.sort_by_key(|(i, _)| order.iter().position(|h| *h == heading(*i)));
     headed_lines(shown, heading)
 }
 

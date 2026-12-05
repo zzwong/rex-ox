@@ -1,13 +1,10 @@
 //! Desktop windows for local presenter assignments, without a second workspace or transport.
 
-#[cfg(any(test, feature = "terminal-bench"))]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use gpui_kit::{App, Context, FocusHandle, WeakEntity, Window};
-#[cfg(any(test, feature = "terminal-bench"))]
 use gpui_kit::{prelude::*, *};
 
-#[cfg(any(test, feature = "terminal-bench"))]
 use super::{
     Msg, SurfaceKey,
     keyboard::{EmptyPreedit, TypedBy},
@@ -15,37 +12,30 @@ use super::{
     terminal_keys::{self, HeldKeys},
 };
 use super::{PresenterToken, Workspace};
-#[cfg(any(test, feature = "terminal-bench"))]
 use crate::keys::{self, Route};
-#[cfg(any(test, feature = "terminal-bench"))]
 use crate::{
     chrome,
     theme::{Theme, color},
 };
-#[cfg(any(test, feature = "terminal-bench"))]
 use rex_core::input::PhysicalKey;
-#[cfg(any(test, feature = "terminal-bench"))]
 use std::ops::Range;
-#[cfg(any(test, feature = "terminal-bench"))]
 use surface_target::SurfaceTarget;
 
-#[cfg(any(test, feature = "terminal-bench"))]
+mod close_guards;
 mod commands;
+pub(crate) use close_guards::CloseTicket;
 #[path = "surface_target.rs"]
 pub(super) mod surface_target;
 
 pub(super) struct PostRestore {
-    #[cfg(any(test, feature = "terminal-bench"))]
     token: PresenterToken,
     connection: u64,
     session: String,
     // The read is ordered after any presenter work queued before retirement.
     fence: Option<u64>,
-    #[cfg(any(test, feature = "terminal-bench"))]
     read: RestoreRead,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RestoreRead {
     Initial,
@@ -54,29 +44,27 @@ enum RestoreRead {
     Refreshing,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 const MIN_WIDTH: f32 = 460.0;
-#[cfg(any(test, feature = "terminal-bench"))]
 const MIN_HEIGHT: f32 = chrome::TITLE_H + 60.0;
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
-    closing_tabs: BTreeSet<Token>,
+    closes: close_guards::CloseGuards,
     pending_focus: BTreeMap<Token, commands::PendingFocus>,
     close_focus: FocusHandle,
+    used_close_focus: bool,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl Windows {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
             handles: BTreeMap::new(),
             hinted: false,
-            closing_tabs: BTreeSet::new(),
+            closes: close_guards::CloseGuards::default(),
             pending_focus: BTreeMap::new(),
             close_focus: cx.focus_handle(),
+            used_close_focus: false,
         }
     }
 
@@ -101,7 +89,6 @@ impl Windows {
 
     pub(super) fn reconcile(&mut self, retire: Vec<Token>, assignments: &Presenters, cx: &mut App) {
         for token in retire {
-            self.closing_tabs.remove(&token);
             self.pending_focus.remove(&token);
             if let Some(handle) = self.handles.remove(&token) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -128,7 +115,6 @@ impl Windows {
 
     pub(super) fn retire_all(&mut self, cx: &mut App) {
         // Include windows already retired by the model but awaiting their native close.
-        self.closing_tabs.clear();
         self.pending_focus.clear();
         for (_, handle) in std::mem::take(&mut self.handles) {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -136,17 +122,12 @@ impl Windows {
     }
 
     fn window_closed(&mut self, assignments: &mut Presenters, token: Token) -> bool {
-        self.closing_tabs.remove(&token);
         self.pending_focus.remove(&token);
         self.handles.remove(&token);
         !assignments.on_window_closed_or_restored(token).is_empty()
     }
 }
 
-#[cfg_attr(
-    not(any(test, feature = "terminal-bench")),
-    expect(dead_code, reason = "Transitions have no native effects in normal builds.")
-)]
 pub(super) enum Transition {
     Bootstrap,
     Switched { different_session: bool },
@@ -157,9 +138,6 @@ pub(super) enum Transition {
 }
 
 pub(super) fn retire_closed_workspace(workspace: WeakEntity<Workspace>, cx: &mut App) {
-    #[cfg(not(any(test, feature = "terminal-bench")))]
-    let _ = (workspace, cx);
-    #[cfg(any(test, feature = "terminal-bench"))]
     crate::closing::retire_closed_workspace_presenters(workspace, cx);
 }
 
@@ -182,11 +160,7 @@ impl Workspace {
                 let blocks =
                     if hit.float { self.surface.placement.layer_blocks(&hit.key) } else { vec![block.clone()] };
                 for pane in blocks.into_iter().filter(|pane| self.pointer_pane_current(pane)).collect::<Vec<_>>() {
-                    self.queue_undoable_close(
-                        target.connection,
-                        "block.close",
-                        json!({"session_id": session, "block_id": pane}),
-                    );
+                    self.queue_tab_window_pane_close(target.connection, &pane);
                 }
                 return;
             }
@@ -216,15 +190,10 @@ impl Workspace {
     }
 
     pub(crate) fn presented_tab(&self, tab: &str) -> Option<PresenterToken> {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            self.presenters.assigned(&self.presenter_identity(), &Scope::Tab(tab.into()))
+        if !self.presenters.keeps_main_tab() {
+            return None;
         }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        {
-            let _ = tab;
-            None
-        }
+        self.presenters.assigned(&self.presenter_identity(), &Scope::Tab(tab.into()))
     }
 
     pub(crate) fn restore_presented_tab(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
@@ -232,21 +201,18 @@ impl Workspace {
     }
 
     pub(super) fn restore_presenter(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = (token, cx);
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            let retire = self.presenters.on_window_closed_or_restored(token);
-            if !retire.is_empty() {
-                self.presenter_closed(token);
-                self.reconcile_presenter_windows(retire, cx);
-                self.refresh_parked_frames();
-                cx.notify();
-            }
+        if let Some(handle) = self.presenter_windows.handles.get(&token) {
+            let _ = handle.update(cx, |presenter, _, _| presenter.release_held_keys(self));
+        }
+        let retire = self.presenters.on_window_closed_or_restored(token);
+        if !retire.is_empty() {
+            self.presenter_closed(token);
+            self.reconcile_presenter_windows(retire, cx);
+            self.refresh_parked_frames();
+            cx.notify();
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn native_presenter_closed(&mut self, token: Token) -> bool {
         let closed = self.presenter_windows.window_closed(&mut self.presenters, token);
         if closed {
@@ -255,17 +221,17 @@ impl Workspace {
         closed
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn presenter_closed(&mut self, token: Token) {
         self.reconcile_presenter_scope();
         self.sync_main_tab_shelf();
         self.guard_retired_stage(Some(token));
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn guard_retired_stage(&mut self, retired: Option<Token>) {
         let Some(token) = retired.filter(|_| !self.has_presenter_windows()) else { return };
-        let connection = self.accepted_epoch();
+        // Fence the attachment that lent the tab, not a replacement socket
+        // that has yet to reattach. Its admitted view supersedes this fence.
+        let connection = self.last_direct_epoch();
         let session = self.shown_id().to_owned();
         self.post_restore = Some(PostRestore { token, connection, session, fence: None, read: RestoreRead::Initial });
         self.reset_main_key_capture();
@@ -273,7 +239,6 @@ impl Workspace {
         self.read_post_restore(RestoreRead::Initial);
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn read_post_restore(&mut self, attempt: RestoreRead) {
         let Some(guard) = &self.post_restore else { return };
         let (token, connection, session) = (guard.token, guard.connection, guard.session.clone());
@@ -286,7 +251,6 @@ impl Workspace {
         self.post_restore.as_mut().unwrap().read = if queued { attempt } else { RestoreRead::NeedsRefresh };
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn refresh_post_restore(&mut self, token: Token, cx: &mut Context<Self>) {
         if self
             .post_restore
@@ -298,11 +262,10 @@ impl Workspace {
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(crate) fn post_restore_notice(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let guard = self.post_restore.as_ref().filter(|guard| guard.session == self.shown_id())?;
         let label = match guard.read {
-            RestoreRead::NeedsRefresh => "Input is paused. Rex could not confirm the active tab after Restore.",
+            RestoreRead::NeedsRefresh => "Input is paused. Select Refresh to check which tab is active.",
             RestoreRead::Refreshing => "Input is paused while Rex checks the active tab.",
             _ => return None,
         };
@@ -330,14 +293,12 @@ impl Workspace {
         )
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn reset_main_key_capture(&mut self) {
         self.surface.typed_by = None;
         self.surface.marked_text = None;
         self.surface.empty_preedit = EmptyPreedit::Idle;
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn post_restore_view(
         &mut self,
         token: Token,
@@ -392,7 +353,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn reconcile_presenter_scope(&mut self) {
         if !self.presenters.keeps_main_tab() {
             self.surface.selected_tab = None;
@@ -404,30 +364,19 @@ impl Workspace {
     }
 
     pub(crate) fn presented_tab_close_pending(&self, token: PresenterToken) -> bool {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            self.presenter_windows.closing_tabs.contains(&token)
-        }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        {
-            let _ = token;
-            false
-        }
+        matches!(self.presenters.scope(token), Some(Scope::Tab(tab))
+            if self.presenter_windows.closes.tab_pending(self.endpoint(), self.shown_id(), tab))
     }
 
     pub(crate) fn presented_tab_close_enabled(&self, token: PresenterToken) -> bool {
-        !self.presented_tab_close_pending(token) && self.close_connection().is_some()
+        matches!(self.presenters.scope(token), Some(Scope::Tab(tab))
+            if !self.presented_tab_close_pending(token) && self.presented_close_connection(token, tab).is_some())
     }
 
     pub(crate) fn presented_close_focus(&self) -> Option<&FocusHandle> {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            Some(&self.presenter_windows.close_focus)
-        }
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        {
-            None
-        }
+        // The last loan may have ended while this handle still owns focus in Main.
+        (self.presenters.keeps_main_tab() || self.presenter_windows.used_close_focus)
+            .then_some(&self.presenter_windows.close_focus)
     }
 
     pub(super) fn presented_stage_tab_key(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -446,11 +395,8 @@ impl Workspace {
         true
     }
 
-    pub(super) fn presented_close_failed(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = (token, cx);
-        #[cfg(any(test, feature = "terminal-bench"))]
-        if self.presenter_windows.closing_tabs.remove(&token) {
+    pub(super) fn presented_close_settled(&mut self, ticket: CloseTicket, cx: &mut Context<Self>) {
+        if self.presenter_windows.closes.settle(ticket) {
             cx.notify();
         }
     }
@@ -460,44 +406,71 @@ impl Workspace {
     }
 
     pub(crate) fn close_presented_tab(&mut self, tab: &str, token: PresenterToken, cx: &mut Context<Self>) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = (tab, token, cx);
-        #[cfg(any(test, feature = "terminal-bench"))]
+        // A close click painted for an old assignment must not close a restored tab.
+        if self.main_tab_id() == Some(tab)
+            && self.presented_tab(tab) == Some(token)
+            && self.presented_tab_close_enabled(token)
+            && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
         {
-            // A close click painted for an old assignment must not close a restored tab.
-            if self.main_tab_id() == Some(tab)
-                && self.presented_tab(tab) == Some(token)
-                && self.presented_tab_close_enabled(token)
-                && self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
-            {
-                self.close_ordered(
-                    "session.close_window",
-                    serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
-                );
-                cx.notify();
-            }
+            self.close_ordered(
+                "session.close_window",
+                serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
+            );
+            cx.notify();
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
-    pub(super) fn queue_presented_tab_close(&mut self, tab: &str, connection: u64) -> bool {
-        let Some(token) = self.presented_tab(tab) else { return false };
-        if !self.presenters.is_active() || self.presented_tab_close_pending(token) {
+    fn presented_close_connection(&self, token: Token, tab: &str) -> Option<u64> {
+        let connection = self.close_connection()?;
+        let view = self.snapshot();
+        (self.presenters.is_active()
+            && self.last_direct_epoch() == connection
+            && !self.was_destroyed()
+            && self.presenter_identity().matches_view(view)
+            && view.window(tab).is_some()
+            && self.presented_tab(tab) == Some(token))
+        .then_some(connection)
+    }
+
+    pub(super) fn queue_presented_tab_close(&mut self, session: &str, tab: &str, connection: u64) -> bool {
+        if self.presenter_windows.closes.tab_pending(self.endpoint(), session, tab) {
             return true;
         }
+        let Some(token) = (session == self.shown_id()).then(|| self.presented_tab(tab)).flatten() else { return false };
+        if self.presented_close_connection(token, tab) != Some(connection) {
+            return true;
+        }
+        let ticket = self.presenter_windows.closes.next_ticket();
         let close = crate::closing::UndoableClose::new(
             "session.close_window",
-            serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
+            serde_json::json!({"session_id": session, "window_id": tab}),
             connection,
         )
-        .for_presenter(token);
+        .for_presenter(ticket);
         if self.queue_close(close) {
-            self.presenter_windows.closing_tabs.insert(token);
+            let endpoint = self.endpoint().to_owned();
+            self.presenter_windows.closes.track_tab(ticket, &endpoint, session.into(), tab.into());
         }
         true
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
+    fn queue_tab_window_pane_close(&mut self, connection: u64, block: &str) {
+        let attachment = self.presenter_identity();
+        if self.presenter_windows.closes.pane_pending(&attachment, block) {
+            return;
+        }
+        let ticket = self.presenter_windows.closes.next_ticket();
+        let close = crate::closing::UndoableClose::new(
+            "block.close",
+            serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
+            connection,
+        )
+        .for_presenter(ticket);
+        if self.queue_close(close) {
+            self.presenter_windows.closes.track_pane(ticket, attachment, block.into());
+        }
+    }
+
     pub(super) fn queue_lent_pane_close(&mut self, block: &str, connection: u64) -> bool {
         let view = self.snapshot();
         if !self.has_presenter_windows() || view.window_of(block).and_then(|w| self.presented_tab(w.id()?)).is_none() {
@@ -513,62 +486,82 @@ impl Workspace {
         true
     }
 
+    fn reconcile_presenter_closes(&mut self) {
+        if self.presenter_windows.closes.has_pending() && self.last_direct_epoch() == self.accepted_epoch() {
+            let attachment = self.presenter_identity();
+            let endpoint = self.endpoint().to_owned();
+            self.presenter_windows.closes.admit(&endpoint, &attachment, self.displayed.snapshot());
+        }
+    }
+
+    pub(super) fn presented_pane_closed(&mut self, ticket: CloseTicket) {
+        self.presenter_windows.closes.pane_closed(ticket);
+        self.reconcile_presenter_closes();
+    }
+
     pub(super) fn presenters_view_installed(&mut self) {
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            let identity = self.presenter_identity();
-            let active = self.presenters.is_active();
-            let retire = self.presenters.on_view_admitted(&identity, &self.displayed);
-            let view = self.displayed.snapshot();
-            let connection = self.accepted_epoch();
+        self.reconcile_presenter_closes();
+        let active = self.presenters.is_active();
+        if active && !self.has_presenter_windows() && self.presenter_windows.handles.is_empty() {
+            return;
+        }
+        let identity = self.presenter_identity();
+        let retire = self.presenters.on_view_admitted(&identity, &self.displayed);
+        let view = self.displayed.snapshot();
+        let connection = self.accepted_epoch();
+        if self.presenters.is_active() && self.last_direct_epoch() == connection && identity.matches_view(view) {
             for surface in self.parked_surfaces.values_mut().chain(std::iter::once(&mut self.surface)) {
                 if let Some(choice) = &mut surface.presenter_pane_focus {
                     choice.admit(connection, view);
                 }
             }
-            // Adopt the fallback once, rather than tracking later peer focus.
-            if self.presenters.is_active()
-                && identity.matches_view(view)
-                && self.presenters.keeps_main_tab()
-                && self.surface.selected_tab.as_deref().is_none_or(|id| view.window(id).is_none())
-            {
-                self.surface.selected_tab = self.main_tab_id().map(str::to_owned);
-            }
-            let scope_changed = !retire.is_empty() || active != self.presenters.is_active();
-            if scope_changed {
-                self.reconcile_presenter_scope();
-                self.guard_retired_stage(retire.last().copied());
-            }
-            if scope_changed || !self.presenter_windows.handles.is_empty() {
-                // Some view installs have no GPUI context. Keep admission synchronous and hand off native effects.
-                let _ = self.msg_tx.send(Msg::ReconcilePresenters(retire));
-            }
+        }
+        // Adopt the fallback once, rather than tracking later peer focus.
+        if self.presenters.is_active()
+            && identity.matches_view(view)
+            && self.presenters.keeps_main_tab()
+            && self.surface.selected_tab.as_deref().is_none_or(|id| view.window(id).is_none())
+        {
+            self.surface.selected_tab = self.main_tab_id().map(str::to_owned);
+        }
+        let scope_changed = !retire.is_empty() || active != self.presenters.is_active();
+        if scope_changed {
+            self.reconcile_presenter_scope();
+            self.guard_retired_stage(retire.last().copied());
+        }
+        if scope_changed || !self.presenter_windows.handles.is_empty() {
+            // Some view installs have no GPUI context. Keep admission synchronous and hand off native effects.
+            let _ = self.msg_tx.send(Msg::ReconcilePresenters(retire));
         }
     }
 
     pub(super) fn presenters_transition(&mut self, event: Transition, cx: &mut App) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = (event, cx);
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            let retire = match event {
-                Transition::Bootstrap | Transition::AcceptedBack { continuous: false } => {
-                    self.presenters.on_fresh_client_accepted()
-                }
-                Transition::Switched { different_session: false } => return,
-                Transition::Switched { different_session: true } | Transition::Destroyed | Transition::Gone => {
-                    self.presenters.on_shown_session_changed()
-                }
-                Transition::Lost => self.presenters.on_connection_lost(),
-                Transition::AcceptedBack { continuous: true } => self.presenters.on_same_client_resumed(),
-            };
-            self.reconcile_presenter_scope();
-            self.guard_retired_stage(retire.last().copied());
-            self.reconcile_presenter_windows(retire, cx);
-        }
+        let retire = match event {
+            Transition::Bootstrap | Transition::AcceptedBack { continuous: false } => {
+                self.presenter_windows.closes.fresh_client();
+                self.presenters.on_fresh_client_accepted()
+            }
+            Transition::Switched { different_session: false } => return,
+            Transition::Destroyed => {
+                let (endpoint, session, attachment) =
+                    (self.endpoint().to_owned(), self.shown_id().to_owned(), self.presenter_identity());
+                self.presenter_windows.closes.session_destroyed(&endpoint, &session, &attachment);
+                self.presenters.on_shown_session_changed()
+            }
+            Transition::Switched { different_session: true } | Transition::Gone => {
+                self.presenters.on_shown_session_changed()
+            }
+            Transition::Lost => self.presenters.on_connection_lost(),
+            Transition::AcceptedBack { continuous: true } => {
+                self.presenter_windows.closes.connection_replaced();
+                self.presenters.on_same_client_resumed()
+            }
+        };
+        self.reconcile_presenter_scope();
+        self.guard_retired_stage(retire.last().copied());
+        self.reconcile_presenter_windows(retire, cx);
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn reconcile_presenter_windows(&mut self, retire: Vec<Token>, cx: &mut App) {
         for &token in &retire {
             self.remove_surface(SurfaceKey::Presenter(token), cx);
@@ -578,9 +571,6 @@ impl Workspace {
     }
 
     pub(super) fn sync_presenter_theme(&self, cx: &mut App) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = cx;
-        #[cfg(any(test, feature = "terminal-bench"))]
         for handle in self.presenter_windows.handles.values() {
             let _ = handle.update(cx, |presenter, _, cx| {
                 presenter.theme = self.theme.clone();
@@ -593,24 +583,68 @@ impl Workspace {
         for key in self.parked_surfaces.keys().copied().collect::<Vec<_>>() {
             self.remove_surface(key, cx);
         }
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            let retire = self.presenters.on_shown_session_changed();
-            self.reconcile_presenter_scope();
-            self.guard_retired_stage(retire.last().copied());
-            self.reconcile_size_presenters();
-            self.presenter_windows.retire_all(cx);
-        }
+        let retire = self.presenters.on_shown_session_changed();
+        self.reconcile_presenter_scope();
+        self.guard_retired_stage(retire.last().copied());
+        self.reconcile_size_presenters();
+        self.presenter_windows.retire_all(cx);
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn presenter_identity(&self) -> Identity {
         Identity::new(self.incarnation(), self.endpoint(), self.shown_id())
     }
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl Workspace {
+    pub(crate) fn tab_to_show_in_window(&self, tab: Option<&str>) -> Result<&str, &'static str> {
+        let tab = tab.or_else(|| self.main_tab_id()).ok_or("Select a tab to show in its own window.")?;
+        let view = self.snapshot();
+        let tab = view.window(tab).and_then(|tab| tab.id()).ok_or("This tab is no longer open.")?;
+        if self.presented_tab(tab).is_some() {
+            return Ok(tab);
+        }
+        if self.presenters.keeps_main_tab() {
+            return Err("Restore the other tab to this window first.");
+        }
+        let connection = self.accepted_epoch();
+        if !self.current_control(connection) || self.last_direct_epoch() != connection || !self.presenters.is_active() {
+            return Err("Reconnect to Rex to show this tab in its own window.");
+        }
+        if self.was_destroyed()
+            || self.is_switching()
+            || self.has_chosen_host_switch()
+            || self.tab_move_pending()
+            || self.float_tab_in_progress()
+            || self.post_restore.is_some()
+            || !self.presenter_identity().matches_view(view)
+        {
+            return Err("Wait for the workspace to finish changing, then try again.");
+        }
+        Ok(tab)
+    }
+
+    pub(super) fn show_tab_window(&mut self, tab: Option<&str>, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let tab = self.tab_to_show_in_window(tab)?.to_owned();
+        let title = format!("{} — Tab Window", self.tab_title_by_id(&tab));
+        self.open_presenter(Scope::Tab(tab), self.presenter_identity(), title.into(), None, cx)
+            .map(|_| ())
+            .ok_or("Couldn’t open the tab window. Try again.")
+    }
+
+    pub(crate) fn tab_window_to_restore(&self, tab: Option<&str>) -> Option<PresenterToken> {
+        match tab {
+            Some(tab) => self.presented_tab(tab),
+            None if self.presenters.keeps_main_tab() => self.presenters.tab_window(&self.presenter_identity()),
+            None => None,
+        }
+    }
+
+    pub(super) fn restore_tab_window(&mut self, tab: Option<&str>, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let token = self.tab_window_to_restore(tab).ok_or("No tab is in its own window.")?;
+        self.restore_presented_tab(token, cx);
+        Ok(())
+    }
+
     fn presenter_window_closed(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
         self.remove_surface(SurfaceKey::Presenter(token), cx);
         if self.native_presenter_closed(token) {
@@ -700,6 +734,7 @@ impl Workspace {
             self.recover_switch_input(false, cx);
         }
         if !already_pinned && self.presenters.keeps_main_tab() {
+            self.presenter_windows.used_close_focus = true;
             self.surface.selected_tab = self.main_tab_id().map(str::to_owned);
         }
         let _ = handle.update(cx, |presenter, window, cx| {
@@ -854,7 +889,6 @@ impl Workspace {
     }
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(super) struct PresenterWindow {
     owner: WeakEntity<Workspace>,
     token: Token,
@@ -872,7 +906,6 @@ pub(super) struct PresenterWindow {
     _closed: Subscription,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl PresenterWindow {
     fn open(
         owner: WeakEntity<Workspace>,
@@ -903,7 +936,7 @@ impl PresenterWindow {
             window.set_rem_size(px(14.0));
             chrome::watch_window_buttons(window);
             crate::activation::watch_presenter(window, owner_window, cx);
-            cx.new(|cx| {
+            let presenter = cx.new(|cx| {
                 let id = window.window_handle().window_id();
                 let closed_owner = owner.clone();
                 let closed = cx.on_window_closed(move |cx, closed| {
@@ -931,6 +964,9 @@ impl PresenterWindow {
                     let owner = this.owner.clone();
                     cx.defer(move |cx| {
                         let _ = owner.update(cx, |ws, cx| {
+                            for (_, key) in held {
+                                key.release_surface(ws, Modifiers::default());
+                            }
                             if ws
                                 .with_surface(SurfaceKey::Presenter(token), |ws| {
                                     ws.surface.window_active = active;
@@ -941,9 +977,6 @@ impl PresenterWindow {
                                 })
                                 .is_some()
                             {
-                                for (_, key) in held {
-                                    key.release_surface(ws, Modifiers::default());
-                                }
                                 ws.badge_front_changed(cx);
                                 ws.redraw_entered_stage(cx);
                             }
@@ -968,7 +1001,17 @@ impl PresenterWindow {
                     shortcuts: commands::Shortcuts::default(),
                     _closed: closed,
                 }
-            })
+            });
+            let weak = presenter.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some(owner) = this.owner.upgrade() {
+                        this.release_held_keys(owner.read(cx));
+                    }
+                });
+                true
+            });
+            presenter
         })
     }
 
@@ -1059,13 +1102,21 @@ impl PresenterWindow {
     }
 
     fn label(&self) -> SharedString {
-        if self.suspended { "Presenter — Reconnecting…".into() } else { self.title.clone() }
+        if self.suspended { format!("{} — Reconnecting…", self.title).into() } else { self.title.clone() }
     }
 
-    pub(super) fn restore(&self, window: &mut Window, cx: &mut App) {
+    fn release_held_keys(&mut self, ws: &Workspace) {
+        for (_, held) in std::mem::take(&mut self.held) {
+            held.release_surface(ws, Modifiers::default());
+        }
+    }
+
+    pub(super) fn restore(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(owner) = self.owner.upgrade() {
-            let target = owner
-                .update(cx, |ws, cx| ws.presenter_window_closed(self.token, cx).then_some(ws.surface.window_handle));
+            let target = owner.update(cx, |ws, cx| {
+                self.release_held_keys(ws);
+                ws.presenter_window_closed(self.token, cx).then_some(ws.surface.window_handle)
+            });
             if let Some(target) = target {
                 let _ = target.update(cx, |_, window, cx| super::raise_window(window, None, cx));
             }
@@ -1074,7 +1125,6 @@ impl PresenterWindow {
     }
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl Render for PresenterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
@@ -1157,7 +1207,6 @@ impl Render for PresenterWindow {
     }
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl EntityInputHandler for PresenterWindow {
     fn text_for_range(
         &mut self,

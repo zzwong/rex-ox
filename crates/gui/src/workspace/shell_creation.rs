@@ -13,7 +13,6 @@ use super::{
 type ShellReply = anyhow::Result<session::create::ShellCreated>;
 pub(super) type CreateShell = std::pin::Pin<Box<dyn Future<Output = Option<ShellReply>> + Send>>;
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub struct PresenterSplit {
     target: super::presenter_window::surface_target::SurfaceTarget,
     tab: String,
@@ -21,7 +20,6 @@ pub struct PresenterSplit {
     reply: tokio::sync::oneshot::Sender<CreateShell>,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl PresenterSplit {
     pub(super) fn submit(self, ws: &Workspace) {
         if self.reply.is_closed() {
@@ -283,7 +281,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn queue_presenter_split(
         &mut self,
         target: &super::presenter_window::surface_target::SurfaceTarget,

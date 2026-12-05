@@ -544,6 +544,8 @@ struct CommandAvailability {
     connected: bool,
     tab_move: Option<TabMoveUnavailable>,
     tab_float: Option<&'static str>,
+    tab_window_show: Option<&'static str>,
+    tab_window_restore: bool,
     restart: Option<crate::server_restart::Unavailable>,
     transfer: Option<crate::workspace::file_transfer::Unavailable>,
 }
@@ -554,6 +556,10 @@ impl CommandAvailability {
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
             Action::Run(Command::FloatTab(None)) => self.tab_float,
+            Action::Run(Command::ShowTabWindow(None)) => self.tab_window_show,
+            Action::Run(Command::RestoreTabWindow(None)) => {
+                (!self.tab_window_restore).then_some("No tab is in its own window.")
+            }
             Action::Run(Command::RestartServer) => self.restart.map(crate::server_restart::Unavailable::message),
             Action::Run(Command::UploadToPane | Command::DownloadFromPane) => {
                 self.transfer.map(crate::workspace::file_transfer::Unavailable::message)
@@ -936,6 +942,8 @@ impl Workspace {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
             tab_float: self.can_float_tab(None).err(),
+            tab_window_show: self.tab_to_show_in_window(None).err(),
+            tab_window_restore: self.tab_window_to_restore(None).is_some(),
             restart: self.server_restart_target().err(),
             transfer: self.transfer_unavailable(self.target_block().as_deref()),
         }

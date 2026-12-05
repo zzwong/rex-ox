@@ -513,7 +513,7 @@ class PresenterLab(Trial):
         self.stable_grid(label)
         close_button = "presented-close-tab"
         restore = f"tab-restore:{self.tab}"
-        prefix = "pill:" if self.args.chrome == "above" else "w:"
+        prefix = "w:" if self.args.chrome == "left" else "pill:"
         close_before = self.close_requests()
         shown = self.sessions[label]
 
@@ -2008,6 +2008,15 @@ def trial(args, enabled):
             if binding:
                 shortcuts[binding[0]] = [binding[1]]
             settings.update(toolbar_layout="left", sidebar_width=220, blink_speed="off", shortcuts=shortcuts)
+        public = args.case in {"public", "public-before"}
+        if public:
+            settings.update(blink_speed="off", shortcuts={"tab.close": ["Ctrl+Shift+F5"],
+                                                         "session.close": ["Ctrl+Shift+F6"]})
+            if enabled:
+                second_host = GuiLab(args.name + "h")
+                stack.enter_context(fresh_lab(second_host, args.rex))
+                settings["remote_hosts"] = [{"id": "lab-satellite", "name": "Lab Satellite",
+                                             "address": kit.endpoint(second_host, False)}]
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
         elif args.sidebar:
@@ -2025,7 +2034,12 @@ def trial(args, enabled):
         if args.case == "sizing":
             from presenter_sizing import SizingLab
             driver["sizing"] = SizingLab
+        if public:
+            from presenter_public import PublicTabLab
+            driver[args.case] = PublicTabLab
         app = (PointerLab if pointer else driver.get(args.case, KeysLab))(lab, args, enabled, stack)
+        if public and enabled:
+            app.second_host = second_host
         if args.case == "pointer-animation" and app.wayland:
             subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"],
                            env=app.env, check=True, timeout=5)
@@ -2035,7 +2049,7 @@ def trial(args, enabled):
                 bus = lab.spawn("dbus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
                                         f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
             app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
-            if not keys:
+            if not keys or public:
                 wm = lab.spawn("wm", [args.wm], app.env)
                 lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
                          "X11 window manager advertising client-side decorations", wm)
@@ -2047,6 +2061,8 @@ def trial(args, enabled):
              revision=app.peer.selected_revision)
         app.fixtures()
         app.relay_up()
+        if public:
+            return app.run_public()
         if live:
             return app.run_live()
         if shelf:
@@ -2082,7 +2098,7 @@ def main():
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
                                            "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
-                                           "pointer-release", "pointer-repeat", "commands"),
+                                           "pointer-release", "pointer-repeat", "commands", "public", "public-before"),
                         default="lifetime")
     command_modes = parser.add_mutually_exclusive_group()
     command_modes.add_argument("--commands-before", action="store_true", help="reproduce missing presenter commands")
@@ -2090,13 +2106,15 @@ def main():
     command_modes.add_argument("--command-regression", choices=("moved-split", "bulk-single-close", "single-tab-f7"),
                                help="check one presenter command regression")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
-    parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
+    parser.add_argument("--chrome", choices=("above", "below", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
     if (args.commands_before or args.no_presenter or args.command_regression) and args.case != "commands":
         parser.error("command modes require --case commands")
-    if args.chrome and args.case != "lifetime":
-        parser.error("--chrome requires --case lifetime")
+    if args.chrome and args.case not in {"lifetime", "public", "public-before"}:
+        parser.error("--chrome requires a lifetime or public action case")
+    if args.case in {"public", "public-before"} and not args.chrome:
+        args.chrome = "above"
     if args.shelf_overflow and args.case not in {"shelf", "shelf-before"}:
         parser.error("--shelf-overflow requires a shelf case")
     if args.sidebar and args.case != "main-tab":
@@ -2116,7 +2134,7 @@ def main():
             compare(baseline, presented)
             emit("baseline-comparison", status="pass", checkpoints=list(baseline))
         else:
-            trial(args, args.case != "pointer-ordinary" and not args.no_presenter)
+            trial(args, args.case not in {"pointer-ordinary", "public-before"} and not args.no_presenter)
         emit("teardown", status="pass")
     except (BenchError, Failed, ProbeFailure, OSError, subprocess.SubprocessError, ValueError) as error:
         emit("failure", status="fail", error=str(error))

@@ -76,24 +76,30 @@ pub(super) enum FocusView {
     Unanswered(u64),
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(super) struct PresenterPaneFocus {
     connection: u64,
     tab: String,
     block: String,
     revision: watch::Receiver<Option<FocusView>>,
     last_disagreement: Option<u64>,
+    pub(super) needs_reselection: bool,
 }
 
-#[cfg(any(test, feature = "terminal-bench"))]
 impl PresenterPaneFocus {
     fn matches(&self, view: SessionView<'_>) -> bool {
         view.window(&self.tab).and_then(|tab| tab.focused_block_id()) == Some(&self.block)
     }
 
     pub(super) fn admit(&mut self, connection: u64, view: SessionView<'_>) {
-        // A peer's view can arrive before the held reply tells us where the choice took effect.
-        if self.connection == connection && !self.matches(view) {
+        if self.connection != connection {
+            // The same client resumed. Only its admitted direct view can renew the old proof.
+            self.needs_reselection |= !self.matches(view);
+            let proof = (!self.needs_reselection).then(|| FocusView::Confirmed(view.revision()));
+            self.connection = connection;
+            self.revision = watch::channel(proof).1;
+            self.last_disagreement = None;
+        } else if !self.matches(view) {
+            // A peer's view can arrive before the held reply tells us where the choice took effect.
             self.last_disagreement = Some(view.revision());
         }
     }
@@ -395,7 +401,6 @@ impl Workspace {
         self.local_pane_focus = None;
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn clear_presenter_focus(&mut self) {
         if self.local_pane_focus.as_ref().is_some_and(|focus| focus.main.is_some()) {
             self.local_pane_focus = None;
@@ -718,50 +723,45 @@ impl Workspace {
     }
 
     pub(crate) fn focus_presented_pane(&mut self, block: &str) {
-        #[cfg(not(any(test, feature = "terminal-bench")))]
-        let _ = block;
-        #[cfg(any(test, feature = "terminal-bench"))]
-        {
-            use super::{SurfaceKey, presenters::Presenter};
-            let SurfaceKey::Presenter(token) = self.surface.key else { return };
-            let Some(target) = self.presented_block_target(Presenter::Window(token), block) else { return };
-            let Some(tab) = self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned) else { return };
-            let Some(tx) = self.ordered_tx.clone() else { return };
-            let view = self.snapshot();
-            let already_focused = self
-                .surface
-                .presenter_pane_focus
-                .as_ref()
-                .is_none_or(|choice| choice.input_block(target.connection, view).is_some())
-                && !self.focus_request_pending(target.connection)
-                && self.server_stage_focus_matches(&tab, block);
-            let mut completed = self.focus_completion();
-            self.surface.presenter_pane_focus = Some(PresenterPaneFocus {
-                connection: target.connection,
-                tab,
-                block: target.block,
-                revision: completed.reply.subscribe(),
-                last_disagreement: None,
-            });
-            if already_focused {
-                completed.finish_revision(Ok(Some(self.view_floor())));
-                return;
-            }
-            completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
-            completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
-            self.reset_cursor_blink_at(std::time::Instant::now());
-            self.presenter_focus_order.queue(
-                &tx,
-                target.connection,
-                "session.focus_block",
-                json!({"session_id": target.session, "block_id": block}),
-                Some(completed),
-                true,
-            );
+        use super::{SurfaceKey, presenters::Presenter};
+        let SurfaceKey::Presenter(token) = self.surface.key else { return };
+        let Some(target) = self.presented_block_target(Presenter::Window(token), block) else { return };
+        let Some(tab) = self.stage_tab().and_then(|tab| tab.id()).map(str::to_owned) else { return };
+        let Some(tx) = self.ordered_tx.clone() else { return };
+        let view = self.snapshot();
+        let already_focused = self
+            .surface
+            .presenter_pane_focus
+            .as_ref()
+            .is_none_or(|choice| choice.input_block(target.connection, view).is_some())
+            && !self.focus_request_pending(target.connection)
+            && self.server_stage_focus_matches(&tab, block);
+        let mut completed = self.focus_completion();
+        self.surface.presenter_pane_focus = Some(PresenterPaneFocus {
+            connection: target.connection,
+            tab,
+            block: target.block,
+            revision: completed.reply.subscribe(),
+            last_disagreement: None,
+            needs_reselection: false,
+        });
+        if already_focused {
+            completed.finish_revision(Ok(Some(self.view_floor())));
+            return;
         }
+        completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
+        completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
+        self.reset_cursor_blink_at(std::time::Instant::now());
+        self.presenter_focus_order.queue(
+            &tx,
+            target.connection,
+            "session.focus_block",
+            json!({"session_id": target.session, "block_id": block}),
+            Some(completed),
+            true,
+        );
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     fn server_stage_focus_matches(&self, tab: &str, block: &str) -> bool {
         let view = self.snapshot();
         view.active_window_id() == Some(tab)

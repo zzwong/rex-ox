@@ -1151,6 +1151,8 @@ fn the_root_list_heads_the_pane_and_keys_groups_only() {
     assert_eq!(lines[0], "Change Session…");
     assert_eq!(headings, [(at("Split Pane Left") - 1, "# Pane"), (at("Enter Mode…") - 1, "# Keys")]);
     assert_eq!(lines.last().map(String::as_str), Some("Reload Config"));
+    assert!(at(crate::commands::SHOW_TAB_WINDOW) < at(crate::commands::RESTORE_TAB_WINDOW));
+    assert!(at(crate::commands::RESTORE_TAB_WINDOW) < at("Split Pane Left"));
 }
 
 #[::core::prelude::v1::test]

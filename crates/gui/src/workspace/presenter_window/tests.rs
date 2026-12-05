@@ -78,6 +78,61 @@ fn failed_and_duplicate_native_opens_do_not_add_assignments() {
     );
 }
 
+fn public_show(name: &str, tabs: &'static [&str], requested: Option<&'static str>) {
+    with_test_workspace(module_path!(), name, move |owner, cx| {
+        let (_rt, _listener, _peer) = owner
+            .update(cx, |ws, window, cx| {
+                let fixture = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(ws, view("fixture", 1, tabs));
+                let (tx, mut rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let tab = requested.unwrap_or(tabs[0]);
+                let before = ws.snapshot().raw().clone();
+                let command = Command::ShowTabWindow(requested.map(str::to_owned));
+                ws.command(command.clone(), cx);
+                let token = ws.presented_tab(tab).expect("public Show opened the requested tab");
+                let presenter = ws.presenter_windows.handles[&token];
+                assert_eq!(ws.main_tab_id(), Some(tabs[0]));
+                assert_eq!(ws.snapshot().raw(), &before);
+                assert!(rx.try_recv().is_err(), "Show must not send any ordered work");
+                assert_eq!(ws.can_float_tab(Some(tab)), Err("Restore the tab to this window first."));
+                for other in tabs.iter().filter(|id| **id != tab) {
+                    assert!(ws.tab_to_show_in_window(Some(other)).is_err());
+                    ws.command(Command::ShowTabWindow(Some((*other).into())), cx);
+                    assert!(ws.presented_tab(other).is_none());
+                }
+                window.activate_window();
+                ws.command(command, cx);
+                assert_eq!(ws.presenter_windows.handles.len(), 1);
+                assert_eq!(ws.presenter_windows.handles[&token].window_id(), presenter.window_id());
+                ws.command(Command::RestoreTabWindow(None), cx);
+                assert!(
+                    matches!(rx.try_recv(), Ok(Ordered::PostRestoreView { token: restored, .. }) if restored == token)
+                );
+                assert!(rx.try_recv().is_err(), "Restore must not close anything on Rex");
+                assert!(!ws.has_presenter_windows());
+                fixture
+            })
+            .unwrap();
+        owner.read(cx).unwrap().installed_control().unwrap().close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn show_the_only_tab_from_the_dispatcher() {
+    public_show("show_the_only_tab_from_the_dispatcher", &["one"], None);
+}
+
+#[::core::prelude::v1::test]
+fn show_an_inactive_tab_from_the_dispatcher() {
+    public_show("show_an_inactive_tab_from_the_dispatcher", &["one", "two"], Some("two"));
+}
+
+#[::core::prelude::v1::test]
+fn show_the_selected_tab_from_the_dispatcher() {
+    public_show("show_the_selected_tab_from_the_dispatcher", &["one", "two"], None);
+}
+
 #[::core::prelude::v1::test]
 fn restore_and_late_close_are_scoped_to_their_assignment() {
     with_test_workspace(module_path!(), "restore_and_late_close_are_scoped_to_their_assignment", |owner, cx| {
@@ -144,6 +199,39 @@ fn restoring_disarms_close_and_the_next_assignment_can_queue_only_one_close() {
                 .unwrap();
             owner.read(cx).unwrap().installed_control().unwrap().close();
             drop(rt);
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn undo_returns_a_tab_inline_even_if_no_intermediate_view_removed_it() {
+    with_test_workspace(
+        module_path!(),
+        "undo_returns_a_tab_inline_even_if_no_intermediate_view_removed_it",
+        |owner, cx| {
+            let fixture = owner
+                .update(cx, |ws, _, cx| {
+                    let fixture = bootstrap_test_terminal_peer(ws);
+                    show_test_snapshot(ws, view("fixture", 1, &["one", "two"]));
+                    ws.command(Command::ShowTabWindow(None), cx);
+                    let token = ws.presented_tab("one").unwrap();
+                    let (tx, mut ordered) = ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    ws.command(Command::CloseCurrentTab, cx);
+                    assert!(matches!(ordered.try_recv(), Ok(Ordered::Close(..))));
+                    assert!(ws.presented_tab_close_pending(token));
+                    ws.finish_undo_close(
+                        ws.navigation,
+                        super::super::UndoOutcome::Restored { session: "fixture".into(), tab: Some("one".into()) },
+                        cx,
+                    );
+                    assert!(ws.presented_tab("one").is_none());
+                    assert!(ws.snapshot().window("one").is_some());
+                    fixture
+                })
+                .unwrap();
+            owner.read(cx).unwrap().installed_control().unwrap().close();
+            drop(fixture);
         },
     );
 }
@@ -228,6 +316,16 @@ fn ordered_close_failure(case: CloseFailure, test: &str) {
                 assert!(rx.try_recv().is_err(), "a fresh confirmation is required");
                 ws.close_presented_tab("one", token, cx);
                 assert_eq!(matches!(rx.try_recv(), Ok(Ordered::Close(..))), !unanswered, "{case:?}");
+                if case == CloseFailure::CloseTimeout {
+                    ws.restore_presented_tab(token, cx);
+                    assert!(matches!(rx.try_recv(), Ok(Ordered::PostRestoreView { .. })));
+                    ws.close_ordered("session.close_window", json!({"session_id":"fixture", "window_id":"one"}));
+                    assert!(rx.try_recv().is_err(), "Restore must not allow a retry of an unanswered close");
+                    assert!(ws.apply_view(view("fixture", 2, &["two"])));
+                    assert!(ws.apply_view(view("fixture", 3, &["one", "two"])));
+                    ws.close_ordered("session.close_window", json!({"session_id":"fixture", "window_id":"one"}));
+                    assert!(matches!(rx.try_recv(), Ok(Ordered::Close(..))), "a confirmed removal settles the guard");
+                }
             })
             .unwrap();
         ctl.close();
@@ -266,6 +364,132 @@ fn lost_presented_close_reply_keeps_the_token_pending() {
 }
 
 #[::core::prelude::v1::test]
+fn close_tab_after_restore_sends_a_new_close_on_the_resumed_connection() {
+    close_after_cut(true, "close_tab_after_restore_sends_a_new_close_on_the_resumed_connection");
+}
+
+#[::core::prelude::v1::test]
+fn close_tab_sends_a_new_close_on_a_fresh_client() {
+    close_after_cut(false, "close_tab_sends_a_new_close_on_a_fresh_client");
+}
+
+fn close_after_cut(resumed: bool, test: &str) {
+    use std::time::Duration;
+
+    with_test_workspace(module_path!(), test, move |owner, cx| {
+        let (rt, listener, mut relay, ctl, token, mut replies) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, listener, relay) = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(ws, view("fixture", 1, &["one", "two"]));
+                present(ws, "one", cx);
+                let token = ws.presented_tab("one").unwrap();
+                let replies = start_ordered_worker(ws, &rt);
+                ws.command(Command::CloseCurrentTab, cx);
+                assert!(ws.presented_tab_close_pending(token));
+                (rt, listener, relay, ws.installed_control().unwrap().clone(), token, replies)
+            })
+            .unwrap();
+        let old_epoch = ctl.connection();
+        let status = rt.block_on(async {
+            let id = request(&mut relay, "session.attach", json!({"session_id":"fixture"})).await;
+            reply(&mut relay, id, json!({"view":view("fixture", 1, &["one", "two"])})).await;
+            let close = request_method(&mut relay, "session.close_window").await;
+            assert_eq!(close["payload"]["window_id"], "one");
+            // Cut at the relay, without applying the close or answering it.
+            drop(relay);
+            tokio::time::timeout(Duration::from_secs(5), replies.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(status, Msg::Status(_)));
+        owner
+            .update(cx, |ws, window, cx| {
+                ws.on_msg(status, cx);
+                assert!(ws.presented_tab_close_pending(token));
+                ws.observe_test_host_lost(window, cx);
+            })
+            .unwrap();
+
+        let mut relay = rt.block_on(reconnect_test_peer(&listener, &ctl, resumed));
+        let connection = ctl.connection();
+        assert_ne!(connection, old_epoch);
+        let close = owner
+            .update(cx, |ws, window, cx| {
+                let (tx, mut jobs) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                ws.on_event(rex_core::control::Event::Back { connection, resumed }, window, cx);
+                ws.displayed.confirm_direct(connection);
+                assert!(ws.apply_view(view("fixture", 2, &["one", "two"])));
+                assert_eq!(ws.presented_tab("one"), resumed.then_some(token));
+                if resumed {
+                    ws.restore_presented_tab(token, cx);
+                    assert!(matches!(jobs.try_recv(), Ok(Ordered::PostRestoreView { .. })));
+                    ws.post_restore_view(
+                        token,
+                        ws.incarnation(),
+                        connection,
+                        "fixture".into(),
+                        Some(view("fixture", 2, &["one", "two"])),
+                        cx,
+                    );
+                }
+                assert!(jobs.try_recv().is_err(), "recovery and Restore must not resend the close");
+                assert_eq!(ws.main_tab_id(), Some("one"));
+                assert!(ws.presented_tab("one").is_none());
+                ws.command(Command::CloseCurrentTab, cx);
+                let Ok(Ordered::Close(close, _)) = jobs.try_recv() else {
+                    panic!("explicit Close Tab must work again")
+                };
+                assert!(jobs.try_recv().is_err(), "the user asked to close once");
+                close
+            })
+            .unwrap();
+        rt.block_on(async {
+            let attachments = crate::attachments::Attachments::new(ctl.clone(), connection, "fixture".into());
+            let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+            let server = async {
+                loop {
+                    let call = super::super::tests::drag_resize::next_request(&mut relay).await;
+                    let payload = match call["method"].as_str() {
+                        Some("session.attach") => json!({"view":view("fixture", 2, &["one", "two"])}),
+                        Some("session.close_window") => {
+                            assert_eq!(
+                                call["payload"],
+                                json!({"session_id":"fixture", "window_id":"one", "undoable":true})
+                            );
+                            reply(&mut relay, call["id"].clone(), json!({"revision":3})).await;
+                            break;
+                        }
+                        _ => json!({}),
+                    };
+                    reply(&mut relay, call["id"].clone(), payload).await;
+                }
+            };
+            let (unknown, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(close.run(&tx, &attachments), server)
+            })
+            .await
+            .unwrap();
+            assert!(!unknown && replies.try_recv().is_err());
+        });
+        owner
+            .update(cx, |ws, _, cx| {
+                ws.on_msg(
+                    Msg::View {
+                        control_id: ws.incarnation(),
+                        connection,
+                        session: "fixture".into(),
+                        view: view("fixture", 3, &["two"]),
+                    },
+                    cx,
+                );
+                assert!(ws.snapshot().window("one").is_none());
+                assert_eq!(ws.main_tab_id(), Some("two"));
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn tab_reaches_the_close_button_on_the_presented_stage() {
     with_test_workspace(module_path!(), "tab_reaches_the_close_button_on_the_presented_stage", |owner, cx| {
         let (rt, _peer) = owner
@@ -289,6 +513,14 @@ fn tab_reaches_the_close_button_on_the_presented_stage() {
                 assert!(ws.presented_close_focus().unwrap().is_focused(window), "Tab should focus Close Tab");
                 ws.tab_key(true, Some(&event), window, cx);
                 assert!(ws.surface.focus.is_focused(window), "Shift+Tab should return to the stage");
+                ws.tab_key(false, Some(&event), window, cx);
+                ws.restore_presented_tab(ws.presented_tab("w1").unwrap(), cx);
+            })
+            .unwrap();
+        cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        owner
+            .update(cx, |ws, window, _| {
+                assert!(ws.surface.focus.is_focused(window), "Restore should return focus from Close Tab to the stage");
                 ws.installed_control().unwrap().close();
             })
             .unwrap();
@@ -383,106 +615,115 @@ fn main_key_cannot_reach_a_tab_presented_elsewhere() {
 
 #[::core::prelude::v1::test]
 fn presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane() {
+    presenter_key_pair(false, "presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane");
+}
+
+#[::core::prelude::v1::test]
+fn presenter_restore_drains_held_key() {
+    presenter_key_pair(true, "presenter_restore_drains_held_key");
+}
+
+fn presenter_key_pair(restore: bool, test: &str) {
     use futures::{SinkExt, StreamExt};
     use rex_core::keys::RexKey;
     use tokio_tungstenite::tungstenite::Message;
 
-    with_test_workspace(
-        module_path!(),
-        "presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane",
-        |owner, cx| {
-            let (rt, mut peer, presenter) = owner
-                .update(cx, |ws, _, cx| {
-                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-                    let view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one",
-                        "windows": ([("one", "pane"), ("two", "other")].map(|(tab, block)| json!({
-                            "window_id": tab, "focused_block_id": block, "layers": [{
-                                "kind": "tiled", "layout": {"block_id": block}, "blocks": [
-                                    {"block_id": block, "flavor": "com.superlogical.terminal.shell"}
-                                ]
-                            }]
-                        })))
-                    });
-                    show_test_snapshot(ws, view);
-                    let mut terminal = ghostty_vt::Terminal::new(Default::default()).unwrap();
-                    terminal.vt_write(b"\x1b[>11u");
-                    ws.terminals.install_fixture("pane", rex_core::pane::Pane::for_terminal(terminal).unwrap());
-                    (rt, peer, present(ws, "one", cx))
-                })
-                .unwrap();
-            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
-            let key = |cx: &mut App, action| {
-                presenter
-                    .update(cx, |this, _, cx| {
-                        let target = this.input_target(cx).expect("admitted presenter input target");
-                        let position = PhysicalKey { code: 71, pair_release: action == "press" };
-                        this.owner
-                            .update(cx, |ws, cx| {
-                                assert!(ws.reports_key_releases(&target.block));
-                                ws.send_surface_key(
-                                    &mut this.held,
-                                    Some(target),
-                                    RexKey { action, ..RexKey::named("f5") },
-                                    &[],
-                                    Some(position),
-                                    cx,
-                                );
-                            })
-                            .unwrap();
-                    })
-                    .unwrap();
-            };
-            let read_key = |peer: &mut crate::workspace::tests::TestPeer, action: &str| {
-                let message = rt
-                    .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), peer.next()).await })
-                    .unwrap_or_else(|_| panic!("missing {action}"))
-                    .unwrap()
-                    .unwrap();
-                let wire: Value = serde_json::from_str(&message.into_text().unwrap()).unwrap();
-                assert_eq!(wire["method"], "client.key");
-                assert_eq!(wire["payload"]["block_id"], "pane");
-                assert_eq!(wire["payload"]["key"]["action"], action);
-                wire
-            };
-            let reply = |peer: &mut crate::workspace::tests::TestPeer, request: Value| {
-                rt.block_on(
-                    peer.send(Message::text(
-                        json!({"type":"response", "id": request["id"],
-                "seq":0, "payload":{"handled":false}})
-                        .to_string(),
-                    )),
-                )
-                .unwrap();
-            };
-            key(cx, "press");
-            let press = read_key(&mut peer, "press");
-            owner
-                .update(cx, |ws, _, _| {
-                    let mut view = ws.snapshot().raw().clone();
-                    view["active_window_id"] = json!("two");
-                    view["revision"] = json!(2);
-                    show_test_snapshot(ws, view);
-                })
-                .unwrap();
-            key(cx, "repeat");
+    with_test_workspace(module_path!(), test, move |owner, cx| {
+        let (rt, mut peer, presenter) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                let view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one",
+                    "windows": ([("one", "pane"), ("two", "other")].map(|(tab, block)| json!({
+                        "window_id": tab, "focused_block_id": block, "layers": [{
+                            "kind": "tiled", "layout": {"block_id": block}, "blocks": [
+                                {"block_id": block, "flavor": "com.superlogical.terminal.shell"}
+                            ]
+                        }]
+                    })))
+                });
+                show_test_snapshot(ws, view);
+                let mut terminal = ghostty_vt::Terminal::new(Default::default()).unwrap();
+                terminal.vt_write(b"\x1b[>11u");
+                ws.terminals.install_fixture("pane", rex_core::pane::Pane::for_terminal(terminal).unwrap());
+                (rt, peer, present(ws, "one", cx))
+            })
+            .unwrap();
+        presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+        let key = |cx: &mut App, action| {
             presenter
-                .update(cx, |this, window, cx| {
+                .update(cx, |this, _, cx| {
+                    let target = this.input_target(cx).expect("admitted presenter input target");
+                    let position = PhysicalKey { code: 71, pair_release: action == "press" };
+                    this.owner
+                        .update(cx, |ws, cx| {
+                            assert!(ws.reports_key_releases(&target.block));
+                            ws.send_surface_key(
+                                &mut this.held,
+                                Some(target),
+                                RexKey { action, ..RexKey::named("f5") },
+                                &[],
+                                Some(position),
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                })
+                .unwrap();
+        };
+        let read_key = |peer: &mut crate::workspace::tests::TestPeer, action: &str| {
+            let message = rt
+                .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), peer.next()).await })
+                .unwrap_or_else(|_| panic!("missing {action}"))
+                .unwrap()
+                .unwrap();
+            let wire: Value = serde_json::from_str(&message.into_text().unwrap()).unwrap();
+            assert_eq!(wire["method"], "client.key");
+            assert_eq!(wire["payload"]["block_id"], "pane");
+            assert_eq!(wire["payload"]["key"]["action"], action);
+            wire
+        };
+        let reply = |peer: &mut crate::workspace::tests::TestPeer, request: Value| {
+            rt.block_on(
+                peer.send(Message::text(
+                    json!({"type":"response", "id": request["id"],
+                "seq":0, "payload":{"handled":false}})
+                    .to_string(),
+                )),
+            )
+            .unwrap();
+        };
+        key(cx, "press");
+        let press = read_key(&mut peer, "press");
+        owner
+            .update(cx, |ws, _, _| {
+                let mut view = ws.snapshot().raw().clone();
+                view["active_window_id"] = json!("two");
+                view["revision"] = json!(2);
+                show_test_snapshot(ws, view);
+            })
+            .unwrap();
+        key(cx, "repeat");
+        presenter
+            .update(cx, |this, window, cx| {
+                if restore {
+                    this.restore(window, cx);
+                } else {
                     terminal_keys::TEST_UP.set(Some((71, Modifiers::default())));
                     this.key_up(&KeyUpEvent { keystroke: Keystroke::parse("f5").unwrap() }, window, cx);
                     terminal_keys::TEST_UP.set(None);
-                })
-                .unwrap();
-            reply(&mut peer, press);
-            let repeat = read_key(&mut peer, "repeat");
-            reply(&mut peer, repeat);
-            let release = read_key(&mut peer, "release");
-            reply(&mut peer, release);
-            assert!(
-                rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(100), peer.next()).await })
-                    .is_err()
-            );
-        },
-    );
+                }
+            })
+            .unwrap();
+        reply(&mut peer, press);
+        let repeat = read_key(&mut peer, "repeat");
+        reply(&mut peer, repeat);
+        let release = read_key(&mut peer, "release");
+        reply(&mut peer, release);
+        assert!(
+            rt.block_on(async { tokio::time::timeout(std::time::Duration::from_millis(100), peer.next()).await })
+                .is_err()
+        );
+    });
 }
 
 fn main_tab_view(revision: u64, active: &str, tabs: &[&str]) -> Value {
@@ -736,6 +977,103 @@ fn clicking_the_presenter_orders_focus_without_changing_main() {
         write(cx, 'p');
         let key = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(key["payload"]["block_id"], "next");
+    });
+}
+
+#[::core::prelude::v1::test]
+fn presenter_resume_revalidates_the_clicked_pane() {
+    presenter_resume_pane(true, "presenter_resume_revalidates_the_clicked_pane");
+}
+
+#[::core::prelude::v1::test]
+fn presenter_resume_requires_a_new_selection_if_rex_focused_another_pane() {
+    presenter_resume_pane(false, "presenter_resume_requires_a_new_selection_if_rex_focused_another_pane");
+}
+
+fn presenter_resume_pane(matching: bool, test: &str) {
+    with_test_workspace(module_path!(), test, move |owner, cx| {
+        let (rt, listener, peer, ctl, presenter, mut chosen) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, listener, peer) = bootstrap_test_terminal_peer(ws);
+                let mut view = main_tab_view(1, "main", &["presented", "main"]);
+                split_main_tab(&mut view);
+                view["windows"][0]["layers"][0]["layout"]["split"]["before"]["block_id"] = json!("presented-pane");
+                show_test_snapshot(ws, view.clone());
+                let (tx, mut jobs) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let presenter = present(ws, "presented", cx);
+                ws.with_surface(SurfaceKey::Presenter(ws.presented_tab("presented").unwrap()), |ws| {
+                    ws.focus_pane("next", cx)
+                });
+                let Ordered::Focus { completed: Some(focus), .. } = jobs.try_recv().unwrap() else {
+                    panic!("missing click")
+                };
+                focus.finish_revision(Ok(Some(2)));
+                view["revision"] = json!(2);
+                view["windows"][0]["focused_block_id"] = json!("next");
+                assert!(ws.apply_view(view.clone()));
+                (rt, listener, peer, ws.installed_control().unwrap().clone(), presenter, view)
+            })
+            .unwrap();
+        assert_eq!(presenter.read(cx).unwrap().input_target(cx).unwrap().block, "next");
+        owner.update(cx, |ws, window, cx| ws.observe_test_host_lost(window, cx)).unwrap();
+        drop(peer);
+        let mut peer = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
+        owner
+            .update(cx, |ws, window, cx| {
+                ws.on_event(rex_core::control::Event::Back { connection: ctl.connection(), resumed: true }, window, cx);
+                ws.displayed.confirm_direct(ctl.connection());
+                chosen["revision"] = json!(3);
+                if !matching {
+                    chosen["windows"][0]["focused_block_id"] = json!("presented-pane");
+                }
+                assert!(ws.apply_view(chosen.clone()));
+            })
+            .unwrap();
+        if !matching {
+            let window = presenter.read(cx).unwrap();
+            let surface = window.stage.unwrap();
+            assert!(window.input_target(cx).is_none());
+            owner
+                .update(cx, |ws, _, _| {
+                    assert!(ws.surface_for(surface).unwrap().presenter_pane_focus.as_ref().unwrap().needs_reselection);
+                    chosen["revision"] = json!(4);
+                    chosen["windows"][0]["focused_block_id"] = json!("next");
+                    assert!(ws.apply_view(chosen));
+                })
+                .unwrap();
+            assert!(presenter.read(cx).unwrap().input_target(cx).is_none(), "later peer focus isn't a new click");
+            ctl.close();
+            return;
+        }
+        presenter
+            .update(cx, |this, _, cx| {
+                let target = this.input_target(cx).expect("the admitted recovery view confirms the clicked pane");
+                this.owner
+                    .update(cx, |ws, cx| {
+                        ws.send_surface_key(
+                            &mut this.held,
+                            Some(target),
+                            rex_core::keys::RexKey::typed('r'),
+                            &[],
+                            None,
+                            cx,
+                        );
+                    })
+                    .unwrap();
+            })
+            .unwrap();
+        let key = rt.block_on(async {
+            loop {
+                let call = next_routing_request(&mut peer).await;
+                if call["method"] == "client.key" {
+                    break call;
+                }
+                answer_request(&mut peer, &call, json!({})).await;
+            }
+        });
+        assert_eq!(key["payload"]["block_id"], "next");
+        ctl.close();
     });
 }
 
@@ -1618,6 +1956,14 @@ fn accepted_fresh_client_retires_all_windows() {
     with_test_workspace(module_path!(), "accepted_fresh_client_retires_all_windows", |owner, cx| {
         let (windows, _rt, ctl, _peer) = back_fixture(owner, false, cx);
         assert!(windows.iter().all(|handle| handle.read(cx).is_err()));
+        owner
+            .update(cx, |ws, _, _| {
+                ws.displayed.confirm_direct(ctl.connection());
+                assert!(ws.apply_view(view("fixture", 3, &["two"])));
+                assert!(ws.post_restore.is_none(), "a fresh client's admitted view must release the old input fence");
+                assert_eq!(ws.tab_to_show_in_window(None), Ok("two"));
+            })
+            .unwrap();
         ctl.close();
     });
 }

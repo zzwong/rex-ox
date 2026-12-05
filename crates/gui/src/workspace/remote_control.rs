@@ -247,13 +247,22 @@ impl Workspace {
             Plan::Command { command: Command::SendKey(key), block } => {
                 self.send_remote_key(key, block.as_deref(), cx);
             }
+            Plan::Command { command: Command::ShowTabWindow(tab), .. } => {
+                self.show_tab_window(tab.as_deref(), cx).map_err(refused)?;
+            }
+            Plan::Command { command: Command::RestoreTabWindow(tab), .. } => {
+                self.restore_tab_window(tab.as_deref(), cx).map_err(refused)?;
+            }
             Plan::Command { command, block } => {
-                #[cfg(any(test, feature = "terminal-bench"))]
                 if self.has_presenter_windows()
-                    && let Some(result) =
-                        block.as_deref().and_then(|block| self.perform_on_presented_pane(&command, block, cx))
+                    && let Some(block) = block.as_deref()
                 {
-                    return result;
+                    if let Some(result) = self.perform_on_presented_pane(&command, block, cx) {
+                        return result;
+                    }
+                    if !self.surface_presents(super::presenters::Presenter::Main, block) {
+                        return Err(refused("That pane isn’t visible in either window. Select its tab first."));
+                    }
                 }
                 let prior_target = block.map(|block| self.surface.target.replace(block));
                 self.command_in_with_intent(command, SwitchIntent::Automatic, window, cx);
@@ -421,6 +430,9 @@ impl Workspace {
         if self.has_presenter_windows() && (focus_relative || uses_current_tab(&plan)) {
             return Err(refused(TWO_WINDOWS));
         }
+        if focus_relative && self.post_restore.is_some() {
+            return Err(refused("The window is waiting for the restored tab’s session view."));
+        }
         if focus_relative && self.announced_after(self.shown_id(), self.view_floor()) {
             return Err(refused("The window is waiting for an updated session view."));
         }
@@ -584,11 +596,13 @@ fn uses_current_tab(plan: &Plan) -> bool {
         plan,
         Plan::Command {
             command: Command::CloseCurrentTab
+                | Command::RenameTab
                 | Command::CloseOtherTabs
                 | Command::NextTab
                 | Command::PrevTab
                 | Command::MoveTab(_)
                 | Command::MoveTabToNewWindow
+                | Command::ShowTabWindow(None)
                 | Command::MoveIntoCurrentTab(_)
                 | Command::FloatTab(None)
                 | Command::NewFloat

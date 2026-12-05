@@ -100,6 +100,7 @@ pub(crate) use pane_write::PointerWriteTarget;
 mod presenter_frames;
 mod presenter_window;
 mod presenters;
+pub(crate) use presenter_window::CloseTicket;
 pub(crate) use presenters::Token as PresenterToken;
 mod remote_control;
 pub(crate) mod resume_card;
@@ -146,11 +147,8 @@ use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, Switch
 
 /// Results of work done on the network runtime.
 pub enum Msg {
-    #[cfg(any(test, feature = "terminal-bench"))]
     ReconcilePresenters(Vec<presenters::Token>),
-    #[cfg(any(test, feature = "terminal-bench"))]
     SubmitPresenterSplit(shell_creation::PresenterSplit),
-    #[cfg(any(test, feature = "terminal-bench"))]
     PostRestoreView {
         token: PresenterToken,
         control_id: u64,
@@ -307,7 +305,8 @@ pub enum Msg {
         connection: u64,
         session: String,
     },
-    PresentedCloseFailed(PresenterToken),
+    PresentedCloseSettled(CloseTicket),
+    PresentedPaneClosed(CloseTicket),
     /// A tab made in a session the window wasn't showing, to show there.
     NewTabIn {
         control_id: u64,
@@ -441,7 +440,6 @@ pub struct Workspace {
     sidebar_control_since: Option<Instant>,
     displayed: Displayed,
     presenters: presenters::Presenters,
-    #[cfg(any(test, feature = "terminal-bench"))]
     presenter_windows: presenter_window::Windows,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
@@ -1196,7 +1194,6 @@ impl Workspace {
             sidebar_control_since: None,
             displayed: Displayed::default(),
             presenters: Default::default(),
-            #[cfg(any(test, feature = "terminal-bench"))]
             presenter_windows: presenter_window::Windows::new(cx),
             remote_control,
             pane_drop_methods: None,
@@ -1570,9 +1567,7 @@ impl Workspace {
 
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
-            #[cfg(any(test, feature = "terminal-bench"))]
             Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
-            #[cfg(any(test, feature = "terminal-bench"))]
             Msg::SubmitPresenterSplit(split) => split.submit(self),
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
@@ -1609,7 +1604,6 @@ impl Workspace {
                     self.on_initial_failure(failure);
                 }
             }
-            #[cfg(any(test, feature = "terminal-bench"))]
             Msg::PostRestoreView { token, control_id, connection, session, view } => {
                 self.post_restore_view(token, control_id, connection, session, view, cx);
             }
@@ -1769,7 +1763,7 @@ impl Workspace {
                 if !self.current_control(connection) {
                     return;
                 }
-                self.finish_undo_close(navigation, outcome);
+                self.finish_undo_close(navigation, outcome, cx);
             }
             Msg::SwitchFailed { control_id, connection, seq, target, error, attach_outcome } => {
                 let matching = control_id == self.incarnation() && self.switches.attempt == Some(seq);
@@ -1810,7 +1804,8 @@ impl Workspace {
                     self.ending.remove(&session);
                 }
             }
-            Msg::PresentedCloseFailed(token) => self.presented_close_failed(token, cx),
+            Msg::PresentedCloseSettled(ticket) => self.presented_close_settled(ticket, cx),
+            Msg::PresentedPaneClosed(ticket) => self.presented_pane_closed(ticket),
             Msg::NewTabIn { control_id, connection, navigation, session, result } => {
                 if self.incarnation() != control_id {
                     return;

@@ -1187,6 +1187,8 @@ const SPECS: &[Spec] = &[
             ("client.tab.mute", &[]),
             ("tab.unread", &["Ctrl+Alt+Shift+U"]),
             ("client.tab.move_into_current", &[]),
+            (crate::commands::SHOW_TAB_WINDOW_ACTION, &[]),
+            (crate::commands::RESTORE_TAB_WINDOW_ACTION, &[]),
         ],
     ),
     (

@@ -10,13 +10,12 @@ use tokio::sync::mpsc;
 use crate::{
     attachments::Socket,
     theme::{Theme, alpha, color},
-    workspace::{Command, Msg, PresenterToken, Workspace},
+    workspace::{CloseTicket, Command, Msg, Workspace},
 };
 
 #[cfg(test)]
 mod close_tab_tests;
 
-#[cfg(any(test, feature = "terminal-bench"))]
 pub(crate) fn retire_closed_workspace_presenters(workspace: WeakEntity<Workspace>, cx: &mut App) {
     // Only a completed close gets here, including one that waited for transfer cleanup.
     // Don't remove more windows while GPUI is dispatching the owner's close observers.
@@ -215,7 +214,8 @@ pub(crate) struct UndoableClose {
     payload: Value,
     connection: u64,
     empty_confirmed: bool,
-    presenter: Option<PresenterToken>,
+    presenter: Option<CloseTicket>,
+    presenter_tab: Option<String>,
     presenter_notice: bool,
     keep: Option<CloseOthers>,
 }
@@ -246,6 +246,7 @@ impl UndoableClose {
             connection,
             empty_confirmed: false,
             presenter: None,
+            presenter_tab: None,
             presenter_notice: false,
             keep: None,
         }
@@ -256,13 +257,11 @@ impl UndoableClose {
         Self { keep: Some(keep), ..Self::new(method, json!({"session_id": session, (field): target}), connection) }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
-    pub(crate) fn for_presenter(mut self, token: PresenterToken) -> Self {
-        self.presenter = Some(token);
+    pub(crate) fn for_presenter(mut self, ticket: CloseTicket) -> Self {
+        self.presenter = Some(ticket);
         self
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(crate) fn for_lent_pane(mut self) -> Self {
         self.presenter_notice = true;
         self
@@ -292,11 +291,11 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
     ) -> bool {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
-        let presenter_notice = presenter.is_some() || self.presenter_notice;
+        let presenter_notice = presenter.is_some() || self.presenter_notice || self.presenter_tab.is_some();
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
         if let Err(CloseFailure { error, outcome_unknown }) = self.request(attachments, &session, replies).await {
-            if let Some(token) = presenter.filter(|_| !outcome_unknown) {
-                let _ = replies.send(Msg::PresentedCloseFailed(token));
+            if let Some(ticket) = presenter.filter(|_| !outcome_unknown) {
+                let _ = replies.send(Msg::PresentedCloseSettled(ticket));
             }
             let notice = if presenter_notice {
                 "Rex couldn’t confirm the close. Check whether the tab or pane is still open.".to_owned()
@@ -308,6 +307,11 @@ impl UndoableClose {
                 let _ = replies.send(Msg::SessionKept { connection, session });
             }
             return outcome_unknown;
+        }
+        if method == "block.close"
+            && let Some(ticket) = presenter
+        {
+            let _ = replies.send(Msg::PresentedPaneClosed(ticket));
         }
         false
     }
@@ -340,6 +344,13 @@ impl UndoableClose {
                 .map_err(CloseFailure::from_close);
         }
         if self.method == "session.destroy" {
+            if let Some(tab) = &self.presenter_tab {
+                let view = rex_core::view::SessionView::of(&view);
+                if view.session_id() != Some(session) || view.window(tab).is_none() {
+                    attach.release_idle(session).await;
+                    return Err(anyhow::anyhow!("The tab window's tab is no longer in the session.").into());
+                }
+            }
             // An earlier close on this queue may have emptied the session.
             if !self.empty_confirmed && session::windows(&view).next().is_none() {
                 attach.release_idle(session).await;
@@ -371,6 +382,9 @@ impl UndoableClose {
         // A close earlier in the queue may already have removed this tab.
         if !self.target_present(rex_core::view::SessionView::of(view_at_send.unwrap_or(&view))) {
             attach.release_idle(session).await;
+            if let Some(ticket) = self.presenter {
+                let _ = replies.send(Msg::PresentedCloseSettled(ticket));
+            }
             return Ok(());
         }
         if let Some(tab) = target
@@ -437,6 +451,16 @@ impl Workspace {
         let payload = json!({"session_id": session});
         if !self.queue_close(UndoableClose::session(payload, connection, confirmed)) {
             self.ending.remove(session);
+        }
+    }
+
+    pub(crate) fn close_session_from_presenter(&mut self, session: String, tab: String, connection: u64) {
+        if self.ending.insert(session.clone()) {
+            let mut close = UndoableClose::session(json!({"session_id": session}), connection, false);
+            close.presenter_tab = Some(tab);
+            if !self.queue_close(close) {
+                self.ending.remove(&session);
+            }
         }
     }
 

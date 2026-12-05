@@ -139,7 +139,6 @@ pub struct Surface {
     pub marked_text: Option<String>,
     pub(super) empty_preedit: EmptyPreedit,
     pub(super) held_terminal_keys: terminal_keys::HeldKeys,
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) presenter_pane_focus: Option<super::pane_focus::PresenterPaneFocus>,
     /// The key-down whose input method commit is still pending.
     pub(super) typed_by: Option<TypedBy>,
@@ -230,7 +229,6 @@ impl Surface {
             copy: None,
             typed_by: None,
             held_terminal_keys: terminal_keys::HeldKeys::default(),
-            #[cfg(any(test, feature = "terminal-bench"))]
             presenter_pane_focus: None,
             mouse_reports: Default::default(),
             last_click: None,
@@ -251,12 +249,10 @@ impl Workspace {
         self.surface.window_handle == window.window_handle() && self.has_surface(self.surface.key)
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn surface_for(&self, key: SurfaceKey) -> Option<&Surface> {
         if key == self.surface.key { Some(&self.surface) } else { self.parked_surfaces.get(&key) }
     }
 
-    #[cfg(any(test, feature = "terminal-bench"))]
     pub(crate) fn park_surface(&mut self, token: Token, focus: FocusHandle, window: &Window) -> Option<SurfaceKey> {
         let scope = self.presenters.scope(token)?.clone();
         let key = SurfaceKey::Presenter(token);

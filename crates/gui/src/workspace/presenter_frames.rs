@@ -96,7 +96,6 @@ impl Workspace {
     }
 
     fn redraw_surface(&self, key: SurfaceKey, cx: &mut App) {
-        #[cfg(any(test, feature = "terminal-bench"))]
         if let SurfaceKey::Presenter(token) = key
             && self.presenter_windows.notify(token, cx)
         {
