@@ -557,8 +557,10 @@ host terminal as palette indices, so they show in its theme. A host terminal
 that doesn't answer leaves Rex's built-in colors in place.
 
 The client asks again when the host terminal reports a switch between light
-and dark (mode 2031), and each time it regains focus. A theme changed in a
-terminal without mode 2031 reaches the panes when you come back to it.
+and dark (mode 2031), and when it regains focus. A script question does not
+pause color updates. A theme changed in a terminal without mode 2031 reaches
+the panes when you come back to it, if the terminal reports focus and answers
+color queries.
 
 The client asks the outer terminal about synchronized output (DEC mode 2026)
 at startup. When the terminal reports that the mode is supported and off,
@@ -599,8 +601,59 @@ Targets with credentials, control bytes, invalid syntax, loopback or wildcard
 addresses, or more than 2,048 bytes display as plain labels. Other URL
 schemes, other terminals and nested tmux or screen also display plain labels.
 
-These are limited observations, not a promise that every feature works in
-each host. The first qualification slice used an isolated X11 lab and Rex
+### X11 and PTY matrix
+
+These are lab observations, not a promise that every feature works on every
+terminal. The X11 checks used real terminals on Xvfb with injected keyboard
+and pointer events. A recording PTY captured both directions. The pane
+fixture independently logged the input bytes and its actual grid size.
+
+| Host path | Version and `TERM` seen by rex-tui | Rex API | Observed |
+| --- | --- | --- | --- |
+| Ghostty, direct X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | Kitty flags `0` before attach, `31` while attached. Modified keys, US/German key positions, paste, resize, red and wide text, click and wheel, drag selection and pane OSC 52 reached the X11 clipboard, Ctrl-Z reached the pane, suspend/resume and detach restored the outer shell. |
+| Ghostty → tmux | 1.4.0-1.fc44 / 3.8, `tmux-256color` | r27 | No Kitty reply or flag push. Legacy keys, paste, resize, red and wide text, click and wheel, drag selection, Ctrl-Z, suspend/resume and detach. tmux did not pass clipboard writes to X11 with default settings. |
+| Ghostty → tmux → tmux | 1.4.0-1.fc44 / 3.8 / 3.8, `tmux-256color` | r25 | Same legacy input and clipboard limits as one tmux layer. Paste, resize, red and wide text, click and wheel, drag selection, Ctrl-Z, suspend/resume and detach. |
+| Ptyxis on Xvfb | 50.1-2.fc44, `TERM` not observed | Not checked | The window opened, but Ptyxis could not start a shell without a systemd user scope. |
+| Synthetic PTY | Lab legacy, color and Kitty profiles; not real terminals | r20, r24, r25, r27; r30 for paste, style and link bytes | Visible grid and target checks, session switch, split, copy mode, reconnect, mode restoration, and Kitty repeat/release routing. The r30 style fixture checks emitted bytes, not how another terminal draws them. |
+
+The five input and resize runs used snapshot.2683 at r20 and r25,
+preview.25 at r24, snapshot.2742 at r27, and stable 1.0.1 at its default
+r30. Each socket selected the revision in the table. Bracketed paste reached
+the pane with both delimiters. The pane resized from 90×24 to 77×19 direct,
+90×23 to 77×18 under one tmux and 90×22 to 77×17 under two. Each run
+attached, restored the same outer termios after `SIGTSTP` and detach,
+accepted a new key after `fg`, and left the session running. Under the
+synthetic legacy profile at r20 and r30, a paste one byte over 1 MiB was
+refused in full. The pane received only the next paste, sent in pieces,
+and the following key.
+
+Direct Ghostty sent `CSI 122::121;;122 u` for `z` at the US `y` position
+on the German layout. The pane received the same bytes. Ghostty sent a
+series of press events and then one release for a held `a` in X11, not
+repeat events. tmux sent a bare `CR` for Ctrl+Enter and `0x1a` for Ctrl-Z;
+direct Ghostty sent `CSI 13;5 u` and `CSI 122;5 u` plus releases. Ghostty's
+default Ctrl+Enter binding toggles fullscreen and was disabled for the lab.
+Under tmux, a drag-selection copy reached tmux as an OSC 52 write, but the
+X11 clipboard stayed unchanged with tmux's default settings. All three paths answered the synchronized-output
+query as supported and reset and supplied the configured foreground
+`#e5e5e5` and background `#252932` at startup and on resume.
+
+On Ghostty at r30, the lab's isolated desktop settings portal signaled a
+switch from Builtin Dark to Builtin Light while a script question stayed
+open. Ghostty sent `CSI ? 997 ; 2 n` without a focus change. The client
+asked the host again, and after the question closed the pane reported
+`#ffffff`. A separate check with a color set directly in the host and an
+explicit scheme query changed the pane's reply from `#252932` to `#334455`.
+These checks do not cover live notifications in tmux or other hosts.
+
+Kitty, WezTerm, foot, Alacritty and xterm were not available for this matrix.
+The earlier results below still apply to the recorded versions. Physical
+keyboards, other layouts and IMEs, laptop checks and SSH were not tested in
+this matrix.
+
+### Earlier host checks
+
+The first qualification slice used an isolated X11 lab and Rex
 snapshot.2819 pinned to API r27. In Ghostty and Alacritty, the client attached
 to a lab session, typed an ASCII shell command, displayed its result, and detached
 with `ctrl+] d`; the session remained on the server.
@@ -692,7 +745,7 @@ with `fg`. While stopped, the shell set OSC 10 to `#112233`
 and OSC 11 to `#334455`. After resume the client queried again and received
 `rgb:1111/2222/3333` and `rgb:3333/4444/5555`; a fresh shell command reached
 the pane. This checks changed colors across suspend, not a live host theme
-change notification. Ctrl-Z and suspend in the other hosts remain untested.
+change notification. It did not test Ctrl-Z or suspend in the other hosts.
 
 A separate foot run used OpenSSH 10.6p1 through a user-level daemon on
 loopback, with a disposable key and a PTY, to run rex-tui on the same machine
@@ -739,8 +792,8 @@ hosts. In a separate run, SIGTSTP sent to rex-tui restored the outer shell;
 `fg` resumed rex-tui and a new command reached the pane in both hosts. Ctrl-Z
 was forwarded to the pane rather than suspending rex-tui itself. The broader
 r27 cases were not repeated at r24. Colored text was not verified in WezTerm.
-Other live theme notifications, remaining key and mouse cases, and
-remote-machine SSH remain unqualified. xterm was not checked.
+That slice did not check live theme notifications, remote-machine SSH,
+or xterm.
 
 The red SGR sample from that Kitty run was investigated in a separate r27
 lab. With `NO_COLOR=1`, the earlier client sent `ESC [ 0 m ESC [ m ESC [ m

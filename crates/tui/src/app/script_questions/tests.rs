@@ -135,6 +135,35 @@ async fn waiting_notice_is_visible_under_command_help_and_blocks_clicks_on_hidde
 }
 
 #[tokio::test]
+async fn host_colors_refresh_while_a_question_is_open() {
+    tokio::time::timeout(TIMEOUT, async {
+        let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;
+        approve(&mut app);
+        request(&mut app, &mut peer, &mut events, "question", json!({"kind": INPUT})).await;
+        open(&mut app);
+        let (mut reader, mut host) = host_reader(&mut app);
+
+        // The terminal can gain focus while the question still owns the keyboard.
+        app.theme_checked = Instant::now() - Duration::from_secs(2);
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1b[I", 1).await;
+        assert!(app.theme_replies.is_some());
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1b]11;rgb:3333/4444/5555\x1b\\\x1b[?62;22c", 2).await;
+        assert_eq!(app.theme.as_ref().map(|theme| &theme["background"]), Some(&json!("334455")));
+
+        // A live scheme report does not need a focus change and its replies
+        // must not enter the question's input field either.
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1b[?997;2n", 1).await;
+        assert!(app.theme_replies.is_some());
+        host_bytes(&mut app, &mut reader, &mut host, b"\x1b]11;rgb:1122/3344/5566\x07\x1b[?62;22c", 2).await;
+        assert_eq!(app.theme.as_ref().map(|theme| &theme["background"]), Some(&json!("113355")));
+        assert!(app.script_questions.open_stamp().is_some());
+        no_request(&mut peer).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn waiting_question_shares_space_with_status_notice() {
     tokio::time::timeout(TIMEOUT, async {
         let (mut app, _, mut peer, _, mut events) = recovery_fixture().await;

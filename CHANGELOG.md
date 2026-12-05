@@ -131,6 +131,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Pane apps in rex-tui pick up terminal color changes even while a script question is open.
 - In rex-tui, the prefix hint shows while a window opens, and typing stays in a pane clicked just before Ctrl+] c.
 - In rex-gui, a terminal pane that leaves the view and returns with the same ID no longer briefly shows an error or reconnects because of output queued before it left.
 - rex-tui shows when a shell is opening and holds layout commands until it settles. Keep typing in the source pane or click another pane to work there. Detach still works immediately.

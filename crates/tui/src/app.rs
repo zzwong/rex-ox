@@ -937,8 +937,8 @@ impl App {
     }
 
     fn on_input(&mut self, received: Received) -> Option<String> {
-        // Focus reports describe the outer terminal, even over a modal or
-        // while input stamped for the previous workspace is still queued.
+        // Focus and color reports describe the outer terminal, not the
+        // workspace or modal that owned the keyboard when they arrived.
         match received.input {
             Input::Event(Event::FocusLost) => {
                 self.cancel_ineligible_clipboard();
@@ -946,6 +946,27 @@ impl App {
             }
             Input::Event(Event::FocusGained) => {
                 self.ask_theme(false);
+                return None;
+            }
+            Input::Osc(body) => {
+                if let Some(replies) = self.theme_replies.as_mut()
+                    && replies.len() < host::MAX_COLOR_REPLIES
+                {
+                    replies.push(body);
+                }
+                return None;
+            }
+            Input::Attributes => {
+                if let Some(replies) = self.theme_replies.take() {
+                    self.update_theme(host::theme_from(replies.iter().map(String::as_str)));
+                    if std::mem::take(&mut self.theme_again) {
+                        self.ask_theme(true);
+                    }
+                }
+                return None;
+            }
+            Input::SchemeChanged => {
+                self.ask_theme(true);
                 return None;
             }
             _ => {}
@@ -1022,28 +1043,7 @@ impl App {
             }
             Input::Key(..) => return None,
             Input::Event(ev) => ev,
-            Input::PasteTooLarge => unreachable!(),
-            Input::Osc(body) => {
-                if let Some(replies) = self.theme_replies.as_mut()
-                    && replies.len() < host::MAX_COLOR_REPLIES
-                {
-                    replies.push(body);
-                }
-                return None;
-            }
-            Input::Attributes => {
-                if let Some(replies) = self.theme_replies.take() {
-                    self.update_theme(host::theme_from(replies.iter().map(String::as_str)));
-                    if std::mem::take(&mut self.theme_again) {
-                        self.ask_theme(true);
-                    }
-                }
-                return None;
-            }
-            Input::SchemeChanged => {
-                self.ask_theme(true);
-                return None;
-            }
+            Input::PasteTooLarge | Input::Osc(_) | Input::Attributes | Input::SchemeChanged => unreachable!(),
         };
         match ev {
             Event::Paste(text) if self.host_picker.is_none() => {
