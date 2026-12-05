@@ -921,6 +921,7 @@ mod tests {
             ("pane.send_key", "Send Key"),
             ("client.tab.show_in_own_window", "Show Tab in Its Own Window"),
             ("client.tab.restore_to_this_window", "Restore to This Window"),
+            (crate::commands::SHOW_PANE_WINDOW_ACTION, crate::commands::SHOW_PANE_WINDOW),
         ];
         let req = keymap_request(&ClientActions::new(), &crate::settings::default_shortcuts());
         for name in ["client.notice.dismiss", "pane.view_activity"] {
@@ -1107,6 +1108,7 @@ mod tests {
             ("pane.send_key", None),
             ("client.tab.show_in_own_window", Some(Command::ShowTabWindow(None))),
             ("client.tab.restore_to_this_window", Some(Command::RestoreTabWindow(None))),
+            (crate::commands::SHOW_PANE_WINDOW_ACTION, Some(Command::ShowPaneWindow)),
         ];
         for (name, cmd) in cases {
             assert_eq!(actions.command(name, None).as_ref(), cmd.as_ref(), "{name}");
@@ -1303,6 +1305,7 @@ mod tests {
             ("client.config.reload", Some("client.config.reload")),
             ("client.tab.show_in_own_window", Some("client.tab.show_in_own_window")),
             ("client.tab.restore_to_this_window", Some("client.tab.restore_to_this_window")),
+            (crate::commands::SHOW_PANE_WINDOW_ACTION, Some(crate::commands::SHOW_PANE_WINDOW_ACTION)),
         ];
         let defaults = crate::settings::default_shortcuts();
         let got: Vec<(&str, Option<String>)> = defaults

@@ -1,9 +1,9 @@
 //! Desktop windows for local presenter assignments, without a second workspace or transport.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
-use gpui_kit::{App, Context, FocusHandle, WeakEntity, Window};
 use gpui_kit::{prelude::*, *};
+use rex_core::input::PhysicalKey;
 
 use super::{
     Msg, SurfaceKey,
@@ -17,8 +17,6 @@ use crate::{
     chrome,
     theme::{Theme, color},
 };
-use rex_core::input::PhysicalKey;
-use std::ops::Range;
 use surface_target::SurfaceTarget;
 
 mod close_guards;
@@ -126,7 +124,13 @@ impl Windows {
         Some(handle)
     }
 
-    pub(super) fn reconcile(&mut self, retire: Vec<Token>, assignments: &Presenters, cx: &mut App) {
+    pub(super) fn reconcile(
+        &mut self,
+        retire: Vec<Token>,
+        assignments: &Presenters,
+        pane_titles: BTreeMap<Token, SharedString>,
+        cx: &mut App,
+    ) {
         for token in retire {
             self.pending_focus.remove(&token);
             if let Some(handle) = self.handles.remove(&token) {
@@ -136,12 +140,19 @@ impl Windows {
         let suspended = !assignments.is_active();
         for handle in self.handles.values() {
             let _ = handle.update(cx, |presenter, window, cx| {
+                let previous = presenter.label();
+                if let Some(title) = pane_titles.get(&presenter.token) {
+                    presenter.title = title.clone();
+                }
                 if presenter.suspended != suspended {
                     presenter.suspended = suspended;
                     if suspended {
                         presenter.clear_input();
                     }
-                    window.set_window_title(&presenter.label());
+                }
+                let label = presenter.label();
+                if previous != label {
+                    window.set_window_title(&label);
                 }
                 cx.notify();
             });
@@ -184,7 +195,7 @@ impl Workspace {
     pub(crate) fn activate_presented_header(&mut self, hit: &crate::header::BtnHit, cx: &mut Context<Self>) {
         use crate::header::HeaderBtn;
         use serde_json::json;
-        if self.surface.key.allows_stage_input() || !hit.enabled {
+        if self.surface.key.allows_stage_input() || self.is_layer_stage() || !hit.enabled {
             return;
         }
         let Some(target) = self.presented_block_target(self.entered_presenter(), &hit.block) else { return };
@@ -199,7 +210,7 @@ impl Workspace {
                 let blocks =
                     if hit.float { self.surface.placement.layer_blocks(&hit.key) } else { vec![block.clone()] };
                 for pane in blocks.into_iter().filter(|pane| self.pointer_pane_current(pane)).collect::<Vec<_>>() {
-                    self.queue_tab_window_pane_close(target.connection, &pane);
+                    self.queue_presenter_pane_close(target.connection, &pane);
                 }
                 return;
             }
@@ -493,36 +504,44 @@ impl Workspace {
         true
     }
 
-    fn queue_tab_window_pane_close(&mut self, connection: u64, block: &str) {
-        let attachment = self.presenter_identity();
-        if self.presenter_windows.closes.pane_pending(&attachment, block) {
-            return;
-        }
-        let ticket = self.presenter_windows.closes.next_ticket();
-        let close = crate::closing::UndoableClose::new(
+    fn queue_presenter_pane_close(&mut self, connection: u64, block: &str) {
+        self.queue_close(crate::closing::UndoableClose::new(
             "block.close",
             serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
             connection,
-        )
-        .for_presenter(ticket);
-        if self.queue_close(close) {
-            self.presenter_windows.closes.track_pane(ticket, attachment, block.into());
-        }
+        ));
     }
 
-    pub(super) fn queue_lent_pane_close(&mut self, block: &str, connection: u64) -> bool {
-        let view = self.snapshot();
-        if !self.has_presenter_windows() || view.window_of(block).and_then(|w| self.presented_tab(w.id()?)).is_none() {
-            return false;
+    pub(crate) fn queue_close(&mut self, mut close: crate::closing::UndoableClose) -> bool {
+        let Some(tx) = self.ordered_tx.clone() else { return false };
+        let mut pending = None;
+        if let Some((_, block, connection)) = close.pane_address().filter(|(session, _, _)| *session == self.shown_id())
+        {
+            let attachment = self.presenter_identity();
+            // The receipt outlives Restore; bulk and inline closes must check it too.
+            if self.presenter_windows.closes.pane_pending(&attachment, block) {
+                return false;
+            }
+            let presented = self.lent_pane_presenter(block).is_some()
+                || self.snapshot().window_of(block).and_then(|w| self.presented_tab(w.id()?)).is_some();
+            if presented {
+                if !self.presenters.is_active()
+                    || self.close_connection() != Some(connection)
+                    || self.last_direct_epoch() != connection
+                {
+                    return false;
+                }
+                let ticket = self.presenter_windows.closes.next_ticket();
+                pending = Some((ticket, attachment, block.to_owned()));
+                close = close.for_presenter(ticket);
+            }
         }
-        let close = crate::closing::UndoableClose::new(
-            "block.close",
-            serde_json::json!({"session_id": self.shown_id(), "block_id": block}),
-            connection,
-        )
-        .for_lent_pane();
-        self.queue_close(close);
-        true
+        let focus = close.may_change_stage_focus(self).then(|| self.expect_compound_focus()).flatten();
+        let queued = tx.send(super::Ordered::Close(close, focus)).is_ok();
+        if queued && let Some((ticket, attachment, block)) = pending {
+            self.presenter_windows.closes.track_pane(ticket, attachment, block);
+        }
+        queued
     }
 
     fn reconcile_presenter_closes(&mut self) {
@@ -606,7 +625,36 @@ impl Workspace {
             self.remove_surface(SurfaceKey::Presenter(token), cx);
         }
         self.reconcile_size_presenters();
-        self.presenter_windows.reconcile(retire, &self.presenters, cx);
+        let pane_titles = self
+            .presenters
+            .pane_windows(&self.presenter_identity(), self.snapshot())
+            .map(|(token, _, _, block)| (token, self.block_presentation(block).title.into()))
+            .collect();
+        self.presenter_windows.reconcile(retire, &self.presenters, pane_titles, cx);
+    }
+
+    pub(super) fn lent_pane_presenter(&self, block: &str) -> Option<Token> {
+        self.presenters
+            .pane_windows(&self.presenter_identity(), self.snapshot())
+            .find_map(|(token, _, _, pane)| (pane == block).then_some(token))
+    }
+
+    pub(super) fn sync_pane_window_title(&self, block: &str, cx: &mut App) {
+        if !self.presenters.has_pane_windows() {
+            return;
+        }
+        let Some(handle) = self.lent_pane_presenter(block).and_then(|token| self.presenter_windows.handles.get(&token))
+        else {
+            return;
+        };
+        let title = self.block_presentation(block).title;
+        if handle.read(cx).is_ok_and(|presenter| presenter.title.as_ref() != title.as_str()) {
+            let _ = handle.update(cx, |presenter, window, cx| {
+                presenter.title = title.into();
+                window.set_window_title(&presenter.label());
+                cx.notify();
+            });
+        }
     }
 
     pub(super) fn sync_presenter_theme(&self, cx: &mut App) {
@@ -645,21 +693,31 @@ impl Workspace {
         if self.presenters.keeps_main_tab() {
             return Err("Restore the other tab to this window first.");
         }
-        let connection = self.accepted_epoch();
-        if !self.current_control(connection) || self.last_direct_epoch() != connection || !self.presenters.is_active() {
+        if self.presenters.lent_layer_windows(&self.presenter_identity(), view, tab).next().is_some() {
+            return Err("Restore the pane to this tab first.");
+        }
+        if !self.presenter_open_connected() {
             return Err("Reconnect to Rex to show this tab in its own window.");
         }
-        if self.was_destroyed()
+        if self.presenter_open_busy() {
+            return Err("Wait for the workspace to finish changing, then try again.");
+        }
+        Ok(tab)
+    }
+
+    fn presenter_open_connected(&self) -> bool {
+        let connection = self.accepted_epoch();
+        self.current_control(connection) && self.last_direct_epoch() == connection && self.presenters.is_active()
+    }
+
+    fn presenter_open_busy(&self) -> bool {
+        self.was_destroyed()
             || self.is_switching()
             || self.has_chosen_host_switch()
             || self.tab_move_pending()
             || self.float_tab_in_progress()
             || self.post_restore.is_some()
-            || !self.presenter_identity().matches_view(view)
-        {
-            return Err("Wait for the workspace to finish changing, then try again.");
-        }
-        Ok(tab)
+            || !self.presenter_identity().matches_view(self.snapshot())
     }
 
     pub(super) fn show_tab_window(&mut self, tab: Option<&str>, cx: &mut Context<Self>) -> Result<(), &'static str> {
@@ -747,14 +805,13 @@ impl Workspace {
         }
         let surface = self.surface_for(SurfaceKey::Presenter(token))?;
         let view = self.snapshot();
-        let block = if let Some(choice) = &surface.presenter_pane_focus {
-            // Once a click chooses a pane, peer focus cannot stand in for its proof.
-            choice.input_block(self.accepted_epoch(), view)?
-        } else {
-            match self.presenters.scope(token)?.resolve_in(view)? {
-                ResolvedScope::Tab(tab) => view.window(tab)?.focused_block_id()?,
-                ResolvedScope::Layer { block, .. } => block,
-            }
+        let block = match self.presenters.scope(token)?.resolve_in(view)? {
+            ResolvedScope::Layer { block, .. } => block,
+            ResolvedScope::Tab(tab) => match &surface.presenter_pane_focus {
+                // Once a click chooses a pane, peer focus cannot stand in for its proof.
+                Some(choice) => choice.input_block(self.accepted_epoch(), view)?,
+                None => view.window(tab)?.focused_block_id()?,
+            },
         };
         self.surface_presents(Presenter::Window(token), block).then_some(block)
     }
@@ -786,7 +843,11 @@ impl Workspace {
     ) -> Option<WindowHandle<PresenterWindow>> {
         let owner = cx.weak_entity();
         let owner_window = self.surface.window_handle;
-        let theme = self.theme.clone();
+        let appearance = PresenterAppearance {
+            title,
+            theme: self.theme.clone(),
+            compact_restore: matches!(scope, Scope::Layer { .. }),
+        };
         let had_presenter = self.has_presenter_windows();
         let already_pinned = self.presenters.keeps_main_tab();
         let (input, ordered) = (&self.input, &self.ordered_tx);
@@ -797,7 +858,7 @@ impl Workspace {
             self.displayed.snapshot(),
             cx,
             |token, cx| {
-                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, placement, cx)
+                let handle = PresenterWindow::open(owner, owner_window, token, appearance, placement, cx)
                     .inspect_err(|error| crate::window_open::log_failure("the presenter window", error))
                     .ok()?;
                 // Retire the old route before the successful loan becomes visible.
@@ -949,7 +1010,64 @@ impl Workspace {
         true
     }
 
-    #[cfg(feature = "terminal-bench")]
+    pub(crate) fn pane_window_scope(&self, block: Option<&str>) -> Result<Scope, &'static str> {
+        let block = block.ok_or("Choose a floating pane")?;
+        let view = self.snapshot();
+        let tab = view.window_of(block).and_then(|tab| tab.id()).ok_or("This pane is no longer open")?;
+        let scope = self.presenters.pane_loan(&self.presenter_identity(), view, tab, block)?;
+        if !self.presenter_open_connected() {
+            return Err("Not connected to Rex");
+        }
+        // Only revisions covered by the addressed-key probe may send keys to an inactive tab.
+        if !pane_window_revision(self.current_control_revision()) {
+            return Err("Requires addressed keys");
+        }
+        if self.presenter_open_busy()
+            || self.main_window_input_pending()
+            || self.announced_after(self.shown_id(), self.view_floor())
+        {
+            return Err("Wait for Rex to update");
+        }
+        if self.terminals.is_suppressed(block) || !self.is_terminal_block(block) {
+            return Err("Not a terminal pane");
+        }
+        let Scope::Layer { layer, .. } = &scope else { unreachable!("a pane loan is a layer") };
+        if self.main_tab_id() != Some(tab)
+            || self.surface.placement.float_of(block).is_none_or(|float| &float.layer != layer)
+            || self.painted_bounds(block).is_none_or(|bounds| bounds.is_empty())
+        {
+            return Err("Show the floating pane first");
+        }
+        Ok(scope)
+    }
+
+    pub(crate) fn show_pane_window(&mut self, block: Option<&str>, window: &Window, cx: &mut Context<Self>) {
+        if self.stage_input_in(window)
+            && let Err(why) = self.open_pane_window(block, window, cx)
+        {
+            self.toast(why, false);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open_pane_window(
+        &mut self,
+        block: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if !self.stage_input_in(window) {
+            return Err("Show the floating pane in the main window first");
+        }
+        let scope = self.pane_window_scope(block)?;
+        let Scope::Layer { block, .. } = &scope else { unreachable!("a pane loan is a layer") };
+        let size = self.float_presenter_size(block, window).ok_or("Show the floating pane first")?;
+        let title = self.block_presentation(block).title;
+        self.open_presenter(scope, self.presenter_identity(), title.into(), Some(size), cx)
+            .map(|_| ())
+            .ok_or("Couldn’t open a window for this pane.")
+    }
+
     fn float_presenter_size(&self, block: &str, window: &Window) -> Option<Size<Pixels>> {
         let card = self.painted_bounds(block).filter(|card| !card.is_empty())?;
         let insets = crate::stage::pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style);
@@ -974,11 +1092,22 @@ impl Workspace {
     }
 }
 
+fn pane_window_revision(revision: Option<u64>) -> bool {
+    matches!(revision, Some(20 | 24 | 30))
+}
+
+struct PresenterAppearance {
+    title: SharedString,
+    theme: Theme,
+    compact_restore: bool,
+}
+
 pub(super) struct PresenterWindow {
     owner: WeakEntity<Workspace>,
     token: Token,
     title: SharedString,
     theme: Theme,
+    compact_restore: bool,
     focus: FocusHandle,
     suspended: bool,
     stage: Option<SurfaceKey>,
@@ -996,11 +1125,11 @@ impl PresenterWindow {
         owner: WeakEntity<Workspace>,
         owner_window: AnyWindowHandle,
         token: Token,
-        title: SharedString,
-        theme: Theme,
+        appearance: PresenterAppearance,
         placement: Option<InitialPlacement>,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
+        let PresenterAppearance { title, theme, compact_restore } = appearance;
         let shadow = if cx.compositor_name() == "X11" { px(2.0 * chrome::WINDOW_SHADOW) } else { px(0.0) };
         let bounds =
             match placement.unwrap_or_else(|| InitialPlacement::Size(size(px(530.0) + shadow, px(180.0) + shadow))) {
@@ -1040,6 +1169,20 @@ impl PresenterWindow {
                         });
                     }
                 });
+                cx.on_release(|this: &mut Self, cx| {
+                    let held = std::mem::take(&mut this.held);
+                    let owner = this.owner.clone();
+                    // Retirement may remove the native window while Workspace
+                    // is borrowed. Pair its accepted presses after that update.
+                    cx.defer(move |cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            for (_, key) in held {
+                                key.release_surface(owner.read(cx), Modifiers::default());
+                            }
+                        }
+                    });
+                })
+                .detach();
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 cx.observe_window_activation(window, move |this: &mut Self, window, cx| {
@@ -1081,6 +1224,7 @@ impl PresenterWindow {
                     token,
                     title,
                     theme,
+                    compact_restore,
                     focus,
                     suspended: false,
                     stage: None,
@@ -1228,6 +1372,7 @@ impl Render for PresenterWindow {
             window,
             cx,
             &prefix,
+            self.compact_restore,
             cx.listener(|this, _, window, cx| this.restore(window, cx)),
         );
         let mut stage = div().relative().flex_1().w_full().min_h_0();

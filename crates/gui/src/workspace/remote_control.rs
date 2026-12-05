@@ -253,6 +253,9 @@ impl Workspace {
             Plan::Command { command: Command::RestoreTabWindow(tab), .. } => {
                 self.restore_tab_window(tab.as_deref(), cx).map_err(refused)?;
             }
+            Plan::Command { command: Command::ShowPaneWindow, block } => {
+                self.open_pane_window(block.as_deref(), window, cx).map_err(refused)?;
+            }
             Plan::Command { command, block } => {
                 if self.has_presenter_windows()
                     && let Some(block) = block.as_deref()
@@ -327,15 +330,20 @@ impl Workspace {
             Ok(settings) => settings,
             Err(why) => return call.reply(Err(&why)),
         };
-        let (_, read) = match self.remote_plan(payload, &settings, true, None) {
+        let (plan, read) = match self.remote_plan(payload, &settings, true, None) {
             Ok(prepared) => prepared,
             Err(why) => return call.reply(Err(&why)),
         };
+        let mut payload = payload.clone();
+        if let Plan::Command { command: Command::ShowPaneWindow, block } = plan {
+            // Even when the requester omitted the pane, don't follow focus between receipt and dispatch.
+            let Some(block) = block else { return call.reply(Err(&refused("Choose a floating pane"))) };
+            payload["block_id"] = json!(block);
+        }
         let Some(handle) = self.surface.window_handle.downcast::<Workspace>() else {
             return call.reply(Err(&Refusal::new(Code::Internal, GONE)));
         };
-        let pending =
-            Pending { call, destination: Destination::capture(self, cx.entity_id()), payload: payload.clone() };
+        let pending = Pending { call, destination: Destination::capture(self, cx.entity_id()), payload };
         if let Some(session) = read {
             let wait =
                 pending.call.ctl.request_on_connection(connection, "session.view", json!({"session_id": session}));
@@ -425,7 +433,9 @@ impl Workspace {
             _ => {}
         }
         let scope = self.actions.entry(payload["action"].as_str().unwrap_or_default()).map(|e| e.scope);
-        let implicit_pane = scope == Some(Scope::Pane) && payload["block_id"].as_str().is_none_or(str::is_empty);
+        let show_pane = matches!(plan, Plan::Command { command: Command::ShowPaneWindow, .. });
+        let implicit_pane =
+            (scope == Some(Scope::Pane) || show_pane) && payload["block_id"].as_str().is_none_or(str::is_empty);
         let focus_relative = implicit_pane || scope == Some(Scope::Focused);
         if self.has_presenter_windows() && (focus_relative || uses_current_tab(&plan)) {
             return Err(refused(TWO_WINDOWS));

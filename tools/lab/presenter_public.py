@@ -4,7 +4,7 @@ import shutil
 import time
 
 from ownership_audit import identity_tag, workspace_welcomes
-from presenter_window import CommandsLab, KeyFixture, LABELS, WAIT, emit, kit
+from presenter_window import CommandsLab, KeyFixture, LABELS, WAIT, emit, kit, read_frames
 from ownership_probe import ControlPeer, require
 from smoke import BoundsFile
 
@@ -39,6 +39,12 @@ class PublicTabLab(CommandsLab):
             self.remote_pane = session["initial_windows"][0]["block_ids"][0]
             self.second_peer.call("session.attach", session_id=self.remote)
 
+    def workspace_start(self, label=None):
+        super().workspace_start(label)
+        surface = self.wait(lambda: next((wid for _, role, wid, _ in reversed(read_frames(self.trace.read_text()))
+                                          if role == "workspace"), None), "main paint ID")
+        self.bounds = BoundsFile(self.bounds.path, window=surface)
+
     def find_presenter(self):
         windows = [w[0] for w in self.windows() if w[1] == self.child.pid and " — Tab Window" in w[2]]
         require(len(windows) <= 1, "more than one tab window")
@@ -60,7 +66,8 @@ class PublicTabLab(CommandsLab):
         require(0 < tx < width and 0 < ty < height, f"{name}: control outside the window")
         x, y = x + tx, y + ty
         move = f"move:{x},{y}"
-        self.display.run([move, "sleep:.1", move, "sleep:.12"])
+        # A distinct motion lets a newly entered Wayland surface pick up the pointer.
+        self.display.run([f"move:{x + 4},{y}", "sleep:.12", move, "sleep:.12"])
         if self.wayland:
             # The virtual pointer can land in the top-left hot corner when
             # first created. Verify its position before sending a button.

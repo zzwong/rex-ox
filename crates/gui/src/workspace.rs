@@ -98,6 +98,7 @@ mod pane_layout;
 mod pane_write;
 pub(crate) use pane_write::PointerWriteTarget;
 mod presenter_frames;
+mod presenter_layout;
 mod presenter_window;
 mod presenters;
 pub(crate) use presenter_window::CloseTicket;
@@ -149,6 +150,7 @@ use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, Switch
 pub enum Msg {
     ReconcilePresenters(Vec<presenters::Token>),
     SubmitPresenterSplit(shell_creation::PresenterSplit),
+    PresenterLayout(presenter_layout::Ready),
     PostRestoreView {
         token: PresenterToken,
         control_id: u64,
@@ -1565,6 +1567,7 @@ impl Workspace {
         match msg {
             Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
             Msg::SubmitPresenterSplit(split) => split.submit(self),
+            Msg::PresenterLayout(layout) => layout.submit(self),
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();
@@ -1908,7 +1911,11 @@ impl Workspace {
                     && self.current_control(accepted)
                     && self.has_terminal(&sample.session, &sample.block)
                 {
+                    let shown_block = (sample.session == self.shown_id()).then(|| sample.block.clone());
                     sample.apply(&ctl.client_id, accepted, &mut self.activity);
+                    if let Some(block) = shown_block {
+                        self.sync_pane_window_title(&block, cx);
+                    }
                 }
             }
             Msg::SidebarHost(update) => {
@@ -2388,12 +2395,14 @@ impl Workspace {
             Some("process_changed") => {
                 if let Some(block) = ev["block_id"].as_str() {
                     self.activity.apply_front(self.displayed.shown_id(), block, fields, seq);
+                    self.sync_pane_window_title(block, cx);
                 }
             }
             Some("title_changed") => {
                 if let Some(block) = ev["block_id"].as_str() {
                     let shown = self.shown_id().to_owned();
                     self.note_terminal_title(&shown, block, fields, seq);
+                    self.sync_pane_window_title(block, cx);
                 }
             }
             Some("step_changed") => self.onboarding_step_changed(ev, cx),

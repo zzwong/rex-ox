@@ -10,15 +10,7 @@ use super::displayed::Displayed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Tab(String),
-    #[cfg_attr(
-        not(any(test, feature = "terminal-bench")),
-        expect(dead_code, reason = "Only whole tabs have a public action.")
-    )]
-    Layer {
-        tab: String,
-        layer: String,
-        block: String,
-    },
+    Layer { tab: String, layer: String, block: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,6 +142,61 @@ impl Presenters {
         })
     }
 
+    pub(super) fn has_pane_windows(&self) -> bool {
+        self.assignments.values().any(|a| matches!(a.scope, Scope::Layer { .. }))
+    }
+
+    pub(super) fn pane_windows<'v>(
+        &self,
+        identity: &Identity,
+        view: SessionView<'v>,
+    ) -> impl Iterator<Item = (Token, &'v str, &'v str, &'v str)> {
+        self.in_view(identity, view).filter_map(move |(token, scope)| match scope {
+            ResolvedScope::Layer { tab, layer, block } if identity.matches_view(view) => {
+                Some((token, tab, layer, block))
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn pane_loan(
+        &self,
+        identity: &Identity,
+        view: SessionView<'_>,
+        tab: &str,
+        block: &str,
+    ) -> Result<Scope, &'static str> {
+        let window = view.window(tab).ok_or("This tab is no longer open.")?;
+        if self.assigned(identity, &Scope::Tab(tab.into())).is_some() {
+            return Err("Restore the tab first");
+        }
+        let layer = window.raw()["layers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|layer| {
+                layer["kind"] == "floating"
+                    && (layer["layout"]["block_id"] == block
+                        || layer["blocks"]
+                            .as_array()
+                            .is_some_and(|blocks| blocks.iter().any(|b| b["block_id"] == block)))
+            })
+            .ok_or("Float the pane first")?;
+        if layer["state"] == "minimized" {
+            return Err("Restore the float first");
+        }
+        if layer["layout"]["block_id"] != block || !layer["layout"]["split"].is_null() {
+            return Err("Split float");
+        }
+        if self.has_pane_windows() {
+            return Err("Pane window already open");
+        }
+        let layer = layer["layer_id"].as_str().ok_or("This float is no longer open.")?;
+        let scope = Scope::Layer { tab: tab.into(), layer: layer.into(), block: block.into() };
+        scope.resolve_in(view).ok_or("Unzoom the pane first")?;
+        Ok(scope)
+    }
+
     pub(super) fn keeps_main_tab(&self) -> bool {
         self.assignments.values().any(|a| matches!(a.scope, Scope::Tab(_)))
     }
@@ -176,12 +223,8 @@ impl Presenters {
         view: SessionView<'v>,
         tab: &str,
     ) -> impl Iterator<Item = (&'v str, &'v str, Token)> {
-        self.in_view(identity, view).filter_map(move |(token, scope)| match scope {
-            ResolvedScope::Layer { tab: owner, layer, block } if owner == tab && identity.matches_view(view) => {
-                Some((layer, block, token))
-            }
-            _ => None,
-        })
+        self.pane_windows(identity, view)
+            .filter_map(move |(token, owner, layer, block)| (owner == tab).then_some((layer, block, token)))
     }
 
     /// Ownership observation includes hidden panes in these scopes. Showing a

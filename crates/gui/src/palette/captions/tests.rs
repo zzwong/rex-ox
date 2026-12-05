@@ -86,6 +86,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         connected: false,
         tab_move: Some(TabMoveUnavailable::RequiresRevision),
         tab_float: Some("This is the session's only tab."),
+        pane_window: Some("Float the pane first"),
         restart: Some(crate::server_restart::Unavailable::NotService),
         transfer: Some(crate::workspace::file_transfer::Unavailable::RequiresRevision),
         tab_window_show: Some("Restore the other tab to this window first."),
@@ -98,6 +99,7 @@ fn unavailable_commands_do_not_offer_run_or_change_keybinding() {
         (Command::FloatTab(None), "This is the session's only tab."),
         (Command::ShowTabWindow(None), "Restore the other tab to this window first."),
         (Command::RestoreTabWindow(None), "No tab is in its own window."),
+        (Command::ShowPaneWindow, "Float the pane first"),
     ] {
         let action = Action::Run(command);
         assert_eq!(unavailable.why(&action), Some(reason));

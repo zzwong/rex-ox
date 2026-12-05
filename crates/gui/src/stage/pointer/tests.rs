@@ -1915,6 +1915,212 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
     );
 }
 
+#[test]
+fn tab_presenter_non_left_header_clicks_preserve_selection_and_send_no_focus() {
+    use crate::workspace::{SurfaceKey, tests::install_ordered_test_terminal_peer};
+    use futures::StreamExt;
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent};
+    use serde_json::json;
+    use std::time::Duration;
+
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "tab_presenter_non_left_header_clicks_preserve_selection_and_send_no_focus",
+        |workspace, cx| {
+            let (rt, mut peer) = workspace
+                .update(cx, |ws, window, cx| {
+                    let control = install_ordered_test_terminal_peer(ws);
+                    ws.settings.focus_follows_mouse = false;
+                    ws.settings.pane_headers = crate::settings::HeaderMode::Always;
+                    let block = |id| json!({"block_id":id, "flavor":"com.superlogical.terminal.shell"});
+                    let view = json!({"session_id":"fixture", "revision":1, "active_window_id":"main",
+                    "windows":[
+                        {"window_id":"main", "focused_block_id":"main-pane", "layers":[{
+                            "layer_id":"main-tiled", "kind":"tiled", "layout":{"block_id":"main-pane"},
+                            "blocks":[block("main-pane")]}]},
+                        {"window_id":"w1", "focused_block_id":"b2", "layers":[{
+                            "layer_id":"presented-tiled", "kind":"tiled", "blocks":[block("b1"),block("b2")],
+                            "layout":{"split":{"direction":"horizontal", "ratio":0.5,
+                                "before":{"block_id":"b1"}, "after":{"block_id":"b2"}}}}]}
+                    ]});
+                    let metrics = preview_workspace_with_view(ws, b"\x1b[?1000h\x1b[?1006h", view);
+                    let mut other = mouse_pane(b"other selection");
+                    assert!(other.select_all());
+                    let selection = other.selection_text().unwrap();
+                    install_test_mirror(ws, "b2", other);
+                    ws.open_test_presenter("w1", cx);
+                    let key = SurfaceKey::Presenter(ws.presented_tab("w1").unwrap());
+                    ws.with_surface(key, |ws| {
+                        let area = box_at(0.0, 0.0, 640.0, 480.0);
+                        ws.surface.placement =
+                            crate::split::place_window(&ws.snapshot().raw()["windows"][1], area, 4.0);
+                        ws.surface.painted = ws.surface.placement.panes.clone();
+                        ws.update_painted_grids(&metrics, area, 1.0, Instant::now());
+                        assert!(ws.pointer_pane_current("b1"));
+                        assert_eq!(ws.stage_focused_block(), Some("b2"));
+                        let bar = crate::header::bar(ws.painted_bounds("b1").unwrap());
+                        let position = point(bar.center().x, bar.bottom() - px(1.0));
+                        assert_eq!(ws.header_at(position).as_deref(), Some("b1"));
+                        for button in [MouseButton::Right, MouseButton::Middle] {
+                            ws.mouse_down(
+                                &MouseDownEvent {
+                                    button,
+                                    position,
+                                    modifiers: Modifiers::default(),
+                                    click_count: 1,
+                                    first_mouse: false,
+                                },
+                                window,
+                                cx,
+                            );
+                            assert!(ws.surface.menu.is_none(), "{button:?}: tab presenters have no terminal menu");
+                            assert_eq!(
+                                ws.terminals.get("b2").unwrap().pane.selection_text().as_deref(),
+                                Some(selection.as_str()),
+                                "{button:?}: inspecting another header must preserve selection",
+                            );
+                            assert!(ws.surface.drag.is_none(), "header presses must not reach a tracking program");
+                            assert_eq!(ws.stage_focused_block(), Some("b2"));
+                        }
+                    })
+                    .unwrap();
+                    assert_eq!(ws.snapshot().active_window_id(), Some("main"));
+                    assert_eq!(ws.main_tab_id(), Some("main"));
+                    control
+                })
+                .unwrap();
+            rt.block_on(async {
+                let next = async {
+                    loop {
+                        let frame = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                        let request: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                        if request["method"] != "block_creator.list" {
+                            break request;
+                        }
+                    }
+                };
+                let extra = tokio::time::timeout(Duration::from_millis(100), next).await;
+                assert!(extra.is_err(), "unexpected focus or program input: {extra:?}");
+            });
+        },
+    );
+}
+
+#[test]
+fn eligible_header_menu_does_not_send_focus() {
+    header_menu_focus_case("eligible_header_menu_does_not_send_focus", true, false, true);
+}
+
+#[test]
+fn tiled_header_menu_selects_its_pane_before_dismissal() {
+    header_menu_focus_case("tiled_header_menu_selects_its_pane_before_dismissal", false, false, false);
+}
+
+#[test]
+fn split_float_header_menu_selects_its_pane_before_dismissal() {
+    header_menu_focus_case("split_float_header_menu_selects_its_pane_before_dismissal", true, true, false);
+}
+
+fn header_menu_focus_case(case: &'static str, floating: bool, split: bool, eligible: bool) {
+    use crate::{
+        contextmenu::Entry,
+        workspace::{Command, tests::install_test_terminal_peer},
+    };
+    use futures::StreamExt;
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent};
+    use serde_json::json;
+    use std::time::Duration;
+
+    crate::workspace::tests::with_test_workspace(module_path!(), case, move |workspace, cx| {
+        let (rt, mut peer) = workspace
+            .update(cx, |ws, window, cx| {
+                let control = install_test_terminal_peer(ws);
+                ws.settings.focus_follows_mouse = false;
+                ws.settings.pane_headers = crate::settings::HeaderMode::Always;
+                let block = |id| json!({"block_id":id, "flavor":"com.superlogical.terminal.shell"});
+                let split_layout = json!({"split":{"direction":"horizontal", "ratio":0.5,
+                    "before":{"block_id":"b1"}, "after":{"block_id":"b3"}}});
+                let mut layers = vec![json!({"layer_id":"base", "kind":"tiled",
+                    "layout":{"block_id":"b2"}, "blocks":[block("b2")]})];
+                if floating {
+                    layers.push(json!({"layer_id":"float", "kind":"floating",
+                        "bounds":[0.1,0.1,0.6,0.6],
+                        "layout": if split { split_layout } else { json!({"block_id":"b1"}) },
+                        "blocks": if split { vec![block("b1"), block("b3")] } else { vec![block("b1")] }}));
+                } else {
+                    layers[0]["layout"] = json!({"split":{"direction":"horizontal", "ratio":0.5,
+                        "before":{"block_id":"b1"}, "after":{"block_id":"b2"}}});
+                    layers[0]["blocks"] = json!([block("b1"), block("b2")]);
+                }
+                let view = json!({"session_id":"fixture", "revision":1, "active_window_id":"w1",
+                    "windows":[{"window_id":"w1", "focused_block_id":"b2", "layers":layers}]});
+                let metrics = preview_workspace_with_view(ws, b"\x1b[?1000h\x1b[?1006h", view);
+                let mut other = mouse_pane(b"other selection");
+                assert!(other.select_all());
+                let selection = other.selection_text().unwrap();
+                install_test_mirror(ws, "b2", other);
+                let area = box_at(0.0, 0.0, 640.0, 480.0);
+                ws.surface.placement = crate::split::place_window(&ws.snapshot().raw()["windows"][0], area, 4.0);
+                ws.surface.painted = ws.surface.placement.panes.clone();
+                ws.update_painted_grids(&metrics, area, 1.0, Instant::now());
+                let pane = ws
+                    .surface
+                    .placement
+                    .float_of("b1")
+                    .map_or_else(|| ws.painted_bounds("b1").unwrap(), |float| float.bounds);
+                let bar = crate::header::bar(pane);
+                let position = point(bar.center().x, bar.bottom() - px(1.0));
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Right,
+                        position,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    },
+                    window,
+                    cx,
+                );
+                // Inspect the actual public menu, then dismiss it without choosing an action.
+                let menu = ws.surface.menu.take().expect(case);
+                assert_eq!(menu.target.as_deref(), Some("b1"), "{case}");
+                let row = menu
+                    .entries
+                    .iter()
+                    .find_map(|entry| match entry {
+                        Entry::Item(item) if item.action == Some(Command::ShowPaneWindow) => Some(item),
+                        _ => None,
+                    })
+                    .expect("public Show Pane row");
+                assert_eq!(row.enabled, eligible, "{case}: {:?}", row.reason);
+                assert_eq!(
+                    ws.terminals.get("b2").unwrap().pane.selection_text().as_deref(),
+                    Some(selection.as_str()),
+                    "{case}: inspecting a header menu must preserve the other pane's selection",
+                );
+                assert!(ws.surface.drag.is_none(), "header presses must not reach a tracking program");
+                control
+            })
+            .unwrap();
+        rt.block_on(async {
+            let mut next = async || loop {
+                let frame = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                let request: serde_json::Value = serde_json::from_str(&frame).unwrap();
+                if request["method"] != "block_creator.list" {
+                    break request;
+                }
+            };
+            if !eligible {
+                let request = tokio::time::timeout(Duration::from_secs(2), next()).await.unwrap();
+                assert_eq!(request["method"], "session.focus_block", "{case}");
+                assert_eq!(request["payload"], json!({"session_id":"fixture", "block_id":"b1"}), "{case}");
+            }
+            let extra = tokio::time::timeout(Duration::from_millis(100), next()).await;
+            assert!(extra.is_err(), "{case}: unexpected focus or program input: {extra:?}");
+        });
+    });
+}
+
 #[::core::prelude::v1::test]
 fn right_click_over_a_tracking_program_follows_the_setting() {
     use gpui_kit::MouseButton::{Left, Middle, Right};

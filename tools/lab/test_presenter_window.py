@@ -7,8 +7,9 @@ from unittest.mock import Mock, patch
 from ownership_probe import ProbeFailure
 from presenter_public import PublicTabLab
 from presenter_sizing import exact_requests, resize_requests
-from presenter_window import (LiveLab, PresenterLab, check_bytes, compare, marker_windows, palette_frames,
-                              raised_windows, read_frames)
+from presenter_window import (LiveLab, PaneWindowLab, PresenterLab, check_bytes, compare, marker_windows, palette_frames,
+                              paste_race_suffix, raised_windows, read_frames)
+from smoke import Rect
 from terminal_bench import Events
 
 
@@ -24,6 +25,16 @@ class PresenterWindowTests(unittest.TestCase):
             (103, "presenter", 2, "reconnecting"), (104, "workspace", 1, None),
             (105, "presenter", 2, "ready"),
         ])
+
+    def test_public_pane_window_is_found_without_a_title_prefix(self):
+        app = SimpleNamespace(child=SimpleNamespace(pid=5), workspace=1)
+        app.windows = lambda: [(1, 5, "Rex", False), (2, 5, "Fixture pane title", False), (3, 7, "Other", False)]
+        self.assertEqual(PaneWindowLab.window_of_presenter(app), 2)
+        app.windows = lambda: [(1, 5, "Rex", False), (3, 7, "Other", False)]
+        self.assertIsNone(PaneWindowLab.window_of_presenter(app))
+        app.windows = lambda: [(1, 5, "Rex", False), (2, 5, "First", False), (3, 5, "Second", False)]
+        with self.assertRaisesRegex(ProbeFailure, "more than one pane window"):
+            PaneWindowLab.window_of_presenter(app)
 
     def test_live_marker_keeps_all_fresh_paint_window_ids(self):
         with TemporaryDirectory() as root:
@@ -76,6 +87,112 @@ class PresenterWindowTests(unittest.TestCase):
                 check_bytes(bad, expected)
         with self.assertRaisesRegex(ProbeFailure, "missing"):
             check_bytes({"T": b"text", "U": b"\x1b[A"}, expected)
+
+    def test_native_paste_race_accepts_only_original_pane_or_no_delivery(self):
+        baseline = {"F": b"before", "T": b"main", "U": b""}
+        paste = b"\x1b[200~delayed lab paste\x1b[201~"
+        self.assertEqual(paste_race_suffix(baseline, baseline), b"")
+        self.assertEqual(paste_race_suffix(dict(baseline, F=b"before" + paste), baseline), paste)
+        for actual in (dict(baseline, F=paste), dict(baseline, F=b"before" + paste * 2),
+                       dict(baseline, F=b"before" + paste[:4]), dict(baseline, T=b"main" + paste),
+                       {"F": b"before", "T": b"main"}):
+            with self.subTest(actual=actual), self.assertRaises(ProbeFailure):
+                paste_race_suffix(actual, baseline)
+
+    def test_short_menu_reachability_rejects_clipped_rows(self):
+        app = object.__new__(PaneWindowLab)
+        app.presenter = 5
+        app.rect = lambda _wid: (800, 100, 530, 150)
+        app.pane_bounds = Mock()
+        menu = Rect(5, 45, 320, 95)
+        for row, expected in ((Rect(10, 50, 310, 24), True), (Rect(10, 138, 310, 24), False),
+                              (Rect(10, 30, 310, 24), False), (Rect(525, 50, 20, 24), False)):
+            with self.subTest(row=row):
+                app.pane_bounds.read.return_value = {"context-menu": menu, "pane-window-menu:7": row}
+                self.assertEqual(app.menu_row_visible(7), expected)
+        app.pane_bounds.read.return_value = {"context-menu": menu}
+        self.assertFalse(app.menu_row_visible(7))
+
+    def test_full_input_repeats_each_byte_type_in_both_tab_arrangements(self):
+        app = object.__new__(PaneWindowLab)
+        app.workspace, app.presenter, app.capsule = 1, 2, "capsule"
+        app.tabs, app.panes = {"T": "tab-t", "U": "tab-u"}, {"T": "tile-t", "U": "tile-u", "F": "float"}
+        app.display, app.bounds = Mock(), Mock()
+        app.focus, app.click, app.named_click, app.wait = Mock(), Mock(), Mock(), Mock()
+        app.peer_state = lambda: {"active": "unchanged", "layout": "unchanged"}
+        app.enter = Mock(side_effect=lambda window, _text, _paste: b"main" if window == 1 else b"float")
+        app.delivery, app.mouse_reports = Mock(), Mock()
+        with patch("presenter_window.time.sleep"), patch("presenter_window.emit"):
+            app.full_input()
+        calls = {call.args[0]: call.kwargs for call in app.delivery.call_args_list}
+        for arrangement, target in (("same-tab", "U"), ("other-tab", "T")):
+            self.assertEqual(calls[arrangement + "-text-and-paste"], {target: b"main", "F": b"float"})
+            self.assertEqual(calls[arrangement + "-kitty-pairs"],
+                             {target: b"\x1b[106u\x1b[106;1:3u", "F": b"\x1b[106u\x1b[106;1:3u"})
+            self.assertIn(arrangement + "-complete", calls)
+        self.assertEqual([call.args for call in app.mouse_reports.call_args_list], [("same-tab",), ("other-tab",)])
+        self.assertFalse(app.kitty)
+
+    def test_grid_routes_measure_both_opens_and_all_returns_without_hiding_extra_resizes(self):
+        def fixture():
+            app = object.__new__(PaneWindowLab)
+            app.presenter, app.card = 2, "card"
+            app.bounds = SimpleNamespace(read=lambda: {"card": "rect"})
+            app.peer_state = lambda: "same-layout-and-focus"
+            app.select_pane, app.fresh_output, app.expose = Mock(), Mock(), Mock()
+            current, wire = [(44, 10)], []
+            def resize(*_args):
+                current[0] = (61, 9)
+                wire.append(("F", current[0]))
+            def restore(_source):
+                current[0] = (44, 10)
+                wire.append(("F", current[0]))
+            app.move_resize, app.restore = Mock(side_effect=resize), Mock(side_effect=restore)
+            def wait(predicate, _description):
+                value = predicate()
+                self.assertTrue(value)
+                return value
+            app.wait = wait
+            return app, current, wire
+        app, current, wire = fixture()
+        with patch("presenter_window.time.sleep"), patch("presenter_window.emit") as emit:
+            self.assertEqual(app.grid_routes("rect", (44, 10), lambda: current[0], lambda: wire), (61, 9))
+        rows = [call.kwargs for call in emit.call_args_list if call.args == ("grid-route",)]
+        self.assertEqual({(r["opened"], r["returned"]) for r in rows},
+                         {(o, r) for o in ("menu", "palette") for r in ("capsule", "restore", "palette", "close")})
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(wire), 16)
+        self.assertEqual(app.fresh_output.call_count, 8)
+        for bad in ("open-grid", "open-request", "duplicate-return", "other-pane-return"):
+            app, current, wire = fixture()
+            if bad == "open-grid":
+                app.expose.side_effect = lambda _source: current.__setitem__(0, (45, 10))
+            elif bad == "open-request":
+                app.expose.side_effect = lambda _source: wire.append(("F", (44, 10)))
+            else:
+                restore = app.restore.side_effect
+                def extra(source):
+                    restore(source)
+                    wire.append(("F" if bad == "duplicate-return" else "T", (44, 10)))
+                app.restore.side_effect = extra
+            with self.subTest(bad=bad), patch("presenter_window.time.sleep"), patch("presenter_window.emit"), \
+                    self.assertRaises(ProbeFailure):
+                app.grid_routes("rect", (44, 10), lambda: current[0], lambda: wire)
+
+    def test_fresh_undo_output_must_be_painted_in_the_main_window(self):
+        app = object.__new__(PaneWindowLab)
+        app.inputs = {"F": SimpleNamespace(request=Path("fixture.request"))}
+        app.events, app.wait, app.delivery = Mock(), Mock(), Mock()
+        app.workspace_surface = 1
+        with patch("presenter_window.publish") as publish, patch("presenter_window.emit"), \
+                patch("presenter_window.marker_windows", return_value={1}) as windows:
+            app.fresh_output("undo")
+            self.assertEqual(publish.call_args.args, (Path("fixture.paint"), [89000001]))
+            self.assertEqual(windows.call_args.args[1], 89000001)
+            app.delivery.assert_called_once_with("undo")
+        with patch("presenter_window.publish"), patch("presenter_window.marker_windows", return_value={2}), \
+                self.assertRaisesRegex(ProbeFailure, "not painted in the main"):
+            app.fresh_output("undo")
 
     def test_gnome_capture_waits_until_the_banner_is_hidden(self):
         with TemporaryDirectory() as root:

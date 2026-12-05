@@ -132,7 +132,11 @@ impl Workspace {
                                 .min_w_0()
                                 .child(Input::new(&f.input).appearance(false).bordered(false).h(px(30.0))),
                         )
-                        .child(counter)
+                        .child(if enabled && self.is_layer_stage() {
+                            crate::bounds::watching(counter, "pane-window-find-match").into_any_element()
+                        } else {
+                            counter.into_any_element()
+                        })
                         .children(arrows)
                         .child(plain_tip(done, "find-close", "Done", false, theme))
                         .map(|frame| {

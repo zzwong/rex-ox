@@ -899,7 +899,8 @@ impl Workspace {
         }
         self.surface.dim.retain(|b, _| placement.bounds_of(b).is_some());
 
-        let focused = self.stage_focused_block().map(str::to_owned);
+        let focused =
+            self.stage_paint_focus(window).filter(|block| placement.bounds_of(block).is_some()).map(str::to_owned);
         let several = placement.panes.len() > 1;
         for (block, _) in &placement.panes {
             let target = if several && focused.as_deref() != Some(block.as_str()) { 1.0 } else { 0.0 };
@@ -915,7 +916,7 @@ impl Workspace {
         let ring_block = focused
             .as_deref()
             .filter(|b| placement.float_of(b).is_none_or(|f| !self.surface.float_shelf.animating(&f.layer)))
-            .filter(|f| several && self.settings.highlight_active_pane && placement.bounds_of(f).is_some());
+            .filter(|_| (several || self.is_layer_stage()) && self.settings.highlight_active_pane);
         self.surface.ring.aim(ring_block, self.settings.highlight_animation);
         for (block, rect) in &placement.panes {
             if ((interactive && self.sidebar_resize.is_some()) || self.geometry_affects_pane(&placement, block))

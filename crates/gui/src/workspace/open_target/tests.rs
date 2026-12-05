@@ -127,7 +127,7 @@ pub(crate) fn fixture_with_revision(
 }
 
 impl Fixture<'_> {
-    fn update<R>(&mut self, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> R {
+    pub(crate) fn update<R>(&mut self, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R) -> R {
         self.app.update(|cx| self.window.update(cx, f).unwrap())
     }
 

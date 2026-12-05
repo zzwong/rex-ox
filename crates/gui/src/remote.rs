@@ -138,7 +138,7 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
         return Err(refused(format!("{name} only works on the focused pane.")));
     }
     // An explicitly aimed key keeps its target while it waits behind a write.
-    let aimed = block.filter(|_| other || matches!(entry.run, Run::SendKey));
+    let mut aimed = block.filter(|_| other || matches!(entry.run, Run::SendKey));
 
     match &entry.run {
         Run::Setting => {
@@ -183,6 +183,11 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
                 | Command::ShowTabWindow(window)
                 | Command::RestoreTabWindow(window) => {
                     check_attention_target(shown, window.as_ref(), None)?;
+                }
+                Command::ShowPaneWindow => {
+                    // Like a session-scoped tab action, validate its address within the
+                    // authorized session. Never fall back to a window-local menu target.
+                    aimed = shown_block(payload, shown)?.or_else(|| shown.focused.map(str::to_owned));
                 }
                 Command::TabUnread { window, block, .. } => {
                     check_attention_target(shown, window.as_ref(), block.as_ref())?;
@@ -477,6 +482,26 @@ mod tests {
             let Err(why) = shown_and_check(payload) else { panic!("Restart Server escaped the local-only scope") };
             assert_eq!(why, Refusal::new(Code::Refused, "client.server.restart must be invoked in the window."));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn showing_a_pane_in_a_window_resolves_only_within_the_shown_session() {
+        let action = crate::commands::SHOW_PANE_WINDOW_ACTION;
+        assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);
+        for block in [None, Some("b1"), Some("b2")] {
+            assert_eq!(
+                shown_and_check(json!({"action": action, "session_id": "s1", "block_id": block})),
+                run(Command::ShowPaneWindow, Some(block.unwrap_or("b1")))
+            );
+        }
+        assert_eq!(
+            shown_and_check(json!({"action": action, "session_id": "s2", "block_id": "b1"})),
+            refusal(Code::Refused, "This window doesn't show session \"s2\".")
+        );
+        assert_eq!(
+            shown_and_check(json!({"action": action, "session_id": "s1", "block_id": "stale"})),
+            refusal(Code::Refused, "Block \"stale\" isn't in this window's session.")
+        );
     }
 
     /// A transfer reads or writes this machine's files, so only the window

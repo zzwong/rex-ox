@@ -1219,6 +1219,7 @@ const SPECS: &[Spec] = &[
             ("pane.new_floating", &[]),
             ("pane.minimize_floating", &["Ctrl+Shift+M"]),
             ("pane.minimize_all_floating", &[]),
+            (crate::commands::SHOW_PANE_WINDOW_ACTION, &[]),
             ("pane.zoom", &["Ctrl+Shift+Enter"]),
             ("pane.close", &["Ctrl+Shift+W"]),
             ("pane.close_others", &[]),

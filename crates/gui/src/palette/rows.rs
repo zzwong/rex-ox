@@ -309,7 +309,14 @@ impl Workspace {
                 // Disconnect and Remove name a host, so the Mac leaves them
                 // out until there is one to name.
                 leave_out_empty_host_rows(&mut items, &self.listed_hosts());
-                let floats = minimized_floats(self);
+                let mut floats = minimized_floats(self);
+                for (tab, lent) in self.pane_window_loans() {
+                    floats.push(Item {
+                        glyph: Glyph::Icon(IconName::ExternalLink),
+                        sub: Some(self.block_presentation(&lent.block).title),
+                        ..Item::new("Restore Pane to This Window", Action::RestoreLent(tab, lent))
+                    });
+                }
                 insert_after(&mut items, &Action::Run(Command::MinimizeFloats), floats, Group::Pane);
                 insert_after(&mut items, &Action::OpenStep(Mode::Modes), script_rows(self), Group::Keys);
                 let typed_only = items.len();

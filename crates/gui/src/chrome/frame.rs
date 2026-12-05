@@ -52,18 +52,30 @@ impl ButtonGroup {
     pub const FALLBACK: Self =
         Self([Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)]);
 
+    pub(crate) fn count(self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
     pub fn width(self) -> f32 {
-        self.0.iter().flatten().count() as f32 * 32.0
+        self.count() as f32 * 32.0
     }
 
     pub fn render(self, theme: &Theme, window: &Window) -> Option<Div> {
-        self.render_named(theme, window, None)
+        self.render_named(theme, window, None, None)
     }
 
-    pub(crate) fn render_named(self, theme: &Theme, window: &Window, prefix: Option<&str>) -> Option<Div> {
-        (self.width() > 0.0).then(|| {
-            div().flex().flex_shrink_0().gap(px(6.0)).ml(px(6.0)).children(
-                self.0.into_iter().flatten().map(|button| window_button(button, theme, window.is_maximized(), prefix)),
+    pub(crate) fn render_named(
+        self,
+        theme: &Theme,
+        window: &Window,
+        prefix: Option<&str>,
+        tight_width: Option<Pixels>,
+    ) -> Option<Div> {
+        (self.count() > 0).then(|| {
+            div().flex().flex_shrink_0().when(tight_width.is_none(), |d| d.gap(px(6.0)).ml(px(6.0))).children(
+                self.0.into_iter().flatten().map(|button| {
+                    window_button(button, theme, window.is_maximized(), prefix, tight_width.unwrap_or(px(26.0)))
+                }),
             )
         })
     }
@@ -97,7 +109,13 @@ pub(crate) fn window_menu(window: &Window, ev: &MouseDownEvent) {
     }
 }
 
-fn window_button(which: WindowButton, theme: &Theme, maximized: bool, prefix: Option<&str>) -> Stateful<Div> {
+fn window_button(
+    which: WindowButton,
+    theme: &Theme,
+    maximized: bool,
+    prefix: Option<&str>,
+    width: Pixels,
+) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
         let hover = if danger { theme.danger } else { theme.raised };
         let text = theme.text;
@@ -111,7 +129,10 @@ fn window_button(which: WindowButton, theme: &Theme, maximized: bool, prefix: Op
                 WindowControlArea::Drag => unreachable!("a drag area is not a window button"),
             })
             .when(area == WindowControlArea::Max, |d| d.aria_toggled(maximized.into()))
-            .size(px(26.0))
+            .w(width)
+            .h(px(26.0))
+            .flex_shrink_0()
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()

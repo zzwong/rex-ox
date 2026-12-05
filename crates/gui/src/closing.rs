@@ -216,7 +216,6 @@ pub(crate) struct UndoableClose {
     empty_confirmed: bool,
     presenter: Option<CloseTicket>,
     presenter_tab: Option<String>,
-    presenter_notice: bool,
     keep: Option<CloseOthers>,
 }
 
@@ -247,7 +246,6 @@ impl UndoableClose {
             empty_confirmed: false,
             presenter: None,
             presenter_tab: None,
-            presenter_notice: false,
             keep: None,
         }
     }
@@ -262,9 +260,12 @@ impl UndoableClose {
         self
     }
 
-    pub(crate) fn for_lent_pane(mut self) -> Self {
-        self.presenter_notice = true;
-        self
+    pub(crate) fn pane_address(&self) -> Option<(&str, &str, u64)> {
+        (self.method == "block.close").then_some((
+            self.payload["session_id"].as_str()?,
+            self.payload["block_id"].as_str()?,
+            self.connection,
+        ))
     }
 
     fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
@@ -272,7 +273,7 @@ impl UndoableClose {
     }
 
     pub(crate) fn may_change_stage_focus(&self, ws: &Workspace) -> bool {
-        if self.presenter.is_some() || self.presenter_notice || self.payload["session_id"] != ws.shown_id() {
+        if self.presenter.is_some() || self.payload["session_id"] != ws.shown_id() {
             return false;
         }
         match self.method {
@@ -291,29 +292,35 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
     ) -> bool {
         let (method, connection, presenter) = (self.method, self.connection, self.presenter);
-        let presenter_notice = presenter.is_some() || self.presenter_notice || self.presenter_tab.is_some();
+        let presenter_notice = presenter.is_some() || self.presenter_tab.is_some();
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
-        if let Err(CloseFailure { error, outcome_unknown }) = self.request(attachments, &session, replies).await {
-            if let Some(ticket) = presenter.filter(|_| !outcome_unknown) {
-                let _ = replies.send(Msg::PresentedCloseSettled(ticket));
+        match self.request(attachments, &session, replies).await {
+            Ok(submitted) => {
+                if let Some(ticket) = presenter {
+                    if !submitted {
+                        let _ = replies.send(Msg::PresentedCloseSettled(ticket));
+                    } else if method == "block.close" {
+                        let _ = replies.send(Msg::PresentedPaneClosed(ticket));
+                    }
+                }
+                false
             }
-            let notice = if presenter_notice {
-                "Rex couldn’t confirm the close. Check whether the tab or pane is still open.".to_owned()
-            } else {
-                format!("{method}: {error:#}")
-            };
-            let _ = replies.send(Msg::Status(notice));
-            if method == "session.destroy" {
-                let _ = replies.send(Msg::SessionKept { connection, session });
+            Err(CloseFailure { error, outcome_unknown }) => {
+                if let Some(ticket) = presenter.filter(|_| !outcome_unknown) {
+                    let _ = replies.send(Msg::PresentedCloseSettled(ticket));
+                }
+                let notice = if presenter_notice {
+                    "Rex couldn’t confirm the close. Check whether the tab or pane is still open.".to_owned()
+                } else {
+                    format!("{method}: {error:#}")
+                };
+                let _ = replies.send(Msg::Status(notice));
+                if method == "session.destroy" {
+                    let _ = replies.send(Msg::SessionKept { connection, session });
+                }
+                outcome_unknown
             }
-            return outcome_unknown;
         }
-        if method == "block.close"
-            && let Some(ticket) = presenter
-        {
-            let _ = replies.send(Msg::PresentedPaneClosed(ticket));
-        }
-        false
     }
 
     async fn request(
@@ -321,7 +328,7 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
         session: &str,
         replies: &mpsc::UnboundedSender<Msg>,
-    ) -> Result<(), CloseFailure> {
+    ) -> Result<bool, CloseFailure> {
         let mut attach = attachments.begin(self.connection).await?;
         let view = attach.attach_without_ownership(session).await?;
         if let Some(keep) = &self.keep {
@@ -335,12 +342,12 @@ impl UndoableClose {
             };
             if !self.payload[field].as_str().is_some_and(|id| targets.contains(&id)) {
                 attach.release_idle(session).await;
-                return Ok(());
+                return Ok(false);
             }
             return attach
                 .close(self.method, session, self.payload)
                 .await
-                .map(|_| ())
+                .map(|_| true)
                 .map_err(CloseFailure::from_close);
         }
         if self.method == "session.destroy" {
@@ -362,7 +369,7 @@ impl UndoableClose {
             return attach
                 .close(self.method, session, self.payload)
                 .await
-                .map(|_| ())
+                .map(|_| true)
                 .map_err(CloseFailure::from_close);
         }
         let target = sole_target_tab(&view, self.method, &self.payload);
@@ -382,10 +389,7 @@ impl UndoableClose {
         // A close earlier in the queue may already have removed this tab.
         if !self.target_present(rex_core::view::SessionView::of(view_at_send.unwrap_or(&view))) {
             attach.release_idle(session).await;
-            if let Some(ticket) = self.presenter {
-                let _ = replies.send(Msg::PresentedCloseSettled(ticket));
-            }
-            return Ok(());
+            return Ok(false);
         }
         if let Some(tab) = target
             && let Some(fresh) = view_at_send
@@ -401,7 +405,7 @@ impl UndoableClose {
             if result.is_err() {
                 let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
             }
-            return result.map(|_| ()).map_err(CloseFailure::from_close);
+            return result.map(|_| true).map_err(CloseFailure::from_close);
         }
         let reply = attach.close(self.method, session, self.payload).await.map_err(CloseFailure::from_close)?;
         // A last-tab or last-pane close that did not pass the guard must not
@@ -415,7 +419,7 @@ impl UndoableClose {
         {
             attach.cleanup_after_hold(session, EmptyCleanup::new(revision, replies.clone())).await;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn target_present(&self, view: rex_core::view::SessionView<'_>) -> bool {

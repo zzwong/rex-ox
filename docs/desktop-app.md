@@ -707,6 +707,25 @@ pane into a card over the layout. Drag the header or hold Alt and drag
 inside the card to move it. Drag any edge or corner to resize it without
 moving the opposite side.
 
+Choose **Show Pane in Its Own Window** from a floating pane’s right-click menu
+or from the palette. It opens at the size of the card and stays open as you
+switch tabs. Use the **Restore to This Window** button in the title strip or
+on the capsule in the pane’s tab, or choose **Restore Pane to This Window** in
+the palette. A shortcut bound to **Restore to This Window** restores the pane
+when its window is active. Closing the desktop window also returns the pane
+without stopping its program.
+To stop it, use **Close Pane** instead; **Undo Close** brings it back in its tab.
+
+This works for one non-minimized, unsplit floating pane per workspace, on
+supported Rex API revisions. A tab and one of its panes cannot be shown in
+separate windows at the same time; a pane and a different tab can.
+Other clients still see the same floating card in the same tab. When this
+client owns the pane, the program’s size follows the desktop window, so the
+terminal may be larger than the card another client draws. Docking, minimizing,
+splitting, swapping, zooming or moving the pane returns it to the server’s
+layout. A session or host switch, or quitting the app, closes the pane window.
+Wayland chooses where the new window opens.
+
 Right-click a tab and choose **Float Tab** to move its panes into one
 floating card over the shown tab. The palette's **Float Tab** acts on
 the shown tab. It shows the last tab you visited in that session first, or

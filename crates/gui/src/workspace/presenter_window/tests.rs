@@ -5,13 +5,22 @@ use crate::workspace::{
         accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
         drag_resize::{input, reply, request, request_method, up},
         install_test_switch, install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer,
-        show_test_snapshot, test_control_peer, with_test_clipboard_workspace, with_test_workspace,
-        with_test_workspace_using,
+        show_test_snapshot, start_ordered_worker, test_control_peer, with_test_clipboard_workspace,
+        with_test_workspace, with_test_workspace_using,
     },
 };
 use serde_json::{Value, json};
 
 mod commands;
+mod key_release;
+
+#[::core::prelude::v1::test]
+fn pane_windows_require_a_revision_with_qualified_addressed_keys() {
+    assert!(!pane_window_revision(None));
+    for revision in 19..=31 {
+        assert_eq!(pane_window_revision(Some(revision)), [20, 24, 30].contains(&revision));
+    }
+}
 
 fn view(session: &str, revision: u64, tabs: &[&str]) -> Value {
     json!({"session_id": session, "revision": revision, "active_window_id": tabs.first(),
@@ -1702,20 +1711,6 @@ fn binding_waits_for_view(name: &str, forwarded: bool) {
         assert_eq!(key["method"], "client.key");
         assert_eq!(key["payload"]["block_id"], "next");
     });
-}
-
-fn start_ordered_worker(ws: &mut Workspace, rt: &tokio::runtime::Runtime) -> tokio::sync::mpsc::UnboundedReceiver<Msg> {
-    let (tx, rx) = ordered_queue::channel();
-    ws.ordered_tx = Some(tx);
-    let (reply, replies) = tokio::sync::mpsc::unbounded_channel();
-    rt.spawn(ordered_queue::run_ordered(
-        rx,
-        ws.installed_control().unwrap().clone(),
-        ws.attachments.clone().unwrap(),
-        reply,
-        ws.incarnation(),
-    ));
-    replies
 }
 
 fn physical_text(ws: &mut Workspace, text: char, cx: &mut Context<Workspace>) {

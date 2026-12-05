@@ -65,6 +65,7 @@ pub enum Command {
     TextSize(Option<f32>),
     /// Lift the focused pane out of the layout into a floating card.
     FloatPane,
+    ShowPaneWindow,
     /// Move the target pane into another tab of the session, chosen from a list.
     MovePaneToTab,
     CopyMode,
@@ -304,6 +305,7 @@ impl Workspace {
             return;
         }
         match cmd {
+            Command::ShowPaneWindow => self.show_pane_window(self.target_block().as_deref(), window, cx),
             Command::Paste
                 if image_paste::use_image_paste(
                     intent,
@@ -607,6 +609,7 @@ impl Workspace {
                 return;
             }
             Command::FloatTab(tab) => return self.float_tab(tab.as_deref(), cx),
+            Command::ShowPaneWindow => return,
             Command::Onboarding => {
                 self.start_onboarding();
                 return;

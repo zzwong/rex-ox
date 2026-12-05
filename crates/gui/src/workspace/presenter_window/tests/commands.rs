@@ -1,6 +1,9 @@
 use super::*;
 use crate::workspace::tests::with_test_workspace_using;
 
+#[path = "lent_close.rs"]
+mod lent_close;
+
 // TestApp provides native-window activation and a clipboard without contacting a desktop.
 fn with_presenter_test(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static) {
     with_test_workspace_using(module_path!(), name, true, run);
@@ -14,6 +17,7 @@ fn commands_view(floating: bool) -> Value {
     let mut view = main_tab_view(1, "peer", TABS);
     let presented = &mut view["windows"][1];
     let layer = &mut presented["layers"][0];
+    layer["layer_id"] = json!("presented-tiled");
     let target = json!({"block_id": TARGET, "flavor":"com.superlogical.terminal.shell"});
     let sibling = json!({"block_id": ALT, "flavor":"com.superlogical.terminal.shell"});
     if floating {
@@ -45,10 +49,25 @@ fn setup_commands(
     action: &str,
     floating: bool,
 ) -> (tokio::runtime::Runtime, super::super::super::tests::TestPeer, WindowHandle<PresenterWindow>) {
+    setup_scoped_commands(owner, cx, action, floating, false)
+}
+
+fn setup_scoped_commands(
+    owner: WindowHandle<Workspace>,
+    cx: &mut App,
+    action: &str,
+    floating: bool,
+    layer_scope: bool,
+) -> (tokio::runtime::Runtime, super::super::super::tests::TestPeer, WindowHandle<PresenterWindow>) {
     owner
         .update(cx, |ws, _, cx| {
             let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-            show_test_snapshot(ws, commands_view(floating));
+            let mut view = commands_view(floating);
+            if layer_scope {
+                assert!(floating);
+                view["windows"][1]["focused_block_id"] = json!(ALT);
+            }
+            show_test_snapshot(ws, view);
             for block in [TARGET, "peer-pane"] {
                 install_text(ws, block);
             }
@@ -58,14 +77,28 @@ fn setup_commands(
                     Some(vec!["alt+f6".into()]);
             }
             let _ = start_ordered_worker(ws, &rt);
-            let presenter = present(ws, "presented", cx);
-            let token = ws.presented_tab("presented").unwrap();
+            let presenter = if layer_scope {
+                ws.open_test_presenter_scope(float_scope(), cx).downcast().unwrap()
+            } else {
+                present(ws, "presented", cx)
+            };
+            let token = ws
+                .presenters
+                .assigned(
+                    &ws.presenter_identity(),
+                    &if layer_scope { float_scope() } else { Scope::Tab("presented".into()) },
+                )
+                .unwrap();
             ws.with_surface(SurfaceKey::Presenter(token), |ws| {
                 ws.surface.stage_area = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
             });
             (rt, peer, presenter)
         })
         .unwrap()
+}
+
+fn float_scope() -> Scope {
+    Scope::Layer { tab: "presented".into(), layer: "presented-float".into(), block: TARGET.into() }
 }
 
 fn press(presenter: WindowHandle<PresenterWindow>, cx: &mut App, key: &KeyDownEvent) {
@@ -83,17 +116,30 @@ fn rpc_test(
     method: &'static str,
     field: &'static str,
     id: &'static str,
-    floating: bool,
+    tab_floating: Option<bool>,
     extra: Value,
 ) {
     with_presenter_test(name, move |owner, cx| {
-        let (rt, mut peer, presenter) = setup_commands(owner, cx, action, floating);
+        let (rt, mut peer, presenter) =
+            setup_scoped_commands(owner, cx, action, tab_floating.unwrap_or(true), tab_floating.is_none());
+        let mut layout_messages = (method == "session.move_block"
+            || (method == "session.set_layer_state" && tab_floating.is_none()))
+        .then(|| owner.update(cx, |ws, _, _| start_ordered_worker(ws, &rt)).unwrap());
         let mut messages = (method == "session.new_split").then(|| {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             owner.update(cx, |ws, _, _| ws.msg_tx = tx).unwrap();
             rx
         });
         press(presenter, cx, &binding_press());
+        if let Some(messages) = &mut layout_messages {
+            let ready = rt.block_on(async {
+                let read = next_routing_request(&mut peer).await;
+                assert_eq!(read["method"], "session.view");
+                answer_request(&mut peer, &read, commands_view(true)).await;
+                next_layout_ready(messages).await
+            });
+            owner.update(cx, |ws, _, cx| ws.on_msg(ready, cx)).unwrap();
+        }
         if let Some(messages) = &mut messages {
             let submission = rt.block_on(async {
                 let cwd = next_routing_request(&mut peer).await;
@@ -138,13 +184,229 @@ macro_rules! addressed {
     };
 }
 
-addressed!(split_right, "pane.split.right", "session.new_split", "anchor_id", TARGET, false, {"direction":"horizontal"});
-addressed!(split_down, "pane.split.down", "session.new_split", "anchor_id", TARGET, false, {"direction":"vertical"});
-addressed!(float_pane, "pane.float", "session.float_block", "block_id", TARGET, false, {});
-addressed!(dock_pane, "pane.float", "session.move_block", "block_id", TARGET, true, {"anchor_block_id": ALT});
-addressed!(minimize_pane, "pane.minimize_floating", "session.set_layer_state", "layer_id", "presented-float", true, {"state":"minimized"});
-addressed!(clear_terminal, "pane.clear_terminal", "block.method", "block_id", TARGET, false, {"method":"clear"});
-addressed!(reset_terminal, "pane.reset_terminal", "block.method", "block_id", TARGET, false, {"method":"reset"});
+addressed!(split_right, "pane.split.right", "session.new_split", "anchor_id", TARGET, Some(false), {"direction":"horizontal"});
+addressed!(split_down, "pane.split.down", "session.new_split", "anchor_id", TARGET, Some(false), {"direction":"vertical"});
+addressed!(float_pane, "pane.float", "session.float_block", "block_id", TARGET, Some(false), {});
+addressed!(dock_pane, "pane.float", "session.move_block", "block_id", TARGET, Some(true), {"anchor_block_id": ALT});
+addressed!(minimize_pane, "pane.minimize_floating", "session.set_layer_state", "layer_id", "presented-float", Some(true), {"state":"minimized"});
+addressed!(clear_terminal, "pane.clear_terminal", "block.method", "block_id", TARGET, Some(false), {"method":"clear"});
+addressed!(reset_terminal, "pane.reset_terminal", "block.method", "block_id", TARGET, Some(false), {"method":"reset"});
+addressed!(pane_window_dock, "pane.float", "session.move_block", "block_id", TARGET, None, {"anchor_block_id": ALT});
+addressed!(pane_window_minimize, "pane.minimize_floating", "session.set_layer_state", "layer_id", "presented-float", None, {"state":"minimized"});
+addressed!(pane_window_clear, "pane.clear_terminal", "block.method", "block_id", TARGET, None, {"method":"clear"});
+addressed!(pane_window_reset, "pane.reset_terminal", "block.method", "block_id", TARGET, None, {"method":"reset"});
+
+async fn next_layout_ready(messages: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>) -> Msg {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let msg = messages.recv().await.expect("layout worker stopped before authorization");
+            if matches!(msg, Msg::PresenterLayout(_)) {
+                return msg;
+            }
+        }
+    })
+    .await
+    .expect("layout command must revalidate on the Workspace turn before submission")
+}
+
+fn minimize_after_peer_split(name: &str, admit: bool) {
+    with_presenter_test(name, move |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.minimize_floating", true, true);
+        let mut messages = owner
+            .update(cx, |ws, _, _| {
+                let messages = start_ordered_worker(ws, &rt);
+                ws.ordered_tx
+                    .as_ref()
+                    .unwrap()
+                    .send(Ordered::RemoteCall(ws.accepted_epoch(), "help.all".into(), json!({})))
+                    .unwrap_or_else(|_| panic!("fixture queue closed"));
+                messages
+            })
+            .unwrap();
+        let blocked = rt.block_on(next_routing_request(&mut peer));
+        assert_eq!(blocked["method"], "help.all");
+        press(presenter, cx, &binding_press());
+        rt.block_on(no_input(&mut peer));
+
+        let mut current = commands_view(true);
+        current["revision"] = json!(2);
+        let layer = &mut current["windows"][1]["layers"][1];
+        assert_eq!(layer["layer_id"], "presented-float");
+        layer["layout"] = json!({"split":{"direction":"horizontal", "ratio":0.5,
+            "before":{"block_id":TARGET}, "after":{"block_id":"new-peer-pane"}}});
+        layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"new-peer-pane"}));
+        if admit {
+            owner
+                .update(cx, |ws, _, _| {
+                    show_test_snapshot(ws, current.clone());
+                    ws.presenters_view_installed();
+                    assert!(ws.lent_pane_presenter(TARGET).is_none());
+                })
+                .unwrap();
+        }
+        let ready = rt.block_on(async {
+            answer_request(&mut peer, &blocked, json!({})).await;
+            let read = next_routing_request(&mut peer).await;
+            assert_eq!(read["method"], "session.view", "Minimize must read after the blocked request");
+            answer_request(&mut peer, &read, current.clone()).await;
+            next_layout_ready(&mut messages).await
+        });
+        owner.update(cx, |ws, _, cx| ws.on_msg(ready, cx)).unwrap();
+        rt.block_on(async {
+            if admit {
+                let read = next_routing_request(&mut peer).await;
+                assert_eq!(read["method"], "session.view", "retiring the last assignment only reads back the view");
+                answer_request(&mut peer, &read, current).await;
+            }
+            no_input(&mut peer).await;
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_minimize_refuses_a_split_in_the_admitted_view() {
+    minimize_after_peer_split("queued_pane_minimize_refuses_a_split_in_the_admitted_view", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_minimize_refuses_a_split_only_in_the_fresh_view() {
+    minimize_after_peer_split("queued_pane_minimize_refuses_a_split_only_in_the_fresh_view", false);
+}
+
+fn delayed_dock(name: &str, change: &'static str, loan: bool) {
+    with_presenter_test(name, move |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.float", true, loan);
+        let mut messages = owner
+            .update(cx, |ws, _, _| {
+                let messages = start_ordered_worker(ws, &rt);
+                ws.ordered_tx
+                    .as_ref()
+                    .unwrap()
+                    .send(Ordered::RemoteCall(ws.accepted_epoch(), "help.all".into(), json!({})))
+                    .unwrap_or_else(|_| panic!("fixture queue closed"));
+                messages
+            })
+            .unwrap();
+        let blocked = rt.block_on(next_routing_request(&mut peer));
+        assert_eq!(blocked["method"], "help.all");
+        press(presenter, cx, &binding_press());
+        rt.block_on(no_input(&mut peer));
+
+        let mut current = commands_view(true);
+        current["revision"] = json!(2);
+        if loan {
+            current["windows"][1]["focused_block_id"] = json!(ALT);
+        }
+        match change {
+            "anchor-tab" => {
+                let anchor = current["windows"][1]["layers"][0]["blocks"][0].take();
+                current["windows"][1]["layers"][0]["blocks"] = json!([]);
+                current["windows"][1]["layers"][0]["layout"] = Value::Null;
+                current["windows"][2]["layers"][0]["blocks"].as_array_mut().unwrap().push(anchor);
+                current["windows"][2]["layers"][0]["layout"] = json!({"block_id":ALT});
+            }
+            "source-tab" => {
+                let layer = current["windows"][1]["layers"].as_array_mut().unwrap().pop().unwrap();
+                current["windows"][2]["layers"].as_array_mut().unwrap().push(layer);
+            }
+            "source-layer" => current["windows"][1]["layers"][1]["layer_id"] = json!("replacement-float"),
+            "anchor-layer" => current["windows"][1]["layers"][0]["kind"] = json!("floating"),
+            "unchanged" | "local-newer" | "announced-newer" | "connection-changed" => {}
+            _ => panic!("unknown Dock fixture"),
+        }
+        let ready = rt.block_on(async {
+            answer_request(&mut peer, &blocked, json!({})).await;
+            let read = next_routing_request(&mut peer).await;
+            assert_eq!(read["method"], "session.view", "Dock must read after the blocked request");
+            assert_eq!(read["payload"]["session_id"], "fixture");
+            answer_request(&mut peer, &read, current.clone()).await;
+            next_layout_ready(&mut messages).await
+        });
+        owner
+            .update(cx, |ws, _, cx| {
+                if change == "local-newer" {
+                    let mut newer = commands_view(true);
+                    newer["revision"] = json!(3);
+                    newer["windows"][1]["layers"][1]["layer_id"] = json!("newer-float");
+                    show_test_snapshot(ws, newer);
+                } else if change == "announced-newer" {
+                    ws.displayed.announce("fixture", 3);
+                } else if change == "connection-changed" {
+                    crate::workspace::tests::accept_test_later_handshake(ws);
+                }
+                ws.on_msg(ready, cx);
+                // The connection-change case invalidates local evidence, not the fixture socket.
+                let connection = ws.installed_control().unwrap().connection();
+                ws.ordered_tx
+                    .as_ref()
+                    .unwrap()
+                    .send(Ordered::RemoteCall(connection, "session.list".into(), json!({})))
+                    .unwrap_or_else(|_| panic!("fixture queue closed"));
+            })
+            .unwrap();
+        rt.block_on(async {
+            let next = next_routing_request(&mut peer).await;
+            if change == "unchanged" {
+                assert_eq!(next["method"], "session.move_block");
+                assert_eq!(next["payload"]["block_id"], TARGET);
+                assert_eq!(next["payload"]["anchor_block_id"], ALT);
+                answer_request(&mut peer, &next, json!({"revision":3})).await;
+                let after = next_routing_request(&mut peer).await;
+                assert_eq!(after["method"], "session.list", "Dock must submit only once");
+                answer_request(&mut peer, &after, json!({})).await;
+            } else {
+                assert_eq!(next["method"], "session.list", "a changed Dock target must not submit a move");
+                answer_request(&mut peer, &next, json!({})).await;
+            }
+            no_input(&mut peer).await;
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_anchor_moved_to_another_tab() {
+    delayed_dock("queued_pane_dock_refuses_anchor_moved_to_another_tab", "anchor-tab", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_tab_dock_refuses_anchor_moved_to_another_tab() {
+    delayed_dock("queued_tab_dock_refuses_anchor_moved_to_another_tab", "anchor-tab", false);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_changed_source_tab() {
+    delayed_dock("queued_pane_dock_refuses_changed_source_tab", "source-tab", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_changed_source_layer() {
+    delayed_dock("queued_pane_dock_refuses_changed_source_layer", "source-layer", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_requires_a_tiled_anchor() {
+    delayed_dock("queued_pane_dock_requires_a_tiled_anchor", "anchor-layer", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_a_read_older_than_local_evidence() {
+    delayed_dock("queued_pane_dock_refuses_a_read_older_than_local_evidence", "local-newer", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_a_newer_announcement_before_submission() {
+    delayed_dock("queued_pane_dock_refuses_a_newer_announcement_before_submission", "announced-newer", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_refuses_changed_connection_evidence() {
+    delayed_dock("queued_pane_dock_refuses_changed_connection_evidence", "connection-changed", true);
+}
+
+#[::core::prelude::v1::test]
+fn queued_pane_dock_submits_once_when_targets_still_match() {
+    delayed_dock("queued_pane_dock_submits_once_when_targets_still_match", "unchanged", true);
+}
 
 #[::core::prelude::v1::test]
 fn direction_waits_for_reply_and_admitted_focus() {
@@ -178,9 +440,18 @@ fn direction_waits_for_reply_and_admitted_focus() {
 
 #[::core::prelude::v1::test]
 fn paste_names_the_presenters_block() {
-    with_test_clipboard_workspace(module_path!(), "paste_names_the_presenters_block", |owner, app| {
+    paste_names_block("paste_names_the_presenters_block", false);
+}
+
+#[::core::prelude::v1::test]
+fn paste_names_the_pane_window_block() {
+    paste_names_block("paste_names_the_pane_window_block", true);
+}
+
+fn paste_names_block(name: &str, loan: bool) {
+    with_test_clipboard_workspace(module_path!(), name, move |owner, app| {
         let (rt, mut peer) = app.update(|cx| {
-            let (rt, peer, presenter) = setup_commands(owner, cx, "pane.paste", false);
+            let (rt, peer, presenter) = setup_scoped_commands(owner, cx, "pane.paste", loan, loan);
             owner
                 .update(cx, |ws, _, _| {
                     // Running the clipboard task can also draw a frame. This probe only models input RPCs.
@@ -202,9 +473,18 @@ fn paste_names_the_presenters_block() {
 
 #[::core::prelude::v1::test]
 fn copy_reads_only_the_presenters_selection() {
-    with_test_clipboard_workspace(module_path!(), "copy_reads_only_the_presenters_selection", |owner, app| {
+    copy_reads_selection("copy_reads_only_the_presenters_selection", false);
+}
+
+#[::core::prelude::v1::test]
+fn copy_reads_only_the_pane_window_selection() {
+    copy_reads_selection("copy_reads_only_the_pane_window_selection", true);
+}
+
+fn copy_reads_selection(name: &str, loan: bool) {
+    with_test_clipboard_workspace(module_path!(), name, move |owner, app| {
         let (rt, mut peer) = app.update(|cx| {
-            let (rt, peer, presenter) = setup_commands(owner, cx, "pane.copy", false);
+            let (rt, peer, presenter) = setup_scoped_commands(owner, cx, "pane.copy", loan, loan);
             owner
                 .update(cx, |ws, _, _| {
                     // The request assertion covers Copy, not ownership from sizing a painted frame.
@@ -270,6 +550,7 @@ fn close_once(name: &str, pane: bool, main_first: bool) {
                 if pane { TARGET } else { "presented" }
             );
             answer_request(&mut peer, &close, json!({})).await;
+            // Repeated commands from either surface must not enqueue another close.
             no_input(&mut peer).await;
         });
         if !pane {
@@ -333,7 +614,7 @@ fn only_a_confirmed_pane_restore_releases_the_presenter_close_guard() {
                 let (tx, mut jobs) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
                 let epoch = ws.accepted_epoch();
-                ws.queue_tab_window_pane_close(epoch, TARGET);
+                ws.queue_presenter_pane_close(epoch, TARGET);
                 assert!(matches!(jobs.try_recv(), Ok(Ordered::Close(..))));
                 let mut detached = commands_view(false);
                 detached["revision"] = json!(2);
@@ -345,7 +626,7 @@ fn only_a_confirmed_pane_restore_releases_the_presenter_close_guard() {
                 let mut reappeared = commands_view(false);
                 reappeared["revision"] = json!(3);
                 assert!(ws.apply_view(reappeared));
-                ws.queue_tab_window_pane_close(epoch, TARGET);
+                ws.queue_presenter_pane_close(epoch, TARGET);
                 assert!(jobs.try_recv().is_err(), "a detached pane can reappear without Undo Close");
 
                 for (block, may_close) in [(ALT, false), (TARGET, true)] {
@@ -353,7 +634,7 @@ fn only_a_confirmed_pane_restore_releases_the_presenter_close_guard() {
                         json!({"session_id":"fixture", "block_id":block}),
                     ));
                     ws.finish_undo_close(ws.navigation + 1, undone, cx);
-                    ws.queue_tab_window_pane_close(epoch, TARGET);
+                    ws.queue_presenter_pane_close(epoch, TARGET);
                     assert_eq!(matches!(jobs.try_recv(), Ok(Ordered::Close(..))), may_close);
                 }
             })
@@ -475,8 +756,17 @@ fn presented_close_preflights_after_bulk_close_but_does_not_resend() {
 
 #[::core::prelude::v1::test]
 fn rename_submits_only_the_presenters_address() {
-    with_presenter_test("rename_submits_only_the_presenters_address", |owner, cx| {
-        let (rt, mut peer, presenter) = setup_commands(owner, cx, "pane.rename", false);
+    rename_submits_only_its_address("rename_submits_only_the_presenters_address", false);
+}
+
+#[::core::prelude::v1::test]
+fn rename_submits_only_the_pane_window_address() {
+    rename_submits_only_its_address("rename_submits_only_the_pane_window_address", true);
+}
+
+fn rename_submits_only_its_address(name: &str, loan: bool) {
+    with_presenter_test(name, move |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.rename", loan, loan);
         press(presenter, cx, &binding_press());
         let token = presenter.read(cx).unwrap().token;
         let input = owner
@@ -506,9 +796,13 @@ fn rename_submits_only_the_presenters_address() {
     });
 }
 
-fn local_test(name: &str, action: &'static str, verify: impl FnOnce(&mut Workspace) + 'static) {
+fn local_test(name: &str, action: &'static str, verify: fn(&mut Workspace)) {
+    local_scope_test(name, action, verify, false);
+}
+
+fn local_scope_test(name: &str, action: &'static str, verify: fn(&mut Workspace), loan: bool) {
     with_presenter_test(name, move |owner, cx| {
-        let (rt, mut peer, presenter) = setup_commands(owner, cx, action, false);
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, action, loan, loan);
         if matches!(action, "client.scroll.page_down" | "client.scroll.bottom" | "client.prompt.next") {
             owner
                 .update(cx, |ws, _, _| {
@@ -595,20 +889,307 @@ back_to_live!(scroll_bottom, "client.scroll.bottom");
 back_to_live!(jump_next_prompt, "client.prompt.next");
 
 #[::core::prelude::v1::test]
-fn restore_shortcut_closes_only_its_tab_window() {
-    with_presenter_test("restore_shortcut_closes_only_its_tab_window", |owner, cx| {
-        let (_rt, _peer, presenter) = setup_commands(owner, cx, crate::commands::RESTORE_TAB_WINDOW_ACTION, false);
-        press(presenter, cx, &binding_press());
-        assert!(presenter.read(cx).is_err());
-        assert!(owner.read(cx).unwrap().presented_tab("presented").is_none());
+fn restore_shortcut_only_restores_its_own_assignment() {
+    use crate::commands::RESTORE_TAB_WINDOW_ACTION;
+    with_presenter_test("restore_shortcut_only_restores_its_own_assignment", |owner, cx| {
+        let (rt, mut peer, pane) = setup_scoped_commands(owner, cx, RESTORE_TAB_WINDOW_ACTION, true, true);
+        let tab = owner
+            .update(cx, |ws, _, cx| {
+                let tab = present(ws, "peer", cx);
+                ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":RESTORE_TAB_WINDOW_ACTION,
+                "args":{"window_id":"peer"}}]}));
+                tab
+            })
+            .unwrap();
+        press(pane, cx, &binding_press());
+        assert!(pane.read(cx).is_ok(), "explicit tab address must not restore the pane");
+        assert!(tab.read(cx).is_ok(), "an addressed shortcut in the pane must not restore another window");
+        owner
+            .update(cx, |ws, _, _| {
+                ws.take_keymap(&json!({"bindings":[{"keys":["alt+f6"],"action":RESTORE_TAB_WINDOW_ACTION}]}));
+            })
+            .unwrap();
+        press(pane, cx, &binding_press());
+        assert!(pane.read(cx).is_err());
+        assert!(tab.read(cx).is_ok());
+        assert!(owner.read(cx).unwrap().lent_pane_presenter(TARGET).is_none());
+        let pane: WindowHandle<PresenterWindow> =
+            owner.update(cx, |ws, _, cx| ws.open_test_presenter_scope(float_scope(), cx).downcast().unwrap()).unwrap();
+        press(tab, cx, &binding_press());
+        assert!(tab.read(cx).is_err());
+        assert!(pane.read(cx).is_ok());
+        assert!(owner.read(cx).unwrap().presented_tab("peer").is_none());
+        rt.block_on(no_input(&mut peer));
     });
 }
 
 #[::core::prelude::v1::test]
 fn disallowed_shortcuts_and_lua_sequences_send_nothing() {
+    disallowed_shortcuts("disallowed_shortcuts_and_lua_sequences_send_nothing", false);
+}
+
+#[::core::prelude::v1::test]
+fn disallowed_pane_window_shortcuts_send_nothing() {
+    disallowed_shortcuts("disallowed_pane_window_shortcuts_send_nothing", true);
+}
+
+macro_rules! local_loan {
+    ($name:ident, $action:literal, $check:expr) => {
+        #[::core::prelude::v1::test]
+        fn $name() {
+            local_scope_test(stringify!($name), $action, $check, true);
+        }
+    };
+}
+
+local_loan!(pane_window_find, "client.find.open", |ws| assert_eq!(ws.active_find().unwrap().block, TARGET));
+local_loan!(pane_window_find_next, "client.find.next", |ws| assert_eq!(ws.active_find().unwrap().block, TARGET));
+local_loan!(pane_window_find_previous, "client.find.previous", |ws| assert_eq!(
+    ws.active_find().unwrap().block,
+    TARGET
+));
+local_loan!(pane_window_select_all, "pane.select_all", |ws| {
+    assert!(ws.terminals.get(TARGET).unwrap().pane.selection_text().unwrap().contains(TARGET));
+});
+local_loan!(pane_window_page_up, "client.scroll.page_up", assert_loan_scrolled);
+local_loan!(pane_window_top, "client.scroll.top", assert_loan_scrolled);
+local_loan!(pane_window_previous_prompt, "client.prompt.previous", assert_loan_scrolled);
+local_loan!(pane_window_page_down, "client.scroll.page_down", assert_loan_at_bottom);
+local_loan!(pane_window_bottom, "client.scroll.bottom", assert_loan_at_bottom);
+local_loan!(pane_window_next_prompt, "client.prompt.next", assert_loan_at_bottom);
+
+fn assert_loan_scrolled(ws: &mut Workspace) {
+    assert!(ws.terminals.get(TARGET).unwrap().pane.scrolled().is_some());
+}
+
+fn assert_loan_at_bottom(ws: &mut Workspace) {
+    assert!(ws.terminals.get(TARGET).unwrap().pane.scrolled().is_none());
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_row_explains_which_panes_cannot_move_out() {
+    use crate::contextmenu::Entry;
+    with_presenter_test("pane_window_row_explains_which_panes_cannot_move_out", |owner, cx| {
+        let (rt, _, _peer) = owner
+            .update(cx, |ws, _, cx| {
+                let fixture = bootstrap_test_terminal_peer(ws);
+                let mut view = commands_view(true);
+                let reason = |ws: &Workspace, block| {
+                    let item = ws
+                        .terminal_menu(block)
+                        .into_iter()
+                        .find_map(|e| match e {
+                            Entry::Item(item) if item.action == Some(Command::ShowPaneWindow) => Some(item),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(!item.enabled);
+                    item.reason.unwrap()
+                };
+                view["windows"][1]["layers"][1]["state"] = json!("minimized");
+                show_test_snapshot(ws, view.clone());
+                assert_eq!(reason(ws, ALT), "Float the pane first");
+                assert_eq!(reason(ws, TARGET), "Restore the float first");
+                view["revision"] = json!(2);
+                let float = &mut view["windows"][1]["layers"][1];
+                float["state"] = json!("normal");
+                float["layout"] = json!({"split":{"before":{"block_id":TARGET},"after":{"block_id":"other"}}});
+                show_test_snapshot(ws, view.clone());
+                assert_eq!(reason(ws, TARGET), "Split float");
+                view["revision"] = json!(3);
+                view["windows"][1]["layers"][1]["layout"] = json!({"block_id":TARGET});
+                show_test_snapshot(ws, view);
+                let pane = ws.open_test_presenter_scope(float_scope(), cx);
+                assert_eq!(reason(ws, TARGET), "Pane window already open");
+                ws.restore_presenter(pane.downcast::<PresenterWindow>().unwrap().read(cx).unwrap().token, cx);
+                present(ws, "presented", cx);
+                assert_eq!(reason(ws, TARGET), "Restore the tab first");
+                fixture
+            })
+            .unwrap();
+        drop(rt);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_titles_and_restore_are_scoped_to_each_loan() {
+    use std::time::Instant;
+    with_presenter_test("pane_window_titles_and_restore_are_scoped_to_each_loan", |owner, cx| {
+        owner
+            .update(cx, |ws, window, cx| {
+                bootstrap_test_display(ws, "fixture", 1);
+                let mut view = commands_view(true);
+                view["windows"][2]["layers"].as_array_mut().unwrap().push(json!({
+                    "layer_id":"other-float", "kind":"floating", "bounds":[0.1,0.1,0.4,0.4],
+                    "layout":{"block_id":"other-float-pane"},
+                    "blocks":[{"block_id":"other-float-pane","flavor":"com.superlogical.terminal.shell"}]
+                }));
+                show_test_snapshot(ws, view);
+                // Bypass admission to exercise consumers independently of today's one-window cap.
+                let first = ws.open_test_presenter_scope(float_scope(), cx).downcast::<PresenterWindow>().unwrap();
+                let second = ws
+                    .open_test_presenter_scope(
+                        Scope::Layer {
+                            tab: "peer".into(),
+                            layer: "other-float".into(),
+                            block: "other-float-pane".into(),
+                        },
+                        cx,
+                    )
+                    .downcast::<PresenterWindow>()
+                    .unwrap();
+                let (first_token, second_token) = (first.read(cx).unwrap().token, second.read(cx).unwrap().token);
+                let loans = ws.pane_window_loans();
+                assert_eq!(loans.iter().map(|(_, loan)| loan.token).collect::<Vec<_>>(), [first_token, second_token]);
+                assert_eq!(ws.lent_pane_presenter("other-float-pane"), Some(second_token));
+                let first_title = first.read(cx).unwrap().title.clone();
+                let rev = ws.view_floor();
+                ws.on_block_event(
+                    2,
+                    &json!({
+                        "name":"title_changed", "block_id":"other-float-pane", "payload":{"title":"Fresh fixture title"}
+                    }),
+                    (1, Instant::now(), window),
+                    cx,
+                );
+                assert_eq!(ws.view_floor(), rev);
+                assert_eq!(second.read(cx).unwrap().title.as_ref(), "Fresh fixture title");
+                assert_eq!(first.read(cx).unwrap().title, first_title);
+                let (tab, loan) = loans[1].clone();
+                ws.restore_lent_float(&tab, loan, cx);
+                assert!(first.read(cx).is_ok());
+                assert!(second.read(cx).is_err());
+            })
+            .unwrap();
+    });
+}
+
+fn public_pane_window_menu(revision: &str, test: &str) {
+    use crate::workspace::tests::with_terminal_forward_fixture;
+    with_terminal_forward_fixture(module_path!(), test, "/fixture/session.sock", revision, |fixture| {
+        let mut view = commands_view(true);
+        view["active_window_id"] = json!("presented");
+        view["windows"][1]["layers"].as_array_mut().unwrap().push(json!({
+            "layer_id":"second-float", "kind":"floating", "bounds":[0.1,0.1,0.3,0.3],
+            "layout":{"block_id":"second-pane"},
+            "blocks":[{"block_id":"second-pane", "flavor":"com.superlogical.terminal.shell"}]
+        }));
+        fixture.update(|ws, window, cx| {
+            show_test_snapshot(ws, view.clone());
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+            ws.surface.placement = crate::split::place_window(&view["windows"][1], area, ws.gap());
+            assert_eq!(ws.current_control_revision(), Some(revision.parse().unwrap()));
+            let menu = |ws: &Workspace, block: &str| {
+                let entries = ws.terminal_menu(block);
+                let (index, row) = entries
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, entry)| match entry {
+                        crate::contextmenu::Entry::Item(row) if row.action == Some(Command::ShowPaneWindow) => {
+                            Some((i, row))
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                (row.enabled, row.reason, index, entries)
+            };
+            let (enabled, reason, index, entries) = menu(ws, TARGET);
+            assert_eq!(enabled, revision == "30");
+            if !enabled {
+                assert_eq!(reason, Some("Requires addressed keys"));
+                // Even a shortcut that skips disabled menu rows must pass the public guard.
+                ws.command_on(TARGET, Command::ShowPaneWindow, window, cx);
+                assert!(ws.presenter_windows.handles.is_empty());
+                return;
+            }
+            assert!(menu(ws, "second-pane").0);
+            ws.open_context_menu(entries, Some(TARGET.into()), point(px(10.), px(10.)), cx);
+            ws.surface.menu.as_mut().unwrap().selected = Some(index);
+            let ev = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(ws.context_menu_key(&ev, window, cx));
+            assert!(ws.lent_pane_presenter(TARGET).is_some());
+            let (enabled, reason, ..) = menu(ws, "second-pane");
+            assert!(!enabled);
+            assert_eq!(reason, Some("Pane window already open"));
+            ws.command_on("second-pane", Command::ShowPaneWindow, window, cx);
+            assert_eq!(ws.presenter_windows.handles.len(), 1);
+        });
+    });
+}
+
+#[::core::prelude::v1::test]
+fn public_pane_window_menu_opens_an_eligible_float_only() {
+    public_pane_window_menu("30", "public_pane_window_menu_opens_an_eligible_float_only");
+}
+
+#[::core::prelude::v1::test]
+fn public_pane_window_menu_and_dispatch_refuse_without_addressed_keys() {
+    public_pane_window_menu("29", "public_pane_window_menu_and_dispatch_refuse_without_addressed_keys");
+}
+
+#[::core::prelude::v1::test]
+fn public_pane_and_tab_windows_coexist_with_independent_restore_targets() {
+    crate::workspace::tests::with_terminal_forward_fixture(
+        module_path!(),
+        "public_pane_and_tab_windows_coexist_with_independent_restore_targets",
+        "/fixture/session.sock",
+        "30",
+        |fixture| {
+            fixture.update(|ws, window, cx| {
+                let mut view = commands_view(true);
+                view["active_window_id"] = json!("presented");
+                show_test_snapshot(ws, view.clone());
+                let area = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+                ws.surface.placement = crate::split::place_window(&view["windows"][1], area, ws.gap());
+                ws.open_pane_window(Some(TARGET), window, cx).unwrap();
+                let pane = ws.lent_pane_presenter(TARGET).unwrap();
+                assert_eq!(ws.show_tab_window(Some("presented"), cx), Err("Restore the pane to this tab first."));
+                ws.show_tab_window(Some("peer"), cx).unwrap();
+                let tab = ws.tab_window_to_restore(None).unwrap();
+                assert_ne!(pane, tab);
+                assert_eq!(ws.presenter_input_block(pane), Some(TARGET));
+                assert_eq!(ws.main_tab_id(), Some("presented"));
+                ws.restore_tab_window(None, cx).unwrap();
+                assert_eq!(ws.lent_pane_presenter(TARGET), Some(pane));
+                assert!(ws.tab_window_to_restore(None).is_none());
+
+                ws.show_tab_window(Some("peer"), cx).unwrap();
+                let tab = ws.tab_window_to_restore(None).unwrap();
+                let (owner, loan) = ws.pane_window_loans().pop().unwrap();
+                ws.restore_lent_float(&owner, loan, cx);
+                assert!(ws.lent_pane_presenter(TARGET).is_none());
+                assert_eq!(ws.tab_window_to_restore(None), Some(tab));
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_close_addresses_an_undoable_pane_not_its_tab() {
+    with_presenter_test("pane_window_close_addresses_an_undoable_pane_not_its_tab", |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.close", true, true);
+        press(presenter, cx, &binding_press());
+        rt.block_on(async {
+            let preflight = next_routing_request(&mut peer).await;
+            assert_eq!(preflight["method"], "session.attach");
+            answer_request(&mut peer, &preflight, json!({"view":commands_view(true)})).await;
+            let call = next_routing_request(&mut peer).await;
+            assert_eq!(call["method"], "block.close");
+            assert_eq!(call["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable":true}));
+            answer_request(&mut peer, &call, json!({})).await;
+            no_input(&mut peer).await;
+        });
+    });
+}
+
+fn disallowed_shortcuts(name: &str, loan: bool) {
     use crate::keybind::{Keymap, command};
-    with_presenter_test("disallowed_shortcuts_and_lua_sequences_send_nothing", |owner, cx| {
-        let (rt, mut peer, presenter) = setup_commands(owner, cx, "pane.zoom", false);
+    with_presenter_test(name, move |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.zoom", loan, loan);
         // Rebind every registered shortcut individually, including commands with no default key.
         for mut shortcut in crate::settings::default_shortcuts() {
             let Some(cmd) = command(&shortcut.id) else { continue };
@@ -626,17 +1207,21 @@ fn disallowed_shortcuts_and_lua_sequences_send_nothing() {
                     | Command::ResetTerminal
                     | Command::RenamePane
                     | Command::ClosePane
-                    | Command::SplitRight
-                    | Command::SplitDown
-                    | Command::Zoom
                     | Command::FloatPane
                     | Command::MinimizePane
-                    | Command::Focus(_)
-                    | Command::FocusNoWrap(_)
-                    | Command::CloseCurrentTab
-                    | Command::CloseSession
                     | Command::RestoreTabWindow(_)
-            ) {
+            ) || (!loan
+                && matches!(
+                    cmd,
+                    Command::SplitRight
+                        | Command::SplitDown
+                        | Command::Zoom
+                        | Command::Focus(_)
+                        | Command::FocusNoWrap(_)
+                        | Command::CloseCurrentTab
+                        | Command::CloseSession
+                ))
+            {
                 continue;
             }
             shortcut.custom_keys = Some(vec!["alt+f6".into()]);

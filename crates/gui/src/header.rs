@@ -882,7 +882,8 @@ impl Workspace {
         let band = self.header_action_band(hb);
         let toggle = self.sidebar_toggle_rect(block, band);
         let title = title_bar(band, 0.0, toggle);
-        HeaderLayout { title, toggle, buttons: button_rects(title, allow.map_or(&[], Allow::tiled_buttons)) }
+        let buttons: &[HeaderBtn] = if self.is_layer_stage() { &[] } else { allow.map_or(&[], Allow::tiled_buttons) };
+        HeaderLayout { title, toggle, buttons: button_rects(title, buttons) }
     }
 
     fn float_header_layout(&self, hb: Bounds<Pixels>, show_buttons: bool) -> HeaderLayout {

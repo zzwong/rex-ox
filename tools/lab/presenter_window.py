@@ -39,6 +39,14 @@ OPEN, RESTORE, OPEN_LAYER = "ctrl+shift+F8", "ctrl+shift+F9", "ctrl+shift+F10"
 LABELS = ("Lab Alpha", "Lab Beta")
 MINIMUM = (460, 96)
 
+def build_delayed_clipboard(lab):
+    source = Path(__file__).with_name("presenter_clipboard.c")
+    binary = lab.dir / "presenter-clipboard"
+    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "gtk4"], text=True))
+    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary), *flags],
+                   check=True, env=lab.env(), timeout=WAIT)
+    return binary
+
 
 def digest(path):
     with path.open("rb") as stream:
@@ -496,11 +504,11 @@ class PresenterLab(Trial):
                           "GNOME notification banner to hide")
             shutil.copyfile(kit.shot(self.lab, name, deadline=time.monotonic() + WAIT), self.args.out / f"{name}.png")
 
-    def start_clip(self):
+    def start_clip(self, seconds=5):
         clip, progress = self.lab.dir / "presenter-clip.mp4", self.lab.dir / "record-progress"
         child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress",
             str(progress), "-f", "x11grab", "-framerate", "15", "-video_size", "1440x900",
-            "-i", self.env["DISPLAY"], "-t", "5", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+            "-i", self.env["DISPLAY"], "-t", str(seconds), "-an", "-c:v", "libx264", "-preset", "ultrafast",
             "-pix_fmt", "yuv420p", str(clip)], self.env)
         self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
         return child, clip
@@ -712,6 +720,14 @@ class KeyFixture(ByteFixture):
                 os.write(1, b"\x1b[?1002h\x1b[?1006hMouse ready\r\n")
                 mouse = True
                 pointer_mode.with_suffix(".ready").touch()
+            if mouse and not pointer_mode.exists():
+                os.write(1, b"\x1b[?1002l\x1b[?1006l")
+                mouse = False
+                pointer_mode.with_suffix(".ready").unlink(missing_ok=True)
+            paint = self.request.with_suffix(".paint")
+            if (record := read_record(paint)) is not None:
+                paint.unlink()
+                os.write(1, f"\r\nRXBENCH{record[0]:08d} Fresh lab output\r\n".encode())
             if working.exists():
                 working.unlink()
                 os.write(1, b"\x1b]7501;state=working\x1b\\")
@@ -726,18 +742,31 @@ class KeyFixture(ByteFixture):
                         reply += os.read(0, len(KITTY_QUERY) - len(reply))
                 require(reply == KITTY_QUERY, "PTY did not confirm kitty keyboard mode")
                 kitty = True
+            elif fresh and not request[1] and kitty:
+                os.write(1, b"\x1b[<u")
+                kitty = False
             if select.select([0], [], [], 0 if fresh else POLL)[0]:
-                chunk = os.read(0, 513 - len(data))
+                chunk = os.read(0, 4097 - len(data))
                 if not chunk:
                     return
                 data += chunk
-                require(len(data) <= 512, "PTY received too many bytes")
+                require(len(data) <= 4096, "PTY received too many bytes")
                 # Display printable fixture bytes, never interpret input as screen control sequences.
                 visible = "".join(chr(byte) if 32 <= byte < 127 else "." for byte in data)
                 os.write(1, f"\x1b[2K\rReceived {len(data)} bytes: {visible}".encode())
             if fresh:
                 self.sequence = request[0]
                 publish(self.ack, [self.sequence, data.hex(), list(os.get_terminal_size(0)), kitty])
+
+
+def paste_race_suffix(actual, expected):
+    require(actual.keys() == expected.keys(), "a PTY sample is missing")
+    require(actual["F"].startswith(expected["F"]), "deferred Paste changed existing input")
+    suffix = actual["F"][len(expected["F"]):]
+    require(suffix in (b"", b"\x1b[200~delayed lab paste\x1b[201~"), "deferred Paste was partial or duplicated")
+    require(all(actual[p] == data for p, data in expected.items() if p != "F"),
+            "deferred Paste reached a different PTY")
+    return suffix
 
 
 def check_bytes(actual, expected):
@@ -1079,6 +1108,667 @@ class ShelfLab(KeysLab):
     def shelf_state(self):
         return (self.peer.call("session.view", session_id=self.sid), self.attached(self.sid), self.gui_clients(),
                 self.streams.read(), self.streams.opened.copy())
+
+
+class PaneWindowLab(KeysLab):
+    request_audit = "--audit-ownership"
+
+    def __init__(self, lab, args, enabled, stack):
+        super().__init__(lab, args, enabled, stack)
+        self.env["REX_LAB_PRESENTER"] = "0"
+
+    def fixtures(self):
+        super().fixtures()
+        if self.args.case == "pane-window-lifetime":
+            self.satellite = GuiLab(self.args.name + "s")
+            self.stack.enter_context(fresh_lab(self.satellite, self.args.rex))
+            self.satellite_peer = self.stack.enter_context(ControlPeer(
+                self.satellite.sock, self.args.revision, "satellite-reader",
+                expected_pid=self.satellite.children["server"].pid, check_interrupt=self.lab.check_interrupt))
+            self.satellite_input = KeyFixture(self.satellite.dir, "Satellite")
+            created = self.satellite_peer.call("session.create", label="Lab Satellite", initial_windows=[
+                {"window_label": "Satellite", "layout": self.satellite_input.layout("Satellite", self.satellite.home)}])
+            self.satellite_sid = created["session_id"]
+            self.satellite_tab = created["initial_windows"][0]["window_id"]
+            self.satellite_block = single_block(created["initial_windows"][0])
+            self.satellite_peer.call("session.attach", session_id=self.satellite_sid)
+            path = self.lab.dir / "config/rex-gui/settings.json"
+            settings = json.loads(path.read_text())
+            settings.update(toolbar_layout="left", sidebar_width=245, remote_hosts=[{
+                "id": "lab-satellite", "name": "Lab Satellite", "address": kit.endpoint(self.satellite, False)}])
+            path.write_text(json.dumps(settings))
+
+    def workspace_start(self, label=None):
+        super().workspace_start(label)
+        self.workspace_surface = self.wait(lambda: next((wid for _, role, wid, _ in
+            reversed(read_frames(self.trace.read_text())) if role == "workspace"), None), "main paint ID")
+        # The same pane cell ID is reported in both windows as the pane changes surfaces.
+        self.bounds = BoundsFile(self.bounds.path, window=self.workspace_surface)
+
+    def window_of_presenter(self):
+        windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[0] != self.workspace]
+        require(len(windows) <= 1, "more than one pane window")
+        return windows[0] if windows else None
+
+    def at(self, wid, rect, button, *, left=False):
+        x, y, _, _ = self.rect(wid)
+        tx, ty = rect.center
+        if left:
+            tx = rect.x + 18
+        # Let a newly entered surface receive motion before the press.
+        self.display.run([f"move:{x + tx + 4},{y + ty}", "sleep:.12", f"move:{x + tx},{y + ty}",
+                          "sleep:.12", f"press:{button}", "sleep:.12", f"release:{button}"])
+
+    def named_click(self, wid, bounds, name):
+        self.at(wid, bounds.wait_for(name), 1)
+
+    def palette_row(self, query, row=0):
+        self.focus(self.workspace)
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.display.run(["text:" + query])
+        self.click(self.workspace, f"palette-row-{row}")
+        self.bounds.wait_gone("palette")
+
+    def restore_count(self):
+        return self.trace.read_text().count(f" post-restore-admitted {self.workspace_surface}\n")
+
+    def wait_for_retired_view(self):
+        self.wait(lambda: self.restore_count() > self.restore_admissions, "main window admitted the Restore view")
+
+    def expose(self, source):
+        self.focus(self.workspace)
+        self.restore_admissions = self.restore_count()
+        after = time.monotonic_ns()
+        if source in {"menu", "header-menu"}:
+            if source == "header-menu":
+                header = "float-header:" + self.card.removeprefix("float-card:")
+                self.at(self.workspace, self.bounds.wait_for(header), 3, left=True)
+            else:
+                def painted_in_card():
+                    rows = self.bounds.read()
+                    cell, card = rows.get("pane-cell:" + self.panes["F"]), rows.get(self.card)
+                    if cell and card:
+                        x, y = cell.center
+                        if card.x < x < card.x + card.w and card.y < y < card.y + card.h:
+                            return cell
+                    return None
+                cell = self.wait(painted_in_card, "float's terminal bounds inside its card")
+                self.at(self.workspace, cell, 3)
+            self.click(self.workspace, "show-pane-window")
+        else:
+            view = self.view()
+            if view.focus.get(view.active) != self.panes["F"]:
+                self.select_pane("F")
+                time.sleep(.35)
+            self.palette_row("Show Pane in Its Own Window")
+        self.presenter = self.wait(self.window_of_presenter, f"pane window to map from {source}")
+        self.native(self.presenter)
+        self.surface = self.wait(lambda: self.read_presenter(after, "ready"), "pane window paint ID")
+        self.pane_bounds = BoundsFile(self.bounds.path, window=self.surface)
+        self.pane_bounds.wait_for("pane-cell:" + self.panes["F"])
+        self.bounds.wait_for(self.capsule)
+        self.bounds.wait_gone(self.card)
+
+    def restore(self, source):
+        if source == "capsule":
+            self.focus(self.workspace)
+            self.click(self.workspace, self.capsule)
+        elif source == "palette":
+            self.palette_row("Restore Pane to This Window")
+        else:
+            self.focus(self.presenter)
+            button = f"presenter:{self.surface}:{source}"
+            self.named_click(self.presenter, self.pane_bounds, button)
+        self.retired()
+        self.bounds.wait_for(self.card)
+        self.bounds.wait_gone(self.capsule)
+        self.wait_for_retired_view()
+        emit("pane-restore", source=source, status="pass")
+
+    def copy_and_find(self):
+        self.focus(self.presenter)
+        cell = self.pane_bounds.wait_for("pane-cell:" + self.panes["F"])
+        x, y, _, _ = self.rect(self.presenter)
+        self.display.run([f"move:{x + cell.x + 1},{y + cell.center[1]}", "sleep:.15", "press:1",
+                          f"move:{x + cell.x + 3 * cell.w - 1},{y + cell.center[1]}", "sleep:.15", "release:1"])
+        self.pane_menu_click(0)
+        # Paste the clipboard back into the fixture so neither backend needs an off-focus selection reader.
+        self.pane_menu_click(1)
+        self.delivery("copied-selection", F=b"\x1b[200~Lab\x1b[201~")
+        self.pane_menu_click(2)
+        self.display.run(["sleep:.3", "text:input fixture"])
+        self.pane_bounds.wait_for("pane-window-find-match")
+        self.display.run(["Escape"])
+        self.pane_bounds.wait_gone("pane-window-find-match")
+        self.delivery("selected-copied-and-found-in-pane-window")
+
+    def pane_menu(self):
+        self.focus(self.presenter)
+        self.at(self.presenter, self.pane_bounds.wait_for("pane-cell:" + self.panes["F"]), 3)
+        self.pane_bounds.wait_for("context-menu")
+
+    def menu_row_visible(self, index):
+        rows = self.pane_bounds.read()
+        row, menu = rows.get(f"pane-window-menu:{index}"), rows.get("context-menu")
+        if row is None or menu is None:
+            return False
+        _, _, width, height = self.rect(self.presenter)
+        return (0 <= row.x and row.x + row.w <= width and 0 <= row.y and row.y + row.h <= height
+                and menu.y <= row.y and row.y + row.h <= menu.y + menu.h)
+
+    def pane_menu_click(self, index, *, opened=False):
+        if not opened:
+            self.pane_menu()
+        for _ in range(12):
+            if self.menu_row_visible(index):
+                break
+            menu = self.pane_bounds.wait_for("context-menu")
+            x, y, _, _ = self.rect(self.presenter)
+            self.display.run([f"move:{x + menu.center[0]},{y + menu.center[1]}", "scroll:1", "sleep:.15"])
+        require(self.menu_row_visible(index), f"pane menu row {index} is not pointer reachable")
+        self.named_click(self.presenter, self.pane_bounds, f"pane-window-menu:{index}")
+
+    def terminal_menu_controls(self):
+        self.pane_menu_click(3)
+        self.pane_menu_click(0, opened=True)
+        self.delivery("pointer-select-all")
+        self.pane_menu_click(3)
+        self.pane_menu_click(1, opened=True)
+        self.display.run(["ctrl+a", "text:Lab Named Pane", "enter"])
+        self.wait(lambda: any(wid == self.presenter and "Lab Named Pane" in title
+                  for wid, _, title, _ in self.windows()), "pane rename reflected in the native title")
+        self.delivery("pointer-rename")
+        for index, action in ((2, "clear"), (3, "reset")):
+            self.pane_menu_click(3)
+            self.pane_menu_click(index, opened=True)
+            self.delivery("pointer-" + action)
+        emit("terminal-submenu-pointer", status="pass", actions=["select-all", "rename", "clear", "reset"])
+
+    def chrome_controls(self):
+        self.focus(self.presenter)
+        original = tuple(self.rect(self.presenter)[2:])
+        controls = self.pane_bounds.read()
+        maximize = f"presenter:{self.surface}:max"
+        minimize = f"presenter:{self.surface}:min"
+        actions = []
+        if maximize in controls:
+            self.named_click(self.presenter, self.pane_bounds, maximize)
+            self.wait(lambda: tuple(self.rect(self.presenter)[2:]) != original, "pane window maximized by pointer")
+            self.named_click(self.presenter, self.pane_bounds, maximize)
+            self.wait(lambda: tuple(self.rect(self.presenter)[2:]) == original, "pane window unmaximized by pointer")
+            actions += ["maximize", "unmaximize"]
+        if minimize in controls:
+            self.named_click(self.presenter, self.pane_bounds, minimize)
+            self.wait(lambda: any(wid == self.presenter and minimized for wid, _, _, minimized in self.windows()),
+                      "pane window minimized by pointer")
+            Trial.focus(self, self.presenter)
+            self.wait(lambda: any(wid == self.presenter and not minimized for wid, _, _, minimized in self.windows()),
+                      "pane window unminimized")
+            actions.append("minimize")
+        emit("pane-window-chrome-pointer", status="pass", actions=actions)
+
+    def narrow_title_controls(self, layer, original_bounds, grid, requests):
+        self.peer.call("session.resize_layer", session_id=self.sid, layer_id=layer,
+                       bounds=[0.25, 0.18, 0.10, 0.48])
+        def narrow_card(rows):
+            card = rows.get(self.card)
+            return card if card and card.w == 80 else None
+        card = self.bounds.wait("float at the 80 px drawing floor", narrow_card)
+        for returned in ("restore", "close"):
+            time.sleep(.65)
+            before, seq = grid(), len(requests())
+            self.expose("palette")
+            time.sleep(.65)
+            require(grid() == before and not requests()[seq:], "opening a narrow float resized its terminal")
+            prefix = f"presenter:{self.surface}:"
+            buttons = {key: self.pane_bounds.wait_for(prefix + key) for key in ("min", "max", "close", "restore")}
+            _, _, width, height = self.rect(self.presenter)
+            for key, bounds in buttons.items():
+                require(0 <= bounds.x < bounds.x + bounds.w <= width
+                        and 0 <= bounds.y < bounds.y + bounds.h <= height, f"narrow {key} is clipped")
+            left = self.args.buttons_left
+            require(all((bounds.center[0] < buttons["restore"].center[0]) == left
+                        for key, bounds in buttons.items() if key != "restore"), "unexpected window button placement")
+            if returned == "restore":
+                self.capture("narrow-title-controls")
+                self.chrome_controls()
+            self.restore(returned)
+            self.wait(lambda: grid() == before, "narrow pane returned at its original grid")
+        emit("narrow-title-controls", status="pass", card_width=card.w, button_side="left" if left else "right",
+             controls=["minimize", "maximize", "unmaximize", "restore", "close"], opening_preserves_grid=True)
+        self.peer.call("session.resize_layer", session_id=self.sid, layer_id=layer, bounds=original_bounds)
+        self.bounds.wait("restored float width", lambda rows: (r := rows.get(self.card)) and r.w > card.w)
+
+    def short_menu(self, kind):
+        self.pane_menu()
+        self.display.run(["End"])
+        self.wait(lambda: self.menu_row_visible(7), "keyboard reveal of the last pane menu row")
+        self.capture(kind + "-menu-keyboard")
+        if kind == "small-float":
+            self.display.run(["Escape"])
+            self.pane_bounds.wait_gone("context-menu")
+            self.pane_menu()
+            self.pane_menu_click(6, opened=True)
+        else:
+            # At this height a full wheel notch can skip an entire row.
+            self.display.run(["Up", "Up"])
+            self.wait(lambda: self.menu_row_visible(5), "keyboard reveal of Dock Pane")
+            self.named_click(self.presenter, self.pane_bounds, "pane-window-menu:5")
+        self.retired()
+        self.wait_for_retired_view()
+        emit(kind + "-menu", status="pass", keyboard_reveal=True,
+             pointer_action="minimize" if kind == "small-float" else "dock")
+
+    def mouse_reports(self, arrangement):
+        self.focus(self.presenter)
+        marker = self.lab.dir / "mouse-F"
+        marker.touch()
+        self.wait(lambda: marker.with_suffix(".ready").exists(), "mouse fixture ready")
+        try:
+            time.sleep(.35)
+            self.named_click(self.presenter, self.pane_bounds, "pane-cell:" + self.panes["F"])
+            self.delivery(f"{arrangement}-mouse", F=b"\x1b[<0;1;1M\x1b[<0;1;1m")
+        finally:
+            marker.unlink(missing_ok=True)
+            self.wait(lambda: not marker.with_suffix(".ready").exists(), "mouse fixture disabled")
+            time.sleep(.2)
+
+    def full_input(self):
+        for tab, arrangement in (("U", "same-tab"), ("T", "other-tab")):
+            self.focus(self.workspace)
+            self.click(self.workspace, "pill:" + self.tabs[tab])
+            self.bounds.wait_for("pane-cell:" + self.panes[tab])
+            self.named_click(self.workspace, self.bounds, "pane-cell:" + self.panes[tab])
+            self.wait(lambda: self.view().active == self.tabs[tab]
+                      and self.view().focus[self.tabs[tab]] == self.panes[tab], "main tile focused")
+            baseline = self.peer_state()
+            self.delivery(f"{arrangement}-text-and-paste",
+                          **{tab: self.enter(self.workspace, "tile", "main paste"),
+                             "F": self.enter(self.presenter, "float", "pane paste")})
+            self.kitty = True
+            self.delivery(f"{arrangement}-kitty-enabled")
+            self.focus(self.presenter)
+            self.display.run(["j"])
+            self.focus(self.workspace)
+            self.display.run(["j"])
+            self.delivery(f"{arrangement}-kitty-pairs", **{tab: PRESS + RELEASE, "F": PRESS + RELEASE})
+            self.mouse_reports(arrangement)
+            require(self.peer_state() == baseline, "pane input changed peer focus, tab or layout")
+            self.kitty = False
+            self.delivery(f"{arrangement}-complete")
+            time.sleep(.2)
+            emit("full-input-arrangement", arrangement=arrangement, status="pass",
+                 exact_byte_set=["text", "bracketed-paste", "kitty-press-release", "mouse-press-release"],
+                 peer_state_unchanged=True)
+        self.focus(self.workspace)
+        self.click(self.workspace, "pill:" + self.tabs["U"])
+        self.bounds.wait_for(self.capsule)
+
+    def peer_state(self):
+        view = self.peer.call("session.view", session_id=self.sid)
+        view = view.get("view", view)
+        return {"active": view["active_window_id"], "tabs": [
+            {"id": w["window_id"], "focus": w["focused_block_id"], "layers": [
+                {key: layer.get(key) for key in ("layer_id", "bounds", "state", "layout")}
+                for layer in w["layers"]]} for w in view["windows"]]}
+
+    def clipboard_restore_race(self):
+        self.expose("palette")
+        root = self.lab.dir / "clipboard-gate"
+        def flag(suffix):
+            return root.with_suffix("." + suffix)
+        child = self.lab.spawn("delayed-clipboard", [str(build_delayed_clipboard(self.lab)), str(root)],
+                               dict(self.env, GDK_BACKEND="wayland" if self.wayland else "x11"))
+        try:
+            if self.wayland:
+                helper = self.window(child.pid, "Lab clipboard gate")
+                self.focus(helper)
+                x, y, width, height = self.rect(helper)
+                self.display.run([f"move:{x + width // 2 - 5},{y + height // 2}", "sleep:.2",
+                                  f"move:{x + width // 2},{y + height // 2}", "sleep:.2",
+                                  "press:1", "sleep:.15", "release:1"])
+            self.lab.wait(lambda: flag("ready").exists(), WAIT, "gated clipboard owner", child)
+            self.focus(self.presenter)
+            time.sleep(.3)
+            prefetched = flag("requested").exists()
+            self.pane_menu()
+            after = time.monotonic_ns()
+            self.pane_menu_click(1, opened=True)
+            self.pane_bounds.wait_gone("context-menu")
+            self.lab.wait(lambda: flag("requested").exists(), WAIT, "clipboard transfer pending", child)
+            # GNOME can request the source before the GUI runs Paste. Require a reservation from the GUI itself.
+            def reserved():
+                return any(int(line.split()[0]) >= after for line in self.trace.read_text().splitlines()
+                           if line.endswith(" handoff-input pane-window-clipboard-pending paste"))
+            self.wait(reserved, "GUI pane window reserved an asynchronous clipboard paste")
+            self.delivery("public-paste-pending-before-restore")
+            require(not flag("sent").exists(), "clipboard bytes escaped the gate")
+            self.restore("restore")
+            require(not flag("sent").exists(), "clipboard bytes arrived before Restore")
+            flag("release").touch()
+            self.lab.wait(lambda: flag("sent").exists(), WAIT, "clipboard bytes released after Restore", child)
+            time.sleep(.8)
+            suffix = paste_race_suffix({p: row.data for p, row in self.sample().items()}, self.expected)
+            self.delivery("public-paste-restore-race", F=suffix)
+            emit("native-clipboard-race", status="pass", public_dispatch=True, gui_paste_reserved=True,
+                 restore_before_bytes=True, result="original-pane" if suffix else "discarded",
+                 compositor_prefetched=prefetched)
+        finally:
+            flag("release").touch()
+            self.lab.reap("delayed-clipboard")
+
+    def fresh_output(self, case):
+        self.fresh_sequence = getattr(self, "fresh_sequence", 0) + 1
+        token = 89000000 + self.fresh_sequence
+        after = time.monotonic_ns()
+        publish(self.inputs["F"].request.with_suffix(".paint"), [token])
+        self.wait(lambda: self.events.painted_after([token], after), "fresh restored PTY output")
+        require(marker_windows(self.events, token, after) == {self.workspace_surface},
+                "fresh restored output was not painted in the main workspace")
+        self.delivery(case)
+        emit(case + "-fresh-output", status="pass", painted_in_main=True)
+
+    def setup_float(self, tab="U"):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 35, 160, 770, 560)
+        self.workspace_ready(LABELS[0])
+        self.select_pane(tab)
+        self.find_card(tab)
+        self.focus(self.workspace)
+        time.sleep(.7)
+
+    def select_pane(self, pane):
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes[pane])
+        self.bounds.wait_for("pane-cell:" + self.panes[pane])
+
+    def tab(self, key):
+        reply = self.peer.call("session.view", session_id=self.sid)
+        return next(w for w in reply.get("view", reply)["windows"] if w["window_id"] == self.tabs[key])
+
+    def find_card(self, tab="U"):
+        layer = next(l for l in self.tab(tab)["layers"] if l["layout"].get("block_id") == self.panes["F"])
+        self.card, self.capsule = "float-card:" + layer["layer_id"], "lent-float:" + layer["layer_id"]
+        self.bounds.wait_for(self.card)
+        return layer
+
+    def grid_routes(self, card, old_grid, grid, requests):
+        from presenter_sizing import exact_requests
+        for opened in ("menu", "palette"):
+            for returned in ("capsule", "restore", "palette", "close"):
+                self.select_pane("F")
+                time.sleep(.35)
+                original_state, seq = self.peer_state(), len(requests())
+                self.expose(opened)
+                time.sleep(.7)
+                require(grid() == old_grid and not requests()[seq:], f"{opened} opening resized the PTY")
+                require(self.peer_state() == original_state, "opening changed the peer's layout or focus")
+                emit("open-preserves-grid", status="pass", opened=opened, returned=returned, grid=old_grid,
+                     resize_requests=0)
+                seq = len(requests())
+                self.move_resize(self.presenter, 825, 135, 530, 272)
+                resized = self.wait(lambda: (g := grid()) != old_grid and g, "resized float PTY")
+                time.sleep(.6)
+                require(exact_requests(requests()[seq:], {"F": resized}), "wrong size requests on resize")
+                require(self.peer_state() == original_state, "resizing changed the peer's layout or focus")
+                seq = len(requests())
+                self.restore(returned)
+                self.wait(lambda: grid() == old_grid, "float returned at its original PTY grid")
+                time.sleep(.6)
+                require(exact_requests(requests()[seq:], {"F": old_grid}), "wrong size requests on restore")
+                require(self.peer_state() == original_state, "restoring changed the peer's layout or focus")
+                self.wait(lambda: self.bounds.read().get(self.card) == card, "card returned at its original bounds")
+                self.fresh_output(f"{opened}-{returned}-program-survives")
+                emit("grid-route", status="pass", opened=opened, returned=returned,
+                     initial_grid=old_grid, resized_grid=resized, restored_grid=grid(),
+                     resize_requests=1, return_requests=1, peer_state_unchanged=True)
+        return resized
+
+    def run_public(self):
+        from presenter_sizing import resize_requests
+        from resume_audit import block_tag
+
+        self.setup_float()
+        layer = self.find_card()
+        card = self.bounds.wait_for(self.card)
+        self.at(self.workspace, self.bounds.wait_for("pane-cell:" + self.panes["U"]), 3)
+        self.bounds.wait_for("show-pane-window")
+        self.capture("tiled-menu-disabled")
+        self.display.run(["Escape"])
+        self.bounds.wait_gone("context-menu")
+        tags = {block_tag(block): name for name, block in self.panes.items()}
+        requests = lambda: resize_requests(self.audit.read_text(), tags)
+        def state():
+            w = self.tab("U")
+            return w["focused_block_id"], next(l for l in w["layers"] if l["layer_id"] == layer["layer_id"])["bounds"]
+        def grid():
+            return self.inputs["F"].sample(time.monotonic() + WAIT, self.lab.check_interrupt, self.kitty).grid
+        time.sleep(.7)
+        baseline, old_grid, seq = state(), grid(), len(requests())
+        record = self.start_clip(seconds=8) if self.args.clip and not self.wayland else None
+        self.expose("menu")
+        time.sleep(.7)
+        require(not requests()[seq:] and grid() == old_grid, "opening changed the float grid")
+        require(state() == baseline, "opening changed the peer's view or focus")
+        self.focus(self.presenter)
+        self.capture("pane-window")
+        self.focus(self.workspace)
+        self.capture("pane-window-capsule")
+        self.restore("capsule")
+        self.capture("pane-window-restored")
+        if record:
+            child, clip = record
+            require(child.poll() is None, "recording ended before the restored card was captured")
+            require(child.wait(timeout=WAIT) == 0, "X11 recording did not finish")
+            self.lab.forget("record", child.pid)
+            shutil.copyfile(clip, self.args.out / "show-and-restore.mp4")
+        self.wait(lambda: grid() == old_grid, "capsule returned the original PTY grid")
+        self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["F"])
+        self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["F"], "float selected")
+        time.sleep(.25)
+        self.expose("palette")
+        self.focus(self.workspace)
+        self.display.run(["text:dropped"])
+        self.delivery("focused-loan-drops-main-keys")
+        self.copy_and_find()
+        self.full_input()
+        self.restore("restore")
+        self.clipboard_restore_race()
+        resized = self.grid_routes(card, old_grid, grid, requests)
+        require(state()[1] == baseline[1], "the peer saw the float bounds change")
+        restored = grid()
+        self.select_pane("F")
+        self.expose("palette")
+        self.terminal_menu_controls()
+        self.restore("restore")
+        self.narrow_title_controls(layer["layer_id"], baseline[1], grid, requests)
+        block = self.panes["F"]
+        self.peer.call("block.method", session_id=self.sid, block_id=block, method="resize",
+                       args={"columns": 38, "rows": 7, "cell_width_px": 8, "cell_height_px": 16})
+        self.peer.call("session.own_block", session_id=self.sid, block_ids=[block], mode="take")
+        self.wait(lambda: grid() == (38, 7), "peer's remembered PTY size")
+        self.expose("header-menu")
+        time.sleep(.6)
+        require(grid() == (38, 7) and self.view().owners[block] == self.peer.client_id, "opening took the pane from the peer")
+        self.restore("capsule")
+        time.sleep(.6)
+        require(grid() == (38, 7) and self.view().owners[block] == self.peer.client_id, "restoring took the pane from the peer")
+        emit("peer-keeps-size-and-ownership", status="pass", grid=grid())
+        emit("public-pane-window", status="pass", opened=["menu", "palette", "header-menu"],
+             initial_grid=old_grid, resized_grid=resized, restored_grid=restored)
+
+
+    def second_server_roundtrip(self):
+        def row(tab):
+            matches = [name for name in self.bounds.read() if name == "w:" + tab or name.endswith(":w:" + tab)]
+            require(len(matches) <= 1, "ambiguous host-qualified tab row")
+            return matches[0] if matches else None
+        self.expose("menu")
+        self.focus(self.workspace)
+        target = self.wait(lambda: row(self.satellite_tab), "second server's sidebar tab")
+        self.click(self.workspace, target)
+        self.wait(lambda: any(r["info"]["name"] == "rex-gui" and r["connection_state"] == "connected"
+                  for r in self.satellite_peer.call("session.list_clients", session_id=self.satellite_sid)["clients"] or []),
+                  "workspace attached to second server")
+        self.retired()
+        self.bounds.wait_for("pane-cell:" + self.satellite_block)
+        self.display.run(["text:satellite"])
+        self.wait(lambda: self.satellite_input.sample(time.monotonic() + WAIT, self.lab.check_interrupt, False).data
+                  == b"satellite", "second server exact input")
+        self.capture("second-server-inline")
+        self.click(self.workspace, self.wait(lambda: row(self.tabs["U"]), "original server's sidebar tab"))
+        (self.identity,) = self.wait(lambda: self.attached(self.sid), "workspace returned to original server")
+        self.find_card()
+        require(self.window_of_presenter() is None, "returning to the server reopened the pane window")
+        self.fresh_output("second-server-roundtrip")
+
+    def run_lifetime(self):
+        self.setup_float()
+        layer = self.find_card()
+        initial_bounds = layer["bounds"]
+        def call(method, **payload):
+            return self.peer.call(method, session_id=self.sid, **payload)
+        def moved_to(tab):
+            call("session.move_block", block_id=self.panes["F"], anchor_block_id=self.panes[tab],
+                 direction="horizontal", side="after", ratio=0.5)
+        def refloat(tab):
+            call("session.float_block", block_id=self.panes["F"], bounds=initial_bounds)
+            self.select_pane("F")
+            self.find_card(tab)
+        def retired(case, *, same_session=True):
+            self.retired()
+            self.bounds.wait_gone(self.capsule)
+            if same_session:
+                self.wait_for_retired_view()
+            emit(case, status="pass")
+
+        self.expose("menu")
+        moved_to("U")
+        require(self.tab("U")["layers"][0]["layout"]["split"]["after"]["block_id"] == self.panes["F"],
+                "peer did not dock the pane in U")
+        retired("peer-dock")
+        self.bounds.wait_for("pane-cell:" + self.panes["F"])
+        refloat("U")
+
+        self.expose("palette")
+        layer = self.capsule.removeprefix("lent-float:")
+        call("session.set_layer_state", layer_id=layer, state="minimized")
+        retired("peer-minimize")
+        self.bounds.wait_for("minimized-float:" + layer)
+        call("session.set_layer_state", layer_id=layer, state="normal")
+        self.find_card()
+
+        self.expose("menu")
+        split = KeyFixture(self.lab.dir, "Sibling")
+        added = single_block(call("session.new_split", anchor_id=self.panes["F"], direction="horizontal", side="after",
+                                  layout=split.layout("Sibling", self.lab.home), focus=False))
+        retired("peer-split")
+        self.bounds.wait_for("pane-cell:" + added)
+        call("block.close", block_id=added)
+        self.find_card()
+
+        self.expose("menu")
+        moved_to("T")
+        retired("peer-move-to-tab")
+        require(self.panes["F"] in self.view().panes[self.tabs["T"]], "peer did not move the pane to T")
+        moved_to("U")
+        refloat("U")
+
+        self.expose("palette")
+        self.chrome_controls()
+        window, surface = self.presenter, self.surface
+        after = time.monotonic_ns()
+        self.lab.reap("relay")
+        require(self.wait(lambda: self.read_presenter(after, "reconnecting"), "pane window suspended") == surface,
+                "a different pane window was suspended")
+        require(self.window_of_presenter() == window, "the pane window closed on disconnect")
+        after = time.monotonic_ns()
+        self.relay_up()
+        self.wait(lambda: self.read_presenter(after, "ready"), "pane window resumed")
+        require(self.window_of_presenter() == window and self.attached(self.sid) == {self.identity},
+                "reconnect did not keep the window and client")
+        self.focus(self.presenter)
+        self.display.run(["text:resumed"])
+        self.delivery("pane-window-resumed", F=b"resumed")
+
+        call("block.close", block_id=self.panes["F"], undoable=True)
+        retired("peer-close-pane")
+        require(self.panes["F"] not in self.view().panes[self.tabs["U"]], "the peer did not close the pane")
+        self.peer.call("client.undo_close")
+        self.find_card()
+        require(self.window_of_presenter() is None, "peer Undo reopened the pane window")
+        self.fresh_output("peer-undo-pane-inline")
+
+        layer_id = self.capsule.removeprefix("lent-float:")
+        call("session.resize_layer", layer_id=layer_id, bounds=[0.2, 0.1, 0.5, 0.14])
+        self.find_card()
+        time.sleep(.8)
+        small_grid = self.sample()["F"].grid
+        from presenter_sizing import resize_requests
+        from resume_audit import block_tag
+        tags = {block_tag(block): name for name, block in self.panes.items()}
+        before = self.audit.stat().st_size
+        self.expose("menu")
+        time.sleep(.6)
+        require(self.sample()["F"].grid == small_grid
+                and not resize_requests(self.audit.read_text()[before:], tags),
+                "opening a small float grew its terminal to fit the menu")
+        self.short_menu("small-float")
+        self.bounds.wait_for("minimized-float:" + layer_id)
+        call("session.set_layer_state", layer_id=layer_id, state="normal")
+        call("session.resize_layer", layer_id=layer_id, bounds=initial_bounds)
+        self.find_card()
+        self.expose("palette")
+        self.move_resize(self.presenter, 825, 135, 530, 110 if self.wayland else 150)
+        time.sleep(.6)
+        self.short_menu("shortened-window")
+        self.bounds.wait_for("pane-cell:" + self.panes["F"])
+        require(self.panes["F"] in self.view().panes[self.tabs["U"]], "Dock moved the pane to another tab")
+        refloat("U")
+        self.expose("palette")
+        self.pane_menu_click(7)
+        retired("close-pane-from-its-window")
+        require(self.panes["F"] not in self.view().panes[self.tabs["U"]], "the pane was not closed")
+        self.palette_row("Undo Close")
+        self.find_card()
+        require(self.window_of_presenter() is None, "undo reopened the pane window")
+        self.fresh_output("undo-pane-inline")
+
+        self.expose("menu")
+        other = KeyFixture(self.lab.dir, "Other")
+        created = self.peer.call("session.create", label=LABELS[1], initial_windows=[
+            {"window_label": "Other", "layout": other.layout("Other", self.lab.home)}])
+        other_session = created["session_id"]
+        self.peer.call("session.attach", session_id=other_session)
+        self.palette_row("Next Session")
+        self.wait(lambda: self.attached(other_session) == {self.identity}, "selected second session")
+        retired("switch-session", same_session=False)
+        self.palette_row("Previous Session")
+        self.wait(lambda: self.attached(self.sid) == {self.identity}, "selected original session")
+        self.find_card()
+        self.second_server_roundtrip()
+
+        self.expose("menu")
+        self.close(self.workspace)
+        self.exited()
+        self.workspace_start(LABELS[0])
+        (self.identity,) = self.wait(lambda: self.attached(self.sid), "relaunched workspace attachment")
+        self.find_card()
+        require(self.window_of_presenter() is None, "relaunch reopened the pane window")
+        emit("main-close-and-relaunch", status="pass")
+
+        self.expose("menu")
+        call("session.close_window", window_id=self.tabs["U"])
+        retired("peer-close-tab")
+        self.bounds.wait_for("pane-cell:" + self.panes["T"])
+        last = KeyFixture(self.lab.dir, "Last")
+        created = call("session.new_layer", window_id=self.tabs["T"], bounds=initial_bounds,
+                       layout=last.layout("Last", self.lab.home), focus=True)
+        self.panes["F"] = single_block(created)
+        self.find_card("T")
+        self.expose("menu")
+        call("session.destroy")
+        retired("peer-destroy-session", same_session=False)
 
 
 class LiveLab(PresenterLab):
@@ -2030,7 +2720,8 @@ def trial(args, enabled):
         keys = args.case != "lifetime" and not live
         driver = {"main-tab": MainTabLab, "main-new-tab": MainTabLab, "main-close-others": MainTabLab,
                   "main-close-panes": MainTabLab, "shelf": ShelfLab, "shelf-before": ShelfLab, "lifetime": PresenterLab,
-                  "live": LiveLab, "live-before": LiveLab, "commands": CommandsLab}
+                  "live": LiveLab, "live-before": LiveLab, "commands": CommandsLab,
+                  "pane-window": PaneWindowLab, "pane-window-lifetime": PaneWindowLab}
         if args.case == "sizing":
             from presenter_sizing import SizingLab
             driver["sizing"] = SizingLab
@@ -2049,11 +2740,15 @@ def trial(args, enabled):
                 bus = lab.spawn("dbus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
                                         f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
             app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
-            if not keys or public:
+            if not keys or public or args.case in {"pane-window", "pane-window-lifetime"}:
                 wm = lab.spawn("wm", [args.wm], app.env)
                 lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
                          "X11 window manager advertising client-side decorations", wm)
         app.display = stack.enter_context(kit.backend(lab, gnome_timeout=8))
+        if app.wayland and args.case in {"pane-window", "pane-window-lifetime"}:
+            layout = "minimize,maximize,close:" if args.buttons_left else ":minimize,maximize,close"
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout", layout],
+                           env=app.env, check=True, timeout=5)
         if not app.wayland:
             stack.callback(app.display.release_held)
         app.server_peer()
@@ -2063,6 +2758,10 @@ def trial(args, enabled):
         app.relay_up()
         if public:
             return app.run_public()
+        if args.case == "pane-window":
+            return app.run_public()
+        if args.case == "pane-window-lifetime":
+            return app.run_lifetime()
         if live:
             return app.run_live()
         if shelf:
@@ -2098,7 +2797,8 @@ def main():
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
                                            "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
-                                           "pointer-release", "pointer-repeat", "commands", "public", "public-before"),
+                                           "pointer-release", "pointer-repeat", "commands", "public", "public-before",
+                                           "pane-window", "pane-window-lifetime"),
                         default="lifetime")
     command_modes = parser.add_mutually_exclusive_group()
     command_modes.add_argument("--commands-before", action="store_true", help="reproduce missing presenter commands")
@@ -2106,6 +2806,8 @@ def main():
     command_modes.add_argument("--command-regression", choices=("moved-split", "bulk-single-close", "single-tab-f7"),
                                help="check one presenter command regression")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
+    parser.add_argument("--buttons-left", action="store_true", help="check pane title controls with buttons on the left; "
+                        "on X11, also supply a window manager fixture with that layout")
     parser.add_argument("--chrome", choices=("above", "below", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
@@ -2119,6 +2821,8 @@ def main():
         parser.error("--shelf-overflow requires a shelf case")
     if args.sidebar and args.case != "main-tab":
         parser.error("--sidebar requires --case main-tab")
+    if args.buttons_left and args.case not in {"pane-window", "pane-window-lifetime"}:
+        parser.error("--buttons-left requires a pane window case")
     try:
         args.rex = dedicated_server(args.rex)
         binary = args.bin.read_bytes()

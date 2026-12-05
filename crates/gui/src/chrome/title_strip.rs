@@ -21,31 +21,79 @@ pub(crate) fn presenter_title_strip(
     window: &Window,
     cx: &App,
     prefix: &str,
+    compact_restore: bool,
     restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let [left, right] = super::window_buttons(window, cx, false);
-    // The strip paints its own background, outside the frame's rectangular content mask.
-    let radii = super::frame_corner_radii(window.window_decorations());
+    let groups = super::window_buttons(window, cx, false);
+    let tight =
+        tight_pane_controls(frame_viewport(window).width - px(2.0 * super::WINDOW_BORDER), compact_restore, groups);
+    let buttons = groups.map(|group| group.render_named(theme, window, Some(prefix), tight));
+    let button = presenter_restore_button(theme, compact_restore, tight).on_click(restore);
+    presenter_title_row(
+        title,
+        theme,
+        window,
+        crate::bounds::watching(button, format!("{prefix}:restore")),
+        buttons,
+        tight.is_some(),
+    )
+}
+
+fn tight_pane_controls(width: Pixels, pane: bool, groups: [super::ButtonGroup; 2]) -> Option<Pixels> {
+    let group_width: f32 = groups.iter().map(|group| group.width()).sum();
+    let gaps = 1 + groups.iter().filter(|group| group.count() > 0).count();
+    let regular_width = 16.0 + 26.0 + group_width + gaps as f32 * 6.0;
+    // Other clients can supply narrower bounds than the local float resize grip permits.
+    // Share the available width rather than adding columns to that pane's opening grid.
+    (pane && width < px(regular_width)).then(|| {
+        let buttons = 1 + groups.iter().map(|group| group.count()).sum::<usize>();
+        px(((width.as_f32() - 8.0).max(0.0) / buttons as f32).floor().min(26.0))
+    })
+}
+
+fn presenter_restore_button(theme: &Theme, compact: bool, tight: Option<Pixels>) -> Stateful<Div> {
     let button = div()
         .id("restore")
         .role(Role::Button)
         .flex_shrink_0()
-        .px(px(8.0))
-        .py(px(4.0))
         .rounded(px(5.0))
         .cursor_pointer()
         .hover(|s| s.bg(color(theme.raised)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(restore)
-        .child(crate::commands::RESTORE_TAB_WINDOW);
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    if compact {
+        // Match the native button hit area rather than widening the terminal to fit a label.
+        button
+            .aria_label(crate::commands::RESTORE_TAB_WINDOW)
+            .w(tight.unwrap_or(px(26.0)))
+            .h(px(26.0))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::icons::compact(IconName::AppWindow))
+            .tooltip(crate::settings_window::kit::text_tooltip(crate::commands::RESTORE_TAB_WINDOW.into(), theme))
+    } else {
+        button.px(px(8.0)).py(px(4.0)).child(crate::commands::RESTORE_TAB_WINDOW)
+    }
+}
+
+fn presenter_title_row(
+    title: SharedString,
+    theme: &Theme,
+    window: &Window,
+    restore: Stateful<Div>,
+    [left, right]: [Option<Div>; 2],
+    tight: bool,
+) -> Stateful<Div> {
+    // The strip paints its own background, outside the frame's rectangular content mask.
+    let radii = super::frame_corner_radii(window.window_decorations());
     div()
         .id("presenter-titlebar")
         .flex()
         .flex_shrink_0()
         .items_center()
         .h(px(TITLE_H))
-        .px(px(8.0))
-        .gap(px(6.0))
+        .map(|d| if tight { d.px(px(4.0)) } else { d.px(px(8.0)).gap(px(6.0)) })
         .rounded_tl(radii.top_left)
         .rounded_tr(radii.top_right)
         .bg(color(theme.chrome))
@@ -58,10 +106,10 @@ pub(crate) fn presenter_title_strip(
             }
         })
         .on_mouse_down(MouseButton::Right, |ev, window, _| super::window_menu(window, ev))
-        .children(left.render_named(theme, window, Some(prefix)))
+        .children(left)
         .child(div().flex_1().min_w_0().truncate().child(title))
-        .child(crate::bounds::watching(button, format!("{prefix}:restore")))
-        .children(right.render_named(theme, window, Some(prefix)))
+        .child(restore)
+        .children(right)
 }
 
 pub(super) fn window_drag_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {

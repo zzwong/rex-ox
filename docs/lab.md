@@ -1212,9 +1212,9 @@ the private server and display on exit.
 Build rex-gui with `--features terminal-bench` for the paint markers. Use
 `--case public` to click the normal tab menu, palette and Restore controls;
 this case does not enable the lab shortcuts. Run a toolbar layout (`--chrome
-above` or `--chrome below`) and `--chrome left` on X11 and native GNOME
-Wayland. Use preview.25 at r24 and
-stable 1.0.1 at default r30, and pass `--revision` to check the handshake.
+above` or `--chrome below` on X11; `--chrome below` on headless GNOME)
+and `--chrome left` on both backends. Use preview.25 at r24 and stable 1.0.1
+at default r30, and pass `--revision` to check the handshake.
 
 ```sh
 cargo build --locked -p rex-gui --features terminal-bench
@@ -1308,6 +1308,72 @@ hover tooltip. On X11, add `--clip` to save the interaction. Use
 `--case shelf-before` with the earlier build to capture the missing capsule.
 Add `--shelf-overflow` to check that the overflow list can also bring the
 pane back when the shelf is crowded.
+
+### Show a pane in its own window
+
+Use the marker build and `--case pane-window` with preview.25 at r24 and
+stable 1.0.1 at its default r30, on X11 and native GNOME Wayland:
+
+```sh
+tools/lab/presenter_window.py pane-w30 --case pane-window --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/pane-w30"
+```
+
+Run both `pane-window` and `pane-window-lifetime` for each backend and server
+pin: eight runs in total. Keep a separate evidence directory per run and use
+the same frozen marker-enabled binary throughout. The JSON report includes its
+SHA-256 and verifies the negotiated revision; omit `--api-revision` for stable's
+default-r30 check. Do not count evidence from an earlier binary as qualification
+of a rebuilt client.
+
+The pane cases need a CSD-capable window manager on private Xvfb (`xfwm4` by
+default, or an executable wrapper passed to `--wm`). They click the actual
+close button rather than substituting a close request. GNOME's private profile
+is configured to show minimize, maximize and close controls. The clipboard-race
+fixture also needs a C compiler, `pkg-config` and GTK 4 development files; it is
+built inside the disposable lab, not installed.
+
+The public case checks:
+
+- Opening from the text menu and palette, plus a header-menu check, with the
+  disabled tile row and the shelf capsule captured in screenshots.
+- All eight combinations of menu/palette open and capsule/title-strip/palette/
+  close-button return. Each starts without a resize, then requires exactly one
+  settled resize request and exactly one return to the card's original PTY
+  grid. Requests to other panes or duplicate requests fail the run. An
+  independent reader compares the active tab, focus, layout and float bounds
+  at each step, and fresh output must paint inline after every return.
+- The complete exact byte set twice: text, bracketed paste, kitty press/release
+  and mouse press/release, first with a tiled main pane beside the loan and
+  then with the main window on another tab. Every PTY is sampled in both
+  arrangements, including panes that must receive no bytes.
+- Selection and pointer-invoked Copy, Paste and Find, plus the Terminal
+  submenu's Select All, Rename, Clear and Reset controls.
+- Public Paste while native clipboard bytes are held by a separate GTK owner.
+  The driver waits for the GUI to reserve the pending paste before clicking
+  Restore, then releases the owner. Only one complete paste to the original
+  pane, or no paste, is accepted. On Wayland the fixture briefly shows a
+  synthetic helper window to get the serial needed to own the clipboard. A
+  compositor prefetch cannot satisfy the GUI reservation check.
+- Restore and all three window buttons on an 80 px float, without changing
+  the opening PTY grid. Run with right-side buttons and with `--buttons-left`
+  to check both placements. On X11, the `--wm` fixture must arrange the
+  buttons on the expected side.
+
+Add `--clip` on X11 for a silent show/restore recording. Review every retained
+screenshot and the whole recording before sharing them.
+
+The lifetime case checks retirement after peer dock, minimize, split, move,
+close, tab close and session removal; fresh numbered PTY output after both
+peer and GUI Undo Close; reconnect on the same client; session switching; a
+round trip to a second isolated server; and workspace close/relaunch. It clicks
+the pane-window maximize, unmaximize and minimize controls. It also opens a
+small floating pane without growing its grid and manually shortens another
+pane window: in each, End must reveal the final menu row. The driver scrolls
+by pointer to Minimize in the small float and reveals Dock with the keyboard
+before clicking it in the shortened window. The last-row reveal is captured for both
+short-window arrangements. The second server uses the same dedicated fixture
+build, is configured only in the lab profile, and is torn down with the first.
 
 ### Keep the main tab selected while presenting
 

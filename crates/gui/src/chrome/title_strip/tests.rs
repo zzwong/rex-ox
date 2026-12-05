@@ -1,7 +1,9 @@
-use gpui_kit::{
-    App, AppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
-    Point, Window, point, px,
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
 };
+
+use gpui_kit::{base::ElementExt as _, prelude::*, *};
 
 use crate::{
     settings::{HeaderMode, PaneStyle, ToolbarLayout},
@@ -13,6 +15,150 @@ use crate::{
         },
     },
 };
+
+#[derive(Default)]
+struct StripBounds {
+    row: Option<Bounds<Pixels>>,
+    restore: Option<Bounds<Pixels>>,
+    controls: Option<Bounds<Pixels>>,
+    stage: Option<Bounds<Pixels>>,
+}
+
+struct StripFixture {
+    width: f32,
+    compact: bool,
+    left: bool,
+    title: &'static str,
+    bounds: Rc<RefCell<StripBounds>>,
+    restores: Rc<Cell<usize>>,
+}
+
+impl Render for StripFixture {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::theme::Theme::kiln();
+        let bounds = self.bounds.clone();
+        let restores = self.restores.clone();
+        let group = crate::chrome::frame::ButtonGroup::FALLBACK;
+        let empty = Default::default();
+        let groups = if self.left { [group, empty] } else { [empty, group] };
+        let tight = super::tight_pane_controls(px(self.width), self.compact, groups);
+        let restore = super::presenter_restore_button(&theme, self.compact, tight)
+            .on_prepaint(move |rect, _, _| bounds.borrow_mut().restore = Some(rect))
+            .on_click(move |_, _, _| restores.set(restores.get() + 1));
+        let bounds = self.bounds.clone();
+        let controls = group
+            .render_named(&theme, window, None, tight)
+            .map(|group| group.on_prepaint(move |rect, _, _| bounds.borrow_mut().controls = Some(rect)));
+        let buttons = if self.left { [controls, None] } else { [None, controls] };
+        let bounds = self.bounds.clone();
+        let row = super::presenter_title_row(self.title.into(), &theme, window, restore, buttons, tight.is_some())
+            .on_prepaint(move |rect, _, _| bounds.borrow_mut().row = Some(rect));
+        let bounds = self.bounds.clone();
+        div().w(px(self.width)).h(px(100.0)).flex().flex_col().child(row).child(
+            div().flex_1().min_h_0().w_full().on_prepaint(move |rect, _, _| bounds.borrow_mut().stage = Some(rect)),
+        )
+    }
+}
+
+#[::core::prelude::v1::test]
+fn pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side() {
+    with_test_workspace(
+        module_path!(),
+        "pane_restore_and_three_window_controls_fit_the_smallest_float_on_either_side",
+        |_, cx| {
+            // A peer can supply an 80 px card even though the local resize floor is 180 px.
+            for width in [80.0, 150.0, 180.0] {
+                for left in [false, true] {
+                    for title in ["Pane", "A synthetic pane title that must yield its width to every control"] {
+                        let bounds = Rc::new(RefCell::new(StripBounds::default()));
+                        let restores = Rc::new(Cell::new(0));
+                        let fixture = cx
+                            .open_window(Default::default(), |window, cx| {
+                                window.set_rem_size(px(14.0));
+                                cx.new(|_| StripFixture {
+                                    width,
+                                    compact: true,
+                                    left,
+                                    title,
+                                    bounds: bounds.clone(),
+                                    restores: restores.clone(),
+                                })
+                            })
+                            .unwrap();
+                        cx.update_window(fixture.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                            let (row, restore, controls, stage) = {
+                                let bounds = bounds.borrow();
+                                (
+                                    bounds.row.unwrap(),
+                                    bounds.restore.unwrap(),
+                                    bounds.controls.unwrap(),
+                                    bounds.stage.unwrap(),
+                                )
+                            };
+                            assert_eq!(row.size, size(px(width), px(super::TITLE_H)));
+                            let (button_width, group_width, padding) =
+                                if width == 80.0 { (18.0, 54.0, 4.0) } else { (26.0, 90.0, 8.0) };
+                            assert_eq!(restore.size, size(px(button_width), px(26.0)));
+                            assert_eq!(controls.size, size(px(group_width), px(26.0)));
+                            for control in [restore, controls] {
+                                assert!(control.left() >= row.left() + px(padding));
+                                assert!(control.right() <= row.right() - px(padding));
+                                assert!(control.top() >= row.top());
+                                assert!(control.bottom() <= row.bottom());
+                            }
+                            if left {
+                                assert!(controls.right() <= restore.left());
+                            } else {
+                                assert!(restore.right() <= controls.left());
+                            }
+                            assert_eq!(stage.size, size(px(width), px(100.0 - super::TITLE_H)));
+                            assert_eq!(stage.top(), row.bottom());
+                            press(window, cx, restore.center(), 1);
+                            release(window, cx, restore.center());
+                            assert_eq!(restores.get(), 1, "Restore must remain clickable at {width}px, left={left}");
+                            let close = point(controls.right() - px(button_width / 2.0), controls.center().y);
+                            press(window, cx, close, 1);
+                            release(window, cx, close);
+                        })
+                        .unwrap();
+                        assert!(fixture.read(cx).is_err(), "Close must remain clickable at {width}px, left={left}");
+                    }
+                }
+            }
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn tab_presenter_keeps_its_text_restore_button() {
+    with_test_workspace(module_path!(), "tab_presenter_keeps_its_text_restore_button", |_, cx| {
+        for left in [false, true] {
+            let bounds = Rc::new(RefCell::new(StripBounds::default()));
+            let fixture = cx
+                .open_window(Default::default(), |window, cx| {
+                    window.set_rem_size(px(14.0));
+                    cx.new(|_| StripFixture {
+                        width: 530.0,
+                        compact: false,
+                        left,
+                        title: "Synthetic tab",
+                        bounds: bounds.clone(),
+                        restores: Rc::new(Cell::new(0)),
+                    })
+                })
+                .unwrap();
+            cx.update_window(fixture.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let restore = bounds.borrow().restore.unwrap();
+                assert!(restore.size.width > px(100.0), "tab Restore must keep its full label and padding");
+                assert_eq!(bounds.borrow().row.unwrap().size.height, px(super::TITLE_H));
+                window.remove_window();
+            })
+            .unwrap();
+        }
+    });
+}
 
 #[::core::prelude::v1::test]
 fn only_sidebar_layouts_arm_a_window_move_from_the_pane_inset() {

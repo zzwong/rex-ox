@@ -33,6 +33,12 @@ impl Workspace {
             return;
         }
         self.publish_parked_frames(|block, _| touched.contains(block));
+        if self.presenters.has_pane_windows() {
+            // A legacy mirror can supply an OSC title without a control event.
+            for block in touched {
+                self.sync_pane_window_title(block, cx);
+            }
+        }
         // Each stage borrows Workspace during drawing. A workspace notification
         // therefore invalidates all of them, including windows drawing no changed pane.
         for key in self.repaint_owners(touched) {

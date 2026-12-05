@@ -723,6 +723,9 @@ impl Workspace {
     }
 
     pub(crate) fn focus_presented_pane(&mut self, block: &str) {
+        if self.is_layer_stage() {
+            return;
+        }
         use super::{SurfaceKey, presenters::Presenter};
         let SurfaceKey::Presenter(token) = self.surface.key else { return };
         let Some(target) = self.presented_block_target(Presenter::Window(token), block) else { return };

@@ -1153,6 +1153,8 @@ fn the_root_list_heads_the_pane_and_keys_groups_only() {
     assert_eq!(lines.last().map(String::as_str), Some("Reload Config"));
     assert!(at(crate::commands::SHOW_TAB_WINDOW) < at(crate::commands::RESTORE_TAB_WINDOW));
     assert!(at(crate::commands::RESTORE_TAB_WINDOW) < at("Split Pane Left"));
+    assert!(at(crate::commands::RESTORE_TAB_WINDOW) < at(crate::commands::SHOW_PANE_WINDOW));
+    assert!(at(crate::commands::SHOW_PANE_WINDOW) < at("Split Pane Left"));
 }
 
 #[::core::prelude::v1::test]

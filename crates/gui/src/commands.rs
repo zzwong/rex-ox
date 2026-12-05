@@ -22,6 +22,8 @@ pub(crate) const SHOW_TAB_WINDOW: &str = "Show Tab in Its Own Window";
 pub(crate) const RESTORE_TAB_WINDOW: &str = "Restore to This Window";
 pub(crate) const SHOW_TAB_WINDOW_ACTION: &str = "client.tab.show_in_own_window";
 pub(crate) const RESTORE_TAB_WINDOW_ACTION: &str = "client.tab.restore_to_this_window";
+pub(crate) const SHOW_PANE_WINDOW: &str = "Show Pane in Its Own Window";
+pub(crate) const SHOW_PANE_WINDOW_ACTION: &str = "client.pane.show_in_own_window";
 
 /// Names outside menus and palette rows don't signal a second step.
 pub(crate) fn without_ellipsis(title: &str) -> &str {
@@ -1123,6 +1125,13 @@ fn registry() -> Vec<Entry> {
             .session()
             .shortcut(RESTORE_TAB_WINDOW_ACTION),
     ]);
+    out.push(
+        row(SHOW_PANE_WINDOW, Command::ShowPaneWindow)
+            .named(SHOW_PANE_WINDOW_ACTION)
+            .with_search_metadata("Pane", "floating pane separate desktop window detach pop out")
+            .session()
+            .shortcut(SHOW_PANE_WINDOW_ACTION),
+    );
     out
 }
 
@@ -2320,6 +2329,7 @@ mod tests {
             "Reload Config",
             "Show Tab in Its Own Window",
             "Restore to This Window",
+            SHOW_PANE_WINDOW,
         ];
         let settings = crate::settings::Settings {
             developer_mode: true,

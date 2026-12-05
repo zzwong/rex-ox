@@ -79,7 +79,7 @@ impl CloseGuards {
             Address::Tab { endpoint: host, session, tab } => {
                 !(view.session_id() == Some(session) && *host == endpoint && view.window(tab).is_none())
             }
-            Address::Pane { attachment: owner, block, state } if owner == attachment => {
+            Address::Pane { attachment: owner, block, state } if owner == attachment && owner.matches_view(view) => {
                 // Absence alone cannot distinguish a closed pane from a live, detached pane.
                 match (*state, view.block(block).is_some()) {
                     (PaneState::Closed, false) => *state = PaneState::Absent,
@@ -133,5 +133,39 @@ impl Workspace {
             }
             Address::Pane { attachment: owner, block: id, .. } => !(*owner == attachment && block == Some(id)),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[::core::prelude::v1::test]
+    fn confirmed_pane_close_reconciles_only_after_absence_and_return_in_its_session() {
+        let endpoint = "http://example.invalid";
+        let owner = Identity::new(1, endpoint, "work");
+        let pane_view = |session, blocks| {
+            json!({"session_id": session, "windows": [{"window_id": "tab", "layers": [{
+                "layer_id": "layer", "blocks": blocks
+            }]}]})
+        };
+        let present = pane_view("work", json!([{"block_id": "pane"}]));
+        let absent = pane_view("work", json!([]));
+        let other = pane_view("other", json!([]));
+        let mut guards = CloseGuards::default();
+        let ticket = guards.next_ticket();
+        guards.track_pane(ticket, owner.clone(), "pane".into());
+        guards.admit(endpoint, &owner, SessionView::of(&absent));
+        guards.admit(endpoint, &owner, SessionView::of(&present));
+        assert!(guards.pane_pending(&owner, "pane"), "detaching is not confirmation of a close");
+        guards.pane_closed(ticket);
+        guards.admit(endpoint, &owner, SessionView::of(&other));
+        guards.admit(endpoint, &owner, SessionView::of(&present));
+        assert!(guards.pane_pending(&owner, "pane"), "another session cannot prove absence");
+        guards.admit(endpoint, &owner, SessionView::of(&absent));
+        assert!(guards.pane_pending(&owner, "pane"));
+        guards.admit(endpoint, &owner, SessionView::of(&present));
+        assert!(!guards.pane_pending(&owner, "pane"));
     }
 }

@@ -333,6 +333,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(reservation) = self.reserve_pane_paste(&target, text.started, text.bracketed) else { return };
+        #[cfg(feature = "terminal-bench")]
+        if self.is_layer_stage() {
+            crate::terminal_bench::handoff_input("pane-window-clipboard-pending", "paste");
+        }
         let rt = self.rt.clone();
         let key = self.surface.key;
         cx.spawn(async move |this, cx| {

@@ -348,6 +348,26 @@ pub(crate) fn install_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime:
     (rt, peer)
 }
 
+pub(crate) fn install_ordered_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, TestPeer) {
+    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+    start_ordered_worker(ws, &rt);
+    (rt, peer)
+}
+
+pub(super) fn start_ordered_worker(ws: &mut Workspace, rt: &tokio::runtime::Runtime) -> mpsc::UnboundedReceiver<Msg> {
+    let (tx, rx) = super::ordered_queue::channel();
+    ws.ordered_tx = Some(tx);
+    let (reply, replies) = mpsc::unbounded_channel();
+    rt.spawn(super::ordered_queue::run_ordered(
+        rx,
+        ws.installed_control().unwrap().clone(),
+        ws.attachments.clone().unwrap(),
+        reply,
+        ws.incarnation(),
+    ));
+    replies
+}
+
 pub(crate) fn install_test_terminal_peer_with_short_reply_deadline(
     ws: &mut Workspace,
 ) -> (tokio::runtime::Runtime, TestPeer) {

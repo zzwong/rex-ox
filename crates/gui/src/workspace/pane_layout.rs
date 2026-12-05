@@ -59,6 +59,13 @@ impl Workspace {
         self.stage_focus_in(self.snapshot())
     }
 
+    pub(crate) fn stage_paint_focus(&self, window: &Window) -> Option<&str> {
+        if self.is_layer_stage() && !window.is_window_active() {
+            return None;
+        }
+        self.stage_focused_block()
+    }
+
     pub(super) fn stage_focus_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
         if let Some(scope @ Scope::Layer { .. }) = self.surface.scope.as_ref() {
             let ResolvedScope::Layer { block, .. } = scope.resolve_in(view)? else { return None };
@@ -108,9 +115,22 @@ impl Workspace {
     }
 
     pub(crate) fn restore_lent_float(&mut self, tab: &Tab, lent: Lent, cx: &mut Context<Self>) {
-        if self.valid_shelf_target(tab, &Target::Lent(lent.clone())) {
+        let Some(Scope::Layer { tab: owner, .. }) = self.presenters.scope(lent.token) else { return };
+        let current = Tab::new(self.accepted_epoch(), self.endpoint(), self.shown_id(), owner);
+        if *tab == current && self.lent_shelf_target_is_live(owner, &lent) {
             self.restore_presenter(lent.token, cx);
         }
+    }
+
+    pub(crate) fn pane_window_loans(&self) -> Vec<(Tab, Lent)> {
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        self.presenters
+            .pane_windows(&identity, self.snapshot())
+            .map(|(token, tab, layer, block)| {
+                let tab = Tab::new(self.accepted_epoch(), self.endpoint(), self.shown_id(), tab);
+                (tab, Lent { layer: layer.into(), block: block.into(), token })
+            })
+            .collect()
     }
 
     pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<Tab> {

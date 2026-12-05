@@ -736,7 +736,7 @@ impl Workspace {
             self.surface.header_press = None;
         }
         // Any press in the stage closes find so its field doesn't keep the keys.
-        if main {
+        if main || self.is_layer_stage() {
             self.close_find(window, cx);
         }
         if main && ev.button == MouseButton::Left && self.sidebar_toggle_at(ev.position, window).is_some() {
@@ -758,20 +758,24 @@ impl Workspace {
             ev.position,
             &self.surface.float_shelf,
         );
-        // Header presses never reach the program. Only Main has a pane menu.
+        // Header presses never reach the program.
         let on_header = match float_hit {
             Some((f, f_b)) => header::bar(f_b).contains(&ev.position).then(|| self.float_target(f)),
             None => self.header_at(ev.position),
         };
-        if !main && on_header.is_some() && ev.button != MouseButton::Left {
-            return;
-        }
-        if main
-            && let Some(block) = on_header.clone()
+        if let Some(block) = &on_header
+            && (main || self.is_layer_stage())
             && ev.button == MouseButton::Right
         {
-            self.focus_pane(&block, cx);
-            self.open_terminal_menu(&block, ev.position, cx);
+            // An enabled Show Pane row must be usable without sending server focus.
+            // Ordinary main-window headers still choose their pane even if the menu is dismissed.
+            if main && self.pointer_pane_current(block) && self.pane_window_scope(Some(block)).is_err() {
+                self.focus_pane(block, cx);
+            }
+            self.open_terminal_menu(block, ev.position, cx);
+            return;
+        }
+        if !main && on_header.is_some() && ev.button != MouseButton::Left {
             return;
         }
         if let Some((f, f_b)) = float_hit {
@@ -828,7 +832,7 @@ impl Workspace {
         });
         // The menu has its own target. Inspecting it need not select that pane.
         if on_header.is_none() && press == Some(Press::Menu) {
-            if main && !grid.is_some_and(|g| g.projected) {
+            if !grid.is_some_and(|g| g.projected) {
                 self.open_terminal_menu(&block, ev.position, cx);
             }
             return;
@@ -1368,16 +1372,27 @@ impl Workspace {
 
     /// The menu a right click on a terminal pane opens, acting on that pane.
     fn open_terminal_menu(&mut self, block: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.probe_transfer_support(cx);
+        if !self.pointer_pane_current(block) {
+            return;
+        }
+        if self.surface.key.allows_stage_input() {
+            self.probe_transfer_support(cx);
+        }
         let entries = self.terminal_menu(block);
-        self.open_context_menu(entries, Some(block.to_owned()), at, cx);
+        if !entries.is_empty() {
+            self.open_context_menu(entries, Some(block.to_owned()), at, cx);
+        }
     }
 
     pub fn terminal_menu(&self, block: &str) -> Vec<Entry> {
-        if !self.surface.key.allows_stage_input() {
-            return Vec::new();
-        }
         let selected = self.terminals.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
+        if !self.surface.key.allows_stage_input() {
+            return if self.is_layer_stage() {
+                pane_window_entries(selected, self.tiled_anchor(block).is_some(), &self.keys)
+            } else {
+                Vec::new()
+            };
+        }
         let terminal = self.block_presentation(block).view == rex_core::block_view::View::Terminal;
         let transfer = self.transfer_unavailable(Some(block));
         super::terminal_entries(
@@ -1388,6 +1403,12 @@ impl Workspace {
         )
         .into_iter()
         .map(|entry| match entry {
+            Entry::Item(ref item) if item.action == Some(Command::ShowPaneWindow) => {
+                match self.pane_window_scope(Some(block)) {
+                    Ok(_) => entry,
+                    Err(why) => entry.enabled(false).reason(why),
+                }
+            }
             Entry::Item(ref item) if item.action == Some(Command::ShowProgramResume) => {
                 entry.enabled(self.resume_menu_ready(block))
             }
@@ -1636,6 +1657,9 @@ pub fn terminal_entries(
         Entry::item(if floating { "Dock Pane" } else { "Float Pane" }, Command::FloatPane)
             .icon(IconName::Layers2)
             .enabled(floating || allow.enabled(header::HeaderBtn::Float)),
+        Entry::item(crate::commands::SHOW_PANE_WINDOW, Command::ShowPaneWindow)
+            .icon(IconName::ExternalLink)
+            .hint(keys.hint(&Command::ShowPaneWindow)),
         Entry::item(zoom, Command::Zoom)
             .icon(if allow.zoomed { IconName::Minimize2 } else { IconName::Maximize2 })
             .hint(keys.hint(&Command::Zoom))
@@ -1649,6 +1673,31 @@ pub fn terminal_entries(
         Entry::Separator,
         Entry::item("Upload to Pane Folder…", Command::UploadToPane).icon(IconName::ArrowUp),
         Entry::item("Download from Pane…", Command::DownloadFromPane).icon(IconName::ArrowDown),
+    ]
+}
+
+fn pane_window_entries(selected: bool, can_dock: bool, keys: &crate::keybind::Keymap) -> Vec<Entry> {
+    let row = |title, cmd: Command, icon| {
+        let hint = keys.hint(&cmd);
+        Entry::item(title, cmd).hint(hint).icon(icon)
+    };
+    vec![
+        row("Copy", Command::Copy, IconName::Copy).enabled(selected),
+        row("Paste", Command::Paste, IconName::ClipboardPaste),
+        row("Find…", Command::Find, IconName::Search),
+        Entry::submenu(
+            "Terminal",
+            vec![
+                row("Select All", Command::SelectAll, IconName::LassoSelect),
+                row("Rename Pane…", Command::RenamePane, IconName::Pencil),
+                row("Clear Terminal", Command::ClearTerminal, IconName::Eraser),
+                row("Reset Terminal", Command::ResetTerminal, IconName::RotateCcw),
+            ],
+        ),
+        Entry::Separator,
+        row("Dock Pane", Command::FloatPane, IconName::Layers2).enabled(can_dock),
+        row("Minimize Floating Window", Command::MinimizePane, IconName::Minus),
+        row("Close Pane", Command::ClosePane, IconName::X).danger(),
     ]
 }
 

@@ -546,6 +546,7 @@ struct CommandAvailability {
     tab_float: Option<&'static str>,
     tab_window_show: Option<&'static str>,
     tab_window_restore: bool,
+    pane_window: Option<&'static str>,
     restart: Option<crate::server_restart::Unavailable>,
     transfer: Option<crate::workspace::file_transfer::Unavailable>,
 }
@@ -560,6 +561,7 @@ impl CommandAvailability {
             Action::Run(Command::RestoreTabWindow(None)) => {
                 (!self.tab_window_restore).then_some("No tab is in its own window.")
             }
+            Action::Run(Command::ShowPaneWindow) => self.pane_window,
             Action::Run(Command::RestartServer) => self.restart.map(crate::server_restart::Unavailable::message),
             Action::Run(Command::UploadToPane | Command::DownloadFromPane) => {
                 self.transfer.map(crate::workspace::file_transfer::Unavailable::message)
@@ -944,6 +946,7 @@ impl Workspace {
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
             tab_window_restore: self.tab_window_to_restore(None).is_some(),
+            pane_window: self.pane_window_scope(self.target_block().as_deref()).err(),
             restart: self.server_restart_target().err(),
             transfer: self.transfer_unavailable(self.target_block().as_deref()),
         }

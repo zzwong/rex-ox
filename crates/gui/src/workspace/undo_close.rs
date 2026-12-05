@@ -63,12 +63,6 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn queue_close(&mut self, close: crate::closing::UndoableClose) -> bool {
-        let Some(tx) = self.ordered_tx.clone() else { return false };
-        let focus = close.may_change_stage_focus(self).then(|| self.expect_compound_focus()).flatten();
-        tx.send(Ordered::Close(close, focus)).is_ok()
-    }
-
     /// Pin close and undo to the socket the workspace has accepted.
     pub(crate) fn close_connection(&self) -> Option<u64> {
         let connection = self.accepted_epoch();
@@ -77,9 +71,6 @@ impl Workspace {
 
     pub(crate) fn queue_undoable_close(&mut self, connection: u64, method: &'static str, payload: Value) {
         let handled = match method {
-            "block.close" if payload["session_id"] == self.shown_id() => {
-                payload["block_id"].as_str().is_some_and(|block| self.queue_lent_pane_close(block, connection))
-            }
             "session.close_window" => payload["session_id"]
                 .as_str()
                 .zip(payload["window_id"].as_str())

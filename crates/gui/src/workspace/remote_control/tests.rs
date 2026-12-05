@@ -155,6 +155,74 @@ fn with_remote_workspace_at(
 }
 
 #[::core::prelude::v1::test]
+fn show_pane_window_is_session_scoped_and_checks_the_final_target() {
+    use gpui_kit::{Bounds, point, px, size};
+    with_remote_workspace_at("show_pane_window_is_session_scoped_and_checks_the_final_target", LOCAL, |owner, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+        let (_, settings, _) = grant_fixture();
+        let mut view = two_panes();
+        view["windows"][0]["layers"][0]["layout"] = json!({"block_id":"b1"});
+        view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+        view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
+            "layer_id":"float", "kind":"floating", "layout":{"block_id":"b2"}, "bounds":[0.1,0.1,0.7,0.7],
+            "blocks":[{"block_id":"b2","flavor":"com.superlogical.terminal.shell"}]
+        }));
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, _, _| {
+                    attach(ws, rt.handle(), ctl, &settings, LOCAL);
+                    crate::workspace::tests::bootstrap_test_display(ws, "s1", ws.accepted_epoch());
+                    crate::workspace::tests::show_test_snapshot(ws, view.clone());
+                    let area = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+                    ws.surface.placement = crate::split::place_window(&view["windows"][0], area, ws.gap());
+                })
+                .unwrap()
+        });
+        for (id, session, block) in
+            [("foreign", "elsewhere", "b2"), ("stale", "s1", "vanished"), ("tiled", "s1", "b1"), ("valid", "s1", "b2")]
+        {
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        ws.surface.target = Some("b1".into());
+                        ws.perform_requested(
+                            ws.accepted_epoch(),
+                            &json!({
+                                "call_id":id, "action":crate::commands::SHOW_PANE_WINDOW_ACTION,
+                                "session_id":session, "block_id":block, "requester":{"info":{"kind":"cli"}}
+                            }),
+                            cx,
+                        );
+                    })
+                    .unwrap()
+            });
+            if id == "valid" {
+                let response = receive(&rt, &mut peer);
+                assert_eq!(response["method"], "client.reply");
+                assert_eq!(response["payload"], json!({"call_id":"valid", "result":null}));
+            } else {
+                let response = receive(&rt, &mut peer);
+                assert_eq!(response["method"], "client.reply");
+                assert_eq!(response["payload"]["call_id"], id);
+                assert_eq!(response["payload"]["error"]["code"], "refused");
+                if id == "tiled" {
+                    assert_eq!(response["payload"]["error"]["message"], "Float the pane first");
+                }
+            }
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, _, _| {
+                        assert_eq!(ws.lent_pane_presenter("b2").is_some(), id == "valid");
+                        assert!(ws.lent_pane_presenter("b1").is_none());
+                    })
+                    .unwrap()
+            });
+        }
+    });
+}
+
+#[::core::prelude::v1::test]
 fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actions() {
     with_remote_workspace_at(
         "two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actions",

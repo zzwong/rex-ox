@@ -508,7 +508,10 @@ impl Workspace {
         let interactive = self.surface.key.allows_stage_input();
         moving |= (interactive && self.font_moving) || self.surface.find_busy || !self.surface.window_fade.settled();
         moving |= hits.layout_moving || !self.surface.tab_fade.settled();
-        let focused = self.stage_focused_block().map(str::to_owned);
+        let focused = self
+            .stage_paint_focus(window)
+            .filter(|block| self.surface.placement.bounds_of(block).is_some())
+            .map(str::to_owned);
         let shift = hits.shift;
         let drawn = &hits.drawn;
         let tab_fade = self.surface.tab_fade.value();
@@ -1003,7 +1006,10 @@ impl Workspace {
         now: Instant,
         window: &mut Window,
     ) -> bool {
-        let focused = self.stage_focused_block().map(str::to_owned);
+        let focused = self
+            .stage_paint_focus(window)
+            .filter(|block| self.surface.placement.bounds_of(block).is_some())
+            .map(str::to_owned);
         if focused
             .as_ref()
             .is_some_and(|b| self.surface.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected))

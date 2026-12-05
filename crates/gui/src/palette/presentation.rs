@@ -847,7 +847,11 @@ pub(super) fn reason_line<'a>(item: &Item, unavailable: Option<&'a str>) -> Opti
         matches!(
             item.action,
             Action::Run(
-                Command::FloatTab(None) | Command::RestartServer | Command::UploadToPane | Command::DownloadFromPane
+                Command::FloatTab(None)
+                    | Command::ShowPaneWindow
+                    | Command::RestartServer
+                    | Command::UploadToPane
+                    | Command::DownloadFromPane
             )
         )
     })

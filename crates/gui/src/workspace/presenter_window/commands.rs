@@ -1,6 +1,6 @@
 //! Shortcuts in a presenter may only use addresses from that surface.
 
-use gpui_kit::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*, px};
+use gpui_kit::{AnyElement, Context, KeyDownEvent, Window, div, prelude::*};
 use rex_core::session::create::Direction;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -98,19 +98,26 @@ impl PresenterWindow {
         let used = owner.update(cx, |ws, cx| {
             let binding = self.shortcuts.resolve(ws, ev);
             if let PressBinding::Command(Command::RestoreTabWindow(tab)) = &binding {
-                restore = matches!(ws.presenters.scope(self.token), Some(super::Scope::Tab(id)) if tab.as_ref().is_none_or(|tab| tab == id));
+                restore = match ws.presenters.scope(self.token) {
+                    Some(super::Scope::Tab(id)) => tab.as_ref().is_none_or(|tab| tab == id),
+                    Some(super::Scope::Layer { .. }) => tab.is_none(),
+                    None => false,
+                };
                 return true;
             }
             let allow_image = matches!(binding, PressBinding::Command(Command::Paste))
                 && ws.paste_key_intent(KeyPress::new(&ev.keystroke, keys::current_physical()).as_ref())
                     == crate::workspace::SwitchIntent::Chosen;
             ws.with_surface_in(key, window, |ws, window| {
+                if ws.is_layer_stage() && ws.context_menu_key(ev, window, cx) {
+                    return true;
+                }
                 if !ws.surface.focus.is_focused(window) {
                     return ws.presenter_editor_key(binding, ev, window, cx);
                 }
                 match binding {
                     PressBinding::Command(cmd) => {
-                        ws.tab_window_command(self.token, cmd, None, allow_image, Some(window), cx)
+                        ws.presenter_command(self.token, cmd, None, allow_image, Some(window), cx)
                     }
                     PressBinding::Reserved => {}
                     PressBinding::Unbound => return false,
@@ -128,8 +135,43 @@ impl PresenterWindow {
     }
 }
 
+fn layer_command_allowed(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Paste
+            | Command::Copy
+            | Command::SelectAll
+            | Command::Find
+            | Command::FindNext(_)
+            | Command::ScrollPage(_)
+            | Command::ScrollEdge(_)
+            | Command::PromptJump(_)
+            | Command::ClearTerminal
+            | Command::ResetTerminal
+            | Command::RenamePane
+            | Command::ClosePane
+            | Command::FloatPane
+            | Command::MinimizePane
+    )
+}
+
 impl Workspace {
-    fn tab_window_command(
+    pub(crate) fn pane_window_menu_command(
+        &mut self,
+        token: Token,
+        block: &str,
+        cmd: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_layer_stage()
+            && let Some(target) = self.surface_target(Presenter::Window(token), block)
+        {
+            self.presenter_command(token, cmd, Some(target), true, Some(window), cx);
+        }
+    }
+
+    fn presenter_command(
         &mut self,
         token: Token,
         cmd: Command,
@@ -139,15 +181,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let view = self.snapshot();
-        let Some(ResolvedScope::Tab(tab)) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view))
-        else {
-            // The older layer lab still permits paste into its single pane.
-            if cmd == Command::Paste
-                && let Some(target) = self.presenter_command_target(token)
-            {
-                self.paste_on_surface(target, PasteContent::Clipboard { allow_image }, cx);
+        let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
+        let (tab, loan) = match scope {
+            ResolvedScope::Tab(tab) => (tab, None),
+            ResolvedScope::Layer { tab, layer, block } => {
+                if !layer_command_allowed(&cmd) {
+                    return;
+                }
+                (tab, Some((layer, block)))
             }
-            return;
         };
         match cmd {
             Command::CloseCurrentTab | Command::CloseSession => {
@@ -166,6 +208,9 @@ impl Workspace {
         let Some(target) = target.or_else(|| self.presenter_command_target(token)) else { return };
         let block = target.block.as_str();
         let session = target.session.as_str();
+        if loan.is_some_and(|(_, lent)| block != lent) || !target.is_current(self) {
+            return;
+        }
         match cmd {
             Command::Paste => self.paste_on_surface(target, PasteContent::Clipboard { allow_image }, cx),
             Command::Copy => {
@@ -209,7 +254,7 @@ impl Workspace {
                 }
             }
             Command::ClosePane => {
-                self.queue_tab_window_pane_close(target.connection, block);
+                self.queue_presenter_pane_close(target.connection, block);
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(mut term) = self.terminals.present(block) else { return };
@@ -245,21 +290,12 @@ impl Workspace {
                 true,
             ),
             Command::FloatPane => {
-                if self.floating_layer_id(block).is_some() {
+                if loan.is_some() || self.floating_layer_id(block).is_some() {
                     if let Some(anchor) = self
                         .tiled_anchor(block)
-                        .filter(|anchor| self.surface_presents(Presenter::Window(token), anchor))
+                        .filter(|anchor| loan.is_some() || self.surface_presents(Presenter::Window(token), anchor))
                     {
-                        self.presenter_mutation(
-                            token,
-                            &target,
-                            "session.move_block",
-                            json!({
-                                "session_id": session, "block_id": block, "anchor_block_id": anchor,
-                                "direction": "horizontal", "side": "after", "ratio": 0.5,
-                            }),
-                            true,
-                        );
+                        self.queue_presenter_dock(token, &target, anchor);
                     }
                 } else {
                     self.presenter_mutation(
@@ -274,7 +310,9 @@ impl Workspace {
                 }
             }
             Command::MinimizePane => {
-                if let Some(layer) = self.floating_layer_id(block) {
+                if loan.is_some() {
+                    self.queue_pane_window_minimize(token, &target);
+                } else if let Some(layer) = self.floating_layer_id(block) {
                     self.presenter_mutation(
                         token,
                         &target,
@@ -314,8 +352,10 @@ impl Workspace {
         block: &str,
         cx: &mut Context<Self>,
     ) -> Option<Result<(), crate::remote::Refusal>> {
-        let tab = self.snapshot().window_of(block)?.id()?;
-        let token = self.presented_tab(tab)?;
+        let view = self.snapshot();
+        let tab = view.window_of(block)?.id()?;
+        let loan = self.lent_pane_presenter(block);
+        let token = loan.or_else(|| self.presented_tab(tab))?;
         let refused = |message| Some(Err(crate::remote::Refusal::new(crate::remote::Code::Refused, message)));
         if !matches!(
             cmd,
@@ -329,17 +369,20 @@ impl Workspace {
                 | Command::ScrollPage(_)
                 | Command::ScrollEdge(_)
                 | Command::PromptJump(_)
-        ) {
-            return refused(
-                "That command isn’t available in the tab window. Restore the tab to the main window first.",
-            );
+        ) || (loan.is_some() && !layer_command_allowed(cmd))
+        {
+            return refused(if loan.is_some() {
+                "That command isn’t available in the pane window. Restore the pane to the main window first."
+            } else {
+                "That command isn’t available in the tab window. Restore the tab to the main window first."
+            });
         }
         let Some(target) = self.surface_target(Presenter::Window(token), block) else {
-            return refused("That pane isn’t available in the tab window.");
+            return refused("That pane isn’t available in its window.");
         };
         if self
             .with_surface(SurfaceKey::Presenter(token), |ws| {
-                ws.tab_window_command(token, cmd.clone(), Some(target), false, None, cx);
+                ws.presenter_command(token, cmd.clone(), Some(target), false, None, cx);
                 ws.redraw_entered_stage(cx);
             })
             .is_some()
@@ -397,11 +440,15 @@ impl Workspace {
         );
     }
 
-    pub(super) fn presenter_overlays(&mut self, _: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn presenter_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = self.theme.clone();
         let stage = self.surface.stage_area;
-        // The stage is inside the presenter title strip, not the workspace chrome.
-        let origin = stage.origin - gpui_kit::point(gpui_kit::px(self.gap()), gpui_kit::px(self.gap()));
+        // Overlays are positioned relative to the stage below the presenter title strip.
+        use gpui_kit::{point, px, size};
+        let insets = crate::stage::pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style);
+        let origin = stage.origin - point(px(insets.left), px(insets.top));
+        let viewport =
+            size(stage.size.width + px(insets.left + insets.right), stage.size.height + px(insets.top + insets.bottom));
         let mut animating = false;
         let reselect = self.surface.presenter_pane_focus.as_ref().filter(|focus| focus.needs_reselection).map(|_| {
             div()
@@ -414,11 +461,19 @@ impl Workspace {
                 .child("Select a pane to resume typing.")
                 .into_any_element()
         });
-        self.pane_rename_overlay(&theme, origin, stage.size, cx)
+        let now = std::time::Instant::now();
+        let menu = self.context_menu_overlay(&theme, origin, viewport, now, &mut animating, cx);
+        let overlays = self
+            .pane_rename_overlay(&theme, origin, viewport, cx)
             .into_iter()
-            .chain(self.find_overlay(&theme, origin, std::time::Instant::now(), &mut animating, stage.size, cx))
+            .chain(self.find_overlay(&theme, origin, now, &mut animating, viewport, cx))
             .chain(reselect)
-            .collect()
+            .chain(menu)
+            .collect();
+        if animating {
+            window.request_animation_frame();
+        }
+        overlays
     }
 
     pub(super) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
@@ -452,6 +507,9 @@ impl Workspace {
         payload: Value,
         changes_focus: bool,
     ) {
+        if self.is_layer_stage() && self.announced_after(&target.session, self.view_floor()) {
+            return;
+        }
         let Some(tx) = self.ordered_tx.clone() else { return };
         let completed = changes_focus.then(|| self.expect_tab_window_focus(token, target));
         let (sent, _) = tokio::sync::oneshot::channel();

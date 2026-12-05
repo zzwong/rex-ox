@@ -27,6 +27,7 @@ pub(super) enum Ordered {
     DragResize(DragUpdate),
     PaneDrop(tiled_drag::protocol::PaneDrop),
     FloatTab(super::float_tab::Job),
+    PresenterLayout(super::presenter_layout::Job),
     TiledHover(tiled_drag::hover::Focus),
     SetTheme {
         connection: u64,
@@ -564,6 +565,10 @@ pub(super) async fn run_ordered(
             }
             Ordered::FloatTab(job) => {
                 job.run(&replies).await;
+                continue;
+            }
+            Ordered::PresenterLayout(job) => {
+                job.run(&worker, &replies).await;
                 continue;
             }
             Ordered::TiledHover(job) => {

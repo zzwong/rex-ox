@@ -60,6 +60,9 @@ fn an_admitted_view_retires_exactly_the_invalid_scopes() {
         "split",
         "ambiguous leaf and split",
         "swapped",
+        "moved to another float",
+        "moved to another tab",
+        "peer changed focus and bounds",
         "zoomed",
         "another pane zoomed",
         "tiled zoom",
@@ -94,6 +97,16 @@ fn an_admitted_view_retires_exactly_the_invalid_scopes() {
                 float["layout"] = json!({"block_id": "one"});
                 tab_view["layers"][0]["layout"]["split"]["before"]["block_id"] = json!("float");
             }
+            "moved to another float" => float["layer_id"] = json!("other-card"),
+            "moved to another tab" => {
+                let moved = tab_view["layers"].as_array_mut().unwrap().remove(1);
+                next["windows"][1]["layers"].as_array_mut().unwrap().push(moved);
+            }
+            "peer changed focus and bounds" => {
+                float["bounds"] = json!([0.2, 0.3, 0.3, 0.4]);
+                tab_view["focused_block_id"] = json!("two");
+                next["active_window_id"] = json!("beta");
+            }
             "zoomed" => tab_view["zoomed_block_id"] = json!("float"),
             "another pane zoomed" => tab_view["zoomed_block_id"] = json!("one"),
             "tiled zoom" => {
@@ -115,7 +128,7 @@ fn an_admitted_view_retires_exactly_the_invalid_scopes() {
             _ => unreachable!(),
         }
         let expected = match case {
-            "unchanged" | "another pane zoomed" | "tiled zoom" => vec![],
+            "unchanged" | "another pane zoomed" | "tiled zoom" | "peer changed focus and bounds" => vec![],
             "tab closed" | "tab moved to another session" => vec![tab_token, layer_token],
             _ => vec![layer_token],
         };

@@ -20,6 +20,7 @@ pub const ITEM_H: f32 = 24.0;
 pub const SEP_H: f32 = 11.0;
 /// Space above the first row and below the last.
 const PAD_Y: f32 = 5.0;
+const BORDER: f32 = 1.0;
 /// Space between the card's edge and its rows' highlight.
 const INSET: f32 = 5.0;
 /// Space between a row's highlight and its text.
@@ -43,6 +44,7 @@ pub struct MenuItem<A = Command> {
     /// says which thing it does it to.
     pub icon: Option<IconName>,
     pub hint: Option<String>,
+    pub reason: Option<&'static str>,
     pub enabled: bool,
     /// Drawn in the danger color when highlighted, for actions that destroy.
     pub danger: bool,
@@ -70,6 +72,7 @@ impl<A> Entry<A> {
             label: label.into(),
             icon: None,
             hint: None,
+            reason: None,
             enabled: true,
             danger: false,
             chevron: false,
@@ -86,6 +89,7 @@ impl<A> Entry<A> {
             label: label.into(),
             icon: None,
             hint: None,
+            reason: None,
             enabled: true,
             danger: false,
             chevron: true,
@@ -139,6 +143,14 @@ impl<A> Entry<A> {
         self
     }
 
+    pub fn reason(mut self, why: &'static str) -> Self {
+        if let Self::Item(item) = &mut self {
+            item.hint = None;
+            item.reason = Some(why);
+        }
+        self
+    }
+
     pub fn danger(mut self) -> Self {
         if let Self::Item(i) = &mut self {
             i.danger = true;
@@ -148,7 +160,13 @@ impl<A> Entry<A> {
 
     fn height(&self) -> f32 {
         match self {
-            Self::Item(_) => ITEM_H,
+            Self::Item(item) => {
+                if item.reason.is_some() {
+                    ITEM_H + 14.0
+                } else {
+                    ITEM_H
+                }
+            }
             Self::Separator => SEP_H,
         }
     }
@@ -190,6 +208,9 @@ pub struct ContextMenu<A = Command> {
     /// Where it was asked for, in window coordinates.
     pub at: Point<Pixels>,
     pub selected: Option<usize>,
+    scroll: ScrollHandle,
+    reveal_selected: bool,
+    scroll_view_height: Option<f32>,
     shown: Spring,
     /// Fading away; it takes nothing from then on.
     closing: bool,
@@ -199,7 +220,17 @@ impl<A: Clone> ContextMenu<A> {
     pub fn new(entries: Vec<Entry<A>>, target: Option<String>, at: Point<Pixels>) -> Self {
         let mut shown = Spring::new(0.0, Feel::Quick);
         shown.set(1.0);
-        Self { entries, target, at, selected: None, shown, closing: false }
+        Self {
+            entries,
+            target,
+            at,
+            selected: None,
+            scroll: ScrollHandle::new(),
+            reveal_selected: false,
+            scroll_view_height: None,
+            shown,
+            closing: false,
+        }
     }
 
     /// The card's size, from its rows and an estimate of their text.
@@ -218,12 +249,43 @@ impl<A: Clone> ContextMenu<A> {
                 } else {
                     0.0
                 };
-                widest = widest.max(label + hint.max(chevron).max(check));
+                let reason = i.reason.map_or(0.0, |why| icon + why.chars().count() as f32 * HINT_CHAR);
+                widest = widest.max((label + hint.max(chevron).max(check)).max(reason));
             }
         }
         let w = (widest + 2.0 * (INSET + TEXT_X)).clamp(MIN_W, MAX_W);
-        let h = self.entries.iter().map(Entry::height).sum::<f32>() + 2.0 * PAD_Y;
+        let h = self.entries.iter().map(Entry::height).sum::<f32>() + 2.0 * (PAD_Y + BORDER);
         size(px(w), px(h))
+    }
+
+    /// The card stays within the viewport; its rows retain their natural height.
+    fn fitted_size(&self, viewport: Size<Pixels>) -> Size<Pixels> {
+        let natural = self.size();
+        size(
+            natural.width.min((viewport.width - px(2.0 * EDGE)).max(px(0.0))),
+            natural.height.min((viewport.height - px(2.0 * EDGE)).max(px(0.0))),
+        )
+    }
+
+    fn fit_scroll(&mut self, height: f32) {
+        let max_scroll = (self.size().height.as_f32() - 2.0 * BORDER - height).max(0.0);
+        let mut top = (-self.scroll.offset().y.as_f32()).clamp(0.0, max_scroll);
+        // Pointer scrolling must not snap back to the old highlight. Only a
+        // keyboard move or a viewport resize asks to reveal it again.
+        if (self.reveal_selected || self.scroll_view_height != Some(height))
+            && let Some(i) = self.selected
+        {
+            let row_top = self.y_of(i) - PAD_Y;
+            let row_bottom = self.y_of(i) + self.entries[i].height() + PAD_Y;
+            if row_top < top || row_bottom - row_top > height {
+                top = row_top;
+            } else if row_bottom > top + height {
+                top = row_bottom - height;
+            }
+        }
+        self.scroll.set_offset(point(px(0.0), px(-top.clamp(0.0, max_scroll))));
+        self.reveal_selected = false;
+        self.scroll_view_height = Some(height);
     }
 
     /// Top of row `index` inside the card.
@@ -251,6 +313,7 @@ impl<A: Clone> ContextMenu<A> {
             }
         }
         self.selected = Some(i as usize);
+        self.reveal_selected = true;
     }
 
     /// Hovering a row highlights it; hovering a separator or a greyed row
@@ -274,6 +337,7 @@ impl<A: Clone> ContextMenu<A> {
         let Some(Entry::Item(item)) = self.entries.get(i).filter(|e| e.live().is_some()) else { return false };
         let Some(rows) = item.submenu.clone() else { return false };
         self.entries = rows;
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.selected = None;
         self.step(1);
         true
@@ -348,36 +412,46 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.surface.key.allows_stage_input() {
+        if self.surface.key.allows_stage_input() {
+            // A replaced tab or session menu must stop taking keys before this one opens.
+            self.close_tab_menu(cx);
+            self.cancel_resume_focus();
+            self.host_filter_menu = false;
+        } else if !self.is_layer_stage() {
             return;
         }
-        // A replaced tab or session menu must stop taking keys before this one opens.
-        self.close_tab_menu(cx);
-        self.cancel_resume_focus();
         self.surface.menu = Some(ContextMenu::new(entries, target, at));
-        self.host_filter_menu = false;
-        cx.notify();
+        self.redraw_entered_stage(cx);
     }
 
     /// Starts the menu fading away; it's dropped once it has.
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
-        self.host_filter_menu = false;
+        if self.surface.key.allows_stage_input() {
+            self.host_filter_menu = false;
+        }
         if let Some(m) = self.surface.menu.as_mut()
             && !m.closing
         {
             m.closing = true;
             m.shown.set(0.0);
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 
     /// Runs the picked row's action on the menu's pane, then closes.
     fn pick_menu(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.stage_input_in(window) {
+        if self.surface.window_handle != window.window_handle() {
             return;
         }
         let target = self.surface.menu.as_ref().and_then(|m| m.target.clone());
         self.close_context_menu(cx);
+        if let crate::workspace::SurfaceKey::Presenter(token) = self.surface.key {
+            if let Some(block) = target {
+                self.pane_window_menu_command(token, &block, cmd, window, cx);
+            }
+            window.refresh();
+            return;
+        }
         match target {
             Some(block) if cmd == Command::ShowProgramResume => self.open_resume_from_menu(&block, window, cx),
             Some(block) => self.command_on(&block, cmd, window, cx),
@@ -394,12 +468,12 @@ impl Workspace {
 
     /// Gives an open menu first say over a key. True when the menu took it.
     pub fn context_menu_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.stage_input_in(window) {
+        if self.surface.window_handle != window.window_handle() {
             return false;
         }
         let k = &ev.keystroke;
         let Some(m) = self.surface.menu.as_mut().filter(|m| !m.closing) else {
-            return k.key == "escape" && self.resume_focus_escape();
+            return self.surface.key.allows_stage_input() && k.key == "escape" && self.resume_focus_escape();
         };
         let mods = &k.modifiers;
         let plain = !mods.control && !mods.alt && !mods.platform;
@@ -462,18 +536,23 @@ impl Workspace {
             return None;
         }
         let shown = shown.clamp(0.0, 1.05);
-        let menu_size = m.size();
+        let content_height = m.size().height - px(2.0 * BORDER);
+        let menu_size = m.fitted_size(viewport);
         let at = m.at - frame_origin;
         let origin = place(at, menu_size, viewport);
         // It unrolls from the edge nearest the pointer.
         let from_below = origin.y < at.y;
         let full_h = menu_size.height.as_f32();
         let h = full_h * (0.82 + 0.18 * shown.min(1.0));
+        let scroll_height = (h - 2.0 * BORDER).max(0.0);
+        m.fit_scroll(scroll_height);
+        let scroll = m.scroll.clone();
         let top = if from_below { origin.y + px(full_h - h) } else { origin.y };
         let closing = m.closing;
         let selected = m.selected;
         let hy = selected.map_or(0.0, |i| m.y_of(i));
         let entries = m.entries.clone();
+        let surface = self.surface.key;
         let rows: Vec<AnyElement> = entries
             .into_iter()
             .enumerate()
@@ -538,9 +617,15 @@ impl Workspace {
                                 .into_any_element()
                         })
                     };
+                    let height = if item.reason.is_some() { ITEM_H + 14.0 } else { ITEM_H };
+                    let key = match item.action {
+                        Some(Command::ShowPaneWindow) => Some("show-pane-window".into()),
+                        _ if !surface.allows_stage_input() => Some(format!("pane-window-menu:{i}")),
+                        _ => None,
+                    };
                     div()
                         .id(("menu-row", i))
-                        .h(px(ITEM_H))
+                        .h(px(height))
                         .mx(px(INSET))
                         .px(px(TEXT_X))
                         .flex()
@@ -549,20 +634,24 @@ impl Workspace {
                         .gap(px(HINT_GAP))
                         .text_color(ink)
                         .when(item.enabled, |d| {
-                            d.on_mouse_move(cx.listener(move |ws, _: &MouseMoveEvent, _, cx| {
-                                if let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing)
-                                    && m.hover(i)
-                                {
-                                    cx.notify();
-                                }
+                            d.on_mouse_move(cx.listener(move |ws, _: &MouseMoveEvent, window, _| {
+                                ws.with_surface_in(surface, window, |ws, window| {
+                                    if let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing)
+                                        && m.hover(i)
+                                    {
+                                        window.refresh();
+                                    }
+                                });
                             }))
                             .on_click(cx.listener(move |ws, _, window, cx| {
-                                let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing) else { return };
-                                match m.choose(i) {
-                                    Chosen::Opened => cx.notify(),
-                                    Chosen::Run(cmd) => ws.pick_menu(cmd, window, cx),
-                                    Chosen::Nothing => {}
-                                }
+                                ws.with_surface_in(surface, window, |ws, window| {
+                                    let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing) else { return };
+                                    match m.choose(i) {
+                                        Chosen::Opened => window.refresh(),
+                                        Chosen::Run(cmd) => ws.pick_menu(cmd, window, cx),
+                                        Chosen::Nothing => {}
+                                    }
+                                });
                             }))
                         })
                         .child(
@@ -574,12 +663,28 @@ impl Workspace {
                                 .children(item.icon.map(|name| {
                                     div().w(px(ICON)).flex_shrink_0().child(crate::icons::sized(name, ICON))
                                 }))
-                                .child(div().min_w_0().truncate().child(item.label.clone())),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().truncate().child(item.label.clone()))
+                                        .children(item.reason.map(|why| {
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(alpha(theme.muted, 0.9))
+                                                .truncate()
+                                                .child(why)
+                                        })),
+                                ),
                         )
                         // A row with nothing at its right end leaves the hint
                         // gap out too, so its label has that room for itself.
                         .children(trailing)
-                        .into_any_element()
+                        .map(|row| match key {
+                            Some(key) => crate::bounds::watching(row, key).into_any_element(),
+                            None => row.into_any_element(),
+                        })
                 }
             })
             .collect();
@@ -611,22 +716,25 @@ impl Workspace {
             }])
             .text_size(px(13.0))
             .child(
-                div()
-                    .relative()
-                    .pt(px(PAD_Y))
-                    .when_some(selected, |d, _| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(hy - 1.0))
-                                .left(px(INSET - 1.0))
-                                .right(px(INSET - 1.0))
-                                .h(px(ITEM_H))
-                                .rounded(px(6.0))
-                                .bg(wash),
-                        )
-                    })
-                    .children(rows),
+                div().id("context-menu-scroll").h(px(scroll_height)).overflow_y_scroll().track_scroll(&scroll).child(
+                    div()
+                        .relative()
+                        .h(content_height)
+                        .pt(px(PAD_Y))
+                        .when_some(selected, |d, _| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(hy - 1.0))
+                                    .left(px(INSET - 1.0))
+                                    .right(px(INSET - 1.0))
+                                    .h(px(ITEM_H))
+                                    .rounded(px(6.0))
+                                    .bg(wash),
+                            )
+                        })
+                        .children(rows),
+                ),
             )
             .map(|d| crate::bounds::watching(d, "context-menu"));
         // A press outside the card closes it and goes no further, as a
@@ -638,9 +746,12 @@ impl Workspace {
             .left_0()
             .size_full()
             .when(!closing, |d| {
-                d.occlude().on_any_mouse_down(cx.listener(|ws, _, _, cx| {
-                    ws.close_context_menu(cx);
-                    cx.stop_propagation();
+                d.occlude().on_any_mouse_down(cx.listener(move |ws, _, window, cx| {
+                    ws.with_surface_in(surface, window, |ws, window| {
+                        ws.close_context_menu(cx);
+                        window.refresh();
+                        cx.stop_propagation();
+                    });
                 }))
             })
             .child(card);
@@ -742,10 +853,99 @@ mod tests {
     fn size_counts_rows_separators_and_the_widest_label() {
         let m = menu(&crate::keybind::Keymap::default());
         let s = m.size();
-        assert_eq!(s.height.as_f32(), 5.0 * ITEM_H + 2.0 * SEP_H + 2.0 * PAD_Y);
+        assert_eq!(s.height.as_f32(), 5.0 * ITEM_H + 2.0 * SEP_H + 2.0 * (PAD_Y + BORDER));
         assert!(s.width.as_f32() >= MIN_W && s.width.as_f32() <= MAX_W);
         let long = ContextMenu::new(vec![Entry::item("x".repeat(200), Command::Copy)], None, point(px(0.0), px(0.0)));
         assert_eq!(long.size().width.as_f32(), MAX_W);
+    }
+
+    fn pane_menu() -> ContextMenu {
+        ContextMenu::new(
+            vec![
+                Entry::item("Copy", Command::Copy).enabled(false),
+                Entry::item("Paste", Command::Paste),
+                Entry::item("Find…", Command::Find),
+                Entry::submenu("Terminal", vec![Entry::item("Select All", Command::SelectAll)]),
+                Entry::Separator,
+                Entry::item("Dock Pane", Command::FloatPane),
+                Entry::item("Minimize Floating Window", Command::MinimizePane),
+                Entry::item("Close Pane", Command::ClosePane).danger(),
+            ],
+            None,
+            point(px(240.0), px(50.0)),
+        )
+    }
+
+    fn fit_menu(m: &mut ContextMenu, viewport: Size<Pixels>) -> f32 {
+        let fitted = m.fitted_size(viewport);
+        let origin = place(m.at, fitted, viewport);
+        assert!(origin.x >= px(EDGE) && origin.y >= px(EDGE));
+        assert!(origin.x + fitted.width <= viewport.width - px(EDGE));
+        assert!(origin.y + fitted.height <= viewport.height - px(EDGE));
+        let height = fitted.height.as_f32() - 2.0 * BORDER;
+        m.fit_scroll(height);
+        height
+    }
+
+    fn assert_selected_visible(m: &ContextMenu, height: f32) {
+        let i = m.selected.unwrap();
+        let top = -m.scroll.offset().y.as_f32();
+        assert!(m.y_of(i) >= top);
+        assert!(m.y_of(i) + m.entries[i].height() <= top + height);
+    }
+
+    #[::core::prelude::v1::test]
+    fn small_float_menu_fits_and_keyboard_reveals_every_action() {
+        let mut m = pane_menu();
+        let viewport = size(px(280.0), px(60.0));
+        let height = fit_menu(&mut m, viewport);
+        assert!(m.size().height > px(height));
+        for expected in [1, 2, 3, 5, 6, 7, 1] {
+            m.key("down");
+            m.fit_scroll(height);
+            assert_eq!(m.selected, Some(expected));
+            assert_selected_visible(&m, height);
+        }
+        for key in ["end", "home", "up", "down"] {
+            m.key(key);
+            m.fit_scroll(height);
+            assert_selected_visible(&m, height);
+        }
+        m.key("end");
+        m.fit_scroll(height);
+        assert_eq!(m.key("enter"), MenuKey::Pick(Command::ClosePane));
+    }
+
+    #[::core::prelude::v1::test]
+    fn manually_shortened_menu_reveals_highlight_and_expanding_clears_scroll() {
+        let mut m = pane_menu();
+        m.key("end");
+        fit_menu(&mut m, size(px(600.0), px(400.0)));
+        assert_eq!(m.scroll.offset().y, px(0.0));
+        let height = fit_menu(&mut m, size(px(200.0), px(60.0)));
+        assert_selected_visible(&m, height);
+        assert!(m.scroll.offset().y < px(0.0));
+        fit_menu(&mut m, size(px(600.0), px(400.0)));
+        assert_eq!(m.scroll.offset().y, px(0.0));
+    }
+
+    #[::core::prelude::v1::test]
+    fn pointer_scroll_is_preserved_until_keyboard_navigation_and_submenu_resets_it() {
+        let mut m = pane_menu();
+        m.key("home");
+        let height = fit_menu(&mut m, size(px(280.0), px(60.0)));
+        // A wheel scroll can leave the highlighted row outside the viewport.
+        m.scroll.set_offset(point(px(0.0), px(-100.0)));
+        m.fit_scroll(height);
+        assert_eq!(m.scroll.offset().y, px(-100.0));
+        m.key("down");
+        m.fit_scroll(height);
+        assert_selected_visible(&m, height);
+        m.scroll.set_offset(point(px(0.0), px(-100.0)));
+        assert_eq!(m.choose(3), Chosen::Opened);
+        m.fit_scroll(height);
+        assert_eq!(m.scroll.offset().y, px(0.0));
+        assert_selected_visible(&m, height);
     }
 
     #[::core::prelude::v1::test]
