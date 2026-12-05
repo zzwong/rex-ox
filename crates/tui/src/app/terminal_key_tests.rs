@@ -115,16 +115,17 @@ async fn held_shift_page_keys_repeat_locally_in_scrollback() {
 
     let (mut app, mut peer, _, _, _) = connect(true).await;
     let terminal = Terminal::new(Options { cols: 10, rows: 3, max_scrollback: 1024 }).unwrap();
-    let mut pane = Pane::for_terminal(terminal).unwrap();
-    pane.feed_local(b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
-    app.panes.insert("a".into(), pane);
+    let stream = install_fixture_stream(&mut app, "a");
+    open_snapshot(&mut app, stream, "a", &terminal);
+    data_chunk(&mut app, stream, "a", b"0\r\n1\r\n2\r\n3\r\n4\r\n5");
+    let scrolled = |app: &App| app.terminals.pane("a").unwrap().scrolled();
 
     type_bytes(&mut app, b"\x1b[5;2~");
-    assert_eq!(app.panes["a"].scrolled(), Some((1, 3)));
+    assert_eq!(scrolled(&app), Some((1, 3)));
     type_bytes(&mut app, b"\x1b[5;2:2~\x1b[5;2:3~");
-    assert_eq!(app.panes["a"].scrolled(), Some((2, 3)));
+    assert_eq!(scrolled(&app), Some((2, 3)));
     type_bytes(&mut app, b"\x1b[6;2~\x1b[6;2:2~\x1b[6;2:3~");
-    assert_eq!(app.panes["a"].scrolled(), None);
+    assert_eq!(scrolled(&app), None);
     no_request(&mut peer).await;
 }
 

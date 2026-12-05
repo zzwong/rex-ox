@@ -4,23 +4,23 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use ghostty_vt::{Terminal, terminal::Options};
 use rex_core::{
     control,
-    pane::Pane,
     stream::{self, DataMsg, QueuedData},
 };
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 
 use super::*;
 use crate::{
-    app::{Inbox, test_peer::Peer},
+    app::{Inbox, data_chunk, install_fixture_stream, open_snapshot, snapshot_chunk, test_peer::Peer},
     input::{Input, InputTarget, KeyInfo, Received},
     layout::place_window,
 };
 
-fn terminal() -> Pane {
-    let mut pane =
-        Pane::for_terminal(Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap()).unwrap();
-    pane.feed_local(b"select this text\r\n\x1b[?1002h\x1b[?1006h\x1b[?2004h");
-    pane
+fn terminal() -> Terminal {
+    Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap()
+}
+
+fn pointer_modes(app: &mut App, stream: u64, block: &str) {
+    data_chunk(app, stream, block, b"select this text\r\n\x1b[?1002h\x1b[?1006h\x1b[?2004h");
 }
 
 async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<control::Event>) {
@@ -43,8 +43,9 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
     let inbox = Inbox { data, messages };
     app.placement = place_window(app.active_window().unwrap(), app.pane_area());
     for block in ["left", "right"] {
-        app.panes.insert(block.into(), terminal());
-        app.terminals.ensure_terminal(block, true, |_| tokio::sync::watch::channel(()).0);
+        let stream = install_fixture_stream(&mut app, block);
+        open_snapshot(&mut app, stream, block, &terminal());
+        pointer_modes(&mut app, stream, block);
     }
     (app, inbox, peer, listener, events)
 }
@@ -253,13 +254,39 @@ async fn replacing_a_stream_cancels_a_paste_and_the_click_waiting_behind_it() {
     mouse(&mut app, Down(Left), 44);
     mouse(&mut app, Up(Left), 44);
     app.on_data(QueuedData { generation: 2, message: DataMsg::Open { block: "right".into(), nonce: 2 } });
-    app.panes.insert("right".into(), terminal());
+    snapshot_chunk(&mut app, 2, "right", &terminal());
+    pointer_modes(&mut app, 2, "right");
     deliver(&mut app, &mut inbox, &mut events).await;
     peer.answer(&focus, json!({})).await;
     let view = peer.next().await;
     assert_eq!(view["method"], "session.view");
     peer.answer(&view, app.attachment.raw_view().clone()).await;
     deliver(&mut app, &mut inbox, &mut events).await;
+    no_input(&mut peer).await;
+}
+
+#[tokio::test]
+async fn a_new_snapshot_on_the_same_stream_leaves_copy_mode_and_cancels_the_old_press() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Up};
+    let (mut app, _, mut peer, _, _) = fixture().await;
+    mouse(&mut app, Down(Left), 2);
+    expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
+    assert!(app.pointer.capture.is_some());
+    app.enter_copy_mode();
+    assert!(app.copy_mode.is_some());
+
+    app.on_data(QueuedData { generation: 1, message: DataMsg::Open { block: "left".into(), nonce: 2 } });
+    assert!(app.copy_mode.is_none());
+    assert!(app.pointer.capture.is_none());
+    assert!(!app.terminals.pane("left").unwrap().ready());
+    let mut term = Terminal::new(Options { cols: 40, rows: 19, ..Options::default() }).unwrap();
+    term.vt_write(b"fresh screen\r\n\x1b[?1002h\x1b[?1006h");
+    snapshot_chunk(&mut app, 1, "left", &term);
+    assert!(app.terminals.pane("left").unwrap().ready());
+    assert!(app.mouse_mode("left").is_some());
+    assert!(app.terminals.matches("left", 1));
+    mouse(&mut app, Up(Left), 4);
     no_input(&mut peer).await;
 }
 
@@ -297,9 +324,8 @@ async fn a_live_press_can_be_released_after_a_tracking_mode_change() {
     mouse(&mut app, Down(Left), 2);
     expect_write(&mut peer, "left", "\x1b[<0;3;1M").await;
 
-    app.panes.get_mut("left").unwrap().feed_local(b"\x1b[?1003h");
+    data_chunk(&mut app, 1, "left", b"\x1b[?1003h");
     assert!(app.mouse_mode("left").is_some_and(|mode| Some(mode) != before));
-    app.check_mouse_mode("left");
 
     mouse(&mut app, Up(Left), 4);
     expect_write(&mut peer, "left", "\x1b[<0;5;1m").await;
@@ -344,7 +370,8 @@ async fn reconnect(case: Recovery) {
     if matches!(case, Recovery::Replaced) {
         app.on_data(QueuedData { generation: 1, message: DataMsg::Open { block: "left".into(), nonce: 2 } });
         // Even an identically configured replacement cannot receive old releases.
-        app.panes.insert("left".into(), terminal());
+        snapshot_chunk(&mut app, 1, "left", &terminal());
+        pointer_modes(&mut app, 1, "left");
     }
 
     let back = events.recv().await.unwrap();
@@ -415,7 +442,7 @@ async fn a_shift_selection_and_border_resize_stay_local() {
     pointer(&mut app, Down(Left), 1, KeyModifiers::SHIFT);
     mouse(&mut app, Up(Right), 3);
     pointer(&mut app, Drag(Left), 7, KeyModifiers::SHIFT);
-    assert!(app.panes["left"].selection_text().is_some());
+    assert!(app.terminals.pane("left").unwrap().selection_text().is_some());
     assert!(matches!(app.drag, Some(super::Drag::Select { .. })));
     no_input(&mut peer).await;
     app.drag = None;

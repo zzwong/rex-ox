@@ -260,5 +260,5 @@ async fn a_closed_stream_cannot_mark_its_restored_pane_as_closed() {
         generation: 1,
         message: DataMsg::Closed { block: "b".into(), why: "block closed".into() },
     });
-    assert!(app.panes["b"].error.is_none());
+    assert!(app.terminals.pane("b").unwrap().error.is_none());
 }

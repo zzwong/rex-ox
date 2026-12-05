@@ -111,10 +111,10 @@ impl App {
                 }
                 Some(Drag::Select { block, at }) => {
                     if let Some((_, rect)) = self.placement.panes().find(|(b, _)| b == block)
-                        && let Some(pane) = self.panes.get_mut(block.as_str())
+                        && let Some(mut surface) = self.terminals.surface(block)
                     {
                         *at = pane_point(*rect, x, y);
-                        pane.select_drag(*at);
+                        surface.select_drag(*at);
                         self.dirty = true;
                     }
                 }
@@ -132,7 +132,7 @@ impl App {
             MouseEventKind::Up(MouseButton::Left) => {
                 if let Some(Drag::Select { block, at }) = self.drag.take() {
                     let at = self.pointer_rect(&block).map_or(at, |rect| pane_point(rect, x, y));
-                    match self.panes.get_mut(&block).and_then(|p| p.select_release(at)) {
+                    match self.terminals.surface(&block).and_then(|mut surface| surface.select_release(at)) {
                         Some(text) => self.copy(&text),
                         None => self.selection = None,
                     }
@@ -171,12 +171,12 @@ impl App {
         }
         let Some((block, rect)) = self.pane_at(x, y) else { return };
         self.focus_pointer_pane(&block);
-        let Some(pane) = self.panes.get_mut(&block) else { return };
-        if !shift && pane.mouse_tracking() {
+        let Some(mut surface) = self.terminals.surface(&block) else { return };
+        if !shift && surface.pane().mouse_tracking() {
             self.press_mouse_report(block, cell(rect, x, y), button, mouse_mods(modifiers));
         } else if button == MouseButton::Left {
             let at = pane_point(rect, x, y);
-            pane.select_press(at, self.clock.elapsed());
+            surface.select_press(at, self.clock.elapsed());
             self.selection = Some(block.clone());
             self.drag = Some(Drag::Select { block, at });
             self.dirty = true;
@@ -189,19 +189,19 @@ impl App {
             None => self.pane_at(x, y),
         };
         let Some((block, rect)) = target else { return };
-        let Some(pane) = self.panes.get_mut(&block) else { return };
-        match pane.wheel() {
+        let Some(mut surface) = self.terminals.surface(&block) else { return };
+        match surface.pane().wheel() {
             Wheel::Report => {
                 let button = if up { mouse::Button::Four } else { mouse::Button::Five };
-                let bytes = pane.encode_mouse(mouse::Action::Press, Some(button), mods, false, cell(rect, x, y));
+                let bytes = surface.encode_mouse(mouse::Action::Press, Some(button), mods, false, cell(rect, x, y));
                 self.write_pointer(&block, &bytes);
             }
             Wheel::Arrows => {
-                let keys = pane.arrow(up).repeat(WHEEL_ROWS);
+                let keys = surface.pane().arrow(up).repeat(WHEEL_ROWS);
                 self.write_pointer(&block, keys.as_bytes());
             }
             Wheel::Scrollback => {
-                pane.scroll(if up { -(WHEEL_ROWS as isize) } else { WHEEL_ROWS as isize });
+                surface.scroll(if up { -(WHEEL_ROWS as isize) } else { WHEEL_ROWS as isize });
                 self.dirty = true;
             }
         }
@@ -224,7 +224,7 @@ impl App {
     }
 
     fn mouse_mode(&self, block: &str) -> Option<MouseMode> {
-        MouseMode::of_terminal(self.panes.get(block)?.terminal()?)
+        MouseMode::of_terminal(self.terminals.pane(block)?.terminal()?)
     }
 
     fn encode_report(
@@ -236,7 +236,9 @@ impl App {
         pressed: bool,
         cell: (u16, u16),
     ) -> Vec<u8> {
-        self.panes.get_mut(block).map_or_else(Vec::new, |pane| pane.encode_mouse(action, button, mods, pressed, cell))
+        self.terminals
+            .surface(block)
+            .map_or_else(Vec::new, |mut surface| surface.encode_mouse(action, button, mods, pressed, cell))
     }
 
     fn press_mouse_report(&mut self, block: String, cell: (u16, u16), button: MouseButton, mods: Mods) {
@@ -558,7 +560,7 @@ impl App {
             return;
         }
         let Some(block) = self.terminal_input_block() else { return };
-        let bracketed = self.panes.get(&block).is_some_and(rex_core::pane::Pane::bracketed_paste);
+        let bracketed = self.terminals.pane(&block).is_some_and(rex_core::pane::Pane::bracketed_paste);
         let pending = self.pending_pointer_focus().is_some();
         if pending {
             let pastes = self.pointer.focus.values().flat_map(|focus| &focus.pastes);

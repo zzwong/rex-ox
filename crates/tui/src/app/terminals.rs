@@ -5,11 +5,19 @@
 
 use std::collections::{HashMap, HashSet};
 
+use anyhow::Result;
+use rex_core::{
+    pane::Pane,
+    stream::{DataMsg, QueuedData},
+};
 use tokio::sync::watch;
+
+use super::pane_surface::PaneSurface;
 
 #[derive(Default)]
 pub(super) struct Terminals {
     streams: HashMap<String, TerminalStream>,
+    mirrors: HashMap<String, Pane>,
     // Queued data can outlive a session, but not its host's inbox.
     next_stream: u64,
 }
@@ -21,6 +29,56 @@ struct TerminalStream {
 }
 
 impl Terminals {
+    pub(super) fn pane(&self, block: &str) -> Option<&Pane> {
+        self.mirrors.get(block)
+    }
+
+    pub(super) fn surface(&mut self, block: &str) -> Option<PaneSurface<'_>> {
+        self.mirrors.get_mut(block).map(PaneSurface::new)
+    }
+
+    pub(super) fn accepts_data(&self, data: &QueuedData) -> bool {
+        let block = match &data.message {
+            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
+        };
+        self.matches(block, data.generation)
+    }
+
+    /// Recheck delivery after the root's input invalidations. A chunk returns
+    /// its block so the root can recheck the mouse mode after the feed.
+    pub(super) fn apply_data(
+        &mut self,
+        data: QueuedData,
+        reopen_clipboard: impl FnOnce(&str),
+    ) -> Result<Option<String>> {
+        if !self.accepts_data(&data) {
+            return Ok(None);
+        }
+        match data.message {
+            DataMsg::Open { block, nonce } => {
+                let pane = Pane::new(nonce)?;
+                reopen_clipboard(&block);
+                self.mirrors.insert(block, pane);
+            }
+            DataMsg::Chunk { block, bytes } => {
+                if let Some(pane) = self.mirrors.get_mut(&block) {
+                    pane.feed(&bytes);
+                }
+                return Ok(Some(block));
+            }
+            DataMsg::Closed { block, why } => {
+                if let Some(pane) = self.mirrors.get_mut(&block) {
+                    pane.error.get_or_insert(why);
+                } else if let Ok(mut pane) = Pane::new(0) {
+                    // A stream can end before Open; still show its reason.
+                    pane.error = Some(why);
+                    self.mirrors.insert(block, pane);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn matches(&self, block: &str, id: u64) -> bool {
         self.streams.get(block).is_some_and(|current| current.id == id)
     }
@@ -49,21 +107,26 @@ impl Terminals {
         start: impl FnOnce(u64) -> watch::Sender<()>,
     ) {
         if self.matches(block, id) {
-            self.forget(block);
+            // A repair can skip the removal view. Keep the last mirror until
+            // the replacement stream delivers Open.
+            self.streams.remove(block);
             self.ensure_terminal(block, terminal_in_view, start);
         }
     }
 
     pub(super) fn forget(&mut self, block: &str) {
+        self.mirrors.remove(block);
         self.streams.remove(block);
     }
 
     pub(super) fn retain_terminals(&mut self, terminals: &HashSet<&str>) {
         self.streams.retain(|block, _| terminals.contains(block.as_str()));
+        self.mirrors.retain(|block, _| terminals.contains(block.as_str()));
     }
 
     pub(super) fn reset_session(&mut self) {
         self.stop_streams();
+        self.mirrors.clear();
     }
 
     pub(super) fn stop_streams(&mut self) {

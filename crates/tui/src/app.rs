@@ -44,7 +44,7 @@ use crate::{
     command_menu::Menu,
     commands::{Bindings, Command},
     copy_mode::{self, CopySession},
-    draw::{draw_copy_mode, draw_pane, draw_window},
+    draw::draw_window,
     frame::{self, Cell, CursorState, Frame},
     host::{self, HostTerminal, Termination},
     host_picker::{Destination, HostPicker, RetiredControls, Step},
@@ -67,6 +67,7 @@ mod navigation;
 mod open_offer;
 mod pane_resize;
 mod pane_split;
+mod pane_surface;
 mod pointer;
 mod rearrange;
 mod script_questions;
@@ -302,7 +303,6 @@ struct App {
     attach_attempts: AttachAttempts,
     closing: closing::Closing,
     navigation: navigation::Navigation,
-    panes: HashMap<String, Pane>,
     terminals: Terminals,
     requested_size: HashMap<String, (u16, u16)>,
     pane_sizing: session::PaneSizing,
@@ -748,10 +748,10 @@ impl App {
             && self.overlay.is_none()
             && self.host_picker.is_none()
             && self.placement.panes().any(|(id, _)| id == &block)
-            && self.panes.get(&block).is_some_and(Pane::ready)
+            && self.terminals.pane(&block).is_some_and(Pane::ready)
             && self.placement.panes().all(|(id, _)| {
-                self.panes
-                    .get(id)
+                self.terminals
+                    .pane(id)
                     .and_then(Pane::terminal)
                     .is_none_or(|term| !term.mode(ghostty_vt::terminal::Mode::SYNC_OUTPUT).unwrap_or(true))
             })
@@ -796,7 +796,6 @@ impl App {
             attach_attempts: AttachAttempts::default(),
             closing: closing::Closing::default(),
             navigation: navigation::Navigation::default(),
-            panes: HashMap::new(),
             terminals: Terminals::default(),
             requested_size: HashMap::new(),
             pane_sizing,
@@ -1036,7 +1035,7 @@ impl App {
         match ev {
             Event::Paste(text) if self.host_picker.is_none() => {
                 if let Some(copy) = &mut self.copy_mode {
-                    if let Some(pane) = self.panes.get(&copy.mode.block) {
+                    if let Some(pane) = self.terminals.pane(&copy.mode.block) {
                         copy.paste(&text, pane);
                         self.dirty = true;
                     }
@@ -1222,16 +1221,14 @@ impl App {
     fn enter_copy_mode(&mut self) {
         self.clear_selection();
         self.drag = None;
-        self.copy_mode = self
-            .focused_block()
-            .and_then(|block| self.panes.get_mut(&block).and_then(|pane| CopySession::new(&block, pane)));
+        self.copy_mode = self.focused_block().and_then(|block| self.terminals.surface(&block)?.enter_copy(&block));
         self.dirty = true;
     }
 
     fn leave_copy_mode(&mut self) {
         if let Some(copy) = self.copy_mode.take() {
-            if let Some(pane) = self.panes.get_mut(&copy.mode.block) {
-                copy.restore(pane);
+            if let Some(mut surface) = self.terminals.surface(&copy.mode.block) {
+                surface.leave_copy(copy);
             }
             self.dirty = true;
         }
@@ -1240,7 +1237,7 @@ impl App {
     fn check_copy_mode(&mut self) {
         if let Some(copy) = &self.copy_mode
             && (self.focused_block().as_deref() != Some(copy.mode.block.as_str())
-                || !self.panes.get(&copy.mode.block).is_some_and(|pane| copy.same_screen(pane)))
+                || !self.terminals.pane(&copy.mode.block).is_some_and(|pane| copy.same_screen(pane)))
         {
             self.leave_copy_mode();
         }
@@ -1248,8 +1245,8 @@ impl App {
 
     fn on_copy_key(&mut self, k: KeyEvent, info: &KeyInfo) {
         let Some(copy) = &mut self.copy_mode else { return };
-        let Some(pane) = self.panes.get_mut(&copy.mode.block) else { return };
-        match copy.key(k, info, pane) {
+        let Some(mut surface) = self.terminals.surface(&copy.mode.block) else { return };
+        match surface.copy_key(copy, k, info) {
             Outcome::Stay => {}
             Outcome::Leave => self.leave_copy_mode(),
             Outcome::Copy(text) => {
@@ -1413,13 +1410,13 @@ impl App {
             _ => return None,
         };
         let block = self.focused_block()?;
-        matches!(self.panes.get(&block)?.wheel(), Wheel::Scrollback).then_some((block, up))
+        matches!(self.terminals.pane(&block)?.wheel(), Wheel::Scrollback).then_some((block, up))
     }
 
     fn scroll_page(&mut self, block: &str, up: bool) {
         let rows = self.placement.panes().find(|(b, _)| *b == block).map_or(1, |(_, r)| r.h.max(2) - 1);
-        if let Some(pane) = self.panes.get_mut(block) {
-            pane.scroll(if up { -(rows as isize) } else { rows as isize });
+        if let Some(mut surface) = self.terminals.surface(block) {
+            surface.scroll(if up { -(rows as isize) } else { rows as isize });
             self.dirty = true;
         }
     }
@@ -1428,18 +1425,18 @@ impl App {
     fn follow_focused(&mut self) {
         self.clear_selection();
         if let Some(block) = self.focused_block()
-            && let Some(p) = self.panes.get_mut(&block)
-            && p.scrolled().is_some()
+            && let Some(mut surface) = self.terminals.surface(&block)
+            && surface.pane().scrolled().is_some()
         {
-            p.scroll_to_bottom();
+            surface.scroll_to_bottom();
             self.dirty = true;
         }
     }
 
     fn clear_selection(&mut self) {
         if let Some(block) = self.selection.take() {
-            if let Some(p) = self.panes.get_mut(&block) {
-                p.clear_selection();
+            if let Some(mut surface) = self.terminals.surface(&block) {
+                surface.clear_selection();
             }
             self.dirty = true;
         }
@@ -1455,8 +1452,8 @@ impl App {
     /// Keeps a selection drag held past a pane's edge scrolling.
     fn autoscroll(&mut self) {
         if let Some(Drag::Select { block, at }) = &self.drag
-            && let Some(pane) = self.panes.get_mut(block)
-            && pane.select_autoscroll(*at)
+            && let Some(mut surface) = self.terminals.surface(block)
+            && surface.select_autoscroll(*at)
         {
             self.dirty = true;
         }
@@ -2363,7 +2360,6 @@ impl App {
         self.copy_leader = false;
         self.held_keys.clear();
         self.terminals.reset_session();
-        self.panes.clear();
         self.requested_size.clear();
         self.themed.clear();
         self.bells.clear();
@@ -2377,7 +2373,6 @@ impl App {
         self.open_pane_closed(block);
         self.forget_pointer_targets(|target| target == block);
         self.clipboard.close_block(block);
-        self.panes.remove(block);
         self.terminals.forget(block);
         self.forget_held_keys(block);
         self.requested_size.remove(block);
@@ -2582,7 +2577,6 @@ impl App {
             .filter_map(|block| block["block_id"].as_str())
             .collect();
         self.terminals.retain_terminals(&terminals);
-        self.panes.retain(|block, _| terminals.contains(block.as_str()));
         self.held_keys.retain(
             |_, press| !matches!(press, KeyPress::Terminal { block, .. } if !terminals.contains(block.as_str())),
         );
@@ -2679,61 +2673,40 @@ impl App {
         }
     }
 
-    fn on_data(&mut self, QueuedData { generation: stream, message: msg }: QueuedData) {
-        let block = match &msg {
-            DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
-        };
-        // A stream ended by a session switch or a closed block may still
-        // have messages in flight.
-        if !self.terminals.matches(block, stream) {
+    fn on_data(&mut self, data: QueuedData) {
+        if !self.terminals.accepts_data(&data) {
             return;
         }
-        if matches!(&msg, DataMsg::Open { .. }) && self.copy_mode.as_ref().is_some_and(|copy| copy.mode.block == *block)
-        {
-            self.leave_copy_mode();
-        }
-        if matches!(&msg, DataMsg::Closed { .. })
-            || (matches!(&msg, DataMsg::Open { .. }) && self.panes.contains_key(block))
-        {
-            self.forget_pointer_targets(|target| target == block);
-        }
-        match msg {
-            DataMsg::Open { block, nonce } => match Pane::new(nonce) {
-                Ok(p) => {
-                    self.clipboard.reopen_block(&block);
-                    self.panes.insert(block, p);
+        match &data.message {
+            DataMsg::Open { block, .. } => {
+                if self.copy_mode.as_ref().is_some_and(|copy| copy.mode.block == *block) {
+                    self.leave_copy_mode();
                 }
-                Err(e) => self.status = Some(format!("{e:#}")),
-            },
-            DataMsg::Chunk { block, bytes } => {
-                if let Some(p) = self.panes.get_mut(&block) {
-                    p.feed(&bytes);
+                if self.terminals.pane(block).is_some() {
+                    self.forget_pointer_targets(|target| target == block);
                 }
-                self.check_mouse_mode(&block);
             }
+            DataMsg::Chunk { .. } => {}
             DataMsg::Closed { block, why } => {
+                self.forget_pointer_targets(|target| target == block);
                 if why == rex_core::data::BLOCK_CLOSED {
                     // Undo Close can restore the same pane ID before the next view arrives.
-                    self.forget_held_keys(&block);
+                    self.forget_held_keys(block);
                     let (ctl, tx, session) =
                         (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
-                    let (connection, block) = (self.attachment.generation(), block.clone());
+                    let (connection, block, stream) = (self.attachment.generation(), block.clone(), data.generation);
                     self.tasks.spawn(async move {
                         if let Ok(view) = read_view(&ctl, connection, &session).await {
                             let _ = tx.send(AppMsg::ClosedStreamView { connection, block, stream, view });
                         }
                     });
                 }
-                if let Some(p) = self.panes.get_mut(&block) {
-                    p.error.get_or_insert(why);
-                } else {
-                    // Keep the reason so the placeholder can show it.
-                    if let Ok(mut p) = Pane::new(0) {
-                        p.error = Some(why);
-                        self.panes.insert(block, p);
-                    }
-                }
             }
+        }
+        match self.terminals.apply_data(data, |block| self.clipboard.reopen_block(block)) {
+            Ok(Some(block)) => self.check_mouse_mode(&block),
+            Ok(None) => {}
+            Err(e) => self.status = Some(format!("{e:#}")),
         }
         self.check_copy_mode();
         self.dirty = true;
@@ -2931,24 +2904,20 @@ impl App {
         self.ensure_stream(block);
         self.request_size(block, rect);
         let pending = Cell { fg: Color::DarkGrey, ..Cell::default() };
-        let Some(pane) = self.panes.get_mut(block) else {
+        let Some(mut surface) = self.terminals.surface(block) else {
             f.put_clipped(rect.x, rect.y, rect.w, "connecting…", &pending);
             return;
         };
-        if !pane.ready() {
-            let msg = pane.error.as_deref().unwrap_or("loading…");
+        if !surface.pane().ready() {
+            let msg = surface.pane().error.as_deref().unwrap_or("loading…");
             f.put_clipped(rect.x, rect.y, rect.w, msg, &pending);
             return;
         }
-        let cursor = draw_pane(pane, f, rect, forward_links);
+        let cursor = surface.draw(f, rect, forward_links);
         if let Some(copy) = &mut self.copy_mode
             && copy.mode.block == *block
         {
-            if copy.mode.anchor.is_some() {
-                copy.mode.sync(pane);
-            }
-            copy.mode.refresh(pane);
-            draw_copy_mode(pane, &copy.mode, f, rect);
+            surface.draw_copy(copy, f, rect);
             self.dirty |= copy.mode.search_busy();
             // Pane badges must not cover a search hit or the copy cursor.
             return;
@@ -2963,6 +2932,7 @@ impl App {
             ui::fill(f, badge, style.bg);
             f.put_clipped(badge.x, y, badge.w, note, &style);
         };
+        let pane = surface.pane();
         if let Some(code) = pane.exit_code {
             badge(f, rect.y, &format!(" exited {code} "));
         } else if let Some(why) = &pane.error {
@@ -3009,7 +2979,7 @@ impl App {
         }
         w["focused_block_id"]
             .as_str()
-            .and_then(|b| self.panes.get(b))
+            .and_then(|b| self.terminals.pane(b))
             .and_then(Pane::title)
             .map_or_else(|| (index + 1).to_string(), |title| title.replace(char::is_control, " "))
     }
@@ -3446,6 +3416,33 @@ pub(crate) mod test_peer;
 mod terminal_key_tests;
 
 #[cfg(test)]
+fn snapshot_chunk(app: &mut App, generation: u64, block: &str, terminal: &ghostty_vt::Terminal) {
+    let bytes = ghostty_vt::snapshot::encode(terminal).unwrap().to_vec();
+    data_chunk(app, generation, block, bytes);
+}
+
+#[cfg(test)]
+fn data_chunk(app: &mut App, generation: u64, block: &str, bytes: impl Into<Vec<u8>>) {
+    app.on_data(QueuedData { generation, message: DataMsg::Chunk { block: block.into(), bytes: bytes.into() } });
+}
+
+#[cfg(test)]
+fn open_snapshot(app: &mut App, generation: u64, block: &str, terminal: &ghostty_vt::Terminal) {
+    app.on_data(QueuedData { generation, message: DataMsg::Open { block: block.into(), nonce: 1 } });
+    snapshot_chunk(app, generation, block, terminal);
+}
+
+#[cfg(test)]
+fn install_fixture_stream(app: &mut App, block: &str) -> u64 {
+    let mut generation = None;
+    app.terminals.ensure_terminal(block, app.is_terminal(block), |id| {
+        generation = Some(id);
+        tokio::sync::watch::channel(()).0
+    });
+    generation.expect("fixture should install a new terminal subscription")
+}
+
+#[cfg(test)]
 mod tests {
     use std::io;
 
@@ -3478,7 +3475,52 @@ mod tests {
         app.on_view(1, view);
         app.render_pane("shell", no_resize, &mut frame, false, false);
         assert!(app.terminals.matches("shell", 1));
-        assert_eq!(app.panes["shell"].error.as_deref(), Some("fixture end"));
+        assert_eq!(app.terminals.pane("shell").unwrap().error.as_deref(), Some("fixture end"));
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn installed_mirror_keeps_the_first_error_until_the_next_open() {
+        let view = json!({"windows":[{"layers":[{"blocks":[{"block_id":"shell", "owner":"fixture"}]}]}]});
+        let (mut app, _, mut peer, _, _) = recovery_fixture_with_view(view).await;
+        let stream = install_fixture_stream(&mut app, "shell");
+        let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+        snapshot_chunk(&mut app, stream, "shell", &terminal);
+        assert!(app.terminals.pane("shell").is_none(), "a chunk before Open cannot install a mirror");
+        let receive = |app: &mut App, message| app.on_data(QueuedData { generation: stream, message });
+        let close = |why: &str| DataMsg::Closed { block: "shell".into(), why: why.into() };
+        let open = || DataMsg::Open { block: "shell".into(), nonce: 1 };
+        receive(&mut app, close("no snapshot"));
+        let pane = app.terminals.pane("shell").unwrap();
+        assert_eq!(pane.error.as_deref(), Some("no snapshot"));
+        assert!(!pane.ready());
+        receive(&mut app, open());
+        let pane = app.terminals.pane("shell").unwrap();
+        assert!(pane.error.is_none());
+        assert!(!pane.ready());
+        data_chunk(&mut app, stream, "shell", vec![0; 64]);
+        let error = app.terminals.pane("shell").unwrap().error.clone().unwrap();
+        assert!(error.starts_with("snapshot did not decode:"));
+        receive(&mut app, close("stream ended"));
+        snapshot_chunk(&mut app, stream, "shell", &terminal);
+        let pane = app.terminals.pane("shell").unwrap();
+        assert_eq!(pane.error.as_deref(), Some(error.as_str()));
+        assert!(!pane.ready());
+        open_snapshot(&mut app, stream, "shell", &terminal);
+        let pane = app.terminals.pane("shell").unwrap();
+        assert!(pane.ready());
+        assert!(pane.error.is_none());
+        receive(&mut app, close("live stream ended"));
+        let pane = app.terminals.pane("shell").unwrap();
+        assert!(pane.ready());
+        assert_eq!(pane.error.as_deref(), Some("live stream ended"));
+        assert!(app.terminals.matches("shell", stream));
+        let watch = app.terminals.cancellation_observer("shell");
+        app.terminals.stop_streams();
+        assert!(watch.has_changed().is_err());
+        assert!(app.terminals.pane("shell").unwrap().ready());
+        app.reset_panes();
+        assert!(app.terminals.pane("shell").is_none());
         no_request(&mut peer).await;
     }
 
@@ -3570,17 +3612,18 @@ mod tests {
                 message: DataMsg::Closed { block: "b".into(), why: rex_core::data::BLOCK_CLOSED.into() },
             };
             app.on_data(opened(old));
+            let cancel = app.terminals.cancellation_observer("b");
             app.requested_size.insert("b".into(), (80, 23));
             app.themed.insert("b".into());
             app.on_data(closed(old));
-            assert_eq!(app.panes["b"].error.as_deref(), Some(rex_core::data::BLOCK_CLOSED));
+            assert_eq!(app.terminals.pane("b").unwrap().error.as_deref(), Some(rex_core::data::BLOCK_CLOSED));
             let read = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
             assert_eq!(read["method"], "session.view");
 
             if saw_removal {
                 app.on_view(1, json!({"session_id":"s", "revision":2, "windows":[]}));
                 assert!(!app.terminals.matches("b", old));
-                assert!(!app.panes.contains_key("b"));
+                assert!(app.terminals.pane("b").is_none());
                 assert!(!app.requested_size.contains_key("b"));
                 assert!(!app.themed.contains("b"));
             }
@@ -3597,6 +3640,11 @@ mod tests {
             peer.answer(&read, view).await;
             app.on_msg(tokio::time::timeout(Duration::from_secs(2), msgs.recv()).await.unwrap().unwrap());
             assert_eq!(app.attachment.revision(), 3);
+            assert!(cancel.has_changed().is_err());
+            assert_eq!(
+                app.terminals.pane("b").and_then(|pane| pane.error.as_deref()),
+                (!saw_removal).then_some(rex_core::data::BLOCK_CLOSED)
+            );
             let restored = old + 1;
             assert!(app.terminals.matches("b", restored));
             let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
@@ -3605,7 +3653,7 @@ mod tests {
 
             app.on_data(opened(restored));
             app.on_data(closed(old));
-            assert!(app.panes["b"].error.is_none());
+            assert!(app.terminals.pane("b").unwrap().error.is_none());
             no_request(&mut peer).await;
             ctl.close();
         }
@@ -3873,15 +3921,15 @@ mod tests {
         let (mut app, _msgs, mut peer, _listener, _events) = recovery_fixture_with_view(json!({
             "session_id": "s", "revision": 4, "label": "main", "active_window_id": "window-a",
             "windows": [
-                { "window_id": "window-a", "focused_block_id": "a", "layers": [] },
+                { "window_id": "window-a", "focused_block_id": "a", "layers": [{"blocks":[{"block_id":"a", "owner":"fixture"}]}] },
                 { "window_id": "window-b", "label": "Explicit", "focused_block_id": "a", "layers": [] }
             ]
         }))
         .await;
         let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
-        let mut pane = Pane::for_terminal(terminal).unwrap();
-        pane.feed_local(b"\x1b]2;build-old\x07");
-        app.panes.insert("a".into(), pane);
+        let stream = install_fixture_stream(&mut app, "a");
+        open_snapshot(&mut app, stream, "a", &terminal);
+        data_chunk(&mut app, stream, "a", b"\x1b]2;build-old\x07");
         assert_eq!(app.window_name(&app.attachment.raw_view()["windows"][1].clone(), 1), "Explicit");
 
         let connection = app.attachment.generation();
@@ -3895,7 +3943,7 @@ mod tests {
         assert!(picker.chosen().is_some(), "cached title must be searchable");
         let old_enter = received_key(&app, KeyCode::Enter, KeyModifiers::NONE);
 
-        app.panes.get_mut("a").unwrap().feed_local(b"\x1b]2;build-new\x07");
+        data_chunk(&mut app, stream, "a", b"\x1b]2;build-new\x07");
         app.on_input(old_enter);
         let Some(Overlay::Sessions(picker)) = app.overlay.as_mut() else { panic!("stale Enter closed picker") };
         assert!(picker.chosen().is_none());
@@ -4550,21 +4598,35 @@ mod tests {
             "windows":[{"window_id":"w", "focused_block_id":"a", "layers":[{
                 "kind":"tiled", "layout":{"split":{"direction":"horizontal", "ratio":0.5,
                     "before":{"block_id":"a"}, "after":{"block_id":"b"}}},
-                "blocks":[{"block_id":"a", "flavor":"fixture.placeholder"},
-                          {"block_id":"b", "flavor":"fixture.placeholder"}]
+                "blocks":[{"block_id":"a", "owner":"fixture"}, {"block_id":"b", "owner":"fixture"}]
             }]}]
         });
         let (mut app, ..) = recovery_fixture_with_view(view).await;
         assert!(!app.first_snapshot_ready());
-        let terminal = || ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
-        app.panes.insert("a".into(), Pane::for_terminal(terminal()).unwrap());
+        assert!(app.terminals.matches("a", 1));
+        assert!(app.terminals.matches("b", 2));
+        let terminal =
+            ghostty_vt::Terminal::new(ghostty_vt::terminal::Options { cols: 40, rows: 23, ..Default::default() })
+                .unwrap();
+        open_snapshot(&mut app, 1, "a", &terminal);
         assert!(app.first_snapshot_ready());
-        let mut other = Pane::for_terminal(terminal()).unwrap();
-        other.feed_local(b"\x1b[?2026h");
-        app.panes.insert("b".into(), other);
+        open_snapshot(&mut app, 2, "b", &terminal);
+        data_chunk(&mut app, 2, "b", b"\x1b[?2026hheld marker");
+        let rect = app.placement.panes().find(|(block, _)| block == "b").unwrap().1;
+        let row = |app: &App| {
+            let frame = app.prev.as_ref().unwrap();
+            (rect.x..rect.x + rect.w).map(|x| frame.get(x, rect.y).unwrap().text.as_str()).collect::<String>()
+        };
+        // Same gate as the run loop's fast paint: while it is closed the held frame is never drawn.
+        if app.first_snapshot_ready() {
+            app.render_to(&mut Vec::new()).unwrap();
+        }
         assert!(!app.first_snapshot_ready());
-        app.panes.get_mut("b").unwrap().feed_local(b"\x1b[?2026l");
+        assert!(row(&app).starts_with("connecting…"));
+        data_chunk(&mut app, 2, "b", b"\x1b[?2026l");
         assert!(app.first_snapshot_ready());
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(row(&app).starts_with("held marker"));
         app.display.on_control_lost();
         assert!(!app.first_snapshot_ready());
         app.render_to(&mut Vec::new()).unwrap();
@@ -4651,13 +4713,13 @@ mod tests {
                 }]}]
             });
             let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
-            let mut pane = Pane::for_terminal(terminal).unwrap();
             let (mut app, mut msgs, first, listener, mut events) = recovery_fixture_with_view(view).await;
+            assert!(app.terminals.matches("a", 1));
             drop(first);
             let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
             app.on_lost(why);
-            pane.feed_local(b"output returned");
-            app.panes.insert("a".into(), pane);
+            open_snapshot(&mut app, 1, "a", &terminal);
+            data_chunk(&mut app, 1, "a", b"output returned");
             app.render_to(&mut Vec::new()).unwrap();
             assert_eq!(app.display.target().connection(), None);
             app.on_input(Received {
@@ -4742,18 +4804,17 @@ mod tests {
         let request = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap();
         assert_eq!(request["method"], "data.connect");
 
+        let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
+        open_snapshot(&mut app, active, &block, &terminal);
+        data_chunk(&mut app, active, &block, b"\x1b]2;replacement\x07");
         for msg in [
             DataMsg::Open { block: block.clone(), nonce: 1 },
             DataMsg::Chunk { block: block.clone(), bytes: b"\x1b]2;retired\x07".to_vec() },
             DataMsg::Closed { block: block.clone(), why: rex_core::data::BLOCK_CLOSED.into() },
         ] {
-            let terminal = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options::default()).unwrap();
-            let mut pane = Pane::for_terminal(terminal).unwrap();
-            pane.feed_local(b"\x1b]2;replacement\x07");
-            app.panes.insert(block.clone(), pane);
             app.dirty = false;
             app.on_data(QueuedData { generation: retired, message: msg });
-            let pane = &app.panes[&block];
+            let pane = app.terminals.pane(&block).unwrap();
             assert!(pane.ready());
             assert_eq!(pane.title().as_deref(), Some("replacement"));
             assert!(pane.error.is_none());
@@ -4763,7 +4824,7 @@ mod tests {
             generation: active,
             message: DataMsg::Chunk { block: block.clone(), bytes: b"\x1b]2;live\x07".to_vec() },
         });
-        assert_eq!(app.panes[&block].title().as_deref(), Some("live"));
+        assert_eq!(app.terminals.pane(&block).unwrap().title().as_deref(), Some("live"));
         assert!(app.dirty);
         no_request(&mut peer).await;
     }
