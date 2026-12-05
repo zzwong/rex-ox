@@ -352,6 +352,13 @@ struct Advertisement {
     key: Option<WindowKey>,
 }
 
+#[cfg(any(test, feature = "terminal-bench"))]
+struct FocusSource {
+    workspace: WindowId,
+    key: Option<WindowKey>,
+    pending: Option<Task<()>>,
+}
+
 impl Drop for Advertisement {
     fn drop(&mut self) {
         let _ = unlink(&self.path);
@@ -361,6 +368,8 @@ impl Drop for Advertisement {
 struct Windows {
     scope: Arc<Scope>,
     entries: HashMap<WindowId, Advertisement>,
+    #[cfg(any(test, feature = "terminal-bench"))]
+    sources: HashMap<WindowId, FocusSource>,
     platform: Option<Rc<dyn Platform>>,
     reader: Option<DisplayFocus>,
     wayland_drain: Option<Task<()>>,
@@ -378,9 +387,25 @@ impl Windows {
         self.reader.as_ref().map(|reader| reader.watch(window)).transpose().map(Option::flatten)
     }
 
+    #[cfg(any(test, feature = "terminal-bench"))]
+    fn add_source(&mut self, window: &Window, workspace: WindowId) {
+        let key = self.watch(window).ok().flatten();
+        self.sources.insert(window.window_handle().window_id(), FocusSource { workspace, key, pending: None });
+    }
+
     fn record(&self, received: rustix::time::Timespec, events: &[(WindowKey, u32)]) {
-        for entry in self.entries.values() {
-            if let Some((_, order)) = events.iter().rev().find(|(key, _)| Some(key) == entry.key.as_ref()) {
+        #[cfg(any(test, feature = "terminal-bench"))]
+        let entries = &self.entries;
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        let entries = self.entries.values().map(|entry| ((), entry));
+        for (_workspace, entry) in entries {
+            if let Some((_, order)) = events.iter().rev().find(|(key, _)| {
+                let matches = Some(key) == entry.key.as_ref();
+                #[cfg(any(test, feature = "terminal-bench"))]
+                let matches =
+                    matches || self.sources.values().any(|s| s.workspace == *_workspace && s.key.as_ref() == Some(key));
+                matches
+            }) {
                 entry.record_focus(received, Some(*order));
             }
         }
@@ -389,9 +414,20 @@ impl Windows {
 
 pub fn install(scope: Option<Arc<Scope>>, platform: Option<Rc<dyn Platform>>, cx: &mut App) {
     if let Some(scope) = scope {
-        cx.set_global(Windows { scope, entries: HashMap::new(), platform, reader: None, wayland_drain: None });
+        cx.set_global(Windows {
+            scope,
+            entries: HashMap::new(),
+            #[cfg(any(test, feature = "terminal-bench"))]
+            sources: HashMap::new(),
+            platform,
+            reader: None,
+            wayland_drain: None,
+        });
         cx.on_window_closed(|cx, id| {
-            cx.global_mut::<Windows>().entries.remove(&id);
+            let windows = cx.global_mut::<Windows>();
+            windows.entries.remove(&id);
+            #[cfg(any(test, feature = "terminal-bench"))]
+            windows.sources.retain(|source, watch| *source != id && watch.workspace != id);
         })
         .detach();
     }
@@ -433,8 +469,8 @@ pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx:
             if !reply.is_closed() {
                 let mut submitted = false;
                 let result = cx.update(|cx| {
-                    handle.update(cx, |_, window, cx| {
-                        crate::workspace::raise_window(window, token.as_deref(), cx);
+                    handle.update(cx, |ws, window, cx| {
+                        raise_workspace(ws, window, token.as_deref(), cx);
                         submitted = true;
                     })
                 });
@@ -452,7 +488,27 @@ pub fn publish(handle: WindowHandle<Workspace>, rt: &tokio::runtime::Handle, cx:
     Ok(())
 }
 
+fn raise_workspace(_ws: &Workspace, window: &mut Window, token: Option<&str>, cx: &mut App) {
+    // The desktop token can activate only one Wayland surface. Other raises are best-effort.
+    #[cfg(any(test, feature = "terminal-bench"))]
+    _ws.raise_presenters(cx);
+    crate::workspace::raise_window(window, token, cx);
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+pub(crate) fn watch_presenter(window: &Window, workspace: gpui_kit::AnyWindowHandle, cx: &mut App) {
+    if cx.try_global::<Windows>().is_some_and(|windows| windows.entries.contains_key(&workspace.window_id())) {
+        cx.global_mut::<Windows>().add_source(window, workspace.window_id());
+        focus_changed(window, cx);
+    }
+}
+
 pub fn focus_changed(window: &Window, cx: &mut App) {
+    #[cfg(any(test, feature = "terminal-bench"))]
+    if cx.try_global::<Windows>().is_some_and(|w| w.sources.contains_key(&window.window_handle().window_id())) {
+        presenter_focus_changed(window, cx);
+        return;
+    }
     let id = window.window_handle().window_id();
     let Some(entry) = cx.try_global::<Windows>().and_then(|w| w.entries.get(&id)) else { return };
     let active = window.is_window_active();
@@ -495,6 +551,58 @@ pub fn focus_changed(window: &Window, cx: &mut App) {
         }
     }
     cx.global_mut::<Windows>().entries.get_mut(&id).unwrap().pending_focus = pending;
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+fn presenter_focus_changed(window: &Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let id = handle.window_id();
+    let Some(source) = cx.try_global::<Windows>().and_then(|w| w.sources.get(&id)) else { return };
+    let workspace = source.workspace;
+    let active = window.is_window_active();
+    let received = clock_gettime(ClockId::Monotonic);
+    if active && let Some(key) = &source.key {
+        let windows = cx.global::<Windows>();
+        if let Some(reader) = &windows.reader {
+            match reader.read(key) {
+                Ok(events) => {
+                    windows.record(received, &events);
+                    return;
+                }
+                Err(_) => {
+                    let windows = cx.global_mut::<Windows>();
+                    windows.wayland_drain = None;
+                    windows.reader = None;
+                }
+            }
+        }
+    }
+    let mut pending = None;
+    if active {
+        match x11_has_focus(window) {
+            Some(true) => record_if_published(workspace, received, cx),
+            Some(false) => {}
+            None => {
+                // Wayland exposes focus through events only. A stalled client can
+                // receive focus-in and focus-out together in one display dispatch.
+                pending = Some(cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        if handle.update(cx, |_, window, _| window.is_window_active()).ok() == Some(true) {
+                            record_if_published(workspace, received, cx);
+                        }
+                    });
+                }));
+            }
+        }
+    }
+    cx.global_mut::<Windows>().sources.get_mut(&id).unwrap().pending = pending;
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+fn record_if_published(workspace: WindowId, received: rustix::time::Timespec, cx: &App) {
+    if let Some(entry) = cx.global::<Windows>().entries.get(&workspace) {
+        entry.record_focus(received, None);
+    }
 }
 
 impl Advertisement {

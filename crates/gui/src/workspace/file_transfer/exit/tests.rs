@@ -62,6 +62,12 @@ fn exit_during_drag(name: &str, change: HostChange) {
             request_method(&mut peer, "com.superlogical.fs.upload_begin").await;
         });
         assert_eq!(commit.block_id(), Some("transfer-block"));
+        let presenter = handle
+            .update(cx, |ws, _, cx| {
+                let tab = ws.snapshot().active_window_id().unwrap().to_owned();
+                ws.open_test_presenter(&tab, cx)
+            })
+            .unwrap();
         let grab = handle.read(cx).unwrap().placement.dividers[0].bounds.center();
         let at = point(grab.x + px(25.), grab.y);
         input(handle, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
@@ -73,6 +79,7 @@ fn exit_during_drag(name: &str, change: HostChange) {
                     _ => unreachable!(),
                 }
                 assert!(ws.palette.is_some());
+                assert!(presenter.update(cx, |_, _, _| ()).is_ok(), "a vetoed exit must leave the presenter open");
                 assert!(!ws.transfer_exit_pending(cx));
                 assert!(ws.drag.is_some(), "showing the confirmation is not a commitment");
                 assert_eq!(ws.ordered_tx.as_ref().unwrap().pending(), 1);

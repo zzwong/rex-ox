@@ -25,6 +25,8 @@ pub use hover::hover_tracker;
 pub(crate) use hover::tip_text;
 pub(crate) use hover::{command_tip, hint_tip, plain_tip};
 pub use title_strip::TITLE_H;
+#[cfg(any(test, feature = "terminal-bench"))]
+pub(crate) use title_strip::presenter_title_strip;
 
 use std::time::{Duration, Instant};
 

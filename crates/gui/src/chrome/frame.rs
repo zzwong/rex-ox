@@ -57,9 +57,13 @@ impl ButtonGroup {
     }
 
     pub fn render(self, theme: &Theme, window: &Window) -> Option<Div> {
+        self.render_named(theme, window, None)
+    }
+
+    pub(crate) fn render_named(self, theme: &Theme, window: &Window, prefix: Option<&str>) -> Option<Div> {
         (self.width() > 0.0).then(|| {
             div().flex().flex_shrink_0().gap(px(6.0)).ml(px(6.0)).children(
-                self.0.into_iter().flatten().map(|button| window_button(button, theme, window.is_maximized())),
+                self.0.into_iter().flatten().map(|button| window_button(button, theme, window.is_maximized(), prefix)),
             )
         })
     }
@@ -93,7 +97,7 @@ pub(crate) fn window_menu(window: &Window, ev: &MouseDownEvent) {
     }
 }
 
-fn window_button(which: WindowButton, theme: &Theme, maximized: bool) -> Stateful<Div> {
+fn window_button(which: WindowButton, theme: &Theme, maximized: bool, prefix: Option<&str>) -> Stateful<Div> {
     let button = |id: &'static str, area: WindowControlArea, glyph: IconName, danger: bool| {
         let hover = if danger { theme.danger } else { theme.raised };
         let text = theme.text;
@@ -118,7 +122,10 @@ fn window_button(which: WindowButton, theme: &Theme, maximized: bool) -> Statefu
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .hover(move |s| s.bg(color(hover)).text_color(color(if danger { 0xffffff } else { text })))
             .child(compact(glyph))
-            .map(|d| crate::bounds::watching(d, id))
+            .map(|d| match prefix {
+                Some(prefix) if crate::bounds::enabled() => crate::bounds::watching(d, format!("{prefix}:{id}")),
+                _ => crate::bounds::watching(d, id),
+            })
     };
     match which {
         WindowButton::Minimize => {

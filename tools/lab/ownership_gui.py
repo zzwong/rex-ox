@@ -51,7 +51,7 @@ class GuiLab(BenchLab):
 
 
 @contextlib.contextmanager
-def fresh_lab(lab, rex):
+def fresh_lab(lab, rex, *, restore=False):
     prepare_private_directory(lab.dir.parent)
     prepare_private_directory(lab.dir.parent / ".locks")
     guard_socket_paths(lab)
@@ -61,7 +61,7 @@ def fresh_lab(lab, rex):
         active = lab.dir / "active"
         try:
             active.touch()
-            _server_start(lab, str(rex))
+            _server_start(lab, str(rex), restore=restore)
             yield
         finally:
             active.unlink(missing_ok=True)

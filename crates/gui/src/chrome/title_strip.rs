@@ -16,6 +16,56 @@ use crate::{
 /// the Above layout's toolbar as it grows out of it.
 pub const TITLE_H: f32 = 36.0;
 
+#[cfg(any(test, feature = "terminal-bench"))]
+pub(crate) fn presenter_title_strip(
+    title: SharedString,
+    theme: &Theme,
+    window: &Window,
+    cx: &App,
+    prefix: &str,
+    restore: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let [left, right] = super::window_buttons(window, cx, false);
+    // The strip paints its own background, outside the frame's rectangular content mask.
+    let radii = super::frame_corner_radii(window.window_decorations());
+    let button = div()
+        .id("restore")
+        .role(Role::Button)
+        .flex_shrink_0()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(color(theme.raised)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(restore)
+        .child("Restore to This Window");
+    div()
+        .id("presenter-titlebar")
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(TITLE_H))
+        .px(px(8.0))
+        .gap(px(6.0))
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .bg(color(theme.chrome))
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            if ev.click_count == 2 {
+                window.zoom_window();
+            } else {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_down(MouseButton::Right, |ev, window, _| super::window_menu(window, ev))
+        .children(left.render_named(theme, window, Some(prefix)))
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(crate::bounds::watching(button, format!("{prefix}:restore")))
+        .children(right.render_named(theme, window, Some(prefix)))
+}
+
 pub(super) fn window_drag_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let this = cx.entity().downgrade();
     canvas(

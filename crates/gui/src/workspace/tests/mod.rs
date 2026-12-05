@@ -403,7 +403,9 @@ pub(crate) fn accept_test_later_handshake(ws: &mut Workspace) {
 }
 
 /// Seed a completed bootstrap so the workspace can process Back without running bootstrap RPCs.
-fn bootstrap_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
+pub(super) fn bootstrap_test_terminal_peer(
+    ws: &mut Workspace,
+) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
     let peer = install_test_terminal_peer_with_report(ws, |error| panic!("{error}"));
     let ctl = ws.installed_control().unwrap().clone();
     ws.attachments = Some(Attachments::new(ctl, ws.accepted_epoch(), ws.shown_id().to_owned()));
@@ -756,7 +758,7 @@ fn socket_loss_dismisses_a_loading_path_browser() {
     });
 }
 
-async fn reconnect_test_peer(listener: &tokio::net::TcpListener, ctl: &Control, resumed: bool) -> TestPeer {
+pub(super) async fn reconnect_test_peer(listener: &tokio::net::TcpListener, ctl: &Control, resumed: bool) -> TestPeer {
     let peer = accept_test_peer(listener, resumed).await;
     tokio::time::timeout(Duration::from_secs(5), ctl.wait_up()).await.unwrap();
     peer

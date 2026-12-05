@@ -1,18 +1,29 @@
 //! Local window assignments; the server's admitted view still owns the layout.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "This record has no window lifecycle call sites yet."))]
+#![cfg_attr(
+    not(any(test, feature = "terminal-bench")),
+    expect(dead_code, reason = "Presenter ownership has no normal-build consumers yet.")
+)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rex_core::{server::canonical_address, view::SessionView};
 use serde_json::Value;
 
-use super::displayed::AdmittedView;
+use super::displayed::Displayed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Tab(String),
-    Layer { tab: String, layer: String, block: String },
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell opens whole tabs only.")
+    )]
+    Layer {
+        tab: String,
+        layer: String,
+        block: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +79,10 @@ impl Identity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Token(u64);
 
+#[cfg_attr(
+    all(not(test), feature = "terminal-bench"),
+    expect(dead_code, reason = "The lab shell has no pane content.")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Presenter {
     Main,
@@ -96,20 +111,40 @@ pub(super) struct Presenters {
 
 impl Presenters {
     /// Record a successfully opened window using the current Displayed snapshot and identity.
+    #[cfg(test)]
     pub(crate) fn assign(&mut self, scope: Scope, identity: Identity, view: SessionView<'_>) -> Option<Token> {
-        if self.availability != Availability::Active
+        self.assign_after_open(scope, identity, view, Some).map(|(token, _)| token)
+    }
+
+    pub(super) fn assign_after_open<W>(
+        &mut self,
+        scope: Scope,
+        identity: Identity,
+        view: SessionView<'_>,
+        open: impl FnOnce(Token) -> Option<W>,
+    ) -> Option<(Token, W)> {
+        if !self.is_active()
             || !identity.matches_view(view)
             || scope.resolve_in(view).is_none()
             || self.assigned(&identity, &scope).is_some()
         {
             return None;
         }
-        self.last_token = self.last_token.checked_add(1).expect("presenter token exhausted");
-        let token = Token(self.last_token);
+        let token = Token(self.last_token.checked_add(1).expect("presenter token exhausted"));
+        let window = open(token)?;
+        self.last_token = token.0;
         self.assignments.insert(token, Assignment { scope, identity });
-        Some(token)
+        Some((token, window))
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.availability == Availability::Active
+    }
+
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell has no pane content.")
+    )]
     pub(crate) fn scope(&self, token: Token) -> Option<&Scope> {
         self.assignments.get(&token).map(|assignment| &assignment.scope)
     }
@@ -118,6 +153,10 @@ impl Presenters {
         self.assignments.iter().find_map(|(&token, a)| (&a.identity == identity && &a.scope == scope).then_some(token))
     }
 
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell has no pane content.")
+    )]
     fn in_view<'v>(
         &self,
         identity: &Identity,
@@ -130,6 +169,10 @@ impl Presenters {
     }
 
     /// A suspended window holds its loan until recovery or retirement, even though it presents nothing.
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell has no pane content.")
+    )]
     pub(crate) fn lent_layers<'v>(&self, identity: &Identity, view: SessionView<'v>, tab: &str) -> HashSet<&'v str> {
         if !identity.matches_view(view) {
             return HashSet::new();
@@ -142,6 +185,10 @@ impl Presenters {
             .collect()
     }
 
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell has no pane content.")
+    )]
     pub(crate) fn presented_blocks<'a>(
         &self,
         identity: &Identity,
@@ -198,6 +245,10 @@ impl Presenters {
     }
 
     /// Use the same ownership map as sizing so input cannot disagree with the presented set.
+    #[cfg_attr(
+        all(not(test), feature = "terminal-bench"),
+        expect(dead_code, reason = "The lab shell has no pane content.")
+    )]
     pub(crate) fn presents(
         &self,
         identity: &Identity,
@@ -209,9 +260,9 @@ impl Presenters {
         self.presented_blocks(identity, view, main_tab).get(block) == Some(&window)
     }
 
-    /// Consume only evidence that Displayed will install, not a failed or rejected reply.
-    pub(super) fn on_view_admitted(&mut self, identity: &Identity, admitted: &AdmittedView) -> Vec<Token> {
-        let view = admitted.snapshot();
+    /// Consume only the installed snapshot, not a failed or rejected reply.
+    pub(super) fn on_view_admitted(&mut self, identity: &Identity, displayed: &Displayed) -> Vec<Token> {
+        let view = displayed.snapshot();
         if self.availability == Availability::Suspended || !identity.matches_view(view) {
             return Vec::new();
         }
@@ -251,6 +302,10 @@ impl Presenters {
     }
 }
 
+#[cfg_attr(
+    all(not(test), feature = "terminal-bench"),
+    expect(dead_code, reason = "The lab shell has no pane content.")
+)]
 fn visit_leaves<'v>(node: &'v Value, visit: &mut impl FnMut(&'v str)) {
     if let Some(block) = node["block_id"].as_str() {
         visit(block);

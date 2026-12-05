@@ -25,6 +25,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
 | `tab_drag_out.py` | window-local tab drag events and request comparison on X11 and Wayland |
+| `presenter_window.py` | presenter window lifetime and one-window resource comparison on X11 and native Wayland |
 | `down`, `check` | stop everything; list anything still running |
 
 `lab.py` uses Python's standard library, run with `python3 -I`. The lab is
@@ -1081,6 +1082,24 @@ menu must not carry into the pane, but a fresh sequence in the pane works.
 `--api-revision 20 --revision 20` for the client floor. `--shots` saves
 screenshots to an existing directory outside the lab. The driver stops
 the private server and display on exit.
+
+## Check the presenter window shell
+
+The marker build accepts **Ctrl+Shift+F8** on a workspace to open a shell for its active tab and **Ctrl+Shift+F9** to restore it. The driver enables these chords with `REX_LAB_PRESENTER=1` in its private profile. No command or shortcut is added to a normal build, and the shell does not draw a terminal.
+
+```sh
+cargo build --locked -p rex-gui --features terminal-bench
+tools/lab/presenter_window.py sh-x24 --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --api-revision 24 --backend x11 --out "$PWD/shell-x24"
+tools/lab/presenter_window.py sh-w30 --bin target/debug/rex-gui \
+  --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend gnome --out "$PWD/shell-w30"
+```
+
+Repeat both pins on both backends. X11 needs a compositing window manager that advertises `_GTK_FRAME_EXTENTS` in its private Xvfb (the default `--wm` is `xfwm4`). The GNOME trial uses native Wayland and a private GTK launcher to supply a real activation token. Use a fresh evidence directory outside the lab for each run.
+
+The driver first runs with just the workspace, then repeats with the presenter enabled. It checks restore, title-bar close, minimum frame and controls, session switch, connection loss and resume through the relay, a fresh client after a private server restart, workspace close, and warm and cold relaunch. X11 must raise both independent windows on warm relaunch. A Wayland launch token activates one surface, so the GNOME report records `compositor-limited` if the workspace raises without its presenter; in either case, relaunch must not create another client.
+
+The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
 
 ## Check desktop relaunch
 

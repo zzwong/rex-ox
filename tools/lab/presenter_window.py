@@ -1,0 +1,578 @@
+#!/usr/bin/env -S python3 -I -B
+"""Check the lab-only presenter shell against a one-workspace baseline."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lab as kit
+from core import wait_for
+from desktop_activation import Trial
+from gnome import Gnome
+from ownership_audit import identity_tag, workspace_welcomes
+from ownership_fixture import Fixture
+from ownership_gui import GuiLab, fresh_lab
+from ownership_probe import ControlPeer, ProbeFailure, dedicated_server, require, single_block, View
+from retention_soak import RelayConnections
+from smoke import BoundsFile, Failed
+from terminal_bench import BenchError, Events
+
+WAIT = 20
+OPEN, RESTORE = "ctrl+shift+F8", "ctrl+shift+F9"
+LABELS = ("Lab Alpha", "Lab Beta")
+MINIMUM = (460, 96)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def emit(case, **facts):
+    print(json.dumps({"case": case, **facts}), flush=True)
+
+
+def read_frames(text):
+    """A GPUI paint ID is process-local and is not a compositor window ID."""
+    return [(int(ts), role, int(window), state or None) for ts, role, window, state in re.findall(
+        r"^(\d+) (workspace|presenter)-frame (\d+)(?: (ready|reconnecting))?$", text, re.M)]
+
+
+def compare(baseline, presented):
+    require(baseline.keys() == presented.keys(), "the two runs did not reach the same checkpoints")
+    for case in baseline:
+        require(baseline[case] == presented[case], f"{case}: one-window baseline {baseline[case]} != {presented[case]}")
+
+
+def raised_windows(stack, cover, group):
+    return group.intersection(stack[stack.index(cover) + 1:]) if cover in stack else set()
+
+
+class PresenterLab(Trial):
+    def __init__(self, lab, args, enabled, stack):
+        super().__init__(lab, args)
+        self.enabled = enabled
+        self.stack = stack
+        self.samples = {}
+        self.relay_generation = 0
+        self.launches = 0
+        self.baseline_streams = None
+        self.ranking_peer = None
+        self.restarted = False
+        self.grid_probe = 0
+        self.relay_socket = lab.dir / "route/server.sock"
+        self.relay_socket.parent.mkdir(mode=0o700)
+        # A socket override makes a launch explicit. Give bare launches a private local endpoint instead.
+        self.env.update(REX_RUNTIME_DIR=str(self.relay_socket.parent), REX_LAB_PRESENTER=str(int(enabled)),
+                        REX_GUI_MOTION="snappy")
+        for key in ("REX_GUI_TAP_LOG", "REX_TAB_DRAG_TRACE", "REX_GUI_OPEN_LOG"):
+            self.env.pop(key, None)
+        self.profile = lab.dir / "state/rex-gui"
+        self.presenter = None
+
+    def wait(self, test, what, *, running=True):
+        return self.lab.wait(test, WAIT, what, getattr(self, "child", None) if running else None)
+
+    def relay_up(self):
+        self.relay_generation += 1
+        log = f"relay-{self.relay_generation}.log"
+        self.audit = self.lab.dir / "logs" / log
+        self.streams = RelayConnections(self.audit)
+        self.relay_socket.unlink(missing_ok=True)
+        control = self.lab.dir / "relay.json"
+        control.write_text("{}\n")
+        self.relay = self.lab.spawn("relay", [sys.executable, "-I", "-B", str(Path(kit.__file__).with_name("relay.py")),
+                                    str(self.relay_socket), str(self.lab.sock), str(control), "--audit-ownership"],
+                                    self.lab.env(), log=log)
+        wait_for(self.relay_socket, WAIT, "presenter relay listener")
+
+    def server_peer(self):
+        self.peer = self.stack.enter_context(ControlPeer(self.lab.sock, self.args.revision, "presenter",
+            expected_pid=self.lab.children["server"].pid, check_interrupt=self.lab.check_interrupt))
+
+    def fixtures(self):
+        self.fixtures_by_name, self.sessions, self.blocks = {}, {}, {}
+        for index, label in enumerate(LABELS, 1):
+            fixture = Fixture(self.lab.dir, str(index), secrets.token_hex(12))
+            result = self.peer.call("session.create", label=label, initial_windows=[{
+                "window_label": label, "layout": fixture.layout(self.lab.home)}])
+            (tab,) = result["initial_windows"]
+            self.fixtures_by_name[label] = fixture
+            self.sessions[label] = result["session_id"]
+            self.blocks[label] = single_block(tab)
+        self.observe_sessions()
+
+    def observe_sessions(self):
+        for session in self.sessions.values():
+            self.peer.call("session.attach", session_id=session)
+
+    def workspace_start(self, label=None):
+        self.launches += 1
+        self.bounds = BoundsFile(self.lab.dir / f"bounds-{self.launches}")
+        self.trace = self.lab.dir / f"paint-{self.launches}"
+        self.trace.touch()
+        self.events = Events(self.trace)
+        self.child = self.spawn("gui", *([label] if label else []), env=dict(
+            self.env, REX_GUI_BOUNDS=str(self.bounds.path), REX_TERM_BENCH_LOG=str(self.trace)))
+        self.workspace = self.window(self.child.pid)
+        self.focus(self.workspace)
+        self.native(self.workspace)
+        self.presenter = None
+
+    def wid_eval(self, wid, expr):
+        return self.display.result("let w = global.get_window_actors().map(a => a.meta_window)"
+                                   f".find(w => w.get_id() === {wid}); JSON.stringify(w ? ({expr}) : null)")
+
+    def native(self, wid):
+        if self.wayland:
+            require(self.wid_eval(wid, "w.get_client_type() === imports.gi.Meta.WindowClientType.WAYLAND"),
+                    "the compositor did not report native Wayland")
+
+    def workspace_ready(self, label, handshake="fresh", *, previous=None):
+        session = self.sessions[label]
+        rows = self.wait(lambda: self.attached(session), "one direct workspace attachment")
+        (identity,) = rows
+        welcomes = self.wait(lambda: [r for r in workspace_welcomes(self.audit.read_text())
+                                       if r[2:4] == (identity_tag(identity), self.child.pid)], "workspace WELCOME")
+        require({r[1] for r in welcomes} == {self.args.revision} and welcomes[-1][4] == handshake,
+                f"expected a {handshake} r{self.args.revision} WELCOME")
+        if previous is not None:
+            require((identity == previous) == (handshake == "resumed"), "connection identity did not match WELCOME")
+        self.identity = identity
+        self.bounds.wait_for("pane-split-right:" + self.blocks[label])
+        self.paint(label)
+        emit("welcome", mode=self.mode, handshake=handshake, revision=welcomes[-1][1])
+
+    def attached(self, session):
+        return {r["client_id"] for r in self.peer.call("session.list_clients", session_id=session)["clients"] or []
+                if r["info"]["name"] == "rex-gui" and r["connection_state"] == "connected"}
+
+    @property
+    def mode(self):
+        return "presenter" if self.enabled else "baseline"
+
+    def gui_clients(self):
+        return {r["client_id"]: r["connection_state"] for r in self.peer.call("client.list")["clients"] or []
+                if r["info"]["name"] == "rex-gui"}
+
+    def paint(self, label):
+        if self.restarted:
+            # Session Restore reopens the pane with a shell rather than the original fixture program.
+            self.wait(lambda: list(self.streams.read().values()).count("data") == 1, "restored terminal stream")
+            self.wait(lambda: "lab$" in self.lab.rex("capture", "-s", label, "--trim"), "restored shell prompt")
+            self.grid_probe += 1
+            token = 99000000 + self.grid_probe
+            self.focus(self.workspace)
+            start = time.monotonic_ns()
+            self.display.run([f"text:printf 'LABGRID{self.grid_probe} '; stty size; printf 'RXBEN''CH{token}\\n'", "enter"])
+
+            def shell_grid():
+                captured = self.lab.rex("capture", "-s", label, "--trim")
+                if match := re.search(rf"(?m)^LABGRID{self.grid_probe} (\d+)\s+(\d+)$", captured):
+                    rows, columns = map(int, match.groups())
+                    return columns, rows
+            grid = self.wait(shell_grid, "restored shell's PTY grid")
+        else:
+            start = time.monotonic_ns()
+            fixture = self.fixtures_by_name[label]
+            sample = fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt, action="paint")
+            require(sample.counts == (0, 0, 0), "the presenter controls sent bytes to the terminal")
+            grid, token = sample.grid, fixture.paint_token
+        (painted,) = self.wait(lambda: self.events.painted_after([token], start), "PTY marker painted")
+        wing = self.events.workspace_frames.get(painted)
+        require(wing is not None, "terminal paint did not belong to the workspace")
+        return grid, wing
+
+    def stable_grid(self, label):
+        previous, since = None, 0
+
+        def settled():
+            nonlocal previous, since
+            fixture = self.fixtures_by_name[label]
+            grid = fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt).grid
+            if grid != previous:
+                previous, since = grid, time.monotonic()
+            return time.monotonic() - since > 0.5
+
+        self.wait(settled, "workspace PTY to settle after resize")
+
+    def checkpoint(self, case, label=None, *, count=1, relay=True):
+        self.wait(lambda: list(self.gui_clients().values()).count("connected") == count,
+                  "expected connected GUI client count", running=count > 0)
+        clients = self.gui_clients()
+        if self.ranking_peer in clients:
+            require(clients.pop(self.ranking_peer) == "lost", "the ranking peer still has a live client")
+        expected = {key: {self.identity} if key == label else set() for key in self.sessions}
+        self.wait(lambda: {key: self.attached(session) for key, session in self.sessions.items()} == expected,
+                  "expected direct GUI attachments", running=count > 0)
+        snap = {"clients": sorted(clients.values()), "attachments": {key: len(ids) for key, ids in expected.items()}}
+        want_streams = int(label is not None)
+        if relay:
+            self.wait(lambda: list(self.streams.read().values()).count("data") == want_streams,
+                      "expected live server-facing terminal streams", running=count > 0)
+        snap["streams"] = want_streams
+        if label:
+            grid, gpui_id = self.paint(label)
+            view = View.read(self.peer, self.sessions[label])
+            require(view.owners == {self.blocks[label]: self.identity}, "PTY owner changed")
+            snap.update(grid=list(grid), owner="workspace")
+        else:
+            gpui_id = None
+        self.samples[case] = snap
+        emit(case, mode=self.mode, status="pass", resources=snap,
+             workspace={"desktop": self.workspace, "paint": gpui_id} if label else None,
+             presenter={"desktop": self.presenter, "paint": self.surface} if self.presenter else None)
+        if case == "initial":
+            self.baseline_streams = self.streams.opened["data"]
+        elif case in {"open", "duplicate", "minimum", "restore", "key-restore", "title-close", "warm-relaunch"}:
+            require(self.streams.opened["data"] == self.baseline_streams, "an extra terminal stream was opened")
+
+    def read_presenter(self, after, state):
+        rows = [win for ts, role, win, detail in read_frames(self.trace.read_text())
+                if ts >= after and role == "presenter" and detail == state]
+        require(len(set(rows)) <= 1, "unexpected second presenter painted")
+        return rows[-1] if rows else None
+
+    def open(self):
+        if not self.enabled:
+            require(not self.window_of_presenter(), "a baseline window opened a presenter")
+            return
+        after = time.monotonic_ns()
+        old = self.presenter
+        self.focus(self.workspace)
+        if self.wayland:
+            # Keep the press current while xdg-activation asks the compositor for a token.
+            self.display.run(["keydown:Control_L", "keydown:Shift_L", "keydown:F8"])
+        else:
+            self.display.run([OPEN])
+        try:
+            self.presenter = self.wait(self.window_of_presenter, "presenter to map")
+            self.native(self.presenter)
+            if old:
+                require(self.presenter == old, "opening the same tab replaced its native presenter")
+            else:
+                self.surface = self.wait(lambda: self.read_presenter(after, "ready"), "presenter paint ID")
+            self.wait(lambda: self.focused() == self.presenter, "the presenter to receive focus")
+        finally:
+            if self.wayland:
+                self.display.run(["keyup:F8", "keyup:Shift_L", "keyup:Control_L"])
+
+    def window_of_presenter(self):
+        windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[2].startswith("Presenter — ")]
+        require(len(windows) <= 1, "more than one presenter in the shell trial")
+        return windows[0] if windows else None
+
+    def retired(self):
+        self.wait(lambda: not self.window_of_presenter(), "presenter to retire", running=False)
+        self.presenter = None
+
+    def rect(self, wid):
+        if self.wayland:
+            return self.display.window_buffer_rect(wid)
+        return (*self.display.window_place(wid), *self.display.window_size(wid))
+
+    def move_resize(self, wid, x, y, width, height):
+        if self.wayland:
+            require(self.wid_eval(wid, f"(w.move_resize_frame(true, {x}, {y}, {width}, {height}), true)"),
+                    "missing Wayland window to resize")
+        else:
+            self.display.resize_window(wid, x, y, width, height)
+
+    def click(self, wid, name):
+        target = self.bounds.wait_for(name)
+        x, y, width, height = self.rect(wid)
+        tx, ty = target.center
+        require(0 < tx < width and 0 < ty < height, f"{name}: the control is outside the window")
+        move = f"move:{x + tx},{y + ty}"
+        self.display.run([move, "sleep:.1", move, "sleep:.12", "press:1", "sleep:.18", "release:1"])
+
+    def minimum(self):
+        if not self.enabled:
+            return
+        wid = self.presenter
+        independent = (self.wid_eval(wid, "w.get_transient_for() === null") if self.wayland else
+                       "not found" in self.xprop("-id", hex(wid), "WM_TRANSIENT_FOR"))
+        require(independent, "presenter must be an independent desktop window")
+        expected_width, expected_height = MINIMUM
+        if not self.wayland:
+            hints = self.xprop("-id", hex(wid), "WM_NORMAL_HINTS")
+            expected_width, expected_height = (n + 40 for n in MINIMUM)
+            require(f"minimum size: {expected_width} by {expected_height}" in hints, "missing X11 shadow allowance")
+        after = time.monotonic_ns()
+        self.move_resize(wid, 810, 100, 40, 40)
+        size = (lambda: self.wid_eval(wid, "[w.get_frame_rect().width,w.get_frame_rect().height]")) if self.wayland else (
+            lambda: self.display.window_size(wid))
+        self.wait(lambda: tuple(size()) == (expected_width, expected_height), "window manager to enforce presenter minimum")
+        self.wait(lambda: self.read_presenter(after, "ready"), "minimum-size presenter paint")
+        bounds = self.bounds.read()
+        buttons = [name for name in bounds if name.startswith(f"presenter:{self.surface}:")]
+        workspace_controls = {"min", "max", "close"} & bounds.keys()
+        presenter_controls = {name.rsplit(":", 1)[-1] for name in buttons}
+        require("close" in workspace_controls and presenter_controls == workspace_controls | {"restore"},
+                f"presenter and workspace controls differ at the minimum: {presenter_controls}, {workspace_controls}")
+        if not self.wayland:
+            require("min" in presenter_controls, "X11 presenter is missing minimize")
+        _, _, width, height = self.rect(wid)
+        for name in buttons:
+            r = bounds[name]
+            require(0 <= r.x < r.x + r.w <= width and 0 <= r.y < r.y + r.h <= height,
+                    "minimum-size frame clipped a presenter control")
+        if self.wayland:
+            # The private shell may still be showing its startup notification.
+            self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray._notification)"),
+                      "GNOME startup notification to clear")
+        emit("minimum-geometry", mode=self.mode, status="pass", frame=list(size()), controls=sorted(buttons),
+             independent=independent, screenshot_rects=[self.rect(self.workspace), self.rect(wid)])
+        shutil.copyfile(kit.shot(self.lab, "presenter", deadline=time.monotonic() + WAIT), self.args.out / "presenter.png")
+
+    def stacking(self):
+        if self.wayland:
+            return self.display.result("JSON.stringify(global.display.sort_windows_by_stacking("
+                "global.get_window_actors().map(a => a.meta_window)).map(w => w.get_id()))")
+        return [int(value, 16) for value in re.findall(r"0x[0-9a-f]+", self.xprop("-root", "_NET_CLIENT_LIST_STACKING"))]
+
+    def warm_relaunch(self):
+        # Identify the workspace advertisement before opening a competing workspace.
+        (source,) = self.lab.run.glob("rex-act1-*/w-*")
+        alt = self.spawn("ranking-peer", "-S", kit.endpoint(self.lab, False), LABELS[1])
+        other = self.window(alt.pid)
+        (other_source,) = self.wait(lambda: list(set(self.lab.run.glob("rex-act1-*/w-*")) - {source}), "peer advertisement")
+        self.focus(other)
+        self.wait(lambda: other_source.stat().st_mtime_ns > source.stat().st_mtime_ns, "peer to rank first")
+        self.focus(self.presenter or self.workspace)
+        self.wait(lambda: source.stat().st_mtime_ns > other_source.stat().st_mtime_ns, "focus to rank the first workspace")
+        self.wait(lambda: list(self.gui_clients().values()).count("connected") == 2, "competing workspace client")
+        before = self.gui_clients()
+        (ranking_peer,) = [identity for identity, state in before.items()
+                           if identity != self.identity and state == "connected"]
+        self.clean_exit("warm-in-front", self.spawn("warm-in-front"))
+        require(self.gui_clients() == before, "front relaunch added a client")
+        self.launch_button()
+        cover = self.fixture
+        self.focus(cover)
+        group = {self.workspace} | ({self.presenter} if self.presenter else set())
+
+        def covered():
+            stack = self.stacking()
+            return cover in stack and group <= set(stack[:stack.index(cover)])
+
+        self.wait(covered, "launcher to stack above the workspace group")
+        if self.wayland:
+            # A Wayland client cannot raise a background toplevel without a legitimate launch context.
+            self.display.tap("F8")
+            receipt = self.wait(lambda: self.receipt.is_file() and "exit=" in (s := self.receipt.read_text()) and s,
+                                "desktop launch handoff")
+            require("token=present" in receipt and "exit=0" in receipt, "GNOME launcher did not deliver activation")
+        else:
+            self.clean_exit("warm", self.spawn("warm"))
+        self.wait(lambda: self.focused() in group, "workspace group to be focused")
+
+        def above_cover():
+            return raised_windows(self.stacking(), cover, group)
+
+        if self.wayland and self.presenter:
+            # The launch token can activate the workspace, not a second independent surface.
+            self.wait(lambda: self.workspace in above_cover(), "workspace to rise above the launcher")
+            settled = time.monotonic() + 2
+            while (raised := above_cover()) != group and time.monotonic() < settled:
+                time.sleep(0.1)
+        else:
+            self.wait(lambda: above_cover() == group, "workspace group to rise above the launcher")
+            raised = group
+        require(self.gui_clients() == before and len(list(self.lab.run.glob("rex-act1-*/w-*"))) == 2,
+                "relaunch added a client or another activation advertisement")
+        self.close(other)
+        self.clean_exit("ranking-peer", alt)
+        self.ranking_peer = ranking_peer
+        emit("group-activation", status="pass" if raised == group else "compositor-limited", mode=self.mode,
+             workspace=self.workspace, presenter=self.presenter, raised=sorted(raised), new_clients=0)
+
+    def reconnect(self, case, *, fresh=False):
+        old = self.identity
+        after = time.monotonic_ns()
+        self.lab.reap("relay")
+        self.relay_socket.unlink(missing_ok=True)
+        if self.enabled:
+            require(self.wait(lambda: self.read_presenter(after, "reconnecting"), "suspended presenter frame") == self.surface,
+                    "a different presenter painted during suspension")
+            require(self.window_of_presenter() == self.presenter, "the presenter closed instead of suspending")
+        self.checkpoint(case + "-suspended", count=0, relay=False)
+        if fresh:
+            self.lab.reap("server")
+            kit._server_start(self.lab, str(self.args.rex), restore=True)
+            self.server_peer()
+            self.observe_sessions()
+            self.restarted = True
+        resumed_after = time.monotonic_ns()
+        self.relay_up()
+        self.workspace_ready(LABELS[0], "fresh" if fresh else "resumed", previous=old)
+        if self.enabled:
+            if fresh:
+                self.retired()
+            else:
+                require(self.wait(lambda: self.read_presenter(resumed_after, "ready"), "resumed presenter frame") == self.surface,
+                        "the resumed paint did not come from the suspended window")
+                require(self.window_of_presenter() == self.presenter, "resume replaced the presenter")
+
+    def saved(self):
+        saved = {}
+        for path in self.profile.glob("*.json"):
+            # Workspace focus can change the geometry writer's lease and attention bookkeeping.
+            if path.name == "attention.json":
+                continue
+            record = json.loads(path.read_bytes())
+            if path.name == "workspace-window.json":
+                record.pop("owner", None)
+            saved[path.name] = record
+        return saved
+
+    def run_cases(self):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 35, 110, 750, 560)
+        self.workspace_ready(LABELS[0])
+        self.stable_grid(LABELS[0])
+        self.checkpoint("initial", LABELS[0])
+        saved = self.saved()
+        self.open()
+        self.checkpoint("open", LABELS[0])
+        self.open()
+        self.checkpoint("duplicate", LABELS[0])
+        self.minimum()
+        self.checkpoint("minimum", LABELS[0])
+        current = self.saved()
+        require(saved == current, f"presenter open or size changed workspace persistence: {saved} -> {current}")
+        if self.enabled:
+            self.click(self.presenter, f"presenter:{self.surface}:restore")
+            self.retired()
+        self.checkpoint("restore", LABELS[0])
+        self.open()
+        if self.enabled:
+            self.display.run([RESTORE])
+            self.retired()
+        self.checkpoint("key-restore", LABELS[0])
+        self.open()
+        if self.enabled:
+            self.click(self.presenter, f"presenter:{self.surface}:close")
+            self.retired()
+        self.checkpoint("title-close", LABELS[0])
+        self.open()
+        self.warm_relaunch()
+        # The ranking peer was intentional; sample after it has disappeared from the connected set.
+        self.checkpoint("warm-relaunch", LABELS[0])
+        self.reconnect("resume")
+        self.checkpoint("resumed", LABELS[0])
+        self.focus(self.workspace)
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.display.run(["text:next session", "sleep:0.25", "enter"])
+        self.wait(lambda: self.attached(self.sessions[LABELS[1]]) == {self.identity}, "switched workspace attachment")
+        self.bounds.wait_for("pane-split-right:" + self.blocks[LABELS[1]])
+        self.retired()
+        self.checkpoint("session-switch", LABELS[1])
+        self.open()
+        self.focus(self.workspace)
+        self.display.run(["ctrl+shift+q"])
+        self.exited()
+        self.checkpoint("quit", count=0)
+        self.workspace_start()
+        self.workspace_ready(LABELS[1])
+        self.retired()
+        self.checkpoint("cold-relaunch", LABELS[1])
+        self.open()
+        self.close(self.workspace)
+        self.exited()
+        self.checkpoint("workspace-close", count=0)
+        self.workspace_start(LABELS[0])
+        self.workspace_ready(LABELS[0])
+        self.open()
+        self.reconnect("fresh", fresh=True)
+        self.checkpoint("fresh-client", LABELS[0])
+        return self.samples
+
+    def clean_exit(self, role, child):
+        status = child.wait(timeout=WAIT)
+        self.lab.forget(role, child.pid)
+        require(status == 0, f"{role} did not exit cleanly")
+
+    def exited(self):
+        self.clean_exit("gui", self.child)
+        self.retired()
+        require(not any(row[1] == self.child.pid for row in self.windows()), "a window outlived the workspace process")
+
+
+def trial(args, enabled):
+    lab = GuiLab(args.name + ("p" if enabled else "b"))
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lab.interrupt)
+    with fresh_lab(lab, args.rex, restore=True), ExitStack() as stack:
+        if args.backend == "gnome":
+            Gnome(lab).start("1440x900", private_system_bus=True, setup_timeout=WAIT)
+        else:
+            kit.x11_start(lab, None, "1440x900", handle_signals=False)
+        path = lab.dir / "config/rex-gui/settings.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"onboarded": True, "color_scheme": "light", "pane_headers": "always"}))
+        app = PresenterLab(lab, args, enabled, stack)
+        if not app.wayland:
+            bus_log = lab.dir / "logs/dbus-address"
+            with bus_log.open("wb") as output:
+                bus = lab.spawn("dbus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
+                                        f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
+            app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
+            wm = lab.spawn("wm", [args.wm], app.env)
+            lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
+                     "X11 window manager advertising client-side decorations", wm)
+        app.display = stack.enter_context(kit.backend(lab, gnome_timeout=8))
+        if not app.wayland:
+            stack.callback(app.display.release_held)
+        app.server_peer()
+        emit("server", mode=app.mode, version=app.peer.call("server.version")["rex_version"],
+             revision=app.peer.selected_revision)
+        app.fixtures()
+        app.relay_up()
+        return app.run_cases()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", help="short unused lab name")
+    parser.add_argument("--bin", type=lambda p: Path(p).resolve(strict=True), required=True)
+    parser.add_argument("--rex", type=Path, required=True)
+    parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
+    parser.add_argument("--revision", type=int, choices=range(kit.API_MIN_REVISION, kit.API_MAX_REVISION + 1), required=True)
+    parser.add_argument("--api-revision", type=kit.api_revision, help="optional revision cap; omit for default negotiation")
+    parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
+    parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
+    args = parser.parse_args()
+    try:
+        args.rex = dedicated_server(args.rex)
+        binary = args.bin.read_bytes()
+        require(all(key in binary for key in (b"REX_RUNTIME_DIR", b"REX_LAB_PRESENTER")),
+                "use a rex-gui build with --features terminal-bench")
+        require(not args.out.is_relative_to(GuiLab(args.name).dir.parent), "evidence must be outside the lab")
+        args.out.mkdir(parents=True, exist_ok=False)
+        emit("run", backend=args.backend, binary_sha256=digest(args.bin), expected_revision=args.revision,
+             driver="lavapipe")
+        baseline = trial(args, False)
+        presented = trial(args, True)
+        compare(baseline, presented)
+        emit("baseline-comparison", status="pass", checkpoints=list(baseline))
+    except (BenchError, Failed, ProbeFailure, OSError, subprocess.SubprocessError, ValueError) as error:
+        emit("failure", status="fail", error=str(error))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

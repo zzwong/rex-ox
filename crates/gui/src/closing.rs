@@ -16,6 +16,15 @@ use crate::{
 #[cfg(test)]
 mod close_tab_tests;
 
+#[cfg(any(test, feature = "terminal-bench"))]
+pub(crate) fn retire_closed_workspace_presenters(workspace: WeakEntity<Workspace>, cx: &mut App) {
+    // Only a completed close gets here, including one that waited for transfer cleanup.
+    // Don't remove more windows while GPUI is dispatching the owner's close observers.
+    cx.defer(move |cx| {
+        let _ = workspace.update(cx, |ws, cx| ws.retire_presenters(cx));
+    });
+}
+
 /// How long after the last key typed into a pane its program ending counts
 /// as the typist's doing, as `exit` or Ctrl+D in a shell does.
 const TYPED_WAIT: Duration = Duration::from_secs(5);

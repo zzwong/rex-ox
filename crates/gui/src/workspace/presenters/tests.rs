@@ -46,9 +46,8 @@ fn displayed() -> Displayed {
 
 fn admit(display: &mut Displayed, presenters: &mut Presenters, identity: &Identity, read: Value) -> Option<Vec<Token>> {
     let admitted = display.admit(read, &SidebarState::default())?;
-    let close = presenters.on_view_admitted(identity, &admitted);
     display.install(admitted, |_| {});
-    Some(close)
+    Some(presenters.on_view_admitted(identity, display))
 }
 
 #[test]
@@ -259,11 +258,11 @@ fn continuous_resume_waits_for_a_complete_admitted_view() {
         late["revision"] = json!(8);
         late["windows"][0]["layers"][1]["state"] = json!("minimized");
         let late = display.admit(late, &SidebarState::default()).unwrap();
-        assert_eq!(presenters.on_view_admitted(&identity, &late), []);
         // Evaluate the loan against the last usable snapshot, not the late view that hides the layer.
         assert!(!presenters.presents(&identity, display.snapshot(), Some("alpha"), child, "float"));
         assert_eq!(presenters.lent_layers(&identity, display.snapshot(), "alpha"), HashSet::from(["card"]));
         display.install(late, |_| {});
+        assert_eq!(presenters.on_view_admitted(&identity, &display), []);
         assert_eq!(presenters.on_same_client_resumed(), []);
         assert!(!presenters.presents(&identity, display.snapshot(), None, child, "float"));
         let stale = json!({"session_id": "shown", "revision": 7, "windows": []});

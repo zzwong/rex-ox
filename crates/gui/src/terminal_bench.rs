@@ -7,12 +7,45 @@ use std::{
     io::{BufWriter, Write},
 };
 
-use gpui_kit::WindowId;
+use gpui_kit::{KeyDownEvent, Modifiers, WindowId};
 #[cfg(feature = "terminal-bench-atlas")]
 use gpui_linux::AtlasFrameStats;
 use rustix::time::{ClockId, clock_gettime};
 
 pub(crate) mod tab_drag;
+
+pub(crate) enum PresenterKey {
+    Open,
+    Restore,
+}
+
+impl PresenterKey {
+    pub(crate) fn from_event(event: &KeyDownEvent) -> Option<Self> {
+        thread_local! {
+            static ENABLED: bool = std::env::var_os("REX_LAB_PRESENTER").is_some_and(|v| v == "1");
+        }
+        if !ENABLED.with(|enabled| *enabled)
+            || event.keystroke.modifiers != (Modifiers { control: true, shift: true, ..Default::default() })
+        {
+            return None;
+        }
+        match event.keystroke.key.as_str() {
+            "f8" => Some(Self::Open),
+            "f9" => Some(Self::Restore),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn presenter_frame(window: WindowId, suspended: bool) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(t) = trace {
+            let state = if suspended { "reconnecting" } else { "ready" };
+            writeln!(t.file, "{} presenter-frame {} {state}", now_ns(), window.as_u64()).unwrap();
+            t.file.flush().unwrap();
+        }
+    });
+}
 
 struct Trace {
     file: BufWriter<File>,

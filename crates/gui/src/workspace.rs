@@ -98,6 +98,7 @@ mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;
+mod presenter_window;
 mod presenters;
 mod remote_control;
 pub(crate) mod resume_card;
@@ -137,6 +138,8 @@ use switching::{DestroyedSuccessor, NotificationRaise, SessionCompletion, Switch
 
 /// Results of work done on the network runtime.
 pub enum Msg {
+    #[cfg(any(test, feature = "terminal-bench"))]
+    ReconcilePresenters(Vec<presenters::Token>),
     Attached {
         id: u64,
         attachment: Attachment,
@@ -410,7 +413,13 @@ pub struct Workspace {
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
     displayed: Displayed,
-    _presenters: presenters::Presenters,
+    #[cfg_attr(
+        not(any(test, feature = "terminal-bench")),
+        expect(dead_code, reason = "No native presenter windows in normal builds.")
+    )]
+    presenters: presenters::Presenters,
+    #[cfg(any(test, feature = "terminal-bench"))]
+    presenter_windows: presenter_window::Windows,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
@@ -1138,10 +1147,12 @@ impl Workspace {
                 }
             });
         }
+        cx.on_release(|ws, cx| ws.retire_presenters(cx)).detach();
         let window_id = window.window_handle().window_id();
         let workspace = cx.weak_entity();
         let close_window_sub = cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
+                presenter_window::retire_closed_workspace(workspace.clone(), cx);
                 let _ = workspace.update(cx, |ws, _| {
                     ws.cancel_geometry_capture();
                     ws.connection_receipt.clear();
@@ -1216,7 +1227,9 @@ impl Workspace {
             clipboard_binding: None,
             sidebar_control_since: None,
             displayed: Displayed::default(),
-            _presenters: presenters::Presenters::default(),
+            presenters: Default::default(),
+            #[cfg(any(test, feature = "terminal-bench"))]
+            presenter_windows: Default::default(),
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
@@ -1614,6 +1627,7 @@ impl Workspace {
             self.remote_control.await_view();
             self.local_pane_focus = None;
         });
+        self.presenters_transition(presenter_window::Transition::Bootstrap, cx);
         self.theme_delivery.attached();
         self.remember_shown();
         self.attention.attached();
@@ -1659,6 +1673,8 @@ impl Workspace {
 
     fn on_msg(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
+            #[cfg(any(test, feature = "terminal-bench"))]
+            Msg::ReconcilePresenters(retire) => self.presenter_windows.reconcile(retire, &self.presenters, cx),
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();
@@ -1956,6 +1972,7 @@ impl Workspace {
                 if let Some(newly_destroyed) = self.displayed.resolve_missing_probe(&session, current, gone, switching)
                 {
                     if newly_destroyed {
+                        self.presenters_transition(presenter_window::Transition::Destroyed, cx);
                         self.retire_tab_menu();
                         self.cancel_navigation_step();
                     }
@@ -2092,6 +2109,7 @@ impl Workspace {
                             let file_choice = ws.file_choice.take();
                             let question_notices = std::mem::take(&mut ws.question_notices);
                             ws.connection_receipt.clear();
+                            ws.retire_presenters(cx);
                             window.replace_root(cx, move |window, cx| {
                                 let mut ws = Workspace::from_attached(
                                     rt,
@@ -2235,6 +2253,7 @@ impl Workspace {
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
                 self.control_state.lost(why);
+                self.presenters_transition(presenter_window::Transition::Lost, cx);
                 self.retire_resume_if_moved();
                 self.tab_reorder.disconnect();
                 self.tab_transfers.connection_lost();
@@ -2257,6 +2276,7 @@ impl Workspace {
                 self.suspend_open_forwards();
                 self.switches.cancel_session();
                 self.control_state.gone(why);
+                self.presenters_transition(presenter_window::Transition::Gone, cx);
                 self.recover_switch_input(false, cx);
                 self.show_pending_create_notices();
                 self.retire_resume_if_moved();
@@ -2303,6 +2323,7 @@ impl Workspace {
                 let id = ev["payload"]["session_id"].as_str().unwrap_or_default();
                 // The shown one is still ending until the window has moved on.
                 if self.displayed.mark_destroyed(id) {
+                    self.presenters_transition(presenter_window::Transition::Destroyed, cx);
                     self.retire_tab_menu();
                     self.recover_switch_input(false, cx);
                     self.retire_pane_gestures(|_| true);
@@ -2498,6 +2519,7 @@ impl Workspace {
         self.fetch_pane_drop_methods();
         self.local_pane_focus = None;
         self.displayed.on_accepted_back(continuous);
+        self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);
         self.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.queue_open_forward_cleanup();
@@ -2682,6 +2704,7 @@ impl Workspace {
                 self.sidebar_swipe.reset();
             }
         });
+        self.presenters_view_installed();
         self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
         let tab = self.displayed.snapshot().active_window().and_then(|window| {
@@ -2743,6 +2766,7 @@ impl Workspace {
     /// Drops this window's connection to its host, leaving nothing to draw
     /// until something connects again.
     fn drop_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.presenters_transition(presenter_window::Transition::Gone, cx);
         if !self.has_chosen_host_switch() {
             self.connection_receipt.supersede(AttemptKind::Host);
             self.switches.cancel_host_with_restore_fallback();
@@ -2827,6 +2851,7 @@ impl Workspace {
             let (transfer_notice, question_notices, file_choice) = old_root.update(cx, |ws, cx| {
                 ws.drop_script_questions();
                 ws.connection_receipt.clear();
+                ws.retire_presenters(cx);
                 (ws.take_transfer_notice(cx), std::mem::take(&mut ws.question_notices), ws.file_choice.take())
             });
             window.replace_root(cx, move |window, cx| {
@@ -2891,6 +2916,7 @@ impl Workspace {
         }
         self.sidebar_swipe.reset();
         let shown = self.displayed.show_switch(landing);
+        self.presenters_transition(presenter_window::Transition::Switched { different_session }, cx);
         if let Some(id) = outgoing.filter(|_| stale) {
             self.request_session_view(&id, u64::MAX);
         }

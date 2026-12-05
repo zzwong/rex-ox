@@ -271,6 +271,79 @@ fn workspace_advertisement_lives_with_the_window_not_its_root() {
 }
 
 #[test]
+fn presenter_focus_ranks_its_workspace_and_sources_follow_window_close() {
+    use crate::workspace::tests::{open_test_workspace, with_test_clipboard_workspace};
+    use gpui_kit::AppContext as _;
+
+    with_test_clipboard_workspace(
+        module_path!(),
+        "presenter_focus_ranks_its_workspace_and_sources_follow_window_close",
+        |workspace, app| {
+            let dir = private_runtime();
+            let s = scope(dir.path());
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            app.update(|cx| {
+                install(Some(s.clone()), None, cx);
+                let other = open_test_workspace(rt.handle(), cx);
+                publish(workspace, rt.handle(), cx).unwrap();
+                publish(other, rt.handle(), cx).unwrap();
+                let open_source = |owner: WindowHandle<Workspace>, cx: &mut App| {
+                    let source = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui_kit::EmptyView)).unwrap();
+                    source.update(cx, |_, window, cx| watch_presenter(window, owner.into(), cx)).unwrap();
+                    source
+                };
+                let presenter = open_source(workspace, cx);
+                let survivor = open_source(workspace, cx);
+                let unrelated = open_source(other, cx);
+                let (workspace_path, other_path) = {
+                    let windows = cx.global_mut::<Windows>();
+                    // The headless platform has no native focus keys; inject display events
+                    // through the same ranking path as the X11/Wayland readers.
+                    windows.entries.get_mut(&workspace.window_id()).unwrap().key = Some(WindowKey::X11(101));
+                    windows.entries.get_mut(&other.window_id()).unwrap().key = Some(WindowKey::X11(102));
+                    windows.sources.get_mut(&presenter.window_id()).unwrap().key = Some(WindowKey::X11(103));
+                    assert_eq!(windows.sources.len(), 3);
+                    (
+                        windows.entries[&workspace.window_id()].path.clone(),
+                        windows.entries[&other.window_id()].path.clone(),
+                    )
+                };
+                let windows = cx.global::<Windows>();
+                let received = rustix::time::Timespec { tv_sec: 20, tv_nsec: 0 };
+                windows.record(received, &[(WindowKey::X11(101), 100), (WindowKey::X11(102), 200)]);
+                assert_eq!(s.candidates().unwrap(), [other_path.clone(), workspace_path.clone()]);
+                windows.record(received, &[(WindowKey::X11(103), 300)]);
+                assert_eq!(s.candidates().unwrap(), [workspace_path.clone(), other_path.clone()]);
+                // A later event for the workspace wins over an earlier presenter event
+                // in the same dispatch; neither source gets a separate advertisement.
+                windows.record(received, &[(WindowKey::X11(103), 400), (WindowKey::X11(101), 600)]);
+                windows.record(received, &[(WindowKey::X11(102), 500)]);
+                assert_eq!(s.candidates().unwrap(), [workspace_path, other_path.clone()]);
+
+                presenter.update(cx, |_, window, _| window.remove_window()).unwrap();
+                let windows = cx.global::<Windows>();
+                assert!(!windows.sources.contains_key(&presenter.window_id()));
+                assert!(windows.sources.contains_key(&survivor.window_id()));
+                let retained_root = workspace.entity(cx).unwrap();
+                workspace.update(cx, |_, window, _| window.remove_window()).unwrap();
+                let windows = cx.global::<Windows>();
+                assert!(!windows.entries.contains_key(&workspace.window_id()));
+                assert!(!windows.sources.contains_key(&survivor.window_id()));
+                assert_eq!(windows.sources.len(), 1);
+                assert_eq!(windows.sources[&unrelated.window_id()].workspace, other.window_id());
+                assert_eq!(s.candidates().unwrap(), [other_path]);
+                drop(retained_root);
+                survivor.update(cx, |_, window, _| window.remove_window()).unwrap();
+                unrelated.update(cx, |_, window, _| window.remove_window()).unwrap();
+                other.update(cx, |_, window, _| window.remove_window()).unwrap();
+                assert!(cx.global::<Windows>().sources.is_empty());
+                assert!(s.candidates().unwrap().is_empty());
+            });
+        },
+    );
+}
+
+#[test]
 fn rejects_malformed_frames_before_dispatch() {
     let dir = private_runtime();
     let (_, _rt, entry, mut rx) = provider(dir.path(), true);

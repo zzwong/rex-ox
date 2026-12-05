@@ -389,6 +389,10 @@ impl Workspace {
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "terminal-bench")]
+        if self.presenter_lab_key(ev, window, cx) {
+            return;
+        }
         self.typed_by = None;
         if self.tab_menu_has_keys() {
             // Pending bindings can replay a raw key without the interceptor.
