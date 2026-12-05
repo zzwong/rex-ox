@@ -229,6 +229,26 @@ class TuiTransfer(TuiLab):
                   "key:esc", "wait-grid:Upload stopped: disconnected · ^] t", "detach", "restored")
             self.assertFalse((left / "disconnect.bin").exists())
 
+    def unknown_receipt(self, script):
+        status = "wait-grid:Upload outcome unknown · ^] t"
+        self.steps(script, status, "bytes:1d74", timeout=25)
+
+        def receipt_visible(deadline):
+            grid = script.pty.grid(deadline, visible_only=True)
+            rows = grid_text(grid)
+            if not any("╭ File transfer " in row for row in rows):
+                return False
+            # Omit the box borders so the same sentence can span two rows.
+            body = " ".join(re.findall(r"│ (.*?) │", "\n".join(rows)))
+            return "Check the server before trying again." in " ".join(body.split())
+
+        try:
+            script.pty.wait(receipt_visible, time.monotonic() + 25)
+        except TuiError as error:
+            error.add_note("while checking the advice on the unknown upload receipt")
+            raise
+        self.steps(script, "key:esc", status, timeout=25)
+
     def limits_and_receipt(self, build, revision):
         binary = self.start_transfer_server(build, restore=True)
         src, dst, remote = self.root / "source", self.root / "saved", self.lab_dir / "home" / "remote"
@@ -261,7 +281,7 @@ class TuiTransfer(TuiLab):
             private.stop("relay")
             reconnected = TransferAudit(self.lab_dir)
             self.lab("relay", "start", "--audit-resume")
-            self.steps(script, *self.report("Upload outcome unknown", "Check the server"), timeout=25)
+            self.unknown_receipt(script)
             wait_until(lambda: " data opened\n" in reconnected.read(), 20, "a reconnected pane data stream")
             self.steps(script, r"text:printf 'TRANSFER-%s\\n' RECONNECTED", "key:enter",
                        f"wait-capture:{target}=TRANSFER-RECONNECTED", timeout=25)

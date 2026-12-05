@@ -145,6 +145,13 @@ class LabTests(unittest.TestCase):
         self.assertEqual(env["XDG_RUNTIME_DIR"], str(self.lab.run))
         self.assertEqual(env["REX_RUNTIME_DIR"], str(self.lab.rex_run))
 
+    def test_lab_prompt_uses_a_no_op_title_hook(self):
+        with patch.dict(os.environ):
+            os.environ.pop("PROMPT_COMMAND", None)
+            self.assertEqual(self.lab.env().get("PROMPT_COMMAND"), ":")
+            os.environ["PROMPT_COMMAND"] = "host_title_hook"
+            self.assertEqual(self.lab.env().get("PROMPT_COMMAND"), ":")
+
     def test_an_explicit_lab_agent_socket_is_allowed(self):
         socket = self.lab.run / "agent.sock"
         with patch.dict(os.environ, {"SSH_AUTH_SOCK": "/caller/agent.sock"}):

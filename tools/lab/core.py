@@ -210,6 +210,8 @@ class Lab:
             TMPDIR=str(self.dir),
             SHELL="/bin/sh",
             ENV="",
+            # Keep system bashrc defaults from overwriting fixture-set pane titles.
+            PROMPT_COMMAND=":",
             PS1="lab$ ",
             FONTCONFIG_FILE=str(write_config(self.dir)),
         )
