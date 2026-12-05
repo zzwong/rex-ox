@@ -203,7 +203,7 @@ impl Workspace {
         }
         self.theme = theme.clone();
         if self.display_defaults.update(&self.theme, slot) {
-            for (_, mut t) in self.terms.present_each() {
+            for (_, mut t) in self.terminals.present_each() {
                 t.set_display_theme(&self.display_defaults.args);
             }
         }

@@ -49,7 +49,7 @@ mod glibc {
             || drawn.is_empty()
             || drawn.iter().any(|(block, _)| {
                 let terminal = ws.block_presentation(block).view == rex_core::block_view::View::Terminal;
-                terminal && crate::stage::ready_terminal_frame(ws.terms.get(block), terminal).is_none()
+                terminal && crate::stage::ready_terminal_frame(ws.terminals.get(block), terminal).is_none()
             })
         {
             return;

@@ -550,7 +550,7 @@ fn pane(ws: &Workspace, block: &str, label: Option<String>, current: bool, index
     let running = (front.len() > 1).then(|| process_name(&front[0]));
     let shell = front.last().map(process_name);
     let headline = ws.activity.headline(block);
-    let title = current.then(|| ws.terms.get(block).and_then(|t| t.pane.title())).flatten();
+    let title = current.then(|| ws.terminals.get(block).and_then(|t| t.pane.title())).flatten();
     let mut names: Vec<String> = Vec::new();
     if let Some(p) = program {
         names.push(p.name().to_owned());

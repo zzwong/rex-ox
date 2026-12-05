@@ -31,7 +31,6 @@ use crate::{
     commands::Fold,
     drag_resize::DragUpdate,
     motion::{Feel, Spring, Style},
-    term::Mirrors,
     theme::{Theme, alpha, color},
 };
 
@@ -455,14 +454,10 @@ pub struct Workspace {
     pub ending: HashSet<String>,
     /// What this window did lately that can empty the shown session.
     pub ends: crate::closing::Ends,
-    pub terms: Mirrors,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
-    /// Errors for blocks whose stream ended or never started.
-    pub term_errors: HashMap<String, String>,
-    /// The terminal inbox and the follower installed for each block.
-    terminals: TerminalStreams,
+    pub(crate) terminals: TerminalStreams,
     theme_delivery: ThemeDelivery,
     pub(crate) msg_tx: mpsc::UnboundedSender<Msg>,
     /// Calls whose order matters, such as theme changes and a divider
@@ -1162,10 +1157,8 @@ impl Workspace {
             pending_create_notices: Vec::new(),
             ending: HashSet::new(),
             ends: Default::default(),
-            terms: Default::default(),
             #[cfg(test)]
             test_writes: Default::default(),
-            term_errors: HashMap::new(),
             terminals,
             theme_delivery: ThemeDelivery::default(),
             msg_tx,
@@ -1368,11 +1361,7 @@ impl Workspace {
                     let mut next = Some(first);
                     let mut spent = false;
                     while let Some(m) = next.take() {
-                        // A retired follower's output is dropped before it can
-                        // join or be applied to its block's replacement.
-                        if ws.terminals.sent_by_installed(&m) {
-                            ws.on_data(join_chunks(m, &mut rx, &mut held).message);
-                        }
+                        ws.on_data(m, |m| join_chunks(m, &mut rx, &mut held));
                         spent = Instant::now() >= deadline;
                         if spent {
                             break;
@@ -2238,15 +2227,14 @@ impl Workspace {
                     self.terminals.control_closed(b);
                     self.retire_file_choice_if_moved();
                     self.retire_resume_if_moved();
-                    self.terms.remove(b);
-                    self.term_errors.remove(b);
+                    self.terminals.forget_closed_mirror(b);
                     self.activity.forget(b);
                     for (tab, pending) in &mut self.outcomes {
                         pending.close_pane(b, tab);
                     }
                     self.close_tiled_source(b);
                     self.retire_pane_gestures(|block| block == b);
-                    self.terminals.retire(b);
+                    self.terminals.retire_follower(b);
                     self.theme_delivery.forget(b);
                     self.settling.remove(b);
                 }
@@ -2411,16 +2399,13 @@ impl Workspace {
             self.displayed.reset_fresh_client_admission();
             self.sidebar_state.reset_tab_transfer_floors();
             let (inbox, data_rx) = self.terminals.fresh_client();
-            self.term_errors.clear();
             Self::pump_data(inbox, data_rx, cx);
         }
         // On an unproven socket, install the keymap's process identity before subscribing.
         let (ready, proof) = (!self.resume_clipboard(&ctl, connection)).then(oneshot::channel).unzip();
         self.fetch_keymap_with_completion(ready);
         self.sync_home_hosts(true, cx);
-        for t in self.terms.values_mut() {
-            t.requested = None;
-        }
+        self.terminals.reset_requested();
         self.theme_delivery.suspend();
         self.sessions.reset();
         self.badge_list_at = None;
@@ -2493,7 +2478,7 @@ impl Workspace {
             && self.is_terminal_block(block)
             && self.terminals.follows(block)
             && !self.terminals.is_suppressed(block)
-            && !self.term_errors.contains_key(block)
+            && self.term_error(block).is_none()
             && self.resume_card.is_none()
     }
 
@@ -2600,8 +2585,6 @@ impl Workspace {
         self.attention.keep_tabs(self.displayed.shown_id(), &tabs);
         self.retire_pane_gestures(|b| !alive.contains(b));
         self.terminals.retain_in_view(&alive);
-        self.terms.retain(|b, _| alive.contains(b.as_str()));
-        self.term_errors.retain(|b, _| alive.contains(b.as_str()));
         self.theme_delivery.retain(&alive);
         self.settling.retain(|b, _| alive.contains(b.as_str()));
         for block in &terminals {
@@ -2659,9 +2642,7 @@ impl Workspace {
         self.switches.choose();
         self.surface.held_terminal_keys.clear();
         self.retire_pane_gestures(|_| true);
-        self.terminals.retire_all();
-        self.terms.clear();
-        self.term_errors.clear();
+        self.terminals.disconnect_here();
         self.theme_delivery.suspend();
     }
 
@@ -2775,9 +2756,7 @@ impl Workspace {
         self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
         self.surface.held_terminal_keys.clear();
         self.surface.mouse_reports.forget(|_| true);
-        self.terminals.retire_all();
-        self.terms.clear();
-        self.term_errors.clear();
+        self.terminals.retire_for_switch();
         self.theme_delivery.attached();
         // Activity is kept: it covers every session, and the
         // events for this one kept coming while it wasn't shown.

@@ -275,7 +275,7 @@ impl Workspace {
         let find = self.surface.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
         let focused = self.snapshot().active_window()?.focused_block_id()?;
-        (find.block == focused && self.terms.contains(focused)).then_some(find)
+        (find.block == focused && self.terminals.contains(focused)).then_some(find)
     }
 
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,7 +285,7 @@ impl Workspace {
 
     pub(crate) fn open_copy_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(copy) = self.surface.copy.as_mut() else { return };
-        let Some(t) = self.terms.get(&copy.block).and_then(|t| t.pane.terminal()) else { return };
+        let Some(t) = self.terminals.get(&copy.block).and_then(|t| t.pane.terminal()) else { return };
         copy.clear_count();
         let origin = CopySearch::new(t, copy.at(), back);
         let block = copy.block.clone();
@@ -299,7 +299,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.terms.contains(&block) {
+        if !self.terminals.contains(&block) {
             return;
         }
         self.cancel_tiled_drag();
@@ -430,7 +430,7 @@ impl Workspace {
             });
         }
         f.needle = needle;
-        let Some(mut term) = self.terms.present(&f.block) else { return };
+        let Some(mut term) = self.terminals.present(&f.block) else { return };
         if term.restart_find(f) {
             cx.notify();
         }
@@ -441,7 +441,7 @@ impl Workspace {
             return;
         }
         let f = self.surface.find.as_mut().unwrap();
-        let Some(mut term) = self.terms.present(&f.block) else { return };
+        let Some(mut term) = self.terminals.present(&f.block) else { return };
         f.feedback.after = Some(Instant::now());
         f.feedback_timer = None;
         term.step_find(f, direction);
@@ -463,7 +463,7 @@ impl Workspace {
         let f = self.surface.find.as_mut().unwrap();
         let before = f.hits.iter().find(|h| h.selected).copied();
         let feedback_before = f.match_feedback();
-        let count = if let Some(mut t) = self.terms.present(&f.block) {
+        let count = if let Some(mut t) = self.terminals.present(&f.block) {
             t.refresh_find(f);
             f.settled_count()
         } else {
@@ -587,7 +587,7 @@ mod tests {
                     replace_test_terminal_stream(ws, "b1", test_terminal_snapshot(40, 3, b"needle one\r\nneedle two"));
                     feed_test_terminal(ws, "b1", b" marker");
                     let registration = test_terminal_registration(ws, "b1");
-                    let stamp = ws.terms["b1"].view_stamp().unwrap();
+                    let stamp = ws.terminals.get("b1").unwrap().view_stamp().unwrap();
 
                     ws.surface.last_find = "needle".into();
                     ws.open_find(window, cx);
@@ -595,17 +595,20 @@ mod tests {
                     ws.find_layout(window, cx);
                     let f = ws.surface.find.as_ref().unwrap();
                     assert_eq!((f.total, f.selected), (2, Some(1)));
-                    let after_find = ws.terms["b1"].view_stamp().unwrap();
+                    let after_find = ws.terminals.get("b1").unwrap().view_stamp().unwrap();
                     assert!(stamp.same_screen_geometry(after_find), "Find keeps the mirror's identity");
                     assert!(ws.dismiss_find(cx));
 
                     ws.command_on("b1", Command::CopyMode, window, cx);
                     ws.command_on("b1", Command::InCopyMode(Act::Select(Shape::Lines), None), window, cx);
-                    assert_eq!(ws.terms["b1"].pane.selection_text().as_deref(), Some("needle two marker"));
+                    assert_eq!(
+                        ws.terminals.get("b1").unwrap().pane.selection_text().as_deref(),
+                        Some("needle two marker")
+                    );
                     ws.command_on("b1", Command::InCopyMode(Act::Exit, None), window, cx);
                     assert!(ws.surface.copy.is_none());
 
-                    let t = &ws.terms["b1"];
+                    let t = ws.terminals.get("b1").unwrap();
                     assert!(t.pane.ready() && t.pane.selection_text().is_none());
                     assert!(
                         stamp.same_screen_geometry(t.view_stamp().unwrap()),
@@ -715,7 +718,7 @@ mod tests {
 
                         let (partial, finish) = snapshot.split_at(snapshot.len() - 1);
                         replace_test_terminal_stream(ws, "b1", partial.to_vec());
-                        assert!(!ws.terms["b1"].pane.ready());
+                        assert!(!ws.terminals.get("b1").unwrap().pane.ready());
                         let f = ws.surface.find.as_ref().unwrap();
                         assert_eq!((f.total, f.selected), (0, None));
                         assert!(f.hits.is_empty() && !f.busy && !f.can_step());
@@ -724,7 +727,7 @@ mod tests {
                         input.update(cx, |i, cx| i.set_value("", window, cx));
                         ws.find_restart(cx);
                         feed_test_terminal(ws, "b1", finish);
-                        assert!(ws.terms["b1"].pane.ready());
+                        assert!(ws.terminals.get("b1").unwrap().pane.ready());
                         ws.find_layout(window, cx);
                         ws.find_step(super::FindDirection::Next, cx);
                         let f = ws.surface.find.as_ref().unwrap();
@@ -757,7 +760,7 @@ mod tests {
                     ws.surface.last_find = "needle".into();
                     ws.open_copy_find(false, window, cx);
                     let f = ws.surface.find.as_mut().unwrap();
-                    f.restart(ws.terms["b1"].pane.terminal().unwrap());
+                    f.restart(ws.terminals.get("b1").unwrap().pane.terminal().unwrap());
                     // A partial search can already have a match count.
                     f.busy = true;
                     assert_eq!(f.total, 1);

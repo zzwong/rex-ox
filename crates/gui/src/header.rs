@@ -1006,7 +1006,7 @@ impl Workspace {
         let block = self.float_target(f);
         let presentation = self.block_presentation(&block);
         let frame =
-            ready_terminal_frame(self.terms.get(&block), presentation.view == rex_core::block_view::View::Terminal);
+            ready_terminal_frame(self.terminals.get(&block), presentation.view == rex_core::block_view::View::Terminal);
         let tint =
             program_header_bg(frame, self.settings.pane_padding_color, self.settings.pane_padding_program_background)
                 .map(Paper::rgb);

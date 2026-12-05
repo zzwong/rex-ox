@@ -143,7 +143,7 @@ pub(super) fn preview_workspace_with_view(
 ) -> Metrics {
     crate::workspace::tests::show_test_snapshot(ws, view);
     crate::workspace::tests::install_test_mirror(ws, "b1", mouse_pane(output));
-    ws.terms.present("b1").unwrap().refresh();
+    ws.terminals.present("b1").unwrap().refresh();
     let m = test_metrics(8.0, 20.0);
     ws.surface.metrics = Some(m.clone());
     m

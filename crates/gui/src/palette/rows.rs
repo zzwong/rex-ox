@@ -61,7 +61,7 @@ pub fn anything(ws: &Workspace) -> Vec<Item> {
             let Some(block) = b["block_id"].as_str() else { continue };
             let p = ws.block_presentation(block);
             let title = if p.view == rex_core::block_view::View::Terminal {
-                let Some(title) = ws.terms.get(block).and_then(|t| t.pane.title()) else { continue };
+                let Some(title) = ws.terminals.get(block).and_then(|t| t.pane.title()) else { continue };
                 title
             } else {
                 p.title

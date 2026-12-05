@@ -72,7 +72,7 @@ pub struct Rename {
 impl Workspace {
     pub(crate) fn pane_overlay_surface(&self, block: &str) -> u32 {
         // The terminal can change its default paper without changing the interface theme.
-        self.terms.get(block).filter(|term| term.pane.ready()).map_or(self.theme.bg, |term| term.frame.bg)
+        self.terminals.get(block).filter(|term| term.pane.ready()).map_or(self.theme.bg, |term| term.frame.bg)
     }
 
     pub fn start_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {

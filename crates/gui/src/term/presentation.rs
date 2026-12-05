@@ -5,8 +5,7 @@
 //! or touch the follower behind it: those follow the terminal's stream.
 
 use std::{
-    collections::HashMap,
-    ops::{Deref, DerefMut},
+    ops::Deref,
     time::{Duration, Instant},
 };
 
@@ -23,72 +22,16 @@ use crate::{
     resize_preview::Wake,
 };
 
-/// The window's mirrors, by block.
-#[derive(Default)]
-pub struct Mirrors(HashMap<String, Term>);
-
-impl Mirrors {
-    pub fn get(&self, block: &str) -> Option<&Term> {
-        self.0.get(block)
-    }
-
-    pub fn contains(&self, block: &str) -> bool {
-        self.0.contains_key(block)
-    }
-
-    /// One mirror, lent for presentation only.
-    pub fn present(&mut self, block: &str) -> Option<PresentedTerm<'_>> {
-        self.0.get_mut(block).map(PresentedTerm)
-    }
-
-    /// Every mirror, lent for presentation only, in no particular order.
-    pub fn present_each(&mut self) -> impl Iterator<Item = (&str, PresentedTerm<'_>)> {
-        self.0.iter_mut().map(|(block, term)| (block.as_str(), PresentedTerm(term)))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_sized_fixture(&mut self, block: &str, pane: rex_core::pane::Pane, requested: (u16, u16)) {
-        let mut term = Term::new(pane);
-        term.requested = Some(requested);
-        self.0.insert(block.to_owned(), term);
-    }
-
-    /// Lets a fixture change the local encoder before workspace recovery sees it.
-    #[cfg(test)]
-    pub(crate) fn feed_fixture_locally(&mut self, block: &str, bytes: &[u8]) {
-        self.0.get_mut(block).expect("fixture mirror installed").pane.feed_local(bytes);
-    }
-}
-
-impl<'a> IntoIterator for &'a Mirrors {
-    type Item = (&'a String, &'a Term);
-    type IntoIter = std::collections::hash_map::Iter<'a, String, Term>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-// The stream's lifecycle and the readers not yet on the operations above
-// still reach the map itself.
-impl Deref for Mirrors {
-    type Target = HashMap<String, Term>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for Mirrors {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
 /// A mirror lent to presentation. It reads as a `Term`, but its only edits
 /// are the operations below, so the borrower can't swap the `Pane` or feed
 /// it output.
 pub struct PresentedTerm<'a>(&'a mut Term);
+
+impl<'a> PresentedTerm<'a> {
+    pub(crate) fn new(term: &'a mut Term) -> Self {
+        Self(term)
+    }
+}
 
 impl Deref for PresentedTerm<'_> {
     type Target = Term;

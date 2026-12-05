@@ -471,7 +471,7 @@ pub fn cursor_bounds(ws: &Workspace) -> Option<Bounds<Pixels>> {
     let block = ws.stage_focused_block()?.to_owned();
     let m = ws.surface.metrics.as_ref()?;
     let b = ws.surface.placement.bounds_of(&block)?;
-    let c = ws.terms.get(&block)?.frame.cursor?;
+    let c = ws.terminals.get(&block)?.frame.cursor?;
     let top_inset = ws.pane_inset(&block, b);
     let o = text_origin(m, b, top_inset, ws.settings.terminal_anchoring);
     Some(Bounds {
@@ -798,7 +798,7 @@ impl Workspace {
             if self.surface.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
                 self.surface.scroll_rows.remove(block);
             }
-            if let Some(mut t) = self.terms.present(block) {
+            if let Some(mut t) = self.terminals.present(block) {
                 if route != Some(ScrollRoute::Precise) {
                     t.clear_fraction();
                 }
@@ -843,20 +843,20 @@ impl Workspace {
         self.surface.find_busy = find_moved || self.surface.find.as_ref().is_some_and(|f| f.busy);
         if let Some(c) = self.surface.copy.as_mut()
             && c.anchor.is_some()
-            && let Some(t) = self.terms.get(&c.block)
+            && let Some(t) = self.terminals.get(&c.block)
             && c.sync(&t.pane)
         {
             self.toast("Selection cleared", false);
         }
         if let Some(c) = self.surface.copy.as_mut()
-            && let Some(mut t) = self.terms.present(&c.block)
+            && let Some(mut t) = self.terminals.present(&c.block)
         {
             t.refresh_copy_search(c);
             self.surface.find_busy |= c.search_busy();
         }
         // Find and leaving copy mode can change which rows this layout draws.
         for (block, _) in &placement.panes {
-            if let Some(mut t) = self.terms.present(block) {
+            if let Some(mut t) = self.terminals.present(block) {
                 #[cfg(feature = "terminal-bench")]
                 let _timer = crate::terminal_bench::Phase::Refresh.start();
                 t.refresh();
@@ -877,7 +877,7 @@ impl Workspace {
             if suppressed {
                 continue;
             }
-            let bg = self.terms.get(&block).map_or(self.theme.bg, |t| t.frame.bg);
+            let bg = self.terminals.get(&block).map_or(self.theme.bg, |t| t.frame.bg);
             let now = Instant::now();
             let mut m = motion;
             let r = m.step(self.motion, now);
@@ -995,7 +995,7 @@ impl Workspace {
     ) -> Wake {
         self.surface.painted_grids.retain(|block, _| self.surface.painted.iter().any(|(drawn, _)| drawn == block));
         let mut wakes = Wake::default();
-        for (block, mut t) in self.terms.present_each() {
+        for (block, mut t) in self.terminals.present_each() {
             if !self.surface.painted.iter().any(|(drawn, _)| drawn == block) {
                 t.forget_resize_preview();
             }
@@ -1018,7 +1018,7 @@ impl Workspace {
             let inset = self.pane_inset(block, *r);
             let previewable =
                 self.settings.smooth_terminal_resizing && !self.resize_preview_blocked(block, focused.as_deref());
-            let Some(mut t) = self.terms.present(block).filter(|term| term.pane.ready()) else {
+            let Some(mut t) = self.terminals.present(block).filter(|term| term.pane.ready()) else {
                 self.surface.painted_grids.remove(block);
                 continue;
             };
@@ -1057,13 +1057,13 @@ impl Workspace {
             #[cfg(feature = "terminal-bench")]
             let _timer = crate::terminal_bench::Phase::Refresh.start();
             let block = &self.surface.painted[i].0;
-            let mut t = self.terms.present(block).expect("mirror retained from painted-grid preparation");
+            let mut t = self.terminals.present(block).expect("mirror retained from painted-grid preparation");
             t.rebuild_resize_preview(drawn, cell_px);
         }
 
         for (i, inset, stamp, wake) in grids {
             let (block, r) = &self.surface.painted[i];
-            let t = self.terms.get(block).expect("mirror retained from painted-grid preparation");
+            let t = self.terminals.get(block).expect("mirror retained from painted-grid preparation");
             let preview = t.resize_preview.term();
             let projected = preview.is_some();
             if projected {

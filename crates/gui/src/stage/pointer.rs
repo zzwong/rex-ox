@@ -583,7 +583,7 @@ impl Workspace {
             return None;
         }
         let grid = self.surface.painted_grids.get(block)?;
-        let term = self.terms.get(block)?;
+        let term = self.terminals.get(block)?;
         let cell = grid.hit_cell(term, at)?;
         if !grid.clip.contains(&at)
             || !grid.link_cell_is_current(term, cell.y)
@@ -670,7 +670,7 @@ impl Workspace {
     }
 
     fn cancel_resize_preview(&mut self, block: &str, cx: &mut Context<Self>) {
-        if let Some(mut t) = self.terms.present(block) {
+        if let Some(mut t) = self.terminals.present(block) {
             t.cancel_resize_preview();
         }
         cx.notify();
@@ -758,7 +758,7 @@ impl Workspace {
                 let resize = resize_enabled.then(|| float_resize::handle_at(f_b, ev.position)).flatten();
                 let block = self.pane_at(ev.position).filter(|b| f.blocks.contains(b));
                 let alt = ev.modifiers.alt
-                    && block.as_ref().is_some_and(|b| !self.terms.get(b).is_some_and(|t| t.pane.mouse_tracking()));
+                    && block.as_ref().is_some_and(|b| !self.terminals.get(b).is_some_and(|t| t.pane.mouse_tracking()));
                 let action =
                     resize.map(FloatDrag::Resize).or_else(|| (on_header.is_some() || alt).then_some(FloatDrag::Move));
                 if let Some(action) = action {
@@ -796,7 +796,7 @@ impl Workspace {
         }
         let Some(block) = self.pane_at(ev.position) else { return };
         let grid = self.surface.painted_grids.get(&block).copied();
-        let press = self.terms.get(&block).map(|t| {
+        let press = self.terminals.get(&block).map(|t| {
             press_action(
                 ev.button,
                 ev.modifiers.shift,
@@ -812,7 +812,7 @@ impl Workspace {
             return;
         }
         let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
-        for (b, mut t) in self.terms.present_each() {
+        for (b, mut t) in self.terminals.present_each() {
             if b != block && !selecting.is_some_and(|s| s.block == b) {
                 t.clear_selection();
             }
@@ -848,7 +848,7 @@ impl Workspace {
         // link hit must not suppress the fallback program report.
         let link_at = (ev.button == MouseButton::Left
             && links::opens_on_press(self.settings.link_handling, ev.modifiers.control))
-        .then(|| grid.link_hit_cell(self.terms.get(&block)?, ev.position))
+        .then(|| grid.link_hit_cell(self.terminals.get(&block)?, ev.position))
         .flatten();
         if let Some(link_at) = link_at
             && self.activate_terminal_link(
@@ -893,15 +893,15 @@ impl Workspace {
                 if self.surface.drag.is_some() {
                     return;
                 }
-                let Some(at) = self.terms.get(&block).and_then(|t| grid.hit_cell(t, ev.position)) else {
+                let Some(at) = self.terminals.get(&block).and_then(|t| grid.hit_cell(t, ev.position)) else {
                     cx.notify();
                     return;
                 };
                 let click = links::opens_on_click_release(self.settings.link_handling, ev.modifiers.shift)
-                    .then(|| SelectionClick::capture(self.terms.get(&block)?, grid, at))
+                    .then(|| SelectionClick::capture(self.terminals.get(&block)?, grid, at))
                     .flatten();
                 self.reset_pane_scroll(&block);
-                let Some(mut t) = self.terms.present(&block) else { return };
+                let Some(mut t) = self.terminals.present(&block) else { return };
                 let (at, advance) = grid.selection_point(at, t.frame.rows.len());
                 if advance != 0 {
                     t.scroll_rows(advance);
@@ -929,7 +929,7 @@ impl Workspace {
 
     fn press_held_report(&mut self, ev: &MouseDownEvent) -> bool {
         let Some(Drag::Report { block, held, selection }) = &mut self.surface.drag else { return false };
-        let tracking = self.terms.get(block).is_some_and(|t| t.pane.mouse_tracking());
+        let tracking = self.terminals.get(block).is_some_and(|t| t.pane.mouse_tracking());
         if let (Some(button), Press::Report { unshifted }) = (
             mouse_button(ev.button),
             press_action(ev.button, ev.modifiers.shift, tracking, self.settings.right_click_menu),
@@ -966,7 +966,7 @@ impl Workspace {
         any_pressed: bool,
         hit: Option<MouseHit>,
     ) -> Vec<u8> {
-        let (Some(hit), Some(mut t)) = (hit, self.terms.present(block)) else { return Vec::new() };
+        let (Some(hit), Some(mut t)) = (hit, self.terminals.present(block)) else { return Vec::new() };
         t.encode_mouse_hit(action, Some(button), mods, any_pressed, hit)
     }
 
@@ -1176,14 +1176,14 @@ impl Workspace {
                     return;
                 }
                 if let Some(block) = self.pane_at(ev.position).filter(|b| self.projected(b))
-                    && self.terms.get(&block).is_some_and(|t| t.pane.mouse_tracking())
+                    && self.terminals.get(&block).is_some_and(|t| t.pane.mouse_tracking())
                 {
                     self.cancel_resize_preview(&block, cx);
                     return;
                 }
                 if let Some(block) = self.pane_at(ev.position)
                     && let Some(hit) = self.report_hit_at(&block, ev.position)
-                    && let Some(mut t) = self.terms.present(&block)
+                    && let Some(mut t) = self.terminals.present(&block)
                     && t.pane.mouse_tracking()
                 {
                     let bytes = t.encode_mouse_hit(mouse::Action::Motion, None, mods, false, hit);
@@ -1201,7 +1201,7 @@ impl Workspace {
         }
         let block = selection.block.clone();
         if let Some(p) = self.aligned_cell_at(&block, at)
-            && let Some(mut t) = self.terms.present(&block)
+            && let Some(mut t) = self.terminals.present(&block)
         {
             t.select_drag(p);
             cx.notify();
@@ -1259,7 +1259,7 @@ impl Workspace {
             Some(Drag::Select(selection)) => {
                 let SelectionDrag { block, start, click, .. } = *selection;
                 if let Some(p) = self.aligned_cell_at(&block, ev.position) {
-                    if let Some(text) = self.terms.present(&block).and_then(|mut t| t.select_release(p)) {
+                    if let Some(text) = self.terminals.present(&block).and_then(|mut t| t.select_release(p)) {
                         self.copy_released_selection(&block, text, ev.position, cx);
                     } else if stage_hovered
                         && !self.surface.float_shelf.occludes_point(ev.position)
@@ -1268,7 +1268,7 @@ impl Workspace {
                         && within_click(start, ev.position)
                         && let Some((target, projection)) = click.and_then(|click| {
                             let grid = *self.surface.painted_grids.get(&block)?;
-                            click.release(self.terms.get(&block)?, grid, ev.position)
+                            click.release(self.terminals.get(&block)?, grid, ev.position)
                         })
                     {
                         self.activate_terminal_link(&block, target, projection, ev.position, window, cx);
@@ -1311,7 +1311,7 @@ impl Workspace {
     }
 
     pub fn terminal_menu(&self, block: &str) -> Vec<Entry> {
-        let selected = self.terms.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
+        let selected = self.terminals.get(block).is_some_and(|t| t.frame.selection.iter().any(Option::is_some));
         let terminal = self.block_presentation(block).view == rex_core::block_view::View::Terminal;
         let transfer = self.transfer_unavailable(Some(block));
         super::terminal_entries(
@@ -1350,7 +1350,7 @@ impl Workspace {
     fn link_hover_cell(&self, at: Point<Pixels>, just_painted: bool) -> Option<(&str, &Term, LinkHoverCell)> {
         let block = self.pane_under(at)?;
         let grid = *self.surface.painted_grids.get(block)?;
-        let term = self.terms.get(block)?;
+        let term = self.terminals.get(block)?;
         let trailing = grid.fraction > 0.0;
         let cell = if just_painted && trailing { grid.fractional_cell(at) } else { grid.hit_cell(term, at) }?;
         let cell = (u16::try_from(cell.x).ok()?, u16::try_from(cell.y).ok()?);
@@ -1419,7 +1419,7 @@ impl Workspace {
                     };
                     let at = selection.at;
                     if let Some(p) = ws.aligned_cell_at(&block, at)
-                        && let Some(mut t) = ws.terms.present(&block)
+                        && let Some(mut t) = ws.terminals.present(&block)
                         && t.select_autoscroll(p)
                     {
                         cx.notify();
@@ -1436,7 +1436,7 @@ impl Workspace {
     }
 
     pub(crate) fn scroll_route_for(&self, block: &str) -> Option<ScrollRoute> {
-        let t = self.terms.get(block)?;
+        let t = self.terminals.get(block)?;
         let primary = self.settings.smooth_scrolling
             && t.precise_ready()
             && t.pane.terminal().is_some_and(|term| term.active_screen().ok() == Some(Screen::Primary));
@@ -1465,7 +1465,7 @@ impl Workspace {
             return;
         }
         if self.settings.smooth_scrolling
-            && let Some(mut t) = self.terms.present(&block)
+            && let Some(mut t) = self.terminals.present(&block)
         {
             t.retry_precise_scroll();
         }
@@ -1476,7 +1476,7 @@ impl Workspace {
             }
             return;
         }
-        let Some(mut t) = self.terms.present(&block) else { return };
+        let Some(mut t) = self.terminals.present(&block) else { return };
         let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
             return;
         };
@@ -1485,7 +1485,7 @@ impl Workspace {
         }
         let rows = effect.program_rows;
         if rows != 0
-            && let Some(t) = self.terms.get(&block)
+            && let Some(t) = self.terminals.get(&block)
         {
             let keys = t.pane.arrow(rows > 0).repeat(rows.unsigned_abs());
             self.write(&block, keys.as_bytes());
@@ -1505,7 +1505,7 @@ impl Workspace {
         if [units.0.x, units.0.y].into_iter().all(|n| !n.is_finite() || n == 0.0) {
             return;
         }
-        let Some(mut t) = self.terms.present(block) else { return };
+        let Some(mut t) = self.terminals.present(block) else { return };
         let repaint = t.align_scroll();
         let (dx, dy) = ScrollRows::with_route(&mut self.surface.scroll_rows, block, ScrollRoute::Report, |acc| {
             acc.wheel.push(units)

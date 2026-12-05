@@ -9,7 +9,7 @@ use gpui_kit::Modifiers;
 use serde_json::json;
 
 use super::{switching::SessionTarget, *};
-use crate::{settings::ToolbarLayout, term::Term};
+use crate::settings::ToolbarLayout;
 
 #[::core::prelude::v1::test]
 fn new_windows_and_empty_servers_create_but_existing_sessions_only_attach() {
@@ -202,22 +202,24 @@ pub(crate) fn seed_test_terminal_follower(ws: &mut Workspace, block: &str) {
 }
 
 pub(crate) fn feed_test_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) {
-    if !ws.terminals.follows(block) {
-        ws.terminals.install_test_follower(block);
-    }
-    ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: bytes.to_vec() });
+    let from = if ws.terminals.follows(block) {
+        ws.terminals.test_follower(block)
+    } else {
+        ws.terminals.install_test_follower(block)
+    };
+    ws.on_data(from.data(DataMsg::Chunk { block: block.to_owned(), bytes: bytes.to_vec() }), std::convert::identity);
 }
 
 pub(crate) fn replace_test_terminal_stream(ws: &mut Workspace, block: &str, snapshot: Vec<u8>) {
-    ws.terminals.install_test_follower(block);
-    ws.on_data(DataMsg::Open { block: block.to_owned(), nonce: 1 });
-    ws.on_data(DataMsg::Chunk { block: block.to_owned(), bytes: snapshot });
+    let from = ws.terminals.install_test_follower(block);
+    ws.on_data(from.data(DataMsg::Open { block: block.to_owned(), nonce: 1 }), std::convert::identity);
+    ws.on_data(from.data(DataMsg::Chunk { block: block.to_owned(), bytes: snapshot }), std::convert::identity);
 }
 
 /// Shows a local mirror for `block` with no stream behind it, as a mirror
 /// kept across a fresh client is. Its follower, if any, is left alone.
 pub(crate) fn install_test_mirror(ws: &mut Workspace, block: &str, pane: Pane) {
-    ws.terms.insert(block.to_owned(), Term::new(pane));
+    ws.terminals.install_fixture(block, pane);
 }
 
 /// A ready snapshot of a terminal showing `text`, as a stream's Open sends it.
@@ -1040,7 +1042,7 @@ fn assert_copy_mode_input(
                 enter_scrolled_copy_mode(ws, window, cx);
                 send(ws, window, cx);
                 assert!(ws.surface.copy.is_none());
-                assert!(ws.terms["b1"].pane.scrolled().is_none());
+                assert!(ws.terminals.get("b1").unwrap().pane.scrolled().is_none());
             })
             .unwrap();
         rt.block_on(async {
@@ -1068,7 +1070,7 @@ fn enter_scrolled_copy_mode(ws: &mut Workspace, window: &mut Window, cx: &mut Co
     install_test_mirror(ws, "b1", pane);
     ws.command_in(Command::CopyMode, window, cx);
     assert!(ws.surface.copy.is_some());
-    assert!(ws.terms["b1"].pane.scrolled().is_some());
+    assert!(ws.terminals.get("b1").unwrap().pane.scrolled().is_some());
 }
 
 #[::core::prelude::v1::test]

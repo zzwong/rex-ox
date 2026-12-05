@@ -403,10 +403,7 @@ fn presenter_keeps_a_delayed_press_repeat_and_release_on_the_original_pane() {
                     show_test_snapshot(ws, view);
                     let mut terminal = ghostty_vt::Terminal::new(Default::default()).unwrap();
                     terminal.vt_write(b"\x1b[>11u");
-                    ws.terms.insert(
-                        "pane".into(),
-                        crate::term::Term::new(rex_core::pane::Pane::for_terminal(terminal).unwrap()),
-                    );
+                    ws.terminals.install_fixture("pane", rex_core::pane::Pane::for_terminal(terminal).unwrap());
                     (rt, peer, present(ws, "one", cx))
                 })
                 .unwrap();

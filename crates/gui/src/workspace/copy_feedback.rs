@@ -24,7 +24,7 @@ impl Workspace {
     /// Copies the focused pane's selection, with the shine and the chip.
     pub fn copy_selection(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let Some(block) = self.target_block() else { return };
-        let Some(t) = self.terms.get(&block) else { return };
+        let Some(t) = self.terminals.get(&block) else { return };
         let Some(text) = t.pane.selection_text() else { return };
         self.copied(&block, text, at, cx);
     }
@@ -49,7 +49,7 @@ impl Workspace {
     pub(super) fn copied(&mut self, block: &str, text: String, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let chars = text.chars().count();
         write_selection(text, cx);
-        if let Some(t) = self.terms.get(block).filter(|_| self.settings.copy_animation) {
+        if let Some(t) = self.terminals.get(block).filter(|_| self.settings.copy_animation) {
             self.shine = Some(Shine { block: block.to_owned(), rows: shine_rows(&t.frame), start: Instant::now() });
         }
         let at = at.or_else(|| self.surface.placement.bounds_of(block).map(|b| b.center()));

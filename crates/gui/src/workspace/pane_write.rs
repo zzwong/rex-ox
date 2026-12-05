@@ -193,7 +193,7 @@ impl Workspace {
     }
 
     pub fn write(&mut self, block: &str, bytes: &[u8]) {
-        if !self.terms.contains(block) || bytes.is_empty() {
+        if !self.terminals.contains(block) || bytes.is_empty() {
             return;
         }
         #[cfg(test)]
@@ -222,7 +222,7 @@ impl Workspace {
     pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
         self.surface.scroll_rows.remove(block);
         self.clear_scroll_overlays(block);
-        if let Some(mut t) = self.terms.present(block) {
+        if let Some(mut t) = self.terminals.present(block) {
             t.clear_fraction();
         }
     }
@@ -231,7 +231,7 @@ impl Workspace {
         self.surface.scroll_rows.clear();
         self.shine = None;
         self.surface.opened_link = None;
-        for (_, mut t) in self.terms.present_each() {
+        for (_, mut t) in self.terminals.present_each() {
             t.clear_fraction();
         }
     }
@@ -245,7 +245,7 @@ impl Workspace {
         }
         self.reset_cursor_blink_at(Instant::now());
         self.reset_pane_scroll(block);
-        if let Some(mut t) = self.terms.present(block) {
+        if let Some(mut t) = self.terminals.present(block) {
             t.scroll_edge(false);
             t.clear_selection();
         }
@@ -262,7 +262,7 @@ impl Workspace {
             return;
         }
         self.prepare_terminal_input(block, cx);
-        let bracketed = self.terms.get(block).is_some_and(|t| t.pane.bracketed_paste());
+        let bracketed = self.terminals.get(block).is_some_and(|t| t.pane.bracketed_paste());
         if let Some(input) = &self.input {
             input.paste(self.shown_id(), block, &text, bracketed);
             if !text.is_empty() {

@@ -183,7 +183,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                         (after == AfterReconnect::PendingPaste).then(|| ws.focus_order.track_pane_input(connection));
                     if after == AfterReconnect::MirrorFormatChanged {
                         // Resetting an already clear flag still changes the encoder's format.
-                        ws.terms.feed_fixture_locally("b1", b"\x1b[?1005l");
+                        ws.terminals.feed_fixture_locally("b1", b"\x1b[?1005l");
                     }
                     if matches!(after, AfterReconnect::Busy | AfterReconnect::BusyRefused) {
                         ws.input.as_ref().unwrap().write("s", "b1", b"earlier input");

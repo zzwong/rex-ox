@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use super::Workspace;
 use crate::{
     motion::Style,
-    term::Term,
     workspace::{
         presenters::{Identity, Scope},
         tests::{show_test_snapshot, with_test_workspace},
@@ -36,11 +35,9 @@ fn draw(handle: WindowHandle<Workspace>, cx: &mut App) {
     cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
 }
 
-fn ready_pane() -> Term {
+fn ready_pane() -> Pane {
     let tty = Terminal::new(Options { cols: 20, rows: 4, max_scrollback: 0 }).unwrap();
-    let mut term = Term::new(Pane::for_terminal(tty).unwrap());
-    term.requested = Some((20, 4));
-    term
+    Pane::for_terminal(tty).unwrap()
 }
 
 fn layer_scope() -> Scope {
@@ -60,7 +57,7 @@ fn the_main_stage_removes_only_the_lent_float() {
                 ws.motion = Style::Snappy;
                 show_test_snapshot(ws, view());
                 for id in ["left", "right", "near", "far"] {
-                    ws.terms.insert(id.into(), ready_pane());
+                    ws.terminals.install_sized_fixture(id, ready_pane(), (20, 4));
                 }
             })
             .unwrap();

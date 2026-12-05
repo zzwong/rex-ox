@@ -210,7 +210,7 @@ impl Workspace {
         let terminal_view = presentation.view == rex_core::block_view::View::Terminal;
         // A pane drawn from a resize preview takes its paper from the
         // preview too, so its padding matches the rows beside it.
-        let frame = ready_terminal_frame(self.terms.get(block).map(|t| shown_term(t, projected)), terminal_view);
+        let frame = ready_terminal_frame(self.terminals.get(block).map(|t| shown_term(t, projected)), terminal_view);
         let tiled = self.surface.placement.float_of(block).is_none();
         let focus_dim = match self.surface.dim.get_mut(block) {
             Some(step) => {
@@ -267,7 +267,7 @@ impl Workspace {
             }
         }
         let links = self.link_paint(block, style, now, moving);
-        let shown_cursor = self.terms.get(block).and_then(|t| shown_term(t, projected).frame.cursor);
+        let shown_cursor = self.terminals.get(block).and_then(|t| shown_term(t, projected).frame.cursor);
         let requested = shown_cursor.map_or(CursorShape::Block, |c| c.shape);
         let shape = cursor_shape(self.settings.cursor_style, requested, self.settings.force_cursor_style);
         let preedit = if is_focus
@@ -279,7 +279,7 @@ impl Workspace {
         } else {
             None
         };
-        let (cursor_visible, blink_delay) = match self.terms.get(block) {
+        let (cursor_visible, blink_delay) = match self.terminals.get(block) {
             _ if preedit.is_some() => (false, None),
             Some(t)
                 if t.pane.ready()
@@ -297,7 +297,7 @@ impl Workspace {
             _ => (true, None),
         };
         match self
-            .terms
+            .terminals
             .get(block)
             .filter(|t| t.pane.ready() && presentation.view == rex_core::block_view::View::Terminal)
         {
@@ -317,7 +317,8 @@ impl Workspace {
                 }
             }
         }
-        window.with_content_mask(Some(ContentMask { bounds: content_mask }), |window| match self.terms.get(block) {
+        let terms = &self.terminals;
+        window.with_content_mask(Some(ContentMask { bounds: content_mask }), |window| match terms.get(block) {
             _ if presentation.view != rex_core::block_view::View::Terminal => {
                 if let Some(text) = &presentation.placeholder {
                     paint_placeholder(text, content_mask, theme, window, cx);
@@ -444,7 +445,7 @@ impl Workspace {
             && let Some(site) =
                 self.surface.hovered_link.as_ref().filter(|h| h.block == block).and_then(|h| h.site.as_ref())
             && self
-                .terms
+                .terminals
                 .get(block)
                 .is_some_and(|t| t.frame.edge_selection.is_none() && t.frame.selection.iter().all(Option::is_none))
         {
@@ -567,9 +568,9 @@ impl Workspace {
         }
 
         let hovered_header = self.hovered_pane_header(pointer).map(str::to_owned);
-        let terms = &self.terms;
+        let terminals = &self.terminals;
         self.surface.images.retain(|block, textures| {
-            let keep = terms.contains(block) && drawn.iter().any(|(b, _)| b == block);
+            let keep = terminals.contains(block) && drawn.iter().any(|(b, _)| b == block);
             if !keep {
                 textures.clear(|image| {
                     let _ = window.drop_image(image);
@@ -998,7 +999,7 @@ impl Workspace {
         }
         let here = focused.as_ref().and_then(|b| {
             let (_, r) = drawn.iter().find(|(d, _)| d == b)?;
-            let c = self.terms.get(b)?.frame.cursor?;
+            let c = self.terminals.get(b)?.frame.cursor?;
             let top_inset = self.pane_inset(b, *r);
             let o = text_origin(m, *r, top_inset, self.settings.terminal_anchoring);
             let at = o + point(m.cell_w * f32::from(c.col), m.line_h * f32::from(c.row));
@@ -1048,7 +1049,7 @@ impl Workspace {
         path.line_to(head - point(px(nx * w), px(ny * w)));
         path.close();
         if let Ok(path) = path.build() {
-            let c = self.terms.get(focused.as_deref().unwrap_or_default()).and_then(|t| t.frame.cursor?.color);
+            let c = self.terminals.get(focused.as_deref().unwrap_or_default()).and_then(|t| t.frame.cursor?.color);
             window.paint_path(path, alpha(c.unwrap_or(self.theme.cursor), 0.45 * (1.0 - e)));
         }
         true

@@ -7,7 +7,9 @@ use rex_core::{
 use serde_json::json;
 use tokio::{sync::mpsc, time::timeout};
 
-use super::{FollowerHandle, HashMap, Msg, Pane, TestFollower, record_stream_close};
+use rex_core::pane::Pane;
+
+use super::{FollowerHandle, Msg, TestFollower};
 use crate::workspace::{
     RecoveredDisplay, ShownLease, Workspace,
     creation_tests::{answer, request},
@@ -15,17 +17,21 @@ use crate::workspace::{
         TestPeer, accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer,
         focused_pane_view, install_test_mirror, install_test_switch, install_test_terminal_peer,
         install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer, show_test_snapshot,
-        with_test_native_input_workspace, with_test_workspace,
+        test_terminal_snapshot, with_test_native_input_workspace, with_test_workspace,
     },
 };
 
 async fn expect_data_ticket(peer: &mut TestPeer, block: &str) {
+    expect_session_data_ticket(peer, "fixture", block).await;
+}
+
+async fn expect_session_data_ticket(peer: &mut TestPeer, session: &str, block: &str) {
     let ticket = timeout(Duration::from_secs(3), request(peer)).await.unwrap();
     assert_eq!(ticket["method"], "data.connect");
     assert_eq!(
         ticket["payload"],
         json!({
-            "session_id": "fixture", "block_id": block,
+            "session_id": session, "block_id": block,
             "data_ref_id": "terminal", "subprotocol": TERMINAL_SUBPROTOCOL,
         })
     );
@@ -36,24 +42,49 @@ fn receipt_phases(text: &str) -> Vec<&str> {
 }
 
 #[::core::prelude::v1::test]
-fn stream_close_preserves_only_the_recorded_snapshot_error() {
-    let mut pane = Pane::new(1).unwrap();
-    pane.feed(b"not a snapshot");
-    let snapshot_error = pane.error.as_ref().unwrap();
-    let block = "a".to_owned();
-    let why = "stream closed";
-    let mut errors = HashMap::from([(block.clone(), snapshot_error.clone())]);
+fn fragments_live_output_and_a_new_open_have_distinct_effects() {
+    let name = "fragments_live_output_and_a_new_open_have_distinct_effects";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let from = ws.terminals.install_test_follower("b1");
+                let chunk = |bytes: &[u8]| DataMsg::Chunk { block: "b1".into(), bytes: bytes.to_vec() };
+                let open = |nonce| DataMsg::Open { block: "b1".into(), nonce };
+                let close = |why: &str| DataMsg::Closed { block: "b1".into(), why: why.into() };
+                deliver(ws, &from, chunk(b"orphan bytes"));
+                assert!(!ws.terminals.contains("b1"));
+                deliver(ws, &from, open(1));
+                let snapshot = test_terminal_snapshot(20, 3, b"\x1b]2;fixture title\x07");
+                let (prefix, rest) = snapshot.split_at(snapshot.len() / 2);
+                deliver(ws, &from, chunk(prefix));
+                assert!(!ws.terminals.get("b1").unwrap().pane.ready());
+                assert_eq!(ws.term_error("b1"), None);
+                deliver(ws, &from, chunk(rest));
+                let ready = ws.terminals.get("b1").unwrap().view_stamp().unwrap();
+                assert_eq!(ws.terminals.get("b1").unwrap().pane.title().as_deref(), Some("fixture title"));
 
-    record_stream_close(&mut errors, block.clone(), why.into(), Some(&pane));
-    assert_eq!(&errors[&block], snapshot_error);
-
-    errors.insert(block.clone(), "terminal initialization failed".into());
-    record_stream_close(&mut errors, block.clone(), why.into(), Some(&pane));
-    assert_eq!(errors[&block], why);
-
-    errors.clear();
-    record_stream_close(&mut errors, block.clone(), why.into(), None);
-    assert_eq!(errors[&block], why);
+                // A resumed transport delivers another chunk, without a new Open.
+                deliver(ws, &from, chunk(b"\x1b]2;continued\x07"));
+                assert_eq!(ws.terminals.get("b1").unwrap().pane.title().as_deref(), Some("continued"));
+                assert!(ready.same_screen_geometry(ws.terminals.get("b1").unwrap().view_stamp().unwrap()));
+                deliver(ws, &from, open(2));
+                assert!(!ws.terminals.get("b1").unwrap().pane.ready());
+                deliver(ws, &from, chunk(b"not a snapshot"));
+                let why = ws.term_error("b1").unwrap().to_owned();
+                assert!(why.starts_with("snapshot did not decode:"), "{why}");
+                for reason in ["transport ended", "transport ended again"] {
+                    deliver(ws, &from, close(reason));
+                    assert_eq!(ws.term_error("b1"), Some(why.as_str()));
+                    assert!(!ws.terminals.get("b1").unwrap().pane.ready());
+                    assert_eq!(installed(ws), 1);
+                }
+                deliver(ws, &from, open(3));
+                assert_eq!(ws.term_error("b1"), None);
+                deliver(ws, &from, chunk(&snapshot));
+                assert!(!ready.same_screen_geometry(ws.terminals.get("b1").unwrap().view_stamp().unwrap()));
+            })
+            .unwrap();
+    });
 }
 
 #[::core::prelude::v1::test]
@@ -71,11 +102,12 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                     "layers": [{"blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "owner": "peer"}]}],
                 }));
                 ws.terminals.install_test_follower(pane);
-                let mut term = crate::term::Term::new(Pane::new(0).unwrap());
+                let mirror = Pane::new(0).unwrap();
                 if tab == "two" {
-                    term.requested = Some((80, 24));
+                    ws.terminals.install_sized_fixture(pane, mirror, (80, 24));
+                } else {
+                    install_test_mirror(ws, pane, mirror);
                 }
-                ws.terms.insert(pane.into(), term);
             }
             bootstrap_test_display(ws, "fixture", 0);
             ws.on_view(view.clone());
@@ -112,7 +144,7 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                     }
                 });
                 if pane == "b1" {
-                    assert_eq!(ws.terms["b2"].requested, Some((80, 24)));
+                    assert_eq!(ws.terminals.get("b2").unwrap().requested, Some((80, 24)));
                     view["revision"] = json!(3);
                     view["active_window_id"] = json!("two");
                     ws.on_view(view.clone());
@@ -188,7 +220,8 @@ fn stale_repair_keeps_the_replacement_stream_and_receipt() {
 
                 // Hold the ticket replies so transport retries cannot obscure the repair's requests.
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
-                ws.on_data(DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() });
+                let from = ws.terminals.test_follower("b1");
+                deliver(ws, &from, DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() });
                 let repair = rt.block_on(async {
                     let short = Duration::from_secs(3);
                     let read = timeout(short, request(&mut peer)).await.unwrap();
@@ -252,7 +285,7 @@ fn a_retired_followers_queued_output_skips_the_restored_follower() {
                 // follower's output is still queued when the block comes back.
                 for message in [
                     DataMsg::Open { block: "b1".into(), nonce: 11 },
-                    DataMsg::Chunk { block: "b1".into(), bytes: b"not a snapshot".to_vec() },
+                    DataMsg::Chunk { block: "b1".into(), bytes: b"\x1b]2;retired title\x07".to_vec() },
                     DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() },
                 ] {
                     retired.send(message);
@@ -267,6 +300,21 @@ fn a_retired_followers_queued_output_skips_the_restored_follower() {
                 assert_ne!(ws.terminals.test_follower("b1").install(), retired.install());
                 assert_eq!(inbox(ws), generation);
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                let mut pane = Pane::new(12).unwrap();
+                pane.feed(&test_terminal_snapshot(20, 3, b"\x1b]2;live title\x07one\r\ntwo\r\nthree\r\nfour\r\nfive"));
+                pane.scroll_to_top();
+                install_test_mirror(ws, "b1", pane);
+                ws.terminals.present("b1").unwrap().smooth_scroll(-0.5);
+                let fraction = |ws: &Workspace| ws.terminals.get("b1").unwrap().view_stamp().unwrap().fraction();
+                assert_eq!(fraction(ws), 0.5);
+                // Check invalidation in this turn: the next draw can align the fraction itself.
+                for message in [
+                    DataMsg::Open { block: "b1".into(), nonce: 11 },
+                    DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() },
+                ] {
+                    deliver(ws, &retired, message);
+                    assert_eq!(fraction(ws), 0.5, "stale Open/Closed must not align scroll");
+                }
                 let replacement = repair_handle(ws, "b1");
                 (rt, peer, msgs, replacement)
             })
@@ -276,8 +324,15 @@ fn a_retired_followers_queued_output_skips_the_restored_follower() {
         workspace
             .update(window, |ws, _, _| {
                 assert!(repair_handle(ws, "b1").same(&replacement));
-                assert!(!ws.terms.contains_key("b1"), "the retired mirror must not replace the restored one");
-                assert!(!ws.term_errors.contains_key("b1"));
+                let term = ws.terminals.get("b1").unwrap();
+                assert!(term.pane.ready(), "the retired mirror must not replace the restored one");
+                assert!(term.pane.scrolled().is_some());
+                assert_eq!(
+                    term.pane.title().as_deref(),
+                    Some("live title"),
+                    "stale bytes must not feed the replacement"
+                );
+                assert_eq!(ws.term_error("b1"), None);
                 assert!(
                     rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
                     "retired output must not load activity or read a view for a repair"
@@ -290,8 +345,21 @@ fn a_retired_followers_queued_output_skips_the_restored_follower() {
 
         workspace
             .update(window, |ws, _, _| {
-                assert!(ws.terms.contains_key("b1"), "the restored follower's own output still lands");
-                assert!(!ws.term_errors.contains_key("b1"));
+                assert!(!ws.terminals.get("b1").unwrap().pane.ready(), "the installed Open replaces the ready mirror");
+                assert_eq!(ws.term_error("b1"), None);
+                rt.block_on(async {
+                    for method in ["program_status", "process", "title"] {
+                        let read = timeout(Duration::from_secs(3), request(&mut peer)).await.unwrap();
+                        assert_eq!(read["method"], "block.method");
+                        assert_eq!(
+                            read["payload"],
+                            json!({
+                                "session_id": "fixture", "block_id": "b1", "method": method, "args": {},
+                            })
+                        );
+                    }
+                });
+                assert_quiet(&rt, &mut peer, "only the installed Open loads activity, once");
             })
             .unwrap();
     });
@@ -312,14 +380,14 @@ fn late_open_and_close_are_ignored_for_a_retired_block() {
                 ws.on_view(json!({"session_id": "fixture", "revision": 1, "windows": []}));
                 assert!(ws.snapshot().block("b1").is_none());
                 assert_eq!(installed(ws), 0);
-                assert!(ws.terms.is_empty());
+                assert!(!ws.terminals.contains("b1"));
                 assert!(ws.close_connection().is_some());
 
                 deliver(ws, &retired, DataMsg::Open { block: "b1".into(), nonce: 2 });
-                assert!(ws.terms.is_empty());
+                assert!(!ws.terminals.contains("b1"));
                 deliver(ws, &retired, DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() });
-                assert!(ws.terms.is_empty());
-                assert!(ws.term_errors.is_empty());
+                assert!(!ws.terminals.contains("b1"));
+                assert!(ws.term_error("b1").is_none());
                 assert_eq!(installed(ws), 0);
                 assert!(
                     rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
@@ -352,10 +420,7 @@ fn repair_handle(ws: &Workspace, block: &str) -> FollowerHandle {
 
 /// Applies a message the way the pump does, dropping it unless its follower is installed.
 fn deliver(ws: &mut Workspace, from: &TestFollower, message: DataMsg) {
-    let data = from.data(message);
-    if ws.terminals.sent_by_installed(&data) {
-        ws.on_data(data.message);
-    }
+    ws.on_data(from.data(message), std::convert::identity);
 }
 
 fn shell(id: &str) -> serde_json::Value {
@@ -450,15 +515,17 @@ fn an_ended_follower_stays_installed_and_shows_why() {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
                 ws.ensure_stream("b1");
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
-                let before = ws.terminals.test_follower("b1").install();
-                ws.on_data(DataMsg::Closed { block: "b1".into(), why: "fixture stream failed".into() });
-                assert_eq!(ws.term_errors["b1"], "fixture stream failed");
+                let before = ws.terminals.test_follower("b1");
+                for why in ["fixture stream failed", "fixture stream ended again"] {
+                    deliver(ws, &before, DataMsg::Closed { block: "b1".into(), why: why.into() });
+                    assert_eq!(ws.term_error("b1"), Some(why));
+                }
                 ws.ensure_stream("b1");
                 let mut view = focused_pane_view("com.superlogical.terminal.shell");
                 view["revision"] = json!(1);
                 ws.on_view(view);
                 assert!(follows(ws, "b1"));
-                assert_eq!(ws.terminals.test_follower("b1").install(), before);
+                assert_eq!(ws.terminals.test_follower("b1").install(), before.install());
                 assert_quiet(&rt, &mut peer, "an ended follower must not loop through new tickets");
             })
             .unwrap();
@@ -466,17 +533,72 @@ fn an_ended_follower_stays_installed_and_shows_why() {
 }
 
 #[::core::prelude::v1::test]
+fn fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error() {
+    let name = "fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error";
+    with_test_native_input_workspace(module_path!(), name, |workspace, window| {
+        let (rt, listener, mut peer) = workspace.update(window, |ws, _, _| bootstrap_test_terminal_peer(ws)).unwrap();
+        for resumed in [true, false] {
+            let (ctl, stamp, generation) = workspace
+                .update(window, |ws, _, _| {
+                    let from = ws.terminals.install_test_follower("b1");
+                    let mut pane = Pane::new(1).unwrap();
+                    pane.feed(&test_terminal_snapshot(20, 3, b"kept mirror"));
+                    ws.terminals.install_sized_fixture("b1", pane, (20, 3));
+                    deliver(ws, &from, DataMsg::Closed { block: "b1".into(), why: "fixture ended".into() });
+                    ws.terminals.control_closed("gone");
+                    (
+                        ws.installed_control().unwrap().clone(),
+                        ws.terminals.get("b1").unwrap().view_stamp().unwrap(),
+                        inbox(ws),
+                    )
+                })
+                .unwrap();
+            drop(peer);
+            peer = rt.block_on(reconnect_test_peer(&listener, &ctl, resumed));
+            workspace
+                .update(window, |ws, window, cx| {
+                    ws.on_event(rex_core::control::Event::Back { connection: ctl.connection(), resumed }, window, cx);
+                    assert_eq!(inbox(ws), generation + u64::from(!resumed));
+                    assert_eq!(follows(ws, "b1"), resumed);
+                    assert_eq!(suppressed(ws, "gone"), resumed);
+                    assert_eq!(ws.term_error("b1"), resumed.then_some("fixture ended"));
+                    assert!(stamp.same_screen_geometry(ws.terminals.get("b1").unwrap().view_stamp().unwrap()));
+                    assert_eq!(ws.terminals.get("b1").unwrap().requested, None);
+                })
+                .unwrap();
+        }
+        workspace.update(window, |ws, _, _| ws.installed_control().unwrap().close()).unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn an_old_inbox_is_ignored_after_a_same_id_restore() {
-    old_inbox_is_ignored("an_old_inbox_is_ignored_after_a_same_id_restore", false);
+    old_inbox_is_ignored("an_old_inbox_is_ignored_after_a_same_id_restore", Some("fixture"));
+}
+
+#[::core::prelude::v1::test]
+fn an_old_inbox_is_ignored_after_switching_sessions_with_a_reused_block_id() {
+    old_inbox_is_ignored("an_old_inbox_is_ignored_after_switching_sessions_with_a_reused_block_id", Some("other"));
 }
 
 #[::core::prelude::v1::test]
 fn an_old_inbox_is_ignored_after_a_fresh_client() {
-    old_inbox_is_ignored("an_old_inbox_is_ignored_after_a_fresh_client", true);
+    old_inbox_is_ignored("an_old_inbox_is_ignored_after_a_fresh_client", None);
+}
+
+fn seed_ready_mirror_with_error(ws: &mut Workspace, from: &TestFollower) {
+    let mut pane = Pane::new(1).unwrap();
+    pane.feed(&test_terminal_snapshot(20, 3, b"fixture mirror"));
+    assert!(pane.ready());
+    install_test_mirror(ws, "b1", pane);
+    let why = "fixture stream ended";
+    deliver(ws, from, DataMsg::Closed { block: "b1".into(), why: why.into() });
+    assert_eq!(ws.term_error("b1"), Some(why));
 }
 
 /// Output the old inbox still holds, from every kind of message, after the inbox rotates.
-fn old_inbox_is_ignored(name: &str, fresh: bool) {
+fn old_inbox_is_ignored(name: &str, destination: Option<&'static str>) {
+    let fresh = destination.is_none();
     with_test_native_input_workspace(module_path!(), name, |workspace, window| {
         let (rt, listener, mut peer, old) = workspace
             .update(window, |ws, window, cx| {
@@ -485,18 +607,25 @@ fn old_inbox_is_ignored(name: &str, fresh: bool) {
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
                 let old = ws.terminals.test_follower("b1");
                 let generation = inbox(ws);
-                if !fresh {
-                    let source = (ws.accepted_epoch(), std::time::Instant::now(), &*window);
-                    let closed = json!({"type":"block_closed", "payload":{"block_id":"b1"}});
-                    ws.on_shown_session_event(1, &closed, source, cx);
-                    assert!(suppressed(ws, "b1"));
+                if let Some(destination) = destination {
+                    seed_ready_mirror_with_error(ws, &old);
+                    if destination == "fixture" {
+                        let source = (ws.accepted_epoch(), std::time::Instant::now(), &*window);
+                        let closed = json!({"type":"block_closed", "payload":{"block_id":"b1"}});
+                        ws.on_shown_session_event(1, &closed, source, cx);
+                        assert!(suppressed(ws, "b1"));
+                        assert!(!follows(ws, "b1"), "block_closed must retire the follower");
+                        assert!(!ws.terminals.contains("b1"), "block_closed must retire the mirror");
+                        assert_eq!(ws.term_error("b1"), None, "block_closed must clear the error");
+                    }
                     let mut restored = focused_pane_view("com.superlogical.terminal.shell");
                     restored["revision"] = json!(5);
-                    assert!(install_test_switch(ws, "fixture", restored, cx));
+                    assert!(install_test_switch(ws, destination, restored, cx));
+                    assert_eq!(ws.shown_id(), destination);
                     assert!(!suppressed(ws, "b1"), "a same-ID restore lifts the tombstone");
                     assert_eq!(inbox(ws), generation + 1);
                     assert!(follows(ws, "b1"));
-                    rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                    rt.block_on(expect_session_data_ticket(&mut peer, destination, "b1"));
                 }
                 (rt, listener, peer, old)
             })
@@ -530,15 +659,15 @@ fn old_inbox_is_ignored(name: &str, fresh: bool) {
         workspace
             .update(window, |ws, _, _| {
                 assert!(follows(ws, "b1"));
-                assert!(!ws.terms.contains_key("b1"), "an old inbox must not replace the mirror (fresh: {fresh})");
-                assert!(!ws.term_errors.contains_key("b1"), "fresh: {fresh}");
+                assert!(!ws.terminals.contains("b1"), "an old inbox must not replace the mirror (fresh: {fresh})");
+                assert!(ws.term_error("b1").is_none(), "fresh: {fresh}");
                 ws.terminals.test_follower("b1").send(DataMsg::Open { block: "b1".into(), nonce: 22 });
             })
             .unwrap();
         window.run_until_parked();
         workspace
             .update(window, |ws, _, _| {
-                assert!(ws.terms.contains_key("b1"), "the current follower still lands (fresh: {fresh})");
+                assert!(ws.terminals.contains("b1"), "the current follower still lands (fresh: {fresh})");
                 ws.installed_control().unwrap().close();
             })
             .unwrap();
@@ -556,22 +685,25 @@ fn teardown_with_output_and_a_repair_outstanding_leaves_nothing_to_revive() {
                 ws.ensure_stream("b1");
                 rt.block_on(expect_data_ticket(&mut peer, "b1"));
                 let (sends, handle) = (ws.terminals.test_follower("b1"), repair_handle(ws, "b1"));
+                seed_ready_mirror_with_error(ws, &sends);
                 sends.send(DataMsg::Open { block: "b1".into(), nonce: 31 });
                 ws.drop_connection(window, cx);
                 assert_eq!(installed(ws), 0);
+                assert!(!ws.terminals.contains("b1"), "teardown must retire the installed mirror");
+                assert_eq!(ws.term_error("b1"), None, "teardown must clear the recorded error");
                 (rt, peer, sends, handle)
             })
             .unwrap();
         window.run_until_parked();
         workspace
             .update(window, |ws, _, cx| {
-                assert!(!ws.terms.contains_key("b1"), "output queued before teardown must not land");
+                assert!(!ws.terminals.contains("b1"), "output queued before teardown must not land");
                 ws.on_msg(Msg::RepairClosedStream { block: "b1".into(), stream: handle }, cx);
                 assert_eq!(installed(ws), 0, "a repair answered after teardown must not reinstall");
                 sends.send(DataMsg::Open { block: "b1".into(), nonce: 32 });
             })
             .unwrap();
         window.run_until_parked();
-        workspace.update(window, |ws, _, _| assert!(ws.terms.is_empty())).unwrap();
+        workspace.update(window, |ws, _, _| assert!(!ws.terminals.contains("b1"))).unwrap();
     });
 }

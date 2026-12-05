@@ -698,7 +698,7 @@ impl Workspace {
         let shown = self.shown_id().to_owned();
         outgoing.snapshot_view(&shown, self.snapshot().raw());
         outgoing.on_reconnect();
-        for (block, term) in &self.terms {
+        for (block, term) in self.terminals.iter() {
             if term.pane.ready() {
                 self.activity.carry_mirror_title(&shown, block, term.pane.title());
             }

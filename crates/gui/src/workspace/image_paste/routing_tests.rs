@@ -689,7 +689,7 @@ fn gated_copy_mode_paste(
                         for chord in ["k", "0", "v", "l", "l"] {
                             ws.on_key_down(&key(chord, None), window, cx);
                         }
-                        assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
+                        assert_eq!(ws.terminals.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
                         ws.on_key_down(&key("ctrl-shift-v", None), window, cx);
                     })
                     .unwrap();
@@ -740,7 +740,7 @@ fn gated_copy_mode_paste(
                             Some("original clipboard")
                         );
                         assert!(ws.surface.copy.is_some());
-                        assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
+                        assert_eq!(ws.terminals.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
                     })
                     .unwrap();
             });
@@ -821,7 +821,7 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
                     for chord in ["k", "0", "v", "l"] {
                         ws.on_key_down(&key(chord), window, cx);
                     }
-                    assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
+                    assert_eq!(ws.terminals.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
                     ws.on_key_down(&key("ctrl-shift-v"), window, cx);
                 })
                 .unwrap();
@@ -831,7 +831,7 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
             workspace
                 .update(cx, |ws, window, cx| {
                     assert!(ws.surface.copy.is_some());
-                    assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
+                    assert_eq!(ws.terminals.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
                     ws.on_key_down(&key("enter"), window, cx);
                     assert!(ws.surface.copy.is_none());
                     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("se"));

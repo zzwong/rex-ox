@@ -1,12 +1,10 @@
 use std::{
-    collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
 use gpui_kit::Context;
 use rex_core::{
-    pane::Pane,
     session,
     stream::{self, DataMsg},
     view::SessionView,
@@ -14,12 +12,11 @@ use rex_core::{
 use serde_json::json;
 
 use super::{Msg, Workspace, connection_receipt::StreamBinding};
-use crate::term::Term;
 
 mod collection;
 pub use collection::FollowerHandle;
 use collection::Started;
-pub(super) use collection::TerminalStreams;
+pub(crate) use collection::TerminalStreams;
 #[cfg(test)]
 pub(super) use collection::TestFollower;
 
@@ -60,14 +57,6 @@ fn block_of(message: &DataMsg) -> &str {
     }
 }
 
-fn record_stream_close(term_errors: &mut HashMap<String, String>, block: String, why: String, pane: Option<&Pane>) {
-    let snapshot_error = pane.filter(|p| !p.ready()).and_then(|p| p.error.as_ref());
-    // A rejected snapshot explains the blank pane better than the stream ending.
-    if snapshot_error.is_none() || term_errors.get(&block) != snapshot_error {
-        term_errors.insert(block, why);
-    }
-}
-
 /// A size must hold this long before it's asked of the server, so a pane
 /// that animates or a window being dragged larger reflows once.
 pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(90);
@@ -76,16 +65,17 @@ impl Workspace {
     pub(super) fn repair_closed_stream(&mut self, block: String, stream: FollowerHandle) {
         if self.is_terminal_block(&block) && self.terminals.holds(&block, &stream) {
             self.retire_pane_gestures(|b| b == block);
-            self.terminals.retire(&block);
+            self.terminals.retire_follower(&block);
             self.ensure_stream(&block);
         }
     }
 
-    /// Applies one message from the follower installed for its block. The
-    /// pump drops anything else first, with `TerminalStreams::sent_by_installed`:
-    /// a stream ended by a session switch or a closed block may still have
-    /// messages in flight.
-    pub(super) fn on_data(&mut self, msg: DataMsg) {
+    /// Reject retired output before joining chunks or touching presentation.
+    pub(super) fn on_data(&mut self, data: StreamData, join: impl FnOnce(StreamData) -> StreamData) {
+        if !self.terminals.sent_by_installed(&data) {
+            return;
+        }
+        let msg = join(data).message;
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
             let block = block_of(&msg);
             self.reset_pane_scroll(block);
@@ -93,45 +83,25 @@ impl Workspace {
             self.retire_pane_gestures(|b| b == block);
         }
         match msg {
-            DataMsg::Open { block, nonce } => match Pane::new(nonce) {
-                Ok(p) => {
-                    self.term_errors.remove(&block);
-                    let requested = self.terms.get(&block).and_then(|t| t.requested);
-                    let mut term = Term::new(p);
-                    term.set_theme(&self.display_defaults.args);
-                    // A new stream is the same terminal; its size still holds.
-                    term.requested = requested;
-                    self.load_activity(&block);
+            DataMsg::Open { block, nonce } => {
+                if let Some(open) = self.terminals.prepare_open(block, nonce, &self.display_defaults.args) {
+                    let block = open.block();
+                    self.load_activity(block);
                     if let Some(f) = self.surface.find.as_mut().filter(|f| f.block == block) {
                         f.forget_terminal();
                     }
                     if let Some(c) = self.surface.copy.as_mut().filter(|c| c.block == block) {
                         c.forget_terminal();
                     }
-                    self.terms.insert(block, term);
+                    self.terminals.install_open(open);
                 }
-                Err(e) => {
-                    self.term_errors.insert(block, format!("{e:#}"));
-                }
-            },
+            }
             DataMsg::Chunk { block, bytes } => {
                 let pending_swipe = self.sidebar_swipe.pending_on(&block);
                 let route = (pending_swipe || self.surface.scroll_rows.contains_key(&block))
                     .then(|| self.scroll_route_for(&block))
                     .flatten();
-                if let Some(t) = self.terms.get_mut(&block) {
-                    #[cfg(feature = "terminal-bench")]
-                    let _timer = crate::terminal_bench::Phase::Feed.start();
-                    t.pane.feed(&bytes);
-                    t.after_output();
-                    #[cfg(feature = "terminal-bench")]
-                    drop(_timer);
-                    if !t.pane.ready()
-                        && let Some(e) = &t.pane.error
-                    {
-                        self.term_errors.entry(block.clone()).or_insert_with(|| e.clone());
-                    }
-                }
+                self.terminals.feed_chunk(&block, &bytes);
                 self.check_mouse_report_mode(&block);
                 if route.is_some() && route != self.scroll_route_for(&block) {
                     self.surface.scroll_rows.remove(&block);
@@ -158,8 +128,7 @@ impl Workspace {
                         }
                     });
                 }
-                let pane = self.terms.get(&block).map(|t| &t.pane);
-                record_stream_close(&mut self.term_errors, block, why, pane);
+                self.terminals.ended(block, why);
             }
         }
     }
@@ -193,14 +162,14 @@ impl Workspace {
 
     /// Why a block's terminal isn't showing, if its stream or snapshot failed.
     pub(crate) fn term_error(&self, block: &str) -> Option<&str> {
-        self.term_errors.get(block).map(String::as_str)
+        self.terminals.error(block)
     }
 
     pub fn can_resize_immediately(&self, block: &str) -> bool {
         self.clock.elapsed() >= RESIZE_SETTLE
             && self.surface.drag.is_none()
             && !self.font_moving
-            && self.terms.get(block).is_some_and(|t| t.requested.is_none())
+            && self.terminals.get(block).is_some_and(|t| t.requested.is_none())
     }
 
     /// Asks the server for a block's size immediately (when `immediate` is set)
@@ -218,7 +187,7 @@ impl Workspace {
             self.settling.remove(block);
             return;
         }
-        let Some(term) = self.terms.get(block) else { return };
+        let Some(term) = self.terminals.get(block) else { return };
         let connection = self.last_direct_epoch();
         let session = self.shown_id().to_owned();
         let view = self.displayed.snapshot();
@@ -257,9 +226,7 @@ impl Workspace {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
-        if let Some(t) = self.terms.get_mut(block) {
-            t.requested = Some((cols, rows));
-        }
+        self.terminals.mark_requested(block, (cols, rows));
         let args = json!({"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1});
         if let Some(reconcile) = self.pane_sizing.resize(&ctl, connection, view, &session, block, args) {
             let (tx, session, control_id) = (self.msg_tx.clone(), session, self.incarnation());

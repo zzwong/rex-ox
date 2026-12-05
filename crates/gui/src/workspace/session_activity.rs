@@ -226,7 +226,7 @@ impl Workspace {
     ) -> Option<String> {
         let titles = self.activity.titles(block);
         crate::block_view::terminal_title(self.settings.prefer_generated, label, titles, || {
-            tab_terminal_title(self.terms.get(block).map(|t| &t.pane), || titles.and_then(|t| t.mirror.as_deref()))
+            tab_terminal_title(self.terminals.get(block).map(|t| &t.pane), || titles.and_then(|t| t.mirror.as_deref()))
                 .or_else(|| view.map(str::to_owned))
         })
     }

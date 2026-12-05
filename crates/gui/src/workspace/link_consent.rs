@@ -179,18 +179,18 @@ fn terminal_link(
 impl Workspace {
     fn projection_revision(&self, source: &Source) -> Option<ProjectionRevision> {
         source.projection?;
-        let term = self.terms.get(&source.block)?;
+        let term = self.terminals.get(&source.block)?;
         Some(ProjectionRevision { view: term.link_view_revision(), fraction: term.fraction_bits() })
     }
 
     fn projection_current(&self, source: &Source) -> bool {
         source
             .projection
-            .is_none_or(|view| self.terms.get(&source.block).and_then(|t| t.view_stamp()) == Some(view.stamp))
+            .is_none_or(|view| self.terminals.get(&source.block).and_then(|t| t.view_stamp()) == Some(view.stamp))
     }
 
     fn link_source(&self, block: &str, cell: (u16, u16), projection: Option<Projection>) -> Option<Source> {
-        let shown = self.surface.painted.iter().any(|(b, _)| b == block) && self.terms.contains(block);
+        let shown = self.surface.painted.iter().any(|(b, _)| b == block) && self.terminals.contains(block);
         (shown && self.current_control(self.accepted_epoch()) && !self.is_switching()).then(|| Source {
             epoch: self.accepted_epoch(),
             server: self.endpoint().to_owned(),
@@ -207,7 +207,7 @@ impl Workspace {
 
     /// The link to an app the cell shows, whatever the policy.
     fn custom_target_at(&self, source: &Source) -> Option<CustomUri> {
-        let t = self.terms.get(&source.block)?.pane.terminal()?;
+        let t = self.terminals.get(&source.block)?.pane.terminal()?;
         let (x, y) = source.cell;
         let (_, url) = terminal_link(t, (x, y), source.projection)?;
         match links::classify_terminal(&url)? {
@@ -242,8 +242,11 @@ impl Workspace {
             return true;
         }
         let (Ok(x), Ok(y)) = (u16::try_from(at.x), u16::try_from(at.y)) else { return false };
-        let Some((rows, url)) =
-            self.terms.get(block).and_then(|t| t.pane.terminal()).and_then(|t| terminal_link(t, (x, y), projection))
+        let Some((rows, url)) = self
+            .terminals
+            .get(block)
+            .and_then(|t| t.pane.terminal())
+            .and_then(|t| terminal_link(t, (x, y), projection))
         else {
             return false;
         };

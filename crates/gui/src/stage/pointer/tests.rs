@@ -158,7 +158,7 @@ fn local_wheel_uses_the_platforms_three_rows_per_notch() {
                         ws.settings.smooth_scrolling = smooth;
                         ws.scroll(&event(0.0, 3.0), cx);
                         let offset = |ws: &crate::workspace::Workspace| {
-                            ws.terms.get("b1").unwrap().pane.scrolled().map(|(rows, _)| rows)
+                            ws.terminals.get("b1").unwrap().pane.scrolled().map(|(rows, _)| rows)
                         };
                         assert_eq!(offset(ws), Some(3));
                         ws.scroll(&event(3.0, 0.0), cx);
@@ -167,7 +167,7 @@ fn local_wheel_uses_the_platforms_three_rows_per_notch() {
                         assert_eq!(offset(ws), None);
                         assert!(ws.test_writes.borrow().is_empty());
                     }
-                    ws.terms.feed_fixture_locally("b1", b"\x1b[?1049h\x1b[?1007h");
+                    ws.terminals.feed_fixture_locally("b1", b"\x1b[?1049h\x1b[?1007h");
                     ws.scroll(&event(3.0, 0.0), cx);
                     ws.scroll(&event(0.0, 3.0), cx);
                     ws.scroll(&event(0.0, -3.0), cx);
@@ -230,11 +230,11 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
                     );
 
                     ws.scroll(&scroll(first, 6.0, 15.0), cx);
-                    ws.terms.feed_fixture_locally("b1", b"\x1b[?1000l\x1b[?1006l");
+                    ws.terminals.feed_fixture_locally("b1", b"\x1b[?1000l\x1b[?1006l");
                     ws.scroll(&scroll(first, 0.0, 2.5), cx);
                     assert_eq!(ws.surface.scroll_rows["b1"].pending, 0.125);
                     assert!(ws.test_writes.borrow().is_empty());
-                    ws.terms.feed_fixture_locally("b1", track);
+                    ws.terminals.feed_fixture_locally("b1", track);
                     ws.scroll(&scroll(first, 2.0, 5.0), cx);
                     assert!(ws.test_writes.borrow().is_empty());
                     ws.scroll(&scroll(first, 6.0, 15.0), cx);
@@ -811,7 +811,7 @@ mod report_dispatch {
                 let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
                 let viewport = |cx: &App| {
                     let ws = workspace.read(cx).unwrap();
-                    ws.terms.get("b1").unwrap().pane.terminal().unwrap().scrollbar().unwrap().offset
+                    ws.terminals.get("b1").unwrap().pane.terminal().unwrap().scrollbar().unwrap().offset
                 };
                 let before = cx.read(viewport);
                 finger_scroll(cx, position, plain, Moved, 12.0, -3.0);
@@ -966,7 +966,7 @@ mod report_dispatch {
 
             workspace
                 .update(cx, |ws, _, _| {
-                    let mut term = ws.terms.present("b1").unwrap();
+                    let mut term = ws.terminals.present("b1").unwrap();
                     term.scroll_rows(-1);
                     term.refresh();
                 })
@@ -988,7 +988,7 @@ mod report_dispatch {
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
             let (selection, view) = workspace
                 .update(cx, |ws, _, _| {
-                    let mut term = ws.terms.present("b1").unwrap();
+                    let mut term = ws.terminals.present("b1").unwrap();
                     assert!(term.select_all());
                     (term.pane.selection_text().unwrap(), term.view_stamp().unwrap())
                 })
@@ -1006,7 +1006,7 @@ mod report_dispatch {
                     })],
                 );
                 let ws = workspace.read(cx).unwrap();
-                let term = ws.terms.get("b1").unwrap();
+                let term = ws.terminals.get("b1").unwrap();
                 assert_eq!(term.pane.selection_text().as_deref(), Some(selection.as_str()));
                 assert_eq!(term.view_stamp(), Some(view));
                 assert!(ws.surface.hovered_link.is_some());
@@ -1181,7 +1181,7 @@ mod report_dispatch {
                 let mods = Modifiers::default();
                 input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
                 let ws = workspace.read(cx).unwrap();
-                assert_eq!(ws.terms.get("b1").unwrap().pane.selection_text().as_deref(), Some("abcde"));
+                assert_eq!(ws.terminals.get("b1").unwrap().pane.selection_text().as_deref(), Some("abcde"));
                 assert!(ws.surface.drag.is_none());
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
 
@@ -1190,7 +1190,7 @@ mod report_dispatch {
                 let ws = workspace.read(cx).unwrap();
                 let painted = ws.surface.painted_grids["b1"];
                 assert_eq!(painted.fraction, 0.5);
-                assert!(painted.hit_cell(ws.terms.get("b1").unwrap(), start).is_some());
+                assert!(painted.hit_cell(ws.terminals.get("b1").unwrap(), start).is_some());
                 assert!(ws.test_writes.borrow().is_empty());
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
 
@@ -1199,7 +1199,7 @@ mod report_dispatch {
                         // Keep the paint to exercise the identity check rather than Open's paint invalidation.
                         let output = [b"history\r\n".repeat(20), b"uvwxyz\r\nend".to_vec()].concat();
                         install_test_mirror(ws, "b1", mouse_pane(&output));
-                        let mut replacement = ws.terms.present("b1").unwrap();
+                        let mut replacement = ws.terminals.present("b1").unwrap();
                         replacement.smooth_scroll(0.5);
                         replacement.refresh();
                         let stamp = replacement.view_stamp().unwrap();
@@ -1213,8 +1213,8 @@ mod report_dispatch {
                 input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
                 let ws = workspace.read(cx).unwrap();
                 assert!(ws.surface.drag.is_none());
-                assert!(ws.terms.get("b1").unwrap().pane.selection_text().is_none());
-                assert_eq!(ws.terms.get("b1").unwrap().view_stamp(), Some(replacement));
+                assert!(ws.terminals.get("b1").unwrap().pane.selection_text().is_none());
+                assert_eq!(ws.terminals.get("b1").unwrap().view_stamp(), Some(replacement));
                 assert!(ws.test_writes.borrow().is_empty());
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
 
@@ -1222,7 +1222,7 @@ mod report_dispatch {
                 draw(workspace, cx);
                 input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
                 let ws = workspace.read(cx).unwrap();
-                assert_eq!(ws.terms.get("b1").unwrap().pane.selection_text().as_deref(), Some("uvwxy"));
+                assert_eq!(ws.terminals.get("b1").unwrap().pane.selection_text().as_deref(), Some("uvwxy"));
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
             },
         );
@@ -1283,7 +1283,7 @@ mod report_dispatch {
                     let next = mouse_term(mode);
                     let snapshot = ghostty_vt::snapshot::encode(next.pane.terminal().unwrap()).unwrap();
                     replace_test_terminal_stream(ws, "b1", snapshot.to_vec());
-                    assert!(ws.terms.get("b1").unwrap().pane.mouse_tracking());
+                    assert!(ws.terminals.get("b1").unwrap().pane.mouse_tracking());
                     test_terminal_registration(ws, "b1")
                 })
                 .unwrap();
@@ -1371,7 +1371,12 @@ mod report_dispatch {
                     assert_reports(ws, ["\x1b[<1;3;1M", "\x1b[<1;6;1m"]);
                     assert!(ws.surface.drag.is_none());
                     assert!(
-                        ws.terms.get("b1").unwrap().pane.selection_text().is_some_and(|text| text.starts_with("abcde"))
+                        ws.terminals
+                            .get("b1")
+                            .unwrap()
+                            .pane
+                            .selection_text()
+                            .is_some_and(|text| text.starts_with("abcde"))
                     );
                 }
             },
@@ -1414,7 +1419,7 @@ mod report_dispatch {
                                     ws.settings.link_handling = mode;
                                     ws.surface.opened_link = None;
                                     if offset != 0 {
-                                        ws.terms.present("b1").unwrap().scroll_rows(offset);
+                                        ws.terminals.present("b1").unwrap().scroll_rows(offset);
                                     }
                                 })
                                 .unwrap();
@@ -1482,7 +1487,7 @@ mod report_dispatch {
                     assert!(matches!(&ws.surface.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
                     workspace
                         .update(cx, |ws, _, _| {
-                            let mut term = ws.terms.present("b1").unwrap();
+                            let mut term = ws.terminals.present("b1").unwrap();
                             term.smooth_scroll(1.75);
                             assert!(term.view_stamp().unwrap().fractional());
                         })
@@ -1522,7 +1527,7 @@ mod report_dispatch {
                     input(workspace, cx, [down(Left, start, modifiers), motion(end, Left, modifiers)]);
                     input(workspace, cx, [up(Left, end, modifiers)]);
                     let ws = workspace.read(cx).unwrap();
-                    let selected = ws.terms.get("b1").unwrap().pane.selection_text().unwrap();
+                    let selected = ws.terminals.get("b1").unwrap().pane.selection_text().unwrap();
                     assert!(selected.starts_with("abcd"));
                     assert_eq!(clipboard(cx), if auto_copy { selected.as_str() } else { "untouched" });
                     assert_eq!(ws.chip.as_ref().map(|chip| chip.at), (auto_copy && animation).then_some(end));
@@ -1610,13 +1615,15 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                         first_mouse: false,
                     };
                     let ended = |ws: &crate::workspace::Workspace| {
-                        ws.terms.get("b1").unwrap().resize_preview.episode.deadline(Instant::now()).is_none()
+                        ws.terminals.get("b1").unwrap().resize_preview.episode.deadline(Instant::now()).is_none()
                     };
 
                     assert!(drag_narrower(ws, &m, Instant::now()).projected);
                     ws.mouse_down(&press, window, cx);
                     assert!(ended(ws), "the press ends the preview");
-                    assert!(ws.surface.drag.is_none() && ws.terms.get("b1").unwrap().pane.selection_text().is_none());
+                    assert!(
+                        ws.surface.drag.is_none() && ws.terminals.get("b1").unwrap().pane.selection_text().is_none()
+                    );
                     assert!(ws.test_writes.borrow().is_empty());
 
                     // The second press of a double click lands on the
@@ -1634,7 +1641,7 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                         click_count: 2,
                     };
                     ws.mouse_up(&release, true, window, cx);
-                    assert!(ws.terms.get("b1").unwrap().pane.selection_text().is_none(), "no word was selected");
+                    assert!(ws.terminals.get("b1").unwrap().pane.selection_text().is_none(), "no word was selected");
 
                     assert!(drag_narrower(ws, &m, Instant::now()).projected);
                     for delta in [ScrollDelta::Lines(point(0.0, 0.0)), ScrollDelta::Pixels(point(px(0.0), px(0.0)))] {
@@ -1692,7 +1699,7 @@ fn an_xi_valuator_scroll_event_can_move_less_than_one_row() {
             workspace
                 .update(cx, |ws, _, _| {
                     install_test_mirror(ws, "pane", mouse_pane(b"one\r\ntwo\r\nthree\r\nfour"));
-                    let mut term = ws.terms.present("pane").unwrap();
+                    let mut term = ws.terminals.present("pane").unwrap();
                     let event = ScrollEvent {
                         position: point(px(18.0), px(19.0)),
                         delta: ScrollDelta::Lines(point(0.0, 0.125)),
@@ -1779,7 +1786,7 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                         );
                         assert_eq!(ws.surface.menu.take().and_then(|m| m.target).as_deref(), menu.then_some("b1"));
                         assert_eq!(
-                            ws.terms.get("b2").unwrap().pane.selection_text().as_deref(),
+                            ws.terminals.get("b2").unwrap().pane.selection_text().as_deref(),
                             menu.then_some(selection.as_str()),
                             "{button:?} shift={shift} must only clear the other pane's selection when not opening a menu",
                         );

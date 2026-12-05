@@ -73,7 +73,7 @@ impl MouseReports {
 
 impl Workspace {
     fn mouse_mode(&self, block: &str) -> Option<MouseMode> {
-        MouseMode::of_terminal(self.terms.get(block)?.pane.terminal()?)
+        MouseMode::of_terminal(self.terminals.get(block)?.pane.terminal()?)
     }
 
     pub(crate) fn press_terminal_mouse(&mut self, block: &str, bytes: Vec<u8>, unshifted: bool) -> Option<ReportPress> {

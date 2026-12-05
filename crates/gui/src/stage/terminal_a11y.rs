@@ -40,7 +40,7 @@ pub(super) fn observe_stage(ws: &Workspace, hits: &StageHits, window: &mut Windo
     let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     let tick = clock.tv_sec * 1_000_000_000 + clock.tv_nsec;
     for (block, _) in &hits.drawn {
-        let Some(term) = ws.terms.get(block) else { continue };
+        let Some(term) = ws.terminals.get(block) else { continue };
         let (generation, output) = term.a11y_generations();
         let cursor = term.a11y_cursor.as_ref();
         // No block IDs, text, input, or terminal objects reach the journal.

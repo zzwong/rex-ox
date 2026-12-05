@@ -806,7 +806,7 @@ impl Workspace {
                     self.leave_copy_mode(copy, cx);
                 }
                 self.reset_scrolling();
-                self.surface.copy = self.terms.present(&block).and_then(|mut t| t.enter_copy_mode(&block));
+                self.surface.copy = self.terminals.present(&block).and_then(|mut t| t.enter_copy_mode(&block));
                 cx.notify();
                 return;
             }
@@ -837,7 +837,7 @@ impl Workspace {
             }
             Command::SelectAll => {
                 let Some(block) = self.target_block() else { return };
-                if let Some(mut t) = self.terms.present(&block)
+                if let Some(mut t) = self.terminals.present(&block)
                     && t.select_all()
                 {
                     t.refresh();
@@ -849,7 +849,7 @@ impl Workspace {
             Command::PromptJump(back) => {
                 let Some(block) = self.target_block() else { return };
                 self.reset_pane_scroll(&block);
-                let Some(mut t) = self.terms.present(&block) else { return };
+                let Some(mut t) = self.terminals.present(&block) else { return };
                 if t.jump_prompt(back) {
                     t.refresh();
                 } else if t.pane.prompt_rows().is_empty() {
@@ -860,7 +860,7 @@ impl Workspace {
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(block) = self.target_block() else { return };
-                let Some(mut t) = self.terms.present(&block) else { return };
+                let Some(mut t) = self.terminals.present(&block) else { return };
                 let method = if cmd == Command::ClearTerminal { "clear" } else { "reset" };
                 t.clear_selection();
                 ("block.method", json!({"session_id": s, "block_id": block, "method": method, "args": {}}))
@@ -1057,7 +1057,7 @@ impl Workspace {
             Command::ScrollPage(up) | Command::ScrollEdge(up) => {
                 let Some(block) = self.target_block() else { return };
                 self.reset_pane_scroll(&block);
-                let Some(mut t) = self.terms.present(&block) else { return };
+                let Some(mut t) = self.terminals.present(&block) else { return };
                 if matches!(cmd, Command::ScrollPage(_)) {
                     t.scroll_page(up);
                 } else {

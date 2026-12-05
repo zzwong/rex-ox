@@ -57,7 +57,7 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
     if drawn != block || ws.settings.smooth_terminal_resizing {
         return None;
     }
-    let term = ws.terms.get(block)?;
+    let term = ws.terminals.get(block)?;
     let frame = &term.frame;
     let scroll = term.pane.terminal()?.scrollbar().ok()?;
     if term.a11y_cursor.as_ref().is_none_or(|c| c.password)

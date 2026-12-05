@@ -38,7 +38,7 @@ impl Workspace {
         cell: (u32, u32),
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.terms.get(block).is_some_and(|t| t.pane.ready() && t.requested.is_some()) {
+        if !self.terminals.get(block).is_some_and(|t| t.pane.ready() && t.requested.is_some()) {
             return false;
         }
         self.want_size(block, cols, rows, cell, true, cx);
@@ -124,11 +124,11 @@ mod tests {
 
     fn install_sized_mirror(ws: &mut Workspace, block: &str, grid: (u16, u16), ready: bool) {
         let pane = if ready { ready_pane(grid) } else { Pane::new(0).unwrap() };
-        ws.terms.install_sized_fixture(block, pane, grid);
+        ws.terminals.install_sized_fixture(block, pane, grid);
     }
 
     fn requested(ws: &Workspace, block: &str) -> Option<(u16, u16)> {
-        ws.terms.get(block).unwrap().requested
+        ws.terminals.get(block).unwrap().requested
     }
 
     enum ResizeFixture {

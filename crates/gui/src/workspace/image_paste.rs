@@ -449,7 +449,7 @@ impl Workspace {
     }
 
     fn bracketed_paste(&self, target: &PasteTarget) -> bool {
-        self.terms.get(&target.block).is_some_and(|term| term.pane.bracketed_paste())
+        self.terminals.get(&target.block).is_some_and(|term| term.pane.bracketed_paste())
     }
 
     fn reserve_pane_paste(

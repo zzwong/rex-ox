@@ -1,4 +1,4 @@
-//! The one owner of the window's terminal inbox and the followers that feed it.
+//! The window's terminal inbox, installed followers, mirrors and errors.
 //!
 //! The inbox is the queue the window's data pump reads. Its generation changes
 //! only when the window starts a new inbox, after a fresh server client or a
@@ -9,19 +9,27 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rex_core::stream::DataMsg;
+use rex_core::{pane::Pane, stream::DataMsg};
+use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 
 use super::{InstallId, StreamData};
-use crate::workspace::connection_receipt::StreamBinding;
+use crate::{
+    term::{PresentedTerm, Term},
+    workspace::connection_receipt::StreamBinding,
+};
 
 /// The generation of a new inbox and the receiver the window's pump reads.
 pub(in crate::workspace) type Inbox = (u64, mpsc::UnboundedReceiver<StreamData>);
 
-pub(in crate::workspace) struct TerminalStreams {
+pub(crate) struct TerminalStreams {
     /// One follower per followed block. An entry means installed, even after
     /// its stream ends, so the error shows instead of a reconnect loop.
     streams: HashMap<String, InstalledStream>,
+    /// A new follower doesn't have a mirror until Open; a retained mirror
+    /// can outlive its follower while the window reattaches.
+    terms: HashMap<String, Term>,
+    term_errors: HashMap<String, String>,
     /// Blocks the server closed, which must not get a new follower from a
     /// frame drawn before the view without them arrives. Kept apart from
     /// `streams` because these blocks have no follower.
@@ -69,11 +77,119 @@ impl FollowerHandle {
     }
 }
 
+/// A successful Open, installed after the root forgets the old Find/Copy pins.
+#[must_use]
+pub(super) struct PreparedOpen {
+    block: String,
+    term: Term,
+}
+
+impl PreparedOpen {
+    pub(super) fn block(&self) -> &str {
+        &self.block
+    }
+}
+
 impl TerminalStreams {
     pub(in crate::workspace) fn new() -> (Self, Inbox) {
         let (inbox, rx) = mpsc::unbounded_channel();
-        let streams = Self { streams: HashMap::new(), closed: HashSet::new(), generation: 0, inbox };
+        let streams = Self {
+            streams: HashMap::new(),
+            terms: HashMap::new(),
+            term_errors: HashMap::new(),
+            closed: HashSet::new(),
+            generation: 0,
+            inbox,
+        };
         (streams, (0, rx))
+    }
+
+    pub(crate) fn get(&self, block: &str) -> Option<&Term> {
+        self.terms.get(block)
+    }
+
+    pub(crate) fn contains(&self, block: &str) -> bool {
+        self.terms.contains_key(block)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Term)> {
+        self.terms.iter()
+    }
+
+    /// One mirror, lent for presentation only.
+    pub(crate) fn present(&mut self, block: &str) -> Option<PresentedTerm<'_>> {
+        self.terms.get_mut(block).map(PresentedTerm::new)
+    }
+
+    /// Every mirror, lent for presentation only, in no particular order.
+    pub(crate) fn present_each(&mut self) -> impl Iterator<Item = (&str, PresentedTerm<'_>)> {
+        self.terms.iter_mut().map(|(block, term)| (block.as_str(), PresentedTerm::new(term)))
+    }
+
+    pub(in crate::workspace) fn error(&self, block: &str) -> Option<&str> {
+        self.term_errors.get(block).map(String::as_str)
+    }
+
+    /// Prepare and install in one foreground turn, with presentation cleanup in between.
+    pub(super) fn prepare_open(&mut self, block: String, nonce: u64, theme: &Value) -> Option<PreparedOpen> {
+        self.stage_open(block, Pane::new(nonce), theme)
+    }
+
+    fn stage_open(&mut self, block: String, pane: anyhow::Result<Pane>, theme: &Value) -> Option<PreparedOpen> {
+        match pane {
+            Ok(pane) => {
+                self.term_errors.remove(&block);
+                let requested = self.get(&block).and_then(|old| old.requested);
+                let mut term = Term::new(pane);
+                term.set_theme(theme);
+                // A fresh snapshot is still of the same PTY at the requested size.
+                term.requested = requested;
+                Some(PreparedOpen { block, term })
+            }
+            Err(err) => {
+                self.term_errors.insert(block, format!("{err:#}"));
+                None
+            }
+        }
+    }
+
+    pub(super) fn install_open(&mut self, open: PreparedOpen) {
+        self.terms.insert(open.block, open.term);
+    }
+
+    pub(super) fn feed_chunk(&mut self, block: &str, bytes: &[u8]) {
+        let Some(term) = self.terms.get_mut(block) else { return };
+        #[cfg(feature = "terminal-bench")]
+        let timer = crate::terminal_bench::Phase::Feed.start();
+        term.pane.feed(bytes);
+        term.after_output();
+        #[cfg(feature = "terminal-bench")]
+        drop(timer);
+        if !term.pane.ready()
+            && let Some(error) = &term.pane.error
+        {
+            self.term_errors.entry(block.to_owned()).or_insert_with(|| error.clone());
+        }
+    }
+
+    pub(super) fn ended(&mut self, block: String, why: String) {
+        let snapshot_error = self.get(&block).filter(|t| !t.pane.ready()).and_then(|t| t.pane.error.as_ref());
+        // A rejected snapshot explains the blank pane better than the stream ending.
+        if snapshot_error.is_none() || self.term_errors.get(&block) != snapshot_error {
+            self.term_errors.insert(block, why);
+        }
+    }
+
+    pub(super) fn mark_requested(&mut self, block: &str, grid: (u16, u16)) {
+        if let Some(term) = self.terms.get_mut(block) {
+            term.requested = Some(grid);
+        }
+    }
+
+    pub(in crate::workspace) fn reset_requested(&mut self) {
+        for term in self.terms.values_mut() {
+            term.requested = None;
+        }
     }
 
     #[cfg(any(test, feature = "terminal-a11y-viewport-lab"))]
@@ -131,9 +247,9 @@ impl TerminalStreams {
         true
     }
 
-    /// Drops `block`'s follower and its receipt binding, for a repair or a
-    /// close. Output it already queued stops matching any installation.
-    pub(in crate::workspace) fn retire(&mut self, block: &str) -> bool {
+    /// Drops just the registration and its receipt. Repair keeps the mirror
+    /// and error until the replacement opens; control close forgets them first.
+    pub(in crate::workspace) fn retire_follower(&mut self, block: &str) -> bool {
         self.streams.remove(block).is_some()
     }
 
@@ -144,32 +260,59 @@ impl TerminalStreams {
         self.closed.insert(block.to_owned());
     }
 
-    /// Keeps the followers of terminals in the view, in every tab. Closed
-    /// blocks stay suppressed: only a new inbox lifts that.
+    /// A control close removes the local picture before forgetting activity
+    /// and gestures, which still precede retirement of the follower.
+    pub(in crate::workspace) fn forget_closed_mirror(&mut self, block: &str) {
+        debug_assert!(self.is_suppressed(block));
+        self.terms.remove(block);
+        self.term_errors.remove(block);
+    }
+
+    /// Keeps terminals in every tab of the view. Closed blocks stay
+    /// suppressed: only a new inbox lifts that.
     pub(in crate::workspace) fn retain_in_view(&mut self, alive: &HashSet<&str>) {
         self.streams.retain(|b, _| alive.contains(b.as_str()));
+        self.terms.retain(|b, _| alive.contains(b.as_str()));
+        self.term_errors.retain(|b, _| alive.contains(b.as_str()));
     }
 
-    /// Drops every follower and keeps the inbox, as when the window lets go
-    /// of its connection.
-    pub(in crate::workspace) fn retire_all(&mut self) {
+    /// Stop following and drop the local picture, without changing the inbox
+    /// or the close fence. There is no installation to accept queued output.
+    pub(in crate::workspace) fn disconnect_here(&mut self) {
+        self.release_terminals();
+    }
+
+    /// Release the old session's terminals before clearing interaction state
+    /// and starting the new session's inbox.
+    pub(in crate::workspace) fn retire_for_switch(&mut self) {
+        self.release_terminals();
+    }
+
+    fn release_terminals(&mut self) {
         self.streams.clear();
+        self.terms.clear();
+        self.term_errors.clear();
     }
 
-    /// A new server client knows nothing of this one's followers or closes.
+    /// A new client knows nothing of the old followers, closes or errors,
+    /// but the last picture stays while the window reattaches.
     pub(in crate::workspace) fn fresh_client(&mut self) -> Inbox {
-        self.renew()
-    }
-
-    /// Another session, or the same one restored, starts from a new inbox
-    /// with no followers or closed blocks.
-    pub(in crate::workspace) fn renew_for_switch(&mut self) -> Inbox {
-        self.renew()
-    }
-
-    fn renew(&mut self) -> Inbox {
         self.closed.clear();
         self.streams.clear();
+        let inbox = self.rotate_inbox();
+        self.term_errors.clear();
+        inbox
+    }
+
+    /// The old session has already retired. A new inbox also lets a restored
+    /// session follow its previously closed blocks again.
+    pub(in crate::workspace) fn renew_for_switch(&mut self) -> Inbox {
+        debug_assert!(self.streams.is_empty() && self.terms.is_empty() && self.term_errors.is_empty());
+        self.closed.clear();
+        self.rotate_inbox()
+    }
+
+    fn rotate_inbox(&mut self) -> Inbox {
         self.generation += 1;
         let (inbox, rx) = mpsc::unbounded_channel();
         self.inbox = inbox;
@@ -229,6 +372,20 @@ impl TerminalStreams {
         self.generation
     }
 
+    pub(crate) fn install_fixture(&mut self, block: &str, pane: Pane) {
+        self.terms.insert(block.to_owned(), Term::new(pane));
+    }
+
+    pub(in crate::workspace) fn install_sized_fixture(&mut self, block: &str, pane: Pane, requested: (u16, u16)) {
+        self.install_fixture(block, pane);
+        self.mark_requested(block, requested);
+    }
+
+    /// Lets a fixture change the local encoder before workspace recovery sees it.
+    pub(crate) fn feed_fixture_locally(&mut self, block: &str, bytes: &[u8]) {
+        self.terms.get_mut(block).expect("fixture mirror installed").pane.feed_local(bytes);
+    }
+
     /// Lets a fixture reuse closed blocks in its next case without a new inbox.
     pub(in crate::workspace) fn lift_test_tombstones(&mut self) {
         self.closed.clear();
@@ -239,7 +396,8 @@ impl TerminalStreams {
 mod tests {
     use std::{cell::Cell, collections::HashSet};
 
-    use rex_core::stream::DataMsg;
+    use rex_core::{pane::Pane, stream::DataMsg};
+    use serde_json::Value;
     use tokio::sync::{mpsc, watch};
 
     use super::{Follower, Started, StreamBinding, StreamData, TerminalStreams};
@@ -294,13 +452,15 @@ mod tests {
         streams.control_closed("a");
         assert!(streams.is_suppressed("a"));
         assert!(streams.follows("a"), "the root retires the follower after the block's other resources");
-        assert!(streams.retire("a"));
+        streams.forget_closed_mirror("a");
+        assert!(streams.retire_follower("a"));
         assert!(start(&mut streams, "a").is_none());
         streams.retain_in_view(&HashSet::from(["a"]));
         assert!(start(&mut streams, "a").is_none(), "a view does not lift the tombstone");
-        streams.retire_all();
+        streams.disconnect_here();
         assert!(streams.is_suppressed("a"), "nor does letting go of the connection");
 
+        streams.retire_for_switch();
         let (generation, _rx) = streams.renew_for_switch();
         assert!(!streams.is_suppressed("a"));
         assert!(streams.accepts_inbox(generation));
@@ -327,7 +487,7 @@ mod tests {
         old(chunk("a")).unwrap();
         let handle = streams.repair_handle("a").unwrap();
         assert!(streams.holds("a", &handle));
-        assert!(streams.retire("a"));
+        assert!(streams.retire_follower("a"));
         let (_cancel, new) = start(&mut streams, "a").unwrap();
         assert!(!streams.holds("a", &handle), "a stale repair can't name the replacement");
         old(chunk("a")).unwrap();
@@ -344,7 +504,12 @@ mod tests {
             for message in [DataMsg::Open { block: "a".into(), nonce: 1 }, chunk("a")] {
                 old(message).unwrap();
             }
-            let (generation, mut rx) = if fresh { streams.fresh_client() } else { streams.renew_for_switch() };
+            let (generation, mut rx) = if fresh {
+                streams.fresh_client()
+            } else {
+                streams.retire_for_switch();
+                streams.renew_for_switch()
+            };
             assert_eq!(generation, first + 1);
             assert!(!streams.accepts_inbox(first) && streams.accepts_inbox(generation));
             assert_eq!(streams.installed_count(), 0);
@@ -354,6 +519,73 @@ mod tests {
             assert!(received(&mut old_rx).iter().all(|d| !streams.sent_by_installed(d)), "fresh: {fresh}");
             assert!(received(&mut rx).iter().all(|d| streams.sent_by_installed(d)), "fresh: {fresh}");
         }
+    }
+
+    #[test]
+    fn open_failure_keeps_the_old_mirror_and_only_a_recorded_rejection_outlives_close() {
+        let (mut streams, _) = TerminalStreams::new();
+        let block = "pane";
+        let theme = &Value::Null;
+        let open = streams.prepare_open(block.into(), 1, theme).unwrap();
+        streams.install_open(open);
+        streams.mark_requested(block, (90, 32));
+        streams.feed_chunk(block, b"not a snapshot");
+        let snapshot_error = streams.error(block).unwrap().to_owned();
+        assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
+        streams.ended(block.into(), "stream ended".into());
+        assert_eq!(streams.error(block), Some(snapshot_error.as_str()));
+
+        let failed = streams.stage_open(block.into(), Err(anyhow::anyhow!("allocation failed")), theme);
+        assert!(failed.is_none());
+        assert_eq!(streams.error(block), Some("allocation failed"));
+        let old = streams.get(block).unwrap();
+        assert_eq!(old.pane.error.as_deref(), Some(snapshot_error.as_str()));
+        assert_eq!(old.requested, Some((90, 32)));
+        streams.feed_chunk(block, b"still corrupt");
+        assert_eq!(streams.error(block), Some("allocation failed"));
+        streams.ended(block.into(), "stream ended".into());
+        assert_eq!(streams.error(block), Some("stream ended"));
+
+        let ready_to_install = streams.prepare_open(block.into(), 3, theme).unwrap();
+        assert_eq!(streams.error(block), None);
+        assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
+        streams.install_open(ready_to_install);
+        let new = streams.get(block).unwrap();
+        assert_eq!(new.requested, Some((90, 32)));
+        assert!(new.pane.error.is_none());
+    }
+
+    #[test]
+    fn repair_close_view_removal_and_disconnect_release_different_resources() {
+        let (mut streams, (generation, _rx)) = TerminalStreams::new();
+        let [first, hidden, removed] = ["closed", "hidden", "removed"].map(|block| {
+            let (cancel, _sink) = start(&mut streams, block).unwrap();
+            streams.install_fixture(block, Pane::new(0).unwrap());
+            streams.ended(block.into(), "stream ended".into());
+            cancel
+        });
+        assert!(streams.retire_follower("closed"));
+        assert!(first.has_changed().is_err());
+        assert!(streams.contains("closed") && streams.error("closed").is_some());
+        let (closed, _) = start(&mut streams, "closed").unwrap();
+        for first in [true, false] {
+            streams.control_closed("closed");
+            streams.forget_closed_mirror("closed");
+            assert!(streams.error("closed").is_none() && !streams.contains("closed"));
+            assert_eq!(closed.has_changed().is_ok(), first);
+            assert_eq!(streams.retire_follower("closed"), first);
+            assert!(closed.has_changed().is_err());
+            assert!(start(&mut streams, "closed").is_none());
+        }
+        streams.retain_in_view(&HashSet::from(["hidden"]));
+        assert!(streams.contains("hidden") && streams.follows("hidden") && streams.error("hidden").is_some());
+        assert!(!streams.contains("removed") && !streams.follows("removed") && streams.error("removed").is_none());
+        assert!(removed.has_changed().is_err() && hidden.has_changed().is_ok());
+        streams.disconnect_here();
+        assert!(!streams.contains("hidden") && !streams.follows("hidden") && streams.error("hidden").is_none());
+        assert!(hidden.has_changed().is_err());
+        assert!(streams.is_suppressed("closed"));
+        assert!(streams.accepts_inbox(generation));
     }
 
     #[test]
@@ -369,7 +601,7 @@ mod tests {
         assert_eq!(bound, 2, "one binding per installation, however much output is queued");
 
         let repair = streams.repair_handle("a").unwrap();
-        assert!(streams.retire("a"));
+        assert!(streams.retire_follower("a"));
         assert!(cancelled.has_changed().is_ok(), "a pending repair keeps the follower until it's answered");
         drop(repair);
         assert!(cancelled.has_changed().is_err(), "dropping the last holder cancels the follower");

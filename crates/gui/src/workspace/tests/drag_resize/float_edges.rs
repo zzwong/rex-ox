@@ -25,7 +25,7 @@ fn set_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) {
     term.vt_write(bytes);
     let snapshot = ghostty_vt::snapshot::encode(&term).unwrap();
     replace_test_terminal_stream(ws, block, snapshot.to_vec());
-    assert!(ws.terms.get(block).unwrap().pane.ready());
+    assert!(ws.terminals.get(block).unwrap().pane.ready());
 }
 
 fn set_floats(ws: &mut Workspace) {
@@ -159,7 +159,7 @@ fn the_top_float_owns_selection_and_mouse_reports_even_when_crossing_a_resize_ed
             workspace
                 .update(cx, |ws, _, _| {
                     set_terminal(ws, "front-top", b"\x1b[?1002h\x1b[?1006h");
-                    assert!(ws.terms.get("front-top").unwrap().pane.mouse_tracking());
+                    assert!(ws.terminals.get("front-top").unwrap().pane.mouse_tracking());
                 })
                 .unwrap();
             draw(workspace, cx);
@@ -463,7 +463,7 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
             let initial = ws.painted_bounds("front-top").unwrap();
-            let (cols, rows) = ws.terms["front-top"].requested.expect("initial draw sized the mirror");
+            let (cols, rows) = ws.terminals.get("front-top").unwrap().requested.expect("initial draw sized the mirror");
             rt.block_on(async {
                 let take = request(
                     &mut peer,

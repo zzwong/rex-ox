@@ -54,14 +54,14 @@ fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
                 let snapshot = test_terminal_snapshot(20, 3, b"a line long enough to wrap\r\n$ ");
                 replace_test_terminal_stream(ws, "b1", snapshot);
                 feed_test_terminal(ws, "b1", b"marker");
-                (test_terminal_registration(ws, "b1"), ws.terms["b1"].view_stamp().unwrap())
+                (test_terminal_registration(ws, "b1"), ws.terminals.get("b1").unwrap().view_stamp().unwrap())
             })
             .unwrap();
         draw(cx);
         let text = workspace
             .update(cx, |ws, _, _| {
                 assert!(ws.surface.painted.iter().any(|(block, _)| block == "b1"), "the fixture draws its pane");
-                let t = &ws.terms["b1"];
+                let t = ws.terminals.get("b1").unwrap();
                 assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "draw keeps the mirror's identity");
                 let text = frame_text(t);
                 // Spans leave out blank cells.
@@ -72,7 +72,7 @@ fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
         draw(cx);
         workspace
             .update(cx, |ws, _, _| {
-                let t = &ws.terms["b1"];
+                let t = ws.terminals.get("b1").unwrap();
                 assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "redraw keeps the mirror's identity");
                 assert_eq!(frame_text(t), text, "another frame keeps the mirror's text");
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
@@ -81,7 +81,7 @@ fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
                 ws.surface.metrics = Some(m.clone());
                 let narrower = drag_narrower(ws, &m, Instant::now());
                 assert!(narrower.projected, "the narrower pane draws a preview");
-                let t = &ws.terms["b1"];
+                let t = ws.terminals.get("b1").unwrap();
                 assert!(t.resize_preview.term().is_some_and(|p| p.frame.cols < 20));
                 assert!(t.pane.ready());
                 assert_eq!(t.frame.cols, 20, "the preview reflows a copy, never the mirror");
@@ -109,7 +109,7 @@ fn a_new_open_still_clears_find_copy_and_painted_pins() {
                 assert!(ws.surface.painted_grids.contains_key("b1"));
 
                 ws.command_on("b1", crate::workspace::Command::CopyMode, window, cx);
-                let pane = &ws.terms["b1"].pane;
+                let pane = &ws.terminals.get("b1").unwrap().pane;
                 ws.surface.copy.as_mut().unwrap().search_for("needle", false, pane);
                 assert!(ws.surface.copy.as_ref().unwrap().hits().is_some());
                 ws.surface.last_find = "needle".into();
@@ -121,7 +121,7 @@ fn a_new_open_still_clears_find_copy_and_painted_pins() {
                 let f = ws.surface.find.as_ref().unwrap();
                 assert!(f.hits.is_empty() && f.total == 0, "Find lets go of the old grid");
                 assert!(ws.surface.copy.as_ref().unwrap().hits().is_none(), "copy mode lets go of the old grid");
-                assert!(ws.terms["b1"].pane.ready());
+                assert!(ws.terminals.get("b1").unwrap().pane.ready());
             })
             .unwrap();
     });
@@ -271,7 +271,7 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
                         }
                     }
                     let preview_cols = |ws: &crate::workspace::Workspace, block: &str| {
-                        ws.terms[block].resize_preview.term().unwrap().frame.cols
+                        ws.terminals.get(block).unwrap().resize_preview.term().unwrap().frame.cols
                     };
                     let old = preview_cols(ws, "b1");
                     let targets: Vec<_> = ws
@@ -317,13 +317,13 @@ fn with_the_setting_off_a_resized_pane_draws_its_mirror_as_before() {
                     let now = Instant::now();
                     let on = drag_narrower(ws, &m, now);
                     assert!(on.projected);
-                    let preview = ws.terms["b1"].resize_preview.term().unwrap();
+                    let preview = ws.terminals.get("b1").unwrap().resize_preview.term().unwrap();
                     assert_eq!(on.clip.size.width, px(8.0 * f32::from(preview.frame.cols)));
                     assert!(on.stamp.is_none() && on.link_view.is_none());
 
                     ws.settings.smooth_terminal_resizing = false;
                     let off = drag_narrower(ws, &m, now);
-                    let t = &ws.terms["b1"];
+                    let t = ws.terminals.get("b1").unwrap();
                     assert!(!off.projected);
                     assert!(t.resize_preview.term().is_none(), "turning it off drops the preview");
                     // The view is the mirror's, as it is with no preview at all.
