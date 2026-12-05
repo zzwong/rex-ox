@@ -180,7 +180,7 @@ async fn input_follows_the_painted_history_landing_when_a_peer_moves_focus() {
         assert_eq!(key["payload"]["key"]["text"], "x");
         peer.answer(&key, json!({})).await;
 
-        app.paste("paste".into());
+        app.paste("paste".into(), app.display.target().connection());
         let paste = peer.next().await;
         assert_eq!(paste["method"], "block.method");
         assert_eq!(paste["payload"]["method"], "write");

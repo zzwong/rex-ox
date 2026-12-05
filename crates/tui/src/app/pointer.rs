@@ -8,7 +8,7 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use super::{App, AppMsg, Drag, Rect, pane_point, read_view};
+use super::{App, AppMsg, Drag, PASTE_NOT_SENT, Rect, pane_point, read_view};
 
 #[cfg(test)]
 mod tests;
@@ -550,15 +550,21 @@ impl App {
         }
     }
 
-    pub(super) fn paste(&mut self, text: String) {
-        if self.navigation.holds_input() {
-            return;
-        }
-        if !self.accepts(self.attachment.generation()) {
-            self.status = Some("Paste was dropped while the Rex server was disconnected".into());
+    pub(super) fn paste(&mut self, text: String, connection: Option<u64>) {
+        let Some(connection) = connection.filter(|&c| self.display.displayed() == Some(c) && self.accepts(c)) else {
+            self.status = Some(if self.current_input_view().is_none() {
+                "Paste was dropped while the Rex server was disconnected".into()
+            } else {
+                PASTE_NOT_SENT.into()
+            });
             self.dirty = true;
             return;
+        };
+        if self.status.as_deref() == Some(PASTE_NOT_SENT) {
+            self.status = None;
+            self.dirty = true;
         }
+        self.follow_focused();
         let Some(block) = self.terminal_input_block() else { return };
         let bracketed = self.terminals.pane(&block).is_some_and(rex_core::pane::Pane::bracketed_paste);
         let pending = self.pending_pointer_focus().is_some();
@@ -575,19 +581,14 @@ impl App {
         if !self.order_after_pastes(&block) {
             return;
         }
-        let Some(mut slot) = self.input.reserve_paste_on_connection(
-            self.attachment.generation(),
-            self.attachment.session(),
-            &block,
-            bracketed,
-        ) else {
+        let Some(mut slot) =
+            self.input.reserve_paste_on_connection(connection, self.attachment.session(), &block, bracketed)
+        else {
             return;
         };
         let done = slot.completion();
         let id = self.pointer.next_id();
-        self.pointer
-            .pastes
-            .insert(id, PasteOrder { block, connection: self.attachment.generation(), other_panes: HashMap::new() });
+        self.pointer.pastes.insert(id, PasteOrder { block, connection, other_panes: HashMap::new() });
         let tx = self.msg_tx.clone();
         self.tasks.spawn(async move {
             let _ = done.await;

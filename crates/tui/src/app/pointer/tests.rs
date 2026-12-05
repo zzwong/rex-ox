@@ -42,6 +42,8 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
     let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (81, 20), data_tx, msg_tx);
     let inbox = Inbox { data, messages };
     app.placement = place_window(app.active_window().unwrap(), app.pane_area());
+    app.display.frame_drawn(Some(1), 1);
+    app.display.publish_target(InputTarget::Pane(Some(1))).unwrap();
     for block in ["left", "right"] {
         let stream = install_fixture_stream(&mut app, block);
         open_snapshot(&mut app, stream, block, &terminal());
@@ -53,7 +55,7 @@ async fn fixture() -> (App, Inbox, Peer, TcpListener, mpsc::UnboundedReceiver<co
 fn input(app: &mut App, event: Event) {
     app.on_input(Received {
         workspace: app.display.workspace(),
-        target: InputTarget::default(),
+        target: app.display.target(),
         input: Input::Event(event),
     });
 }

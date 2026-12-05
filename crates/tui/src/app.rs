@@ -92,6 +92,7 @@ const CONNECTION_CHANGED: &str = "Connection changed; check the session and try 
 const SESSION_NOT_REOPENED: &str = "Could not reopen the session.";
 const KEY_SESSION_NOT_REOPENED: &str = "Key not sent. Session unavailable.";
 const KEY_INPUT_RESTORED: &str = "Key not sent. You can type again.";
+const PASTE_NOT_SENT: &str = "Paste not sent. The connection changed. Paste again.";
 const KEY_UNCONFIRMED_SHORT: &str = "Key outcome uncertain. Check the pane.";
 const SESSION_NOT_OPENED: &str = "Could not open the session. Check the session list.";
 const TARGET_NOT_OPENED: &str = "Could not confirm the target. Reopen the picker to check.";
@@ -1059,8 +1060,7 @@ impl App {
                     panel.paste(&text);
                     self.dirty = true;
                 } else if self.overlay.is_none() {
-                    self.follow_focused();
-                    self.paste(text);
+                    self.paste(text, received.target.connection());
                 }
             }
             Event::Mouse(m) if self.host_picker.is_none() && self.overlay.is_none() && self.copy_mode.is_none() => {
@@ -3036,6 +3036,7 @@ impl App {
                     | closing::UNDO_UNCONFIRMED
                     | KEY_NOT_SENT
                     | KEY_UNCONFIRMED
+                    | PASTE_NOT_SENT
             )
         };
         let status = match self.status.as_deref() {
@@ -3430,6 +3431,8 @@ mod shell_source_tests;
 #[cfg(test)]
 pub(crate) mod test_peer;
 
+#[cfg(test)]
+mod paste_reconnect_tests;
 #[cfg(test)]
 mod resize_resume_tests;
 

@@ -127,6 +127,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- rex-tui drops a queued paste rather than sending it to a different pane after a reconnect. The status line tells you to paste again.
 - Accented letters and emoji stay intact in rex-tui’s file transfer paths and filters. Press Backspace once to remove a whole character there or in a name field.
 - Composed text stays intact when you name a window or session in rex-tui, including when you create a session.
 - Opening a dialog in rex-tui ends a text selection or divider drag immediately, so the pane stops scrolling behind the dialog.
