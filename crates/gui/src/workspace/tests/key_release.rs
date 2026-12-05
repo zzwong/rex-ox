@@ -21,7 +21,7 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
             for block in ["b1", "b2"] {
                 let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                 terminal.vt_write(b"\x1b[>11u");
-                ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                install_test_mirror(ws, block, Pane::for_terminal(terminal).unwrap());
             }
             ws.surface.focus.focus(window, cx);
         })

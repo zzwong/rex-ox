@@ -8,13 +8,11 @@ use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::{
-    term::Term,
-    workspace::{
-        Msg,
-        tests::{
-            TestPeer, accept_test_peer, connect_test_peer, feed_test_terminal, focused_pane_view, with_test_workspace,
-        },
+use crate::workspace::{
+    Msg,
+    tests::{
+        TestPeer, accept_test_peer, connect_test_peer, feed_test_terminal, focused_pane_view, install_test_mirror,
+        with_test_workspace,
     },
 };
 
@@ -92,7 +90,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                         terminal.vt_write(b"\x1b[?1016h");
                     }
                     terminal.vt_write(b"\x1b[?1006h");
-                    ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, block, Pane::for_terminal(terminal).unwrap());
                     ws.terminals.install_test_follower(block);
                 }
                 ws.press_terminal_mouse("b1", PRESS.to_vec(), false).unwrap()
@@ -185,7 +183,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                         (after == AfterReconnect::PendingPaste).then(|| ws.focus_order.track_pane_input(connection));
                     if after == AfterReconnect::MirrorFormatChanged {
                         // Resetting an already clear flag still changes the encoder's format.
-                        ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1005l");
+                        ws.terms.feed_fixture_locally("b1", b"\x1b[?1005l");
                     }
                     if matches!(after, AfterReconnect::Busy | AfterReconnect::BusyRefused) {
                         ws.input.as_ref().unwrap().write("s", "b1", b"earlier input");
@@ -258,7 +256,7 @@ fn a_live_release_waiting_for_its_press_survives_a_mode_change() {
                     crate::workspace::tests::bootstrap_test_display(ws, "s", ctl.connection());
                     let mut terminal = Terminal::new(Options::default()).unwrap();
                     terminal.vt_write(b"\x1b[?1000h\x1b[?1006h");
-                    ws.terms.insert("b1".into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, "b1", Pane::for_terminal(terminal).unwrap());
                     let press = ws.press_terminal_mouse("b1", PRESS.to_vec(), false).unwrap();
                     ws.release_terminal_mouse("b1", press, RELEASE.to_vec());
                     feed_test_terminal(ws, "b1", b"\x1b[?1000l\x1b[?1002h");

@@ -11,10 +11,11 @@ use crate::{
     stage::{
         GridView,
         tests::{
-            box_at, drag_narrower, mouse_term, painted_view, preview_view, preview_workspace,
+            box_at, drag_narrower, mouse_pane, mouse_term, painted_view, preview_view, preview_workspace,
             preview_workspace_with_view,
         },
     },
+    workspace::tests::{feed_test_terminal, install_test_mirror},
 };
 
 #[test]
@@ -156,15 +157,17 @@ fn local_wheel_uses_the_platforms_three_rows_per_notch() {
                     for smooth in [false, true] {
                         ws.settings.smooth_scrolling = smooth;
                         ws.scroll(&event(0.0, 3.0), cx);
-                        let t = &ws.terms["b1"];
-                        assert_eq!(t.pane.scrolled().map(|(rows, _)| rows), Some(3));
+                        let offset = |ws: &crate::workspace::Workspace| {
+                            ws.terms.get("b1").unwrap().pane.scrolled().map(|(rows, _)| rows)
+                        };
+                        assert_eq!(offset(ws), Some(3));
                         ws.scroll(&event(3.0, 0.0), cx);
-                        assert_eq!(ws.terms["b1"].pane.scrolled().map(|(rows, _)| rows), Some(3));
+                        assert_eq!(offset(ws), Some(3));
                         ws.scroll(&event(0.0, -3.0), cx);
-                        assert!(ws.terms["b1"].pane.scrolled().is_none());
+                        assert_eq!(offset(ws), None);
                         assert!(ws.test_writes.borrow().is_empty());
                     }
-                    ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1049h\x1b[?1007h");
+                    ws.terms.feed_fixture_locally("b1", b"\x1b[?1049h\x1b[?1007h");
                     ws.scroll(&event(3.0, 0.0), cx);
                     ws.scroll(&event(0.0, 3.0), cx);
                     ws.scroll(&event(0.0, -3.0), cx);
@@ -196,7 +199,7 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
                     blocks.push(second);
                     let m = preview_workspace_with_view(ws, track, view);
                     ws.settings.smooth_scrolling = false;
-                    ws.terms.insert("b2".into(), mouse_term(track));
+                    install_test_mirror(ws, "b2", mouse_pane(track));
                     ws.surface.painted = vec![
                         ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
                         ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
@@ -227,11 +230,11 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
                     );
 
                     ws.scroll(&scroll(first, 6.0, 15.0), cx);
-                    ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1000l\x1b[?1006l");
+                    ws.terms.feed_fixture_locally("b1", b"\x1b[?1000l\x1b[?1006l");
                     ws.scroll(&scroll(first, 0.0, 2.5), cx);
                     assert_eq!(ws.surface.scroll_rows["b1"].pending, 0.125);
                     assert!(ws.test_writes.borrow().is_empty());
-                    ws.terms.get_mut("b1").unwrap().pane.feed_local(track);
+                    ws.terms.feed_fixture_locally("b1", track);
                     ws.scroll(&scroll(first, 2.0, 5.0), cx);
                     assert!(ws.test_writes.borrow().is_empty());
                     ws.scroll(&scroll(first, 6.0, 15.0), cx);
@@ -674,7 +677,8 @@ mod report_dispatch {
     use crate::workspace::{
         Command, Drag, Workspace,
         tests::{
-            feed_test_terminal, replace_test_terminal_stream, with_test_native_input_workspace, with_test_workspace,
+            replace_test_terminal_stream, seed_test_terminal_follower, test_terminal_registration,
+            with_test_native_input_workspace, with_test_workspace,
         },
     };
     use MouseButton::{Left, Middle, Right};
@@ -737,7 +741,7 @@ mod report_dispatch {
         }
         preview_workspace_with_view(ws, mode, view);
         if split {
-            ws.terms.insert("b2".into(), mouse_term(mode));
+            install_test_mirror(ws, "b2", mouse_pane(mode));
         }
     }
 
@@ -806,7 +810,8 @@ mod report_dispatch {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
                 let viewport = |cx: &App| {
-                    workspace.read(cx).unwrap().terms["b1"].pane.terminal().unwrap().scrollbar().unwrap().offset
+                    let ws = workspace.read(cx).unwrap();
+                    ws.terms.get("b1").unwrap().pane.terminal().unwrap().scrollbar().unwrap().offset
                 };
                 let before = cx.read(viewport);
                 finger_scroll(cx, position, plain, Moved, 12.0, -3.0);
@@ -880,7 +885,7 @@ mod report_dispatch {
                         workspace
                             .update(cx, |ws, _, _| {
                                 tracking_panes(ws, b"plain", true);
-                                ws.terms.insert("b2".into(), mouse_term(b"\x1b[?1000h\x1b[?1006h"));
+                                install_test_mirror(ws, "b2", mouse_pane(b"\x1b[?1000h\x1b[?1006h"));
                                 ws.reset_scrolling();
                                 ws.settings.toolbar_layout = ToolbarLayout::Left;
                                 ws.settings.smooth_terminal_resizing = false;
@@ -961,8 +966,8 @@ mod report_dispatch {
 
             workspace
                 .update(cx, |ws, _, _| {
-                    let term = ws.terms.get_mut("b1").unwrap();
-                    term.pane.scroll(-1);
+                    let mut term = ws.terms.present("b1").unwrap();
+                    term.scroll_rows(-1);
                     term.refresh();
                 })
                 .unwrap();
@@ -983,8 +988,8 @@ mod report_dispatch {
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
             let (selection, view) = workspace
                 .update(cx, |ws, _, _| {
-                    let term = ws.terms.get_mut("b1").unwrap();
-                    assert!(term.pane.select_all());
+                    let mut term = ws.terms.present("b1").unwrap();
+                    assert!(term.select_all());
                     (term.pane.selection_text().unwrap(), term.view_stamp().unwrap())
                 })
                 .unwrap();
@@ -1001,8 +1006,9 @@ mod report_dispatch {
                     })],
                 );
                 let ws = workspace.read(cx).unwrap();
-                assert_eq!(ws.terms["b1"].pane.selection_text().as_deref(), Some(selection.as_str()));
-                assert_eq!(ws.terms["b1"].view_stamp(), Some(view));
+                let term = ws.terms.get("b1").unwrap();
+                assert_eq!(term.pane.selection_text().as_deref(), Some(selection.as_str()));
+                assert_eq!(term.view_stamp(), Some(view));
                 assert!(ws.surface.hovered_link.is_some());
                 assert!(ws.test_writes.borrow().is_empty());
             }
@@ -1152,17 +1158,91 @@ mod report_dispatch {
     }
 
     #[test]
+    fn fractional_paint_cannot_select_on_a_same_id_replacement() {
+        with_test_workspace(
+            module_path!(),
+            "fractional_paint_cannot_select_on_a_same_id_replacement",
+            |workspace, cx| {
+                workspace
+                    .update(cx, |ws, _, _| {
+                        let output = [b"history\r\n".repeat(20), b"abcdef\r\nend".to_vec()].concat();
+                        tracking_panes(ws, &output, false);
+                        seed_test_terminal_follower(ws, "b1");
+                        ws.settings.smooth_scrolling = true;
+                        ws.settings.copy_on_select = false;
+                    })
+                    .unwrap();
+                draw(workspace, cx);
+                let ws = workspace.read(cx).unwrap();
+                let registration = test_terminal_registration(ws, "b1");
+                assert!(registration.2.is_some());
+                let grid = ws.surface.painted_grids["b1"];
+                let (start, end) = (at(grid, 0.5), at(grid, 4.5));
+                let mods = Modifiers::default();
+                input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.terms.get("b1").unwrap().pane.selection_text().as_deref(), Some("abcde"));
+                assert!(ws.surface.drag.is_none());
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+
+                input(workspace, cx, [scroll(start, 0.0, 0.5)]);
+                draw(workspace, cx);
+                let ws = workspace.read(cx).unwrap();
+                let painted = ws.surface.painted_grids["b1"];
+                assert_eq!(painted.fraction, 0.5);
+                assert!(painted.hit_cell(ws.terms.get("b1").unwrap(), start).is_some());
+                assert!(ws.test_writes.borrow().is_empty());
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+
+                let replacement = workspace
+                    .update(cx, |ws, _, _| {
+                        // Keep the paint to exercise the identity check rather than Open's paint invalidation.
+                        let output = [b"history\r\n".repeat(20), b"uvwxyz\r\nend".to_vec()].concat();
+                        install_test_mirror(ws, "b1", mouse_pane(&output));
+                        let mut replacement = ws.terms.present("b1").unwrap();
+                        replacement.smooth_scroll(0.5);
+                        replacement.refresh();
+                        let stamp = replacement.view_stamp().unwrap();
+                        let old = painted.stamp.unwrap();
+                        assert_eq!((stamp.top, stamp.fraction()), (old.top, old.fraction()));
+                        assert!(!stamp.same_screen_geometry(old));
+                        stamp
+                    })
+                    .unwrap();
+                assert_eq!(workspace.read(cx).unwrap().surface.painted_grids["b1"].stamp, painted.stamp);
+                input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
+                let ws = workspace.read(cx).unwrap();
+                assert!(ws.surface.drag.is_none());
+                assert!(ws.terms.get("b1").unwrap().pane.selection_text().is_none());
+                assert_eq!(ws.terms.get("b1").unwrap().view_stamp(), Some(replacement));
+                assert!(ws.test_writes.borrow().is_empty());
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+
+                input(workspace, cx, [scroll(start, 0.0, -0.5)]);
+                draw(workspace, cx);
+                input(workspace, cx, [down(Left, start, mods), motion(end, Left, mods), up(Left, end, mods)]);
+                let ws = workspace.read(cx).unwrap();
+                assert_eq!(ws.terms.get("b1").unwrap().pane.selection_text().as_deref(), Some("uvwxy"));
+                assert_eq!(test_terminal_registration(ws, "b1"), registration);
+            },
+        );
+    }
+
+    #[test]
     fn captures_one_pane_until_the_stream_is_replaced() {
         with_test_workspace(module_path!(), "captures_one_pane_until_the_stream_is_replaced", |workspace, cx| {
             let mode = b"\x1b[?1003h\x1b[?1006h";
             workspace
                 .update(cx, |ws, _, _| {
                     tracking_panes(ws, mode, true);
+                    seed_test_terminal_follower(ws, "b1");
                     ws.settings.right_click_menu = true;
                 })
                 .unwrap();
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
+            let registration = test_terminal_registration(ws, "b1");
+            assert!(registration.2.is_some());
             let (left_grid, right_grid) = (ws.surface.painted_grids["b1"], ws.surface.painted_grids["b2"]);
             let (left, right, moved) = (at(left_grid, 2.5), at(right_grid, 2.5), at(left_grid, 4.5));
             let plain = Modifiers::default();
@@ -1196,22 +1276,30 @@ mod report_dispatch {
             );
             let ws = workspace.read(cx).unwrap();
             assert_reports(ws, ["\x1b[<36;5;2M", "\x1b[<0;5;2m", "\x1b[<34;3;2M", "\x1b[<2;3;2m", "\x1b[<37;5;2M"]);
+            assert_eq!(test_terminal_registration(ws, "b1"), registration);
 
-            workspace
+            let replacement = workspace
                 .update(cx, |ws, _, _| {
                     let next = mouse_term(mode);
                     let snapshot = ghostty_vt::snapshot::encode(next.pane.terminal().unwrap()).unwrap();
                     replace_test_terminal_stream(ws, "b1", snapshot.to_vec());
-                    assert!(ws.terms["b1"].pane.mouse_tracking());
+                    assert!(ws.terms.get("b1").unwrap().pane.mouse_tracking());
+                    test_terminal_registration(ws, "b1")
                 })
                 .unwrap();
+            assert_eq!((replacement.0, replacement.1), (registration.0, registration.1));
+            assert!(replacement.2.is_some());
+            assert_ne!(replacement.2, registration.2);
             draw(workspace, cx);
             input(workspace, cx, [up(Middle, left, plain)]);
             let ws = workspace.read(cx).unwrap();
             assert_reports(ws, []);
             assert!(!ws.resize_preview_blocked("b1", None));
+            assert_eq!(test_terminal_registration(ws, "b1"), replacement);
             input(workspace, cx, [down(Left, left, plain), up(Left, left, plain)]);
-            assert_reports(workspace.read(cx).unwrap(), ["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+            let ws = workspace.read(cx).unwrap();
+            assert_reports(ws, ["\x1b[<0;3;2M", "\x1b[<0;3;2m"]);
+            assert_eq!(test_terminal_registration(ws, "b1"), replacement);
         });
     }
 
@@ -1282,7 +1370,9 @@ mod report_dispatch {
                     let ws = workspace.read(cx).unwrap();
                     assert_reports(ws, ["\x1b[<1;3;1M", "\x1b[<1;6;1m"]);
                     assert!(ws.surface.drag.is_none());
-                    assert!(ws.terms["b1"].pane.selection_text().is_some_and(|text| text.starts_with("abcde")));
+                    assert!(
+                        ws.terms.get("b1").unwrap().pane.selection_text().is_some_and(|text| text.starts_with("abcde"))
+                    );
                 }
             },
         );
@@ -1324,7 +1414,7 @@ mod report_dispatch {
                                     ws.settings.link_handling = mode;
                                     ws.surface.opened_link = None;
                                     if offset != 0 {
-                                        ws.terms.get_mut("b1").unwrap().pane.scroll(offset);
+                                        ws.terms.present("b1").unwrap().scroll_rows(offset);
                                     }
                                 })
                                 .unwrap();
@@ -1392,7 +1482,7 @@ mod report_dispatch {
                     assert!(matches!(&ws.surface.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
                     workspace
                         .update(cx, |ws, _, _| {
-                            let term = ws.terms.get_mut("b1").unwrap();
+                            let mut term = ws.terms.present("b1").unwrap();
                             term.smooth_scroll(1.75);
                             assert!(term.view_stamp().unwrap().fractional());
                         })
@@ -1432,11 +1522,14 @@ mod report_dispatch {
                     input(workspace, cx, [down(Left, start, modifiers), motion(end, Left, modifiers)]);
                     input(workspace, cx, [up(Left, end, modifiers)]);
                     let ws = workspace.read(cx).unwrap();
-                    let selected = ws.terms["b1"].pane.selection_text().unwrap();
+                    let selected = ws.terms.get("b1").unwrap().pane.selection_text().unwrap();
                     assert!(selected.starts_with("abcd"));
                     assert_eq!(clipboard(cx), if auto_copy { selected.as_str() } else { "untouched" });
                     assert_eq!(ws.chip.as_ref().map(|chip| chip.at), (auto_copy && animation).then_some(end));
-                    assert_eq!(ws.shine.is_some(), auto_copy && animation);
+                    assert_eq!(
+                        ws.shine.as_ref().map(|shine| (shine.block.as_str(), shine.rows.as_slice())),
+                        (auto_copy && animation).then_some(("b1", [(1, 0, 4)].as_slice()))
+                    );
 
                     workspace
                         .update(cx, |ws, _, cx| {
@@ -1517,13 +1610,13 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                         first_mouse: false,
                     };
                     let ended = |ws: &crate::workspace::Workspace| {
-                        ws.terms["b1"].resize_preview.episode.deadline(Instant::now()).is_none()
+                        ws.terms.get("b1").unwrap().resize_preview.episode.deadline(Instant::now()).is_none()
                     };
 
                     assert!(drag_narrower(ws, &m, Instant::now()).projected);
                     ws.mouse_down(&press, window, cx);
                     assert!(ended(ws), "the press ends the preview");
-                    assert!(ws.surface.drag.is_none() && ws.terms["b1"].pane.selection_text().is_none());
+                    assert!(ws.surface.drag.is_none() && ws.terms.get("b1").unwrap().pane.selection_text().is_none());
                     assert!(ws.test_writes.borrow().is_empty());
 
                     // The second press of a double click lands on the
@@ -1541,7 +1634,7 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                         click_count: 2,
                     };
                     ws.mouse_up(&release, true, window, cx);
-                    assert!(ws.terms["b1"].pane.selection_text().is_none(), "no word was selected");
+                    assert!(ws.terms.get("b1").unwrap().pane.selection_text().is_none(), "no word was selected");
 
                     assert!(drag_narrower(ws, &m, Instant::now()).projected);
                     for delta in [ScrollDelta::Lines(point(0.0, 0.0)), ScrollDelta::Pixels(point(px(0.0), px(0.0)))] {
@@ -1559,9 +1652,7 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
 
                     // A program starts tracking the mouse after the
                     // preview was drawn and before the next paint.
-                    let t = ws.terms.get_mut("b1").unwrap();
-                    t.pane.feed_local(b"\x1b[?1003h\x1b[?1006h");
-                    t.after_output();
+                    feed_test_terminal(ws, "b1", b"\x1b[?1003h\x1b[?1006h");
                     let motion = MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() };
                     ws.mouse_move(&motion, true, window, cx);
                     assert!(ended(ws), "motion a program would see ends the preview");
@@ -1594,27 +1685,43 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
 #[test]
 fn an_xi_valuator_scroll_event_can_move_less_than_one_row() {
     use gpui_kit::{ScrollEvent, ScrollSource, TouchPhase};
-    let mut term = mouse_term(b"one\r\ntwo\r\nthree\r\nfour");
-    let event = ScrollEvent {
-        position: point(px(18.0), px(19.0)),
-        delta: ScrollDelta::Lines(point(0.0, 0.125)),
-        modifiers: gpui_kit::Modifiers::default(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::Pointer,
-    };
-    let route = scroll_route(true, term.pane.ready(), false, term.pane.wheel());
-    assert!(route == ScrollRoute::Precise);
-    let mut accumulators = std::collections::HashMap::new();
-    let live = term.view_stamp().unwrap().top;
-    let effect = super::scroll_in_pane(&mut term, &mut accumulators, "pane", route, &event, px(20.0)).unwrap();
-    assert!(effect.repaint && effect.program_rows == 0 && accumulators.is_empty());
-    let first = term.view_stamp().unwrap();
-    assert_eq!((first.top, first.fraction()), (live - 1, 0.875));
-    let reverse = ScrollEvent { delta: ScrollDelta::Lines(point(0.0, -0.125)), ..event };
-    let effect = super::scroll_in_pane(&mut term, &mut accumulators, "pane", route, &reverse, px(20.0)).unwrap();
-    assert!(effect.repaint && effect.program_rows == 0);
-    let reversed = term.view_stamp().unwrap();
-    assert_eq!((reversed.top, reversed.fraction()), (live, 0.0));
+    crate::workspace::tests::with_test_workspace(
+        module_path!(),
+        "an_xi_valuator_scroll_event_can_move_less_than_one_row",
+        |workspace, cx| {
+            workspace
+                .update(cx, |ws, _, _| {
+                    install_test_mirror(ws, "pane", mouse_pane(b"one\r\ntwo\r\nthree\r\nfour"));
+                    let mut term = ws.terms.present("pane").unwrap();
+                    let event = ScrollEvent {
+                        position: point(px(18.0), px(19.0)),
+                        delta: ScrollDelta::Lines(point(0.0, 0.125)),
+                        modifiers: gpui_kit::Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    };
+                    let route = scroll_route(true, term.pane.ready(), false, term.pane.wheel());
+                    assert!(route == ScrollRoute::Precise);
+                    let live = term.view_stamp().unwrap().top;
+                    let reverse = ScrollEvent { delta: ScrollDelta::Lines(point(0.0, -0.125)), ..event.clone() };
+                    for (event, top, fraction) in [(event, live - 1, 0.875), (reverse, live, 0.0)] {
+                        let effect = super::scroll_in_pane(
+                            &mut term,
+                            &mut ws.surface.scroll_rows,
+                            "pane",
+                            route,
+                            &event,
+                            px(20.0),
+                        )
+                        .unwrap();
+                        assert!(effect.repaint && effect.program_rows == 0 && ws.surface.scroll_rows.is_empty());
+                        let stamp = term.view_stamp().unwrap();
+                        assert_eq!((stamp.top, stamp.fraction()), (top, fraction));
+                    }
+                })
+                .unwrap();
+        },
+    );
 }
 
 #[test]
@@ -1648,10 +1755,10 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                         second["block_id"] = serde_json::json!("b2");
                         blocks.push(second);
                         let metrics = preview_workspace_with_view(ws, output, view);
-                        let mut right = mouse_term(b"right selection");
-                        assert!(right.pane.select_all());
-                        let selection = right.pane.selection_text().unwrap();
-                        ws.terms.insert("b2".into(), right);
+                        let mut right = mouse_pane(b"right selection");
+                        assert!(right.select_all());
+                        let selection = right.selection_text().unwrap();
+                        install_test_mirror(ws, "b2", right);
                         ws.surface.painted = vec![
                             ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
                             ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
@@ -1672,7 +1779,7 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                         );
                         assert_eq!(ws.surface.menu.take().and_then(|m| m.target).as_deref(), menu.then_some("b1"));
                         assert_eq!(
-                            ws.terms["b2"].pane.selection_text().as_deref(),
+                            ws.terms.get("b2").unwrap().pane.selection_text().as_deref(),
                             menu.then_some(selection.as_str()),
                             "{button:?} shift={shift} must only clear the other pane's selection when not opening a menu",
                         );

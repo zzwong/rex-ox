@@ -64,13 +64,12 @@ mod tests {
         motion::Style,
         settings::ToolbarLayout,
         split::{Placement, place_window},
-        term::Term,
         workspace::{
             ordered_queue,
             terminal_streams::RESIZE_SETTLE,
             tests::{
-                TestPeer, drag_resize::request, open_test_workspace, test_control_peer, with_test_clipboard_workspace,
-                with_test_workspace,
+                TestPeer, drag_resize::request, install_test_mirror, open_test_workspace, test_control_peer,
+                with_test_clipboard_workspace, with_test_workspace,
             },
         },
     };
@@ -119,15 +118,17 @@ mod tests {
         });
     }
 
-    fn terminal((cols, rows): (u16, u16), ready: bool) -> Term {
-        let pane = if ready {
-            Pane::for_terminal(Terminal::new(Options { cols, rows, max_scrollback: 0 }).unwrap()).unwrap()
-        } else {
-            Pane::new(0).unwrap()
-        };
-        let mut term = Term::new(pane);
-        term.requested = Some((cols, rows));
-        term
+    fn ready_pane((cols, rows): (u16, u16)) -> Pane {
+        Pane::for_terminal(Terminal::new(Options { cols, rows, max_scrollback: 0 }).unwrap()).unwrap()
+    }
+
+    fn install_sized_mirror(ws: &mut Workspace, block: &str, grid: (u16, u16), ready: bool) {
+        let pane = if ready { ready_pane(grid) } else { Pane::new(0).unwrap() };
+        ws.terms.install_sized_fixture(block, pane, grid);
+    }
+
+    fn requested(ws: &Workspace, block: &str) -> Option<(u16, u16)> {
+        ws.terms.get(block).unwrap().requested
     }
 
     enum ResizeFixture {
@@ -227,7 +228,7 @@ mod tests {
                     workspace
                         .update(cx, |ws, _, cx| {
                             for (block, grid) in blocks.into_iter().zip(old) {
-                                ws.terms.insert(block.into(), terminal(grid, true));
+                                install_sized_mirror(ws, block, grid, true);
                             }
                             let divider = &ws.surface.placement.dividers[0];
                             for (target, grab, geometry) in [
@@ -249,7 +250,7 @@ mod tests {
                     assert!(ws.surface.placement.bounds_of("right").is_none());
                     for (block, old) in blocks.into_iter().zip(old) {
                         assert_eq!(ws.settling.contains_key(block), block != "right", "only drawn panes queue timers");
-                        assert_eq!(ws.terms[block].requested, Some(old));
+                        assert_eq!(requested(ws, block), Some(old));
                     }
                 });
                 let (grids, cell) = manual.update(|cx| {
@@ -278,11 +279,7 @@ mod tests {
                                         "{block} still draws its preview"
                                     );
                                 }
-                                assert_eq!(
-                                    ws.terms[block].requested,
-                                    Some(grid),
-                                    "{block} must use confirmed geometry"
-                                );
+                                assert_eq!(requested(ws, block), Some(grid), "{block} must use confirmed geometry");
                                 assert!(!ws.settling.contains_key(block), "the old candidate must be cleared");
                                 grid
                             });
@@ -317,7 +314,7 @@ mod tests {
                     draw(cx);
                     let ws = workspace.read(cx).unwrap();
                     for (block, grid) in blocks.into_iter().zip(grids) {
-                        assert_eq!(ws.terms[block].requested, Some(grid));
+                        assert_eq!(requested(ws, block), Some(grid));
                         assert_eq!(
                             ws.settling.contains_key(block),
                             block != "right",
@@ -384,7 +381,7 @@ mod tests {
                         .update(cx, |ws, _, _| {
                             assert!(ws.geometry_previews().is_empty());
                             for block in blocks {
-                                ws.terms.insert(block.into(), terminal((22, 10), true));
+                                install_sized_mirror(ws, block, (22, 10), true);
                             }
                         })
                         .unwrap();
@@ -403,7 +400,7 @@ mod tests {
                                     header::pane_inset(&ws.surface.placement, block, rect, ws.settings.pane_headers),
                                 );
                                 assert_ne!(grid, (22, 10));
-                                assert_eq!(ws.terms[block].requested, Some(grid));
+                                assert_eq!(requested(ws, block), Some(grid));
                                 grid
                             });
                             let scale = window.scale_factor();
@@ -441,7 +438,7 @@ mod tests {
         with_test_workspace(module_path!(), "zero_grid_clears_the_settling_candidate", |workspace, cx| {
             workspace
                 .update(cx, |ws, _, cx| {
-                    ws.terms.insert("pane".into(), terminal((22, 10), true));
+                    install_sized_mirror(ws, "pane", (22, 10), true);
                     ws.want_size("pane", 40, 20, (8, 20), false, cx);
                     let now = cx.background_executor().now();
                     ws.settling.get_mut("pane").unwrap().1 = now - RESIZE_SETTLE;
@@ -449,7 +446,7 @@ mod tests {
                     assert!(!ws.settling.contains_key("pane"));
                     ws.want_size("pane", 40, 20, (8, 20), false, cx);
                     assert!(cx.background_executor().now().duration_since(ws.settling["pane"].1) < RESIZE_SETTLE);
-                    assert_eq!(ws.terms["pane"].requested, Some((22, 10)));
+                    assert_eq!(requested(ws, "pane"), Some((22, 10)));
                 })
                 .unwrap();
         });
@@ -492,7 +489,7 @@ mod tests {
                 let intermediate = app.update(|cx| {
                     workspace
                         .update(cx, |ws, _, _| {
-                            ws.terms.insert("pane".into(), terminal(old, true));
+                            install_sized_mirror(ws, "pane", old, true);
                             ws.motion = Style::Snappy;
                             ws.font_size.snap(16.0);
                             ws.font_size.set(target);
@@ -503,7 +500,7 @@ mod tests {
                     let ws = workspace.read(cx).unwrap();
                     assert!(ws.font_moving);
                     assert_ne!(ws.surface.metrics.as_ref().unwrap().size, px(target));
-                    assert_eq!(ws.terms["pane"].requested, Some(old), "do not send an interpolated grid immediately");
+                    assert_eq!(requested(ws, "pane"), Some(old), "do not send an interpolated grid immediately");
                     ws.settling["pane"].0
                 });
                 let ((cols, rows), (cell_w, cell_h)) = app.update(|cx| {
@@ -512,7 +509,7 @@ mod tests {
                     let result = workspace
                         .update(cx, |ws, window, cx| {
                             assert!(!ws.font_moving);
-                            assert_eq!(ws.terms["pane"].requested, Some(old));
+                            assert_eq!(requested(ws, "pane"), Some(old));
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
                             *since = cx.background_executor().now() - RESIZE_SETTLE;
@@ -527,7 +524,7 @@ mod tests {
                         })
                         .unwrap();
                     draw(cx);
-                    assert_eq!(workspace.read(cx).unwrap().terms["pane"].requested, Some(result.0));
+                    assert_eq!(requested(workspace.read(cx).unwrap(), "pane"), Some(result.0));
                     result
                 });
                 rt.block_on(request(
@@ -583,7 +580,7 @@ mod tests {
                 let intermediate = app.update(|cx| {
                     workspace
                         .update(cx, |ws, _, _| {
-                            ws.terms.insert("pane".into(), terminal(old, true));
+                            install_sized_mirror(ws, "pane", old, true);
                             ws.motion = Style::Snappy;
                         })
                         .unwrap();
@@ -591,7 +588,7 @@ mod tests {
                     draw(cx);
                     let ws = workspace.read(cx).unwrap();
                     assert!(ws.sidebar_open && !ws.sidebar.settled());
-                    assert_eq!(ws.terms["pane"].requested, Some(old), "do not send the intermediate grid");
+                    assert_eq!(requested(ws, "pane"), Some(old), "do not send the intermediate grid");
                     ws.settling["pane"].0
                 });
                 let ((cols, rows), (cell_w, cell_h)) = app.update(|cx| {
@@ -599,7 +596,7 @@ mod tests {
                     draw(cx);
                     let result = workspace
                         .update(cx, |ws, window, cx| {
-                            assert_eq!(ws.terms["pane"].requested, Some(old), "do not replay the fullscreen change");
+                            assert_eq!(requested(ws, "pane"), Some(old), "do not replay the fullscreen change");
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
                             *since = cx.background_executor().now() - RESIZE_SETTLE;
@@ -613,7 +610,7 @@ mod tests {
                         })
                         .unwrap();
                     draw(cx);
-                    assert_eq!(workspace.read(cx).unwrap().terms["pane"].requested, Some(result.0));
+                    assert_eq!(requested(workspace.read(cx).unwrap(), "pane"), Some(result.0));
                     result
                 });
                 rt.block_on(request(
@@ -647,30 +644,28 @@ mod tests {
                 .update(cx, |ws, _, cx| {
                     ResizeFixture::TransportOnly.install(ws, &ctl);
                     for (block, old, _) in changed {
-                        ws.terms.insert(block.into(), terminal(old, true));
+                        install_sized_mirror(ws, block, old, true);
                         ws.want_size(block, old.0 - 1, old.1, cell, false, cx);
                         assert!(ws.settling.contains_key(block));
                     }
                     for (block, old, _, ready) in skipped {
-                        ws.terms.insert(block.into(), terminal(old, ready));
+                        install_sized_mirror(ws, block, old, ready);
                     }
-                    let mut unrequested = terminal((42, 18), true);
-                    unrequested.requested = None;
-                    ws.terms.insert("unrequested".into(), unrequested);
+                    install_test_mirror(ws, "unrequested", ready_pane((42, 18)));
                     ws.surface.window_resize_sample = Some(sample(true, false, 1280., 800.));
                     let discrete = sample(false, false, 1000., 640.).replace(&mut ws.surface.window_resize_sample);
                     assert!(discrete);
                     for (block, _, grid) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));
-                        assert_eq!(ws.terms[block].requested, Some(grid));
+                        assert_eq!(requested(ws, block), Some(grid));
                         assert!(!ws.settling.contains_key(block));
                     }
                     for (block, old, grid, ready) in skipped {
                         assert_eq!(ws.want_confirmed_stage_size(block, grid, cell, cx), ready);
-                        assert_eq!(ws.terms[block].requested, Some(old));
+                        assert_eq!(requested(ws, block), Some(old));
                     }
                     assert!(!ws.want_confirmed_stage_size("unrequested", (42, 15), cell, cx));
-                    assert_eq!(ws.terms["unrequested"].requested, None);
+                    assert_eq!(requested(ws, "unrequested"), None);
                 })
                 .unwrap();
             rt.block_on(async {
@@ -711,9 +706,9 @@ mod tests {
                 .update(cx, |ws, _, cx| {
                     let discrete = sample(true, false, 1280., 800.).replace(&mut ws.surface.window_resize_sample);
                     assert!(discrete);
-                    for (block, grid, requested) in changed {
+                    for (block, grid, last) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));
-                        assert_eq!(ws.terms[block].requested, Some(requested));
+                        assert_eq!(requested(ws, block), Some(last));
                         assert!(!ws.settling.contains_key(block));
                     }
                 })

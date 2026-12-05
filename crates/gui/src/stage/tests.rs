@@ -83,12 +83,16 @@ fn replacing_an_alternate_wrap_spacer_with_a_blank_can_change_the_plain_link() {
 }
 
 pub(super) fn mouse_term(output: &[u8]) -> Term {
+    Term::new(mouse_pane(output))
+}
+
+pub(super) fn mouse_pane(output: &[u8]) -> rex_core::pane::Pane {
     let mut tty =
         ghostty_vt::Terminal::new(ghostty_vt::terminal::Options { cols: 20, rows: 3, max_scrollback: 128 << 10 })
             .unwrap();
     tty.resize(20, 3, 8, 20).unwrap();
     tty.vt_write(output);
-    Term::new(rex_core::pane::Pane::for_terminal(tty).unwrap())
+    rex_core::pane::Pane::for_terminal(tty).unwrap()
 }
 
 pub(super) fn painted_view(term: &mut Term) -> GridView {
@@ -138,9 +142,8 @@ pub(super) fn preview_workspace_with_view(
     view: serde_json::Value,
 ) -> Metrics {
     crate::workspace::tests::show_test_snapshot(ws, view);
-    let mut term = mouse_term(output);
-    term.refresh();
-    ws.terms.insert("b1".into(), term);
+    crate::workspace::tests::install_test_mirror(ws, "b1", mouse_pane(output));
+    ws.terms.present("b1").unwrap().refresh();
     let m = test_metrics(8.0, 20.0);
     ws.surface.metrics = Some(m.clone());
     m

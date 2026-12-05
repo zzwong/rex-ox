@@ -431,8 +431,8 @@ impl Workspace {
             self.reset_scrolling();
         }
         if !next.smooth_terminal_resizing {
-            for t in self.terms.values_mut() {
-                t.resize_preview.clear();
+            for (_, mut t) in self.terms.present_each() {
+                t.clear_resize_preview();
             }
         }
         self.settings = next;

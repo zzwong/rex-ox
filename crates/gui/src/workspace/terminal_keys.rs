@@ -8,6 +8,13 @@ use rex_core::{
 };
 
 use super::{Ordered, Workspace, presenter_window::surface_target::SurfaceTarget, switching::ReconnectInput};
+use crate::term::Term;
+
+fn reports_key_releases(term: &Term) -> bool {
+    term.pane.terminal().is_some_and(|terminal| {
+        terminal.kitty_keyboard_flags().is_ok_and(|flags| flags.contains(KittyKeyFlags::REPORT_EVENTS))
+    })
+}
 
 pub(super) struct HeldKey {
     input: Option<KeyHold>,
@@ -238,7 +245,7 @@ impl Workspace {
             // We don't know which pane will receive the press. Keep the pair if a possible receiver reports releases.
             physical.pair_release &= key.action == "press"
                 && prefix.is_empty()
-                && self.terms.keys().any(|block| self.reports_key_releases(block));
+                && (&self.terms).into_iter().any(|(_, term)| reports_key_releases(term));
             physical
         });
         let (deferred, hold) =
@@ -311,9 +318,7 @@ impl Workspace {
     }
 
     pub(super) fn reports_key_releases(&self, block: &str) -> bool {
-        self.terms.get(block).and_then(|term| term.pane.terminal()).is_some_and(|terminal| {
-            terminal.kitty_keyboard_flags().is_ok_and(|flags| flags.contains(KittyKeyFlags::REPORT_EVENTS))
-        })
+        self.terms.get(block).is_some_and(reports_key_releases)
     }
 
     pub(super) fn hold_terminal_key(&mut self, code: u32, key: RexKey, input: KeyHold) {

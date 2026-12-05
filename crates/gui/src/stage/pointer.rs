@@ -23,7 +23,7 @@ use crate::{
     links::{self, Hover, Projection},
     settings::CustomSchemes,
     split::Divider,
-    term::{LinkViewRevision, Term},
+    term::{LinkViewRevision, PresentedTerm, Term},
     workspace::{
         Command, Drag, SelectionDrag, Workspace,
         mouse_reports::{MouseMode, ReportPress},
@@ -266,7 +266,7 @@ struct WheelEffect {
 }
 
 fn scroll_in_pane(
-    term: &mut Term,
+    term: &mut PresentedTerm<'_>,
     accumulators: &mut HashMap<String, ScrollRows>,
     block: &str,
     route: ScrollRoute,
@@ -282,11 +282,10 @@ fn scroll_in_pane(
         term.smooth_scroll(f64::from(dy));
         return Some(WheelEffect { repaint: true, program_rows: 0 });
     }
-    let mut repaint = term.validate_fraction() != 0.0;
-    term.clear_fraction();
+    let mut repaint = term.align_scroll();
     let mut program_rows = ScrollRows::with_route(accumulators, block, route, |acc| acc.push(dy));
     if route == ScrollRoute::History && program_rows != 0 {
-        term.pane.scroll(-program_rows);
+        term.scroll_rows(-program_rows);
         repaint = true;
         program_rows = 0;
     }
@@ -671,8 +670,8 @@ impl Workspace {
     }
 
     fn cancel_resize_preview(&mut self, block: &str, cx: &mut Context<Self>) {
-        if let Some(t) = self.terms.get_mut(block) {
-            t.resize_preview.episode.cancel();
+        if let Some(mut t) = self.terms.present(block) {
+            t.cancel_resize_preview();
         }
         cx.notify();
     }
@@ -813,9 +812,9 @@ impl Workspace {
             return;
         }
         let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
-        for (b, t) in self.terms.iter_mut() {
-            if *b != block && !selecting.is_some_and(|s| s.block == *b) {
-                t.pane.clear_selection();
+        for (b, mut t) in self.terms.present_each() {
+            if b != block && !selecting.is_some_and(|s| s.block == b) {
+                t.clear_selection();
             }
         }
         self.focus_pane(&block, cx);
@@ -902,12 +901,12 @@ impl Workspace {
                     .then(|| SelectionClick::capture(self.terms.get(&block)?, grid, at))
                     .flatten();
                 self.reset_pane_scroll(&block);
-                let Some(t) = self.terms.get_mut(&block) else { return };
+                let Some(mut t) = self.terms.present(&block) else { return };
                 let (at, advance) = grid.selection_point(at, t.frame.rows.len());
                 if advance != 0 {
-                    t.pane.scroll(advance);
+                    t.scroll_rows(advance);
                 }
-                t.pane.select_press(at, at_time);
+                t.select_press(at, at_time);
                 self.surface.drag = Some(Drag::Select(Box::new(SelectionDrag {
                     block: block.clone(),
                     start: ev.position,
@@ -967,8 +966,8 @@ impl Workspace {
         any_pressed: bool,
         hit: Option<MouseHit>,
     ) -> Vec<u8> {
-        let (Some(hit), Some(t)) = (hit, self.terms.get_mut(block)) else { return Vec::new() };
-        t.pane.encode_mouse_hit(action, Some(button), mods, any_pressed, hit)
+        let (Some(hit), Some(mut t)) = (hit, self.terms.present(block)) else { return Vec::new() };
+        t.encode_mouse_hit(action, Some(button), mods, any_pressed, hit)
     }
 
     fn release_mouse_report(&mut self, ev: &MouseUpEvent) -> bool {
@@ -1184,10 +1183,10 @@ impl Workspace {
                 }
                 if let Some(block) = self.pane_at(ev.position)
                     && let Some(hit) = self.report_hit_at(&block, ev.position)
-                    && let Some(t) = self.terms.get_mut(&block)
+                    && let Some(mut t) = self.terms.present(&block)
                     && t.pane.mouse_tracking()
                 {
-                    let bytes = t.pane.encode_mouse_hit(mouse::Action::Motion, None, mods, false, hit);
+                    let bytes = t.encode_mouse_hit(mouse::Action::Motion, None, mods, false, hit);
                     self.write(&block, &bytes);
                 }
             }
@@ -1202,9 +1201,9 @@ impl Workspace {
         }
         let block = selection.block.clone();
         if let Some(p) = self.aligned_cell_at(&block, at)
-            && let Some(t) = self.terms.get_mut(&block)
+            && let Some(mut t) = self.terms.present(&block)
         {
-            t.pane.select_drag(p);
+            t.select_drag(p);
             cx.notify();
         }
     }
@@ -1260,10 +1259,7 @@ impl Workspace {
             Some(Drag::Select(selection)) => {
                 let SelectionDrag { block, start, click, .. } = *selection;
                 if let Some(p) = self.aligned_cell_at(&block, ev.position) {
-                    if let Some(text) = self.terms.get_mut(&block).and_then(|t| t.pane.select_release(p)) {
-                        if let Some(t) = self.terms.get_mut(&block) {
-                            t.refresh();
-                        }
+                    if let Some(text) = self.terms.present(&block).and_then(|mut t| t.select_release(p)) {
                         self.copy_released_selection(&block, text, ev.position, cx);
                     } else if stage_hovered
                         && !self.surface.float_shelf.occludes_point(ev.position)
@@ -1423,8 +1419,8 @@ impl Workspace {
                     };
                     let at = selection.at;
                     if let Some(p) = ws.aligned_cell_at(&block, at)
-                        && let Some(t) = ws.terms.get_mut(&block)
-                        && t.pane.select_autoscroll(p)
+                        && let Some(mut t) = ws.terms.present(&block)
+                        && t.select_autoscroll(p)
                     {
                         cx.notify();
                     }
@@ -1469,7 +1465,7 @@ impl Workspace {
             return;
         }
         if self.settings.smooth_scrolling
-            && let Some(t) = self.terms.get_mut(&block)
+            && let Some(mut t) = self.terms.present(&block)
         {
             t.retry_precise_scroll();
         }
@@ -1480,8 +1476,10 @@ impl Workspace {
             }
             return;
         }
-        let Some(t) = self.terms.get_mut(&block) else { return };
-        let Some(effect) = scroll_in_pane(t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else { return };
+        let Some(mut t) = self.terms.present(&block) else { return };
+        let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
+            return;
+        };
         if self.clear_scroll_overlays(&block) || effect.repaint {
             cx.notify();
         }
@@ -1507,9 +1505,8 @@ impl Workspace {
         if [units.0.x, units.0.y].into_iter().all(|n| !n.is_finite() || n == 0.0) {
             return;
         }
-        let Some(t) = self.terms.get_mut(block) else { return };
-        let repaint = t.validate_fraction() != 0.0;
-        t.clear_fraction();
+        let Some(mut t) = self.terms.present(block) else { return };
+        let repaint = t.align_scroll();
         let (dx, dy) = ScrollRows::with_route(&mut self.surface.scroll_rows, block, ScrollRoute::Report, |acc| {
             acc.wheel.push(units)
         });
@@ -1520,7 +1517,7 @@ impl Workspace {
         {
             let button = if steps > 0 { positive } else { negative };
             for _ in 0..steps.unsigned_abs() {
-                bytes.extend(t.pane.encode_mouse_hit(mouse::Action::Press, Some(button), mods, any_pressed, hit));
+                bytes.extend(t.encode_mouse_hit(mouse::Action::Press, Some(button), mods, any_pressed, hit));
             }
         }
         if !bytes.is_empty() {

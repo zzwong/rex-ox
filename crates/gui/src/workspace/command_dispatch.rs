@@ -806,11 +806,7 @@ impl Workspace {
                     self.leave_copy_mode(copy, cx);
                 }
                 self.reset_scrolling();
-                self.surface.copy = self
-                    .terms
-                    .get_mut(&block)
-                    .and_then(|t| crate::copymode::CopyMode::enter(&block, &mut t.pane))
-                    .map(crate::copymode::CopyMode::with_incremental_search);
+                self.surface.copy = self.terms.present(&block).and_then(|mut t| t.enter_copy_mode(&block));
                 cx.notify();
                 return;
             }
@@ -841,8 +837,8 @@ impl Workspace {
             }
             Command::SelectAll => {
                 let Some(block) = self.target_block() else { return };
-                if let Some(t) = self.terms.get_mut(&block)
-                    && t.pane.select_all()
+                if let Some(mut t) = self.terms.present(&block)
+                    && t.select_all()
                 {
                     t.refresh();
                     self.toast("Selected everything", false);
@@ -853,8 +849,8 @@ impl Workspace {
             Command::PromptJump(back) => {
                 let Some(block) = self.target_block() else { return };
                 self.reset_pane_scroll(&block);
-                let Some(t) = self.terms.get_mut(&block) else { return };
-                if t.pane.jump_prompt(back) {
+                let Some(mut t) = self.terms.present(&block) else { return };
+                if t.jump_prompt(back) {
                     t.refresh();
                 } else if t.pane.prompt_rows().is_empty() {
                     self.toast("No prompt marks; the shell needs OSC 133", false);
@@ -864,13 +860,9 @@ impl Workspace {
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(block) = self.target_block() else { return };
-                if !self.terms.contains_key(&block) {
-                    return;
-                }
+                let Some(mut t) = self.terms.present(&block) else { return };
                 let method = if cmd == Command::ClearTerminal { "clear" } else { "reset" };
-                if let Some(t) = self.terms.get_mut(&block) {
-                    t.pane.clear_selection();
-                }
+                t.clear_selection();
                 ("block.method", json!({"session_id": s, "block_id": block, "method": method, "args": {}}))
             }
             Command::NewFloat => {
@@ -1065,14 +1057,11 @@ impl Workspace {
             Command::ScrollPage(up) | Command::ScrollEdge(up) => {
                 let Some(block) = self.target_block() else { return };
                 self.reset_pane_scroll(&block);
-                let Some(t) = self.terms.get_mut(&block) else { return };
+                let Some(mut t) = self.terms.present(&block) else { return };
                 if matches!(cmd, Command::ScrollPage(_)) {
-                    let page = t.requested.map_or(24, |(_, rows)| rows.max(2) as isize - 1);
-                    t.pane.scroll(if up { -page } else { page });
-                } else if up {
-                    t.pane.scroll_to_top();
+                    t.scroll_page(up);
                 } else {
-                    t.pane.scroll_to_bottom();
+                    t.scroll_edge(up);
                 }
                 t.refresh();
                 cx.notify();

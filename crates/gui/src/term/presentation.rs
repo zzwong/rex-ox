@@ -1,17 +1,21 @@
-//! The window's terminal mirrors as drawing, Find and copy mode see them.
+//! The window's terminal mirrors as drawing and input see them.
 //!
-//! Presentation can move a mirror's view, selection, search, resize preview
-//! and painted frame. It can't install, replace or retire a mirror, or touch
-//! the follower behind it: those follow the terminal's stream.
+//! Presentation can edit a mirror's view, selection, search, colors, resize
+//! preview and painted frame. It can't install, replace or retire a mirror,
+//! or touch the follower behind it: those follow the terminal's stream.
 
 use std::{
     collections::HashMap,
     ops::{Deref, DerefMut},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use ghostty_vt::{key, mouse};
 use gpui_kit::Keystroke;
-use rex_core::copy_mode::{Act, CopyMode, Outcome};
+use rex_core::{
+    copy_mode::{Act, CopyMode, Outcome},
+    pane::{MouseHit, PanePoint},
+};
 
 use super::{Term, ViewStamp};
 use crate::{
@@ -40,6 +44,19 @@ impl Mirrors {
     /// Every mirror, lent for presentation only, in no particular order.
     pub fn present_each(&mut self) -> impl Iterator<Item = (&str, PresentedTerm<'_>)> {
         self.0.iter_mut().map(|(block, term)| (block.as_str(), PresentedTerm(term)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_sized_fixture(&mut self, block: &str, pane: rex_core::pane::Pane, requested: (u16, u16)) {
+        let mut term = Term::new(pane);
+        term.requested = Some(requested);
+        self.0.insert(block.to_owned(), term);
+    }
+
+    /// Lets a fixture change the local encoder before workspace recovery sees it.
+    #[cfg(test)]
+    pub(crate) fn feed_fixture_locally(&mut self, block: &str, bytes: &[u8]) {
+        self.0.get_mut(block).expect("fixture mirror installed").pane.feed_local(bytes);
     }
 }
 
@@ -100,6 +117,84 @@ impl PresentedTerm<'_> {
         self.0.validated_fraction_stamp()
     }
 
+    /// Returns whether aligning the scroll would remove a visible fraction.
+    pub fn align_scroll(&mut self) -> bool {
+        let fractional = self.0.validate_fraction() != 0.0;
+        self.0.clear_fraction();
+        fractional
+    }
+
+    pub fn retry_precise_scroll(&mut self) {
+        self.0.retry_precise_scroll();
+    }
+
+    pub fn smooth_scroll(&mut self, rows: f64) {
+        self.0.smooth_scroll(rows);
+    }
+
+    pub fn scroll_rows(&mut self, rows: isize) {
+        self.0.pane.scroll(rows);
+    }
+
+    pub fn scroll_page(&mut self, up: bool) {
+        let page = self.0.requested.map_or(24, |(_, rows)| rows.max(2) as isize - 1);
+        self.scroll_rows(if up { -page } else { page });
+    }
+
+    pub fn scroll_edge(&mut self, top: bool) {
+        if top {
+            self.0.pane.scroll_to_top();
+        } else {
+            self.0.pane.scroll_to_bottom();
+        }
+    }
+
+    pub fn jump_prompt(&mut self, back: bool) -> bool {
+        self.0.pane.jump_prompt(back)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.0.pane.clear_selection();
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        self.0.pane.select_all()
+    }
+
+    pub fn select_press(&mut self, point: PanePoint, at: Duration) {
+        self.0.pane.select_press(point, at);
+    }
+
+    pub fn select_drag(&mut self, point: PanePoint) {
+        self.0.pane.select_drag(point);
+    }
+
+    pub fn select_autoscroll(&mut self, point: PanePoint) -> bool {
+        self.0.pane.select_autoscroll(point)
+    }
+
+    /// Refresh before the copy feedback reads the frame's selection.
+    pub fn select_release(&mut self, point: PanePoint) -> Option<String> {
+        let text = self.0.pane.select_release(point)?;
+        self.0.refresh();
+        Some(text)
+    }
+
+    pub fn encode_mouse_hit(
+        &mut self,
+        action: mouse::Action,
+        button: Option<mouse::Button>,
+        mods: key::Mods,
+        any_pressed: bool,
+        hit: MouseHit,
+    ) -> Vec<u8> {
+        self.0.pane.encode_mouse_hit(action, button, mods, any_pressed, hit)
+    }
+
+    pub fn set_display_theme(&mut self, theme: &serde_json::Value) {
+        self.0.set_theme(theme);
+    }
+
     /// Advances animated images; returns when the next frame is due.
     pub fn tick_images(&mut self, now_ms: u64) -> Option<u64> {
         self.0.pane.tick_images(now_ms)
@@ -127,6 +222,11 @@ impl PresentedTerm<'_> {
         self.0.resize_preview.clear();
     }
 
+    /// Let the next paint use the live grid after interaction with a preview.
+    pub fn cancel_resize_preview(&mut self) {
+        self.0.resize_preview.episode.cancel();
+    }
+
     /// Drops the preview and its copy, for a pane that isn't drawn.
     pub fn forget_resize_preview(&mut self) {
         self.0.resize_preview.forget();
@@ -152,6 +252,10 @@ impl PresentedTerm<'_> {
     /// Continues copy mode's own search and keeps its cursor in view.
     pub fn refresh_copy_search(&mut self, copy: &mut CopyMode) {
         copy.refresh_interactive(&mut self.0.pane);
+    }
+
+    pub(crate) fn enter_copy_mode(&mut self, block: &str) -> Option<CopyMode> {
+        CopyMode::enter(block, &mut self.0.pane).map(CopyMode::with_incremental_search)
     }
 
     pub(crate) fn copy_mode_step(&mut self, copy: &mut CopyMode, step: CopyStep<'_>) -> Outcome {

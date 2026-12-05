@@ -193,7 +193,7 @@ impl Workspace {
     }
 
     pub fn write(&mut self, block: &str, bytes: &[u8]) {
-        if !self.terms.contains_key(block) || bytes.is_empty() {
+        if !self.terms.contains(block) || bytes.is_empty() {
             return;
         }
         #[cfg(test)]
@@ -222,7 +222,7 @@ impl Workspace {
     pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
         self.surface.scroll_rows.remove(block);
         self.clear_scroll_overlays(block);
-        if let Some(t) = self.terms.get_mut(block) {
+        if let Some(mut t) = self.terms.present(block) {
             t.clear_fraction();
         }
     }
@@ -231,7 +231,7 @@ impl Workspace {
         self.surface.scroll_rows.clear();
         self.shine = None;
         self.surface.opened_link = None;
-        for t in self.terms.values_mut() {
+        for (_, mut t) in self.terms.present_each() {
             t.clear_fraction();
         }
     }
@@ -245,9 +245,9 @@ impl Workspace {
         }
         self.reset_cursor_blink_at(Instant::now());
         self.reset_pane_scroll(block);
-        if let Some(t) = self.terms.get_mut(block) {
-            t.pane.scroll_to_bottom();
-            t.pane.clear_selection();
+        if let Some(mut t) = self.terms.present(block) {
+            t.scroll_edge(false);
+            t.clear_selection();
         }
     }
 

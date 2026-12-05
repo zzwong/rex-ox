@@ -197,6 +197,10 @@ fn remote_send_key_requires_a_focused_terminal_with_or_without_a_target() {
     });
 }
 
+pub(crate) fn seed_test_terminal_follower(ws: &mut Workspace, block: &str) {
+    ws.terminals.install_test_follower(block);
+}
+
 pub(crate) fn feed_test_terminal(ws: &mut Workspace, block: &str, bytes: &[u8]) {
     if !ws.terminals.follows(block) {
         ws.terminals.install_test_follower(block);
@@ -226,10 +230,12 @@ pub(crate) fn test_terminal_snapshot(cols: u16, rows: u16, text: &[u8]) -> Vec<u
 
 /// The inbox, the number of followers and the block's own follower, so a
 /// fixture can check that drawing or selecting left registration alone.
-pub(crate) fn test_terminal_registration(ws: &Workspace, block: &str) -> String {
+pub(crate) fn test_terminal_registration(
+    ws: &Workspace,
+    block: &str,
+) -> (u64, usize, Option<impl Eq + std::fmt::Debug + use<>>) {
     let follower = ws.terminals.follows(block).then(|| ws.terminals.test_follower(block).install());
-    let (inbox, installed) = (ws.terminals.inbox_generation(), ws.terminals.installed_count());
-    format!("inbox {inbox}, {installed} installed, {block}: {follower:?}")
+    (ws.terminals.inbox_generation(), ws.terminals.installed_count(), follower)
 }
 
 pub(crate) fn focused_pane_view(flavor: &str) -> Value {

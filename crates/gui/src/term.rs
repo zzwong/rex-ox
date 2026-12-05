@@ -17,8 +17,8 @@ use rex_core::pane::Pane;
 use crate::{images, links, sprites, theme};
 
 mod presentation;
-pub(crate) use presentation::CopyStep;
 pub use presentation::Mirrors;
+pub(crate) use presentation::{CopyStep, PresentedTerm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
