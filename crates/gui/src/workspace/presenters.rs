@@ -153,10 +153,10 @@ impl Presenters {
         self.assignments.iter().find_map(|(&token, a)| (&a.identity == identity && &a.scope == scope).then_some(token))
     }
 
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell has no pane content.")
-    )]
+    pub(super) fn has_assignments(&self) -> bool {
+        !self.assignments.is_empty()
+    }
+
     fn in_view<'v>(
         &self,
         identity: &Identity,
@@ -169,10 +169,6 @@ impl Presenters {
     }
 
     /// A suspended window holds its loan until recovery or retirement, even though it presents nothing.
-    #[cfg_attr(
-        all(not(test), feature = "terminal-bench"),
-        expect(dead_code, reason = "The lab shell has no pane content.")
-    )]
     pub(crate) fn lent_layers<'v>(&self, identity: &Identity, view: SessionView<'v>, tab: &str) -> HashSet<&'v str> {
         if !identity.matches_view(view) {
             return HashSet::new();

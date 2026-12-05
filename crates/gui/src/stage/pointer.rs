@@ -299,10 +299,11 @@ const AUTOSCROLL: Duration = Duration::from_millis(50);
 impl Workspace {
     pub(crate) fn valid_shelf_press(&self, press: &ShelfPress) -> bool {
         self.shelf_tab() == Some(&press.tab)
+            && !self.is_layer_stage()
             && self.palette.is_none()
             && self.menu.is_none()
             && self.settings.minimized_float_corner == press.original()
-            && self.snapshot().active_window().is_some_and(|w| {
+            && self.stage_tab().is_some_and(|w| {
                 w.fullscreen_zoomed_block_id().is_none()
                     && match &press.target {
                         ShelfTarget::Layer(id) => float_shelf::minimized_layers(w.raw()).any(|l| l.id == id),
@@ -638,7 +639,7 @@ impl Workspace {
         {
             return None;
         }
-        let tab = self.snapshot().active_window()?;
+        let tab = self.stage_tab()?;
         tab.blocks().any(|b| b.id() == Some(block)).then_some((block, tab))
     }
 

@@ -1,10 +1,69 @@
+use std::collections::HashSet;
+
 use gpui_kit::{Context, Window};
 use rex_core::session;
 use serde_json::json;
 
-use super::Workspace;
+use super::{
+    Workspace,
+    presenters::{Identity, ResolvedScope, Scope},
+};
+
+#[cfg(test)]
+mod tests;
 
 impl Workspace {
+    pub(crate) fn stage_tab(&self) -> Option<rex_core::view::Window<'_>> {
+        self.stage_tab_entry().map(|(_, tab)| tab)
+    }
+
+    pub(crate) fn stage_tab_entry(&self) -> Option<(usize, rex_core::view::Window<'_>)> {
+        let view = self.snapshot();
+        let id = match &self.stage_scope {
+            None => view.active_window_id()?,
+            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => tab,
+        };
+        view.windows().enumerate().find(|(_, tab)| tab.id() == Some(id))
+    }
+
+    pub(crate) fn is_layer_stage(&self) -> bool {
+        matches!(self.stage_scope, Some(Scope::Layer { .. }))
+    }
+
+    pub(crate) fn stage_layer(&self) -> Option<(&str, &serde_json::Value)> {
+        let view = self.snapshot();
+        let ResolvedScope::Layer { tab, layer, .. } = self.stage_scope.as_ref()?.resolve_in(view)? else {
+            return None;
+        };
+        let raw = view.window(tab)?.raw()["layers"].as_array()?.iter().find(|l| l["layer_id"] == layer)?;
+        Some((layer, &raw["layout"]))
+    }
+
+    pub(crate) fn stage_focused_block(&self) -> Option<&str> {
+        if self.is_layer_stage() {
+            return self.stage_layer()?.1["block_id"].as_str();
+        }
+        self.stage_tab()?.focused_block_id()
+    }
+
+    pub(crate) fn stage_lent_layers(&self, tab: &str) -> HashSet<&str> {
+        if !self.presenters.has_assignments() {
+            return HashSet::new();
+        }
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        self.presenters.lent_layers(&identity, self.snapshot(), tab)
+    }
+
+    pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<crate::float_shelf::Tab> {
+        match self.stage_scope {
+            None => self.shelf_tab().cloned(),
+            Some(Scope::Tab(_)) => {
+                Some(crate::float_shelf::Tab::new(self.forward_connection()?, self.endpoint(), self.shown_id(), tab))
+            }
+            Some(Scope::Layer { .. }) => None,
+        }
+    }
+
     pub(crate) fn shelf_tab(&self) -> Option<&crate::float_shelf::Tab> {
         self.float_shelf.accepted_tab().filter(|tab| self.current_control(tab.connection))
     }

@@ -1,6 +1,9 @@
 //! Local geometry and presentation state for minimized floating layers.
 
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use gpui_kit::{Bounds, Pixels, Point, point, px, size};
 use serde_json::Value;
@@ -264,6 +267,12 @@ impl Endpoints {
             top_lane,
             hidden,
             by_layer: layers(window).map(|l| (l.id.to_owned(), Endpoint { state: l.state, bounds: None })).collect(),
+        }
+    }
+
+    pub fn omit_lent(&mut self, lent: &HashSet<&str>) {
+        if !lent.is_empty() {
+            self.by_layer.retain(|id, _| !lent.contains(id.as_str()));
         }
     }
 

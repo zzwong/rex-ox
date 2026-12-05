@@ -414,10 +414,6 @@ pub struct Workspace {
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
     displayed: Displayed,
-    #[cfg_attr(
-        not(any(test, feature = "terminal-bench")),
-        expect(dead_code, reason = "No native presenter windows in normal builds.")
-    )]
     presenters: presenters::Presenters,
     #[cfg(any(test, feature = "terminal-bench"))]
     presenter_windows: presenter_window::Windows,
@@ -665,6 +661,7 @@ pub struct Workspace {
     /// The pane the shown tab has zoomed, as last laid out, so a zoom or a
     /// restore takes its own span.
     pub stage_zoom: Option<String>,
+    stage_scope: Option<presenters::Scope>,
     pub copy: Option<crate::copymode::CopyMode>,
     /// The key-down whose input method commit is still pending.
     typed_by: Option<TypedBy>,
@@ -1403,6 +1400,7 @@ impl Workspace {
             stage_frame: None,
             window_resize_sample: None,
             stage_zoom: None,
+            stage_scope: None,
             copy: None,
             typed_by: None,
             held_terminal_keys: terminal_keys::HeldKeys::default(),

@@ -1,7 +1,7 @@
 //! Places a window's panes in pixels. Panes sit apart with a gap between
 //! them; dragging the gap resizes the split.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Bounds, Pixels, point, px, size};
 use rex_core::view::{Window, first_leaf, last_leaf};
@@ -203,18 +203,34 @@ pub fn place_window_with_previews(
     gap: f32,
     previews: &HashMap<Target, Preview>,
 ) -> Placement {
-    let view = Window::of(window);
+    place_stage_tab(Window::of(window), area, gap, previews, &HashSet::new())
+}
+
+pub(crate) fn place_stage_tab(
+    view: Window<'_>,
+    area: Bounds<Pixels>,
+    gap: f32,
+    previews: &HashMap<Target, Preview>,
+    lent: &HashSet<&str>,
+) -> Placement {
+    // Zooming a lent block over its tab retires its loan.
     if let Some(z) = view.fullscreen_zoomed_block_id() {
         let mut p = Placement::default();
         p.panes.push((z.to_owned(), area));
         return p;
     }
-    place_layers(window, area, gap, view.tiled_zoomed_block_id(), previews)
+    place_layers(view.raw(), area, gap, view.tiled_zoomed_block_id(), previews, lent)
+}
+
+pub(crate) fn place_stage_layer(layer: &str, node: &Value, area: Bounds<Pixels>, gap: f32) -> Placement {
+    let mut placement = Placement::default();
+    place_node(node, area, gap, layer, &HashMap::new(), &mut placement);
+    placement
 }
 
 /// Places every non-minimized layer in `window`, ignoring any active zoom.
 pub fn place_window_unzoomed(window: &Value, area: Bounds<Pixels>, gap: f32) -> Placement {
-    place_layers(window, area, gap, None, &HashMap::new())
+    place_layers(window, area, gap, None, &HashMap::new(), &HashSet::new())
 }
 
 fn place_layers(
@@ -223,14 +239,15 @@ fn place_layers(
     gap: f32,
     tiled_zoom: Option<&str>,
     previews: &HashMap<Target, Preview>,
+    lent: &HashSet<&str>,
 ) -> Placement {
     let mut p = Placement::default();
     let Some(layers) = window["layers"].as_array() else { return p };
     for layer in layers {
-        if layer["state"] == "minimized" {
+        let id = layer["layer_id"].as_str().unwrap_or_default();
+        if layer["state"] == "minimized" || lent.contains(id) {
             continue;
         }
-        let id = layer["layer_id"].as_str().unwrap_or_default();
         if layer["kind"] == "tiled" {
             if let Some(z) = tiled_zoom {
                 p.panes.push((z.to_owned(), area));

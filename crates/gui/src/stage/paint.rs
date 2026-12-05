@@ -499,7 +499,7 @@ impl Workspace {
         );
         moving |= self.font_moving || self.find_busy || !self.window_fade.settled();
         moving |= hits.layout_moving || !self.tab_fade.settled();
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block().map(str::to_owned);
         let shift = hits.shift;
         let drawn = &hits.drawn;
         let tab_fade = self.tab_fade.value();
@@ -596,7 +596,9 @@ impl Workspace {
 
         // Floats cast their shadow over the layout, so it's drawn with them
         // rather than here.
-        if let Some(s) = decor.tile_shadow {
+        if let Some(s) = decor.tile_shadow
+            && !self.is_layer_stage()
+        {
             for (_, r) in drawn.iter().filter(|(b, _)| self.placement.float_of(b).is_none()) {
                 window.paint_drop_shadows(*r, Corners::all(px(RADIUS)), &[drop_shadow(s)]);
             }
@@ -815,8 +817,8 @@ impl Workspace {
 
     fn paint_float_shelf(&self, window: &mut Window, cx: &mut App) -> bool {
         let shelf = &self.float_shelf;
-        let Some(tab) = self.shelf_tab() else { return false };
-        let Some(w) = self.snapshot().active_window().map(|w| w.raw()) else { return false };
+        let Some(tab) = shelf.tab() else { return false };
+        let Some(w) = self.stage_tab().map(|w| w.raw()) else { return false };
         let block = |id| float_shelf::layers(w).find(|l| l.id == id).map(|l| shelf.representative(tab, &l));
         let hovered = self.palette.is_none() && self.menu.is_none();
         let mouse = window.mouse_position();
@@ -940,7 +942,7 @@ impl Workspace {
         now: Instant,
         window: &mut Window,
     ) -> bool {
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block().map(str::to_owned);
         if focused.as_ref().is_some_and(|b| self.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected))
         {
             // Moving the view is not cursor motion, and neither is text

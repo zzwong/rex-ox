@@ -36,7 +36,7 @@ pub(super) fn observe_stage(ws: &Workspace, hits: &StageHits, window: &mut Windo
     let Some(mut log) = journal().and_then(|log| log.lock().ok()) else { return };
     let Some(ctl) = ws.installed_control() else { return };
     let Some(info) = ctl.connection_info() else { return };
-    let focused = ws.focused_block();
+    let focused = ws.stage_focused_block();
     let clock = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     let tick = clock.tv_sec * 1_000_000_000 + clock.tv_nsec;
     for (block, _) in &hits.drawn {
@@ -55,7 +55,7 @@ pub(super) fn observe_stage(ws: &Workspace, hits: &StageHits, window: &mut Windo
             u8::from(window.is_a11y_active()),
             u8::from(window.is_window_active()),
             u8::from(ws.focus.is_focused(window)),
-            u8::from(focused.as_ref() == Some(block)),
+            u8::from(focused == Some(block.as_str())),
             u8::from(ws.ssh_ask.is_some()),
             u8::from(ws.find.is_some()),
             u8::from(ws.palette.is_some()),

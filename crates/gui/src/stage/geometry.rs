@@ -3,7 +3,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ use crate::{
     header, images,
     motion::{BoundsSpring, Feel, Spring},
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
-    split::{Divider, Float, Placement, place_window, place_window_with_previews},
+    split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
     workspace::{Drag, Workspace},
 };
@@ -468,7 +468,7 @@ const TAB_FADE_FROM: f32 = 0.6;
 
 /// Where the input method should show its candidates: at the cursor.
 pub fn cursor_bounds(ws: &Workspace) -> Option<Bounds<Pixels>> {
-    let block = ws.focused_block()?;
+    let block = ws.stage_focused_block()?.to_owned();
     let m = ws.metrics.as_ref()?;
     let b = ws.placement.bounds_of(&block)?;
     let c = ws.terms.get(&block)?.frame.cursor?;
@@ -635,20 +635,26 @@ impl Workspace {
         if matches!(&self.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press) || area_moved) {
             self.cancel_shelf_press();
         }
-        let snapshot = self.snapshot();
-        let active =
-            snapshot.active_window_id().and_then(|id| snapshot.windows().enumerate().find(|(_, w)| w.id() == Some(id)));
-        let active_index = active.map(|(index, _)| index);
-        let active = active.map(|(_, w)| w.raw());
+        let (tab_index, tab) = self.stage_tab_entry().unzip();
+        let tab_stage = tab.filter(|_| !self.is_layer_stage());
+        let lent = tab_stage.and_then(|tab| tab.id()).map(|id| self.stage_lent_layers(id)).unwrap_or_default();
         let gap = self.gap();
-        let previews = self.geometry_previews();
-        let placement = active.map(|w| place_window_with_previews(w, area, gap, previews)).unwrap_or_default();
+        let no_previews = HashMap::new();
+        // Geometry requests still target the server's active tab. Don't use its previews on a different tab.
+        let previews = tab_stage
+            .filter(|tab| tab.id() == self.snapshot().active_window_id())
+            .map_or(&no_previews, |_| self.geometry_previews());
+        let placement = if self.is_layer_stage() {
+            self.stage_layer().map(|(id, layout)| place_stage_layer(id, layout, area, gap))
+        } else {
+            tab_stage.map(|w| place_stage_tab(w, area, gap, previews, &lent))
+        }
+        .unwrap_or_default();
         // Keep drawing pending drags, but don't fast-track their unconfirmed geometry to the PTY.
-        let confirmed = active.filter(|_| discrete_resize && !previews.is_empty()).map(|w| place_window(w, area, gap));
-        let zoom = active.and_then(|w| {
-            let w = rex_core::view::Window::of(w);
-            w.fullscreen_zoomed_block_id().or(w.tiled_zoomed_block_id())
-        });
+        let confirmed = tab_stage
+            .filter(|_| discrete_resize && !previews.is_empty())
+            .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent));
+        let zoom = tab_stage.and_then(|w| w.fullscreen_zoomed_block_id().or(w.tiled_zoomed_block_id()));
         let zoom_changed = zoom != self.stage_zoom.as_deref();
         let feel = match zoom {
             Some(_) if zoom_changed => crate::motion::PANE_ZOOM,
@@ -656,7 +662,7 @@ impl Workspace {
             _ if placement.panes.iter().any(|(b, _)| !self.pane_motion.contains_key(b)) => crate::motion::PANE_SPLIT,
             _ => crate::motion::PANE_CLOSE,
         };
-        let window_id = active.and_then(|w| w["window_id"].as_str()).map(str::to_owned);
+        let window_id = tab.and_then(|w| w.id()).map(str::to_owned);
         if zoom_changed {
             self.stage_zoom = zoom.map(str::to_owned);
         }
@@ -665,7 +671,7 @@ impl Workspace {
             // A new tab slides in from the side it sits on in the sidebar.
             let old_index =
                 self.stage_window.as_deref().and_then(|id| self.snapshot().windows().position(|w| w.id() == Some(id)));
-            let dir = match (old_index, active_index) {
+            let dir = match (old_index, tab_index) {
                 (Some(a), Some(b)) if b < a => -1.0,
                 _ => 1.0,
             };
@@ -693,21 +699,25 @@ impl Workspace {
             _ => None,
         };
         // Borrow the same tab again without carrying the snapshot through the tab animation updates.
-        let active = active_index.and_then(|i| self.snapshot().raw()["windows"].get(i));
+        let tab = tab_index
+            .filter(|_| !self.is_layer_stage())
+            .and_then(|i| self.snapshot().raw()["windows"].get(i))
+            .map(rex_core::view::Window::of);
+        let lent = tab.and_then(|tab| tab.id()).map(|id| self.stage_lent_layers(id)).unwrap_or_default();
         // Pane chrome lives in the stage in every toolbar layout.
         let top_lane = header::HEADER;
-        let minimized: Vec<_> = active.into_iter().flat_map(float_shelf::minimized_layers).collect();
-        let shelf_visible =
-            active.is_some_and(|w| rex_core::view::Window::of(w).fullscreen_zoomed_block_id().is_none());
-        let tab = self.shelf_tab();
-        let slots = if shelf_visible && tab.is_some() {
+        let minimized: Vec<_> = tab.into_iter().flat_map(|w| float_shelf::minimized_layers(w.raw())).collect();
+        let shelf_visible = tab.is_some_and(|w| w.fullscreen_zoomed_block_id().is_none());
+        let shelf_tab = tab.and_then(|w| self.stage_shelf_tab(w.id()?));
+        let slots = if shelf_visible && shelf_tab.is_some() {
             float_shelf::shelf_layout(area, preview.unwrap_or(anchor), top_lane, minimized.iter().map(|l| l.id))
         } else {
             Vec::new()
         };
-        let endpoints = tab.zip(active).map(|(tab, w)| {
+        let endpoints = shelf_tab.zip(tab).map(|(tab, w)| {
             let no_morph = !shelf_visible || preview.is_some() || !self.tab_shift.settled();
-            let mut endpoints = Endpoints::new(tab.clone(), area, anchor, top_lane, no_morph, w);
+            let mut endpoints = Endpoints::new(tab, area, anchor, top_lane, no_morph, w.raw());
+            endpoints.omit_lent(&lent);
             for slot in &slots {
                 if let ShelfTarget::Layer(id) = &slot.target {
                     endpoints.bounds(id, Some(slot.bounds));
@@ -719,13 +729,20 @@ impl Workspace {
             endpoints
         });
         let now = Instant::now();
-        let minimized_blocks: Vec<_> = minimized.into_iter().flat_map(|l| l.blocks).map(str::to_owned).collect();
+        // A loan isn't a close. Drop the previous card without a closing ghost.
+        let hidden_blocks: Vec<_> = minimized
+            .into_iter()
+            .flat_map(|l| l.blocks.into_iter().map(str::to_owned))
+            .chain(
+                self.placement.floats.iter().filter(|f| lent.contains(f.layer.as_str())).flat_map(|f| f.blocks.clone()),
+            )
+            .collect();
         let restored = self.float_shelf.layout(endpoints, slots, self.motion, now);
         self.sync_find_restore(window, cx);
         if tab_changed {
             self.reset_scrolling();
         }
-        let focus = self.focused_block();
+        let focus = self.stage_focused_block().map(str::to_owned);
         if self.scroll_focus != focus
             && let Some(old) = std::mem::replace(&mut self.scroll_focus, focus)
         {
@@ -797,7 +814,7 @@ impl Workspace {
             self.redraw_images_at(Instant::now() + Duration::from_millis(next.saturating_sub(now_ms)), cx);
         }
         // Copy mode belongs to the pane it started in.
-        if self.copy.as_ref().is_some_and(|c| self.focused_block().as_deref() != Some(c.block.as_str()))
+        if self.copy.as_ref().is_some_and(|c| self.stage_focused_block() != Some(c.block.as_str()))
             && let Some(copy) = self.copy.take()
         {
             self.leave_copy_mode(copy, cx);
@@ -830,7 +847,7 @@ impl Workspace {
             self.reset_pane_scroll(&block);
             let Some(motion) = self.pane_motion.remove(&block) else { continue };
             relaid = true;
-            if minimized_blocks.contains(&block) {
+            if hidden_blocks.contains(&block) {
                 continue;
             }
             let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
@@ -850,7 +867,7 @@ impl Workspace {
         }
         self.dim.retain(|b, _| placement.bounds_of(b).is_some());
 
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block().map(str::to_owned);
         let several = placement.panes.len() > 1;
         for (block, _) in &placement.panes {
             let target = if several && focused.as_deref() != Some(block.as_str()) { 1.0 } else { 0.0 };
@@ -953,7 +970,7 @@ impl Workspace {
         }
         // A copy costs up to a few milliseconds, so a frame takes at most
         // one, and the pane being typed in gets it first.
-        let focused = self.focused_block();
+        let focused = self.stage_focused_block().map(str::to_owned);
         let mut order: Vec<usize> = (0..self.painted.len()).collect();
         order.sort_by_key(|&i| focused.as_deref() != Some(self.painted[i].0.as_str()));
         let mut encode = true;
