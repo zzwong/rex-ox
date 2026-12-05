@@ -2,7 +2,7 @@
 """Check shared ownership with rex-gui and a live rex-tui on a private server."""
 
 import argparse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -86,15 +86,16 @@ class TerminalActor:
                               str(self.sock), str(lab.sock), str(self.config), "--audit-ownership"], lab.env())
         wait_for(self.sock, TIMEOUT, "the TUI relay")
 
-    def start(self, stack, peer, session):
-        self.size = NARROW
+    def start(self, stack, peer, session, *, size=NARROW, cap_revision=True):
+        self.size = size
         private = {}
         for var, name in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
                           ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")):
             folder = self.profile / name
             folder.mkdir(exist_ok=True)
             private[var] = folder
-        env = self.lab.env(TERM="xterm-256color", **api_revision_env(self.args.revision), **private)
+        revision = self.args.revision if cap_revision else None
+        env = self.lab.env(TERM="xterm-256color", **api_revision_env(revision), **private)
         mirror = stack.enter_context(closing(Mirror(self.args.grid_bin, env, "legacy", *self.size)))
         self.initial_modes = host_modes(mirror.call(b"grid", time.monotonic() + TIMEOUT))
         self.pty = stack.enter_context(closing(Pty(
@@ -145,10 +146,45 @@ class TerminalActor:
         choice = self.wait(lambda end: picker_choice(self.pty.grid(end), current, target), "TUI session picker")
         self.send(choice)
 
-    def requested(self, block):
+    def resize_requests(self, block):
         pattern = rf"conn {self.conn} control up request block\.method/resize block={block_tag(block)} grid=(\d+)x(\d+)$"
-        samples = re.findall(pattern, self.audit.read_text(), re.M)
-        return tuple(map(int, samples[-1])) if samples else None
+        return [tuple(map(int, sample)) for sample in re.findall(pattern, self.audit.read_text(), re.M)]
+
+    def requested(self, block):
+        samples = self.resize_requests(block)
+        return samples[-1] if samples else None
+
+    @contextmanager
+    def offline(self):
+        offset = self.audit.stat().st_size
+        publish(self.config, {"drop_reply": {"method": "session.focus_next_pane", "arm": secrets.token_hex(8)}})
+        self.wait(lambda _: "drop-reply armed" in self.audit.read_text()[offset:], "relay cut armed")
+        hidden = self.sock.with_suffix(".hidden")
+        self.sock.rename(hidden)
+        try:
+            self.send(b"\x1do")
+            self.wait(lambda _: f"conn {self.conn} control down drop-reply cut" in self.audit.read_text()[offset:],
+                      "workspace connection cut")
+            self.wait(lambda end: self.reconnecting(end), "reconnecting status")
+            yield
+        finally:
+            hidden.rename(self.sock)
+
+    def reconnecting(self, deadline):
+        return any("reconnecting:" in row for row in grid_text(self.pty.grid(deadline)))
+
+    def resumed(self):
+        previous = self.conn
+
+        def welcome(_):
+            return next((conn for conn, pin, tag, pid, state in workspace_welcomes(self.audit.read_text())
+                         if conn > previous and (pin, tag, pid, state) == (
+                             self.args.revision, identity_tag(self.identity), self.pty.pid, "resumed")), None)
+
+        self.conn = self.wait(welcome, "same client resumed at the selected revision")
+        self.wait(lambda _: f"conn {self.conn} control up request session.view " in self.audit.read_text(),
+                  "view read after resume")
+        self.wait(lambda end: not self.reconnecting(end), "paint after resume")
 
     def screen(self, session, tokens, focus, *, stale=None):
         stale_after = time.monotonic() + TIMEOUT
@@ -389,6 +425,33 @@ new GLib.MainLoop(null, false).run();"""
             emit("hidden-tab", client="gui" if actor is self.a else "tui", peer_grid=[95, 26], result="pass")
         return True
 
+    def resume_without_ownership(self):
+        self.create("S", "P")
+        self.peer.call("session.bootstrap", event_scope="all", attach_session_ids=[])
+        a, b = self.a, self.b
+        session, block = self.sessions["S"], self.blocks["P"]
+        with ExitStack() as stack:
+            # Leave room for the reconnect notice without truncating the session label.
+            b.start(stack, self.peer, session, size=(128, 20))
+            self.checkpoint("tui-alone", "S", [b], {"P": b}, "P")
+            a.start(self.peer, session)
+            a.resize(850, 600)
+            before = self.checkpoint("gui-takes-pane", "S", [a, b], {"P": a}, "P")
+            require(before["P"] != b.requested(block), "GUI and TUI need distinct sizes")
+            with b.offline():
+                pass
+            b.resumed()
+            b.wait(lambda _: b.requested(block), "non-owner size request after resume")
+            after = self.checkpoint("tui-resumed", "S", [a, b], {"P": a}, "P")
+            require(before == after, "non-owning TUI changed the PTY grid after resume")
+            require(b.resize_requests(block) == [(b.size[0], b.size[1] - 1)], "expected one resumed TUI resize")
+            require(f"conn {b.conn} control up request session.own_block" not in b.audit.read_text(),
+                    "resumed TUI tried to take the GUI's pane")
+            b.detach()
+            a.quit()
+        require(not self.attachments("S"), "a direct attachment survived both exits")
+        return True
+
     def run(self):
         a, b = self.a, self.b
         self.create("S", "P")
@@ -489,7 +552,7 @@ def main():
     parser.add_argument("--grid-bin", type=Path)
     parser.add_argument("--revision", type=int, choices=(20, 24, 25, 27), required=True)
     parser.add_argument("--backend", choices=("x11", "gnome"), required=True)
-    parser.add_argument("--case", choices=("handoff", "hidden-tab"), default="handoff")
+    parser.add_argument("--case", choices=("handoff", "hidden-tab", "resume"), default="handoff")
     args = parser.parse_args()
     args.gui, args.tui = executable(args.gui), executable(args.tui)
     args.grid_bin = executable(args.grid_bin or args.tui.parent / "examples" / "lab_grid")
@@ -504,7 +567,9 @@ def main():
         with backend(lab) as display, ControlPeer(lab.sock, args.revision, "observer",
                 expected_pid=lab.children["server"].pid, check_interrupt=lab.check_interrupt) as peer:
             scenario = MixedHandoff(lab, display, args, peer)
-            restore_fresh = scenario.hidden_tab() if args.case == "hidden-tab" else scenario.run()
+            run_case = {"handoff": scenario.run, "hidden-tab": scenario.hidden_tab,
+                        "resume": scenario.resume_without_ownership}
+            restore_fresh = run_case[args.case]()
     emit("teardown", backend=args.backend, revision=args.revision)
     require(restore_fresh, "TUI drew the pre-close frame after GUI Undo Close")
 

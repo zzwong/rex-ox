@@ -498,6 +498,10 @@ Pass `--case hidden-tab` to check each frontend against a peer that owns
 panes in two tabs. The peer can still resize the hidden PTY after attach.
 When the peer selects that tab, the frontend takes the pane and sizes it.
 
+Pass `--case resume` to let rex-gui take a pane from rex-tui, then drop
+and resume the TUI connection. The TUI sends one size but does not take the
+pane. Both clients show fresh output, and the PTY keeps the GUI's size.
+
 The driver changes the outer TUI PTY's size and reads the inner pane sizes
 from the fixture programs. Each checkpoint matches direct attachments,
 owners, active tab and focus, GUI paint markers and fresh markers in the
@@ -528,6 +532,23 @@ following Undo Close at r24 and r27 on X11 and Wayland.
 | Both clients paste while the TUI's focus notification is held. | The GUI paste reaches the newly focused pane. The TUI paste reaches the pane under its current cursor. Each fixture counts exactly one delivery to its intended pane. |
 | The GUI closes a pane and uses Undo Close. | The original pane and focus return. The GUI paints fresh output. The TUI displays the old frame with `block closed` and opens no new data connection. |
 | Either client exits first. | The remaining client paints fresh output and a new paste reaches its intended pane. Reattaching the TUI after the failed restore resumes fresh paint. |
+
+### Check rex-tui resizing across a reconnect
+
+Build rex-tui and `lab_grid` as above. This check needs a PTY but no display.
+
+```sh
+tools/lab/tui_resize_resume.py resize-r30 --tui target/debug/rex-tui \
+    --grid-bin target/debug/examples/lab_grid \
+    --rex "$REX_FIXTURES/1.0.1/rex" --revision 30
+```
+
+Repeat with preview.25 at r24, snapshot.2683 at r20 and snapshot.2742 at r27.
+Only r20 needs a client cap; the driver verifies the negotiated revision
+and that each recovery resumed the same client. The shell measures its size
+with `stty size` and counts `WINCH` signals. The driver checks a resize made
+while offline, an unchanged resume (no signal), and a connected resize
+(one request and a signal). It detaches rex-tui and takes the lab down.
 
 ## Check live desktop theme following
 

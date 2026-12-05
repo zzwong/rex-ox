@@ -20,9 +20,16 @@ pub(super) struct Terminals {
     mirrors: HashMap<String, Pane>,
     // Queued data can outlive a session, but not its host's inbox.
     next_stream: u64,
-    // Attempts are per client and terminal, not per stream or server acknowledgments.
-    requested_size: HashMap<String, (u16, u16)>,
+    // Attempts are per connection and terminal, not per stream or server
+    // acknowledgments: a resize sent on a lost connection may never have arrived.
+    requested_size: HashMap<String, SizeAttempt>,
     themed: HashSet<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SizeAttempt {
+    connection: u64,
+    grid: (u16, u16),
 }
 
 struct TerminalStream {
@@ -117,20 +124,21 @@ impl Terminals {
         }
     }
 
-    /// Records a nonempty grid before submission. An unchanged grid can still
-    /// need a request when the existing sizing policy can claim the pane.
+    /// Records a nonempty grid for this connection before submission. An
+    /// unchanged grid can still need a request when the existing sizing
+    /// policy can claim the pane.
     pub(super) fn attempt_size(
         &mut self,
+        connection: u64,
         block: &str,
-        columns: u16,
-        rows: u16,
+        grid: (u16, u16),
         needs_claim: impl FnOnce() -> bool,
     ) -> bool {
-        let grid = (columns, rows);
-        if columns == 0 || rows == 0 || (self.requested_size.get(block) == Some(&grid) && !needs_claim()) {
+        let attempt = SizeAttempt { connection, grid };
+        if grid.0 == 0 || grid.1 == 0 || (self.requested_size.get(block) == Some(&attempt) && !needs_claim()) {
             return false;
         }
-        self.requested_size.insert(block.to_owned(), grid);
+        self.requested_size.insert(block.to_owned(), attempt);
         true
     }
 
@@ -196,6 +204,28 @@ mod tests {
                 sender
             }
         }
+    }
+
+    #[test]
+    fn size_attempt_is_scoped_to_its_connection() {
+        let mut terminals = Terminals::default();
+        let grid = (80, 24);
+        assert!(terminals.attempt_size(1, "a", grid, || false));
+        assert!(!terminals.attempt_size(1, "a", grid, || false));
+        assert!(terminals.attempt_size(2, "a", grid, || false));
+        assert!(!terminals.attempt_size(2, "a", grid, || false));
+        assert!(terminals.attempt_size(2, "a", grid, || true));
+    }
+
+    #[test]
+    fn empty_grid_does_not_replace_the_previous_size_attempt() {
+        let mut terminals = Terminals::default();
+        let grid = (80, 24);
+        assert!(terminals.attempt_size(1, "a", grid, || false));
+        for empty in [(0, 24), (80, 0)] {
+            assert!(!terminals.attempt_size(1, "a", empty, || panic!("empty grid cannot claim a pane")));
+        }
+        assert!(!terminals.attempt_size(1, "a", grid, || false));
     }
 
     #[test]

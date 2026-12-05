@@ -2940,7 +2940,7 @@ impl App {
         let view = self.attachment.view();
         if self.attachment.is_closed()
             || self.attachment.shown_has_newer_announcement()
-            || !self.terminals.attempt_size(block, r.w, r.h, || {
+            || !self.terminals.attempt_size(connection, block, (r.w, r.h), || {
                 self.pane_sizing.needs_claim(ctl.client_on_connection(connection).as_deref(), view, block)
             })
         {
@@ -3404,6 +3404,9 @@ mod shell_source_tests;
 pub(crate) mod test_peer;
 
 #[cfg(test)]
+mod resize_resume_tests;
+
+#[cfg(test)]
 mod terminal_key_tests;
 
 #[cfg(test)]
@@ -3583,7 +3586,7 @@ mod tests {
         peer.answer(&request, reply).await;
     }
 
-    async fn expect_block_method(peer: &mut Peer, block: &str, method: &str, args: Value) {
+    pub(super) async fn expect_block_method(peer: &mut Peer, block: &str, method: &str, args: Value) {
         expect_rpc(
             peer,
             "block.method",
@@ -3679,7 +3682,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn request_caches_survive_resume_but_not_a_fresh_client() {
+    async fn themes_survive_resume_but_sizes_are_scoped_to_the_connection() {
         tokio::time::timeout(Duration::from_secs(8), async {
             let view = |revision, owner: Value| {
                 json!({"session_id":"s", "revision":revision,
@@ -3737,6 +3740,7 @@ mod tests {
                 assert!(matches!(msgs.recv().await, Some(AppMsg::ProgramStatus { .. })));
                 app.request_size("b", rect);
                 if resumed {
+                    expect_block_method(&mut peer, "b", "resize", grid.clone()).await;
                     no_request(&mut peer).await;
                     // Equal dimensions don't suppress the existing take for a newly unowned pane.
                     app.on_view(2, view(3, Value::Null));
