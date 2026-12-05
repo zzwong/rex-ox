@@ -232,6 +232,42 @@ local viewport size, desktop focus, unaddressed keys, ordering across clients,
 reconnect timing, fairness with more than two clients, or behavior on a
 remote device. It does not qualify either frontend's rendering.
 
+### Addressed keys and floating panes
+
+The [addressed-key probe](lab.md#check-keys-addressed-to-unfocused-panes)
+used one private, headless server, a writer through the recording relay and
+an independent reader. Both clients selected the listed revision from the
+handshake. D was the active tab, A its focused tile, N its other tile and F
+its float. T was inactive, with T1 focused and T2 unfocused.
+
+| Case | snapshot.2683, r20 | preview.25, r24 | stable 1.0.1, r30 |
+| --- | --- | --- | --- |
+| `client.key` addressed to T2, the unfocused pane of inactive T | Pass | Pass | Pass |
+| `client.key` addressed to the unfocused float F in D | Pass | Pass | Pass |
+| `client.key` addressed to the unfocused tile N in D | Pass | Pass | Pass |
+| Addressed kitty press and release to F, with the reader switching from D to T between them | Pass | Pass | Pass |
+| `client.key` without `block_id`, with D/A focused | A only | A only | A only |
+| `session.focus_block` on T2, starting at D/A | T active, T2 focused | Same | Same |
+| Undo Close after `block.close` on the float | Float, same layer L2 and block F; D becomes active with F focused | Same | Same |
+| Writer detaches after both request sizes; reader has never owned F | No owner; stays 93 × 28 | Same | Same |
+| Writer detaches after the reader has owned F and the writer takes it back | Reader owns F at its remembered 72 × 19 | Same | Same |
+
+Every addressed legacy press delivered exactly one byte to its target
+and zero to every other PTY, leaving the active tab and both tab-local
+focuses unchanged. In kitty mode F got the exact six-byte press and
+ten-byte release; no other pane got input, and the release left the
+reader's new focus intact. An explicit focus request, unlike an addressed
+key, therefore affects what the other client sees. Undo Close also changed
+shared session focus: it switched from T to D and focused F rather than A.
+
+The non-owner's resize was remembered: after the first detach the reader
+could explicitly take F and get its original 72 × 19 without another
+resize. When the writer took F back and requested 93 × 28, its next detach
+returned F to the prior owner at 72 × 19 without another reader request.
+Do not rely on a resize request alone to nominate a successor. These are
+wire observations, not qualification of desktop focus, window gestures,
+frontend key delivery or reconnect behavior.
+
 ### Two GUI workspaces
 
 With two local rex-gui processes, switching to a session took ownership of

@@ -20,6 +20,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
+| `addressed_key_probe.py` | headless check of keys sent to panes that don't have session focus |
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
@@ -343,6 +344,50 @@ partial run, and 2 when it cannot verify the run. Use `--case CASE` to
 investigate particular cases; a partial run cannot qualify a pin. The real
 fixture runs are opt-in. CI runs the offline guard tests with the rest of
 `tools/lab/test_*.py`.
+
+## Check keys addressed to unfocused panes
+
+Use a dedicated server binary and a fresh lab name for each run. The probe
+starts a private server, a writer through the recording relay, and an
+independent reader on the server socket. It needs no display or frontend.
+Both welcomes must select the exact revision passed to `--revision`.
+
+```sh
+tools/lab/addressed_key_probe.py keys-r20 --rex "$REX_FIXTURES/0.1.0-snapshot.2683/rex" --revision 20
+tools/lab/addressed_key_probe.py keys-r24 --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24
+tools/lab/addressed_key_probe.py keys-r30 --rex "$REX_FIXTURES/1.0.1/rex" --revision 30
+```
+
+With tab D active and tiled pane A focused, the writer sends `client.key`
+with `block_id` to the unfocused tile in tab T, the float in D, and the other
+tile in D. Five raw PTY fixtures verify the exact input bytes, including zero
+bytes in every non-target pane. The reader checks the active tab and both
+tabs' focused panes after each key. The probe confirms kitty keyboard mode
+in all five PTYs before checking an addressed press and release with a
+reader-driven tab change in between. An unaddressed key checks normal
+routing to session focus. A separate `session.focus_block` request shows
+what changes when the reader explicitly focuses a pane in another tab.
+
+The probe then closes the float with `block.close` and `undoable: true`,
+invokes `client.undo_close`, and records the pane and layer IDs and the
+session focus before and after Undo Close. It compares two float detach
+sequences: a reader that requested a size but never took ownership, and
+the same reader after it has owned the float. The reader's only size
+request is in the first sequence. Each detach records the observed owner
+and the size measured inside the PTY without sending another resize.
+
+Standard output is JSON lines with the binary checksum, negotiated
+revisions, aliased reader views, byte counts, sampled grids, case results
+and teardown status. Only the five key-routing cases (the three addressed
+targets, the press/release pair, and the unaddressed control) decide the
+exit status of a completed run. A routing mismatch records `FAIL` and
+exits nonzero with a summary after teardown. Explicit pane focus, Undo
+Close and the two detach sequences record `OBSERVED` and do not gate the
+exit status. A setup or measurement error exits nonzero with an `error`
+instead of a summary. A routing failure in any of the three addressed-target
+cases blocks window actions that depend on addressed keys at that revision.
+See [the observed results](rex-api-compatibility.md#addressed-keys-and-floating-panes).
+The probe removes the lab directory only after verifying nothing is running.
 
 ## Check shared terminal ownership
 
