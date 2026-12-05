@@ -31,7 +31,7 @@ use rex_core::{
     prompt::Answer,
     session::{
         self, LaunchTarget, attach_on_connection, checked_list_sessions_on_connection,
-        create::{Create, CreateAction, CreateSession, NewWindow, is_create_unconfirmed},
+        create::{CreateAction, CreateSession, NewWindow, ShellCreate, is_create_unconfirmed},
         create_session_on_connection, list_sessions, pick_launch_target, pick_session_on_connection,
     },
     stream::{self, DataMsg, QueuedData},
@@ -1574,7 +1574,7 @@ impl App {
         }
     }
 
-    fn create_in_session<T: Create + 'static>(
+    fn create_in_session<T: ShellCreate + 'static>(
         &mut self,
         context: CommandContext,
         input: T,
@@ -1589,12 +1589,14 @@ impl App {
             return;
         };
         let Some(action) = self.prepare_creation(connection, failed) else { return };
+        let source = self.focused_block().filter(|block| self.is_terminal(block));
         self.reset_navigation();
         let (ctl, tx, session_id) =
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
         let create = action.with(input);
         self.tasks.spawn(async move {
-            if let Err(error) = create.acknowledge().await {
+            // Window and float creation don't need IDs from the reply.
+            if let Err(error) = create.shell_revision(source.as_deref(), None).await {
                 let unknown = is_create_unconfirmed(&error);
                 let status =
                     if unknown { unconfirmed.into() } else { create_failure(&ctl, connection, failed, &error) };
@@ -3396,6 +3398,8 @@ fn listing_text(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod shell_source_tests;
 #[cfg(test)]
 pub(crate) mod test_peer;
 

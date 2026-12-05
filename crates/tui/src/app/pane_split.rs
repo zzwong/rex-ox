@@ -59,14 +59,15 @@ impl App {
         let session_id = self.attachment.session().to_owned();
         let revision = self.attachment.revision();
         let mut split = NewSplit::new(&session_id, session::shell_layout(None), direction, Side::After);
-        // Rex's focus can change after this check; split the tile we measured.
-        split.anchor_id = Some(block);
+        // Rex's focus can change during the directory read; split the tile we measured.
+        let from_terminal = self.is_terminal(&block);
+        split.anchor_id = Some(block.clone());
         split.focus = Some(true);
         self.reset_navigation();
         self.split_pending = Some(Pending { epoch, revision: None });
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
-            let outcome = match action.with(split).send().await {
+            let outcome = match action.with(split).shell_beside(from_terminal.then_some(block.as_str()), None).await {
                 Ok(created) => {
                     if let Some(revision) = created.revision.filter(|&rev| rev > revision) {
                         Ok(Confirmed { revision, view: None })

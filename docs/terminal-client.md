@@ -258,6 +258,9 @@ send one copy of it through the normal pane input path.
 | `help` | `?` | Open local command help |
 | `send-prefix` | The prefix again | Send one copy of the prefix |
 
+New windows, splits, and floats start in the focused shell’s working directory
+when Rex can report it, or in the default directory otherwise.
+
 ### Customize prefix keys
 
 Create `$XDG_CONFIG_HOME/rex-tui/keys.json`, or `~/.config/rex-tui/keys.json`
