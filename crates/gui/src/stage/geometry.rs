@@ -631,8 +631,8 @@ impl Workspace {
         if area_moved {
             if interactive {
                 self.cancel_tiled_drag();
-                self.cancel_geometry_capture();
             }
+            self.cancel_geometry_capture();
             for motion in self.surface.pane_motion.values_mut() {
                 motion.remap(old_area, area);
             }
@@ -1145,7 +1145,13 @@ impl Workspace {
                 painted_cell_px: cell_px,
                 fraction: stamp.map_or(0.0, ViewStamp::fraction),
                 stamp,
-                link_view: t.frame_link_view().filter(|_| interactive && !projected),
+                link_view: if projected {
+                    None
+                } else if interactive {
+                    t.frame_link_view()
+                } else {
+                    t.display_link_view()
+                },
                 projected,
             };
             if let Some(previous) = self.surface.painted_grids.get_mut(block) {

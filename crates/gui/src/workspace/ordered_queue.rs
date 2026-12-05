@@ -582,6 +582,7 @@ pub(super) async fn run_ordered(
                     continue;
                 };
                 let presenter = completed.as_ref().is_some_and(|focus| focus.read.is_some());
+                let failure_notice = completed.as_ref().and_then(|focus| focus.failure_notice);
                 // A script can change focus any time before it finishes running.
                 let script = if presenter && method == "client.action" {
                     Some(sent)
@@ -603,6 +604,13 @@ pub(super) async fn run_ordered(
                     let _ = sent.send(());
                 }
                 let report = !reported && (!ignore_missing || !result.as_ref().is_err_and(focus_target_gone));
+                if report
+                    && result.is_err()
+                    && let Some(notice) = failure_notice
+                {
+                    let _ = replies.send(Msg::Status(notice.into()));
+                    continue;
+                }
                 (method.to_owned(), result, report)
             }
             #[cfg(any(test, feature = "terminal-bench"))]

@@ -88,7 +88,10 @@ fn exercise_recovery_on(name: &'static str, after: AfterReconnect, parked: bool,
                 }));
                 crate::workspace::tests::bootstrap_test_display(ws, "s", ctl.connection());
                 let mut snapshot = focused_pane_view("com.superlogical.terminal.shell");
-                snapshot["windows"][0]["layers"][0]["blocks"][0]["owner"] = json!("fixture");
+                let tile = &mut snapshot["windows"][0]["layers"][0];
+                tile["kind"] = json!("tiled");
+                tile["layout"] = json!({"block_id":"b1"});
+                tile["blocks"][0]["owner"] = json!("fixture");
                 crate::workspace::tests::show_test_snapshot(ws, snapshot);
                 for block in ["b1", "b2"] {
                     let mut terminal = Terminal::new(Options::default()).unwrap();
@@ -149,6 +152,7 @@ fn exercise_recovery_on(name: &'static str, after: AfterReconnect, parked: bool,
                 let replace_pane = |view: &mut Value| {
                     view["windows"][0]["focused_block_id"] = json!("b2");
                     view["windows"][0]["layers"][0]["blocks"][0]["block_id"] = json!("b2");
+                    view["windows"][0]["layers"][0]["layout"]["block_id"] = json!("b2");
                 };
                 if matches!(after, AfterReconnect::NewerView | AfterReconnect::NewerViewReplacedPane) {
                     let mut newer = view.clone();

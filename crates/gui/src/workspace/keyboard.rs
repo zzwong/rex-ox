@@ -373,7 +373,7 @@ impl Workspace {
         let dispatch = match self.server_key(ev, physical, press.as_ref(), composing, window, cx) {
             ServerKey::Taken => {
                 cx.stop_propagation();
-                cx.notify();
+                self.redraw_entered_stage(cx);
                 return KeyDispatch::Taken;
             }
             ServerKey::Unbound => {

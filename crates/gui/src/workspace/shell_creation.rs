@@ -5,7 +5,10 @@ use rex_core::session::{
 };
 use serde_json::{Value, json};
 
-use super::{Ordered, Workspace, ordered_queue::FocusRoute, shell_creation_error};
+use super::{
+    Ordered, Workspace, ordered_queue::FocusRoute, presenter_window::surface_target::SurfaceTarget,
+    shell_creation_error,
+};
 
 pub(super) type CreateShell =
     std::pin::Pin<Box<dyn Future<Output = Option<anyhow::Result<session::create::ShellCreated>>> + Send>>;
@@ -152,7 +155,7 @@ impl Workspace {
     pub(super) fn call_beside_focus(&mut self, place: ShellPlace, cx: &mut Context<Self>) {
         let addressed = self.main_stage_requires_address();
         match place {
-            ShellPlace::Tab => self.queue_shell(NewWindow::new(self.shown_id(), Value::Null), false, cx),
+            ShellPlace::Tab => self.queue_shell(NewWindow::new(self.shown_id(), Value::Null), false, None, cx),
             ShellPlace::Split(direction, side) => {
                 let mut split = NewSplit::new(self.shown_id(), Value::Null, direction, side);
                 split.focus = Some(true);
@@ -163,7 +166,7 @@ impl Workspace {
                     self.target_block()
                 };
                 let implicit = split.anchor_id.is_none();
-                self.queue_shell(split, implicit, cx);
+                self.queue_shell(split, implicit, None, cx);
             }
             ShellPlace::Floating => {
                 let window_id = if addressed {
@@ -182,19 +185,33 @@ impl Workspace {
                         focus: Some(true),
                     },
                     implicit,
+                    None,
                     cx,
                 );
             }
         }
     }
 
+    pub(super) fn split_presented_pane(&mut self, target: SurfaceTarget, vertical: bool, cx: &mut Context<Self>) {
+        if !self.can_split_block(&target.block, vertical) {
+            return;
+        }
+        let direction = if vertical { Direction::Vertical } else { Direction::Horizontal };
+        let mut split = NewSplit::new(&target.session, Value::Null, direction, Side::After);
+        split.anchor_id = Some(target.block.clone());
+        // A layout button does not implicitly choose a different input pane.
+        split.focus = Some(false);
+        self.queue_shell(split, false, Some(target), cx);
+    }
+
     fn queue_shell<T: session::create::ShellCreate + 'static>(
         &mut self,
         input: T,
         implicit: bool,
+        surface: Option<SurfaceTarget>,
         cx: &mut Context<Self>,
     ) {
-        let navigation = self.selecting_focus();
+        let navigation = if surface.is_none() { self.selecting_focus() } else { self.navigation };
         let connection = self.accepted_epoch();
         let Some((tx, ctl)) =
             self.ordered_tx.clone().zip(self.installed_control()).filter(|_| self.current_control(connection))
@@ -203,8 +220,10 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let source = self
-            .target_block()
+        let presented = surface.is_some();
+        let source = surface
+            .map(|target| target.block)
+            .or_else(|| self.target_block())
             .filter(|id| self.snapshot().block(id).is_some_and(|block| session::is_terminal(block.raw())));
         let argv = self.startup_argv(self.endpoint());
         let has_command = argv.is_some();
@@ -226,8 +245,11 @@ impl Workspace {
         } else {
             None
         };
-        let settled = self.focus_order.track(connection);
-        let completed = self.expect_pane_focus(None, None);
+        let (settled, completed) = if presented {
+            (self.presenter_focus_order.track(connection), self.focus_completion())
+        } else {
+            (self.focus_order.track(connection), self.expect_pane_focus(None, None))
+        };
         let queued = tx.send(Ordered::NewShell {
             connection,
             session,

@@ -676,6 +676,17 @@ impl Workspace {
         let opacity = 1.0;
         if crate::bounds::enabled() {
             crate::bounds::painted("float-stage", self.surface.stage_area, window);
+            for (block, grid) in &self.surface.painted_grids {
+                crate::bounds::painted(format!("pane-grid:{block}"), grid.clip, window);
+                crate::bounds::painted(
+                    format!("pane-cell:{block}"),
+                    Bounds { origin: grid.origin, size: size(grid.cell_w, grid.line_h) },
+                    window,
+                );
+            }
+            for divider in &self.surface.placement.dividers {
+                crate::bounds::painted(format!("pane-divider:{}", divider.before), divider.bounds, window);
+            }
         }
         for f in self.surface.placement.floats.clone() {
             if self.surface.float_shelf.hides_float(&f.layer) {
@@ -825,7 +836,7 @@ impl Workspace {
             }
         }
         if moving {
-            window.request_animation_frame();
+            self.animate_stage_window(window);
         }
         drop(glyph_tiles);
         if interactive {

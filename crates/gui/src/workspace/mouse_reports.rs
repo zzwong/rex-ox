@@ -7,7 +7,9 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 
-use super::{Msg, ShownLease, SurfaceKey, Workspace};
+use super::{
+    Msg, PointerWriteTarget, ShownLease, SurfaceKey, Workspace, presenter_window::surface_target::SurfaceTarget,
+};
 pub(crate) use rex_core::pane::MouseMode;
 
 #[cfg(test)]
@@ -21,6 +23,7 @@ pub(crate) struct ReportPress {
     pub unshifted: bool,
     hold: Option<Box<MouseHold>>,
     recovery_mode: Option<MouseMode>,
+    target: Option<Box<SurfaceTarget>>,
 }
 
 impl ReportPress {
@@ -35,6 +38,7 @@ struct Pending {
     press_connection: u64,
     release: MouseRelease,
     check: Option<Check>,
+    target: Option<Box<SurfaceTarget>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,6 +85,11 @@ impl Workspace {
         if bytes.is_empty() {
             return None;
         }
+        let target = if self.main_stage_requires_address() {
+            Some(Box::new(self.surface_target(self.entered_presenter(), block)?))
+        } else {
+            None
+        };
         self.surface.mouse_reports.retain(|_| true);
         if self.surface.mouse_reports.pending.len() >= MAX_PENDING {
             return None;
@@ -101,23 +110,38 @@ impl Workspace {
                 unshifted,
                 hold: Some(Box::new(hold)),
                 recovery_mode: self.mouse_mode(block),
+                target,
             });
         }
         #[cfg(test)]
         {
             self.test_writes.borrow_mut().push((block.to_owned(), bytes));
-            Some(ReportPress { unshifted, hold: None, recovery_mode: self.mouse_mode(block) })
+            Some(ReportPress { unshifted, hold: None, recovery_mode: self.mouse_mode(block), target })
         }
         #[cfg(not(test))]
         None
     }
 
-    pub(crate) fn can_move_terminal_mouse(&self, press: &ReportPress) -> bool {
-        press.hold.as_ref().is_none_or(|hold| self.current_control(hold.connection()))
+    pub(crate) fn mouse_motion_target<'a>(
+        &self,
+        block: &'a str,
+        press: &ReportPress,
+    ) -> Option<PointerWriteTarget<'a>> {
+        if press.hold.as_ref().is_some_and(|hold| !self.current_control(hold.connection())) {
+            return None;
+        }
+        match press.target.as_deref() {
+            Some(target) => target.is_current(self).then(|| PointerWriteTarget::Addressed(target.clone())),
+            None => self.pointer_write_target(block),
+        }
     }
 
     pub(crate) fn release_terminal_mouse(&mut self, block: &str, mut press: ReportPress, bytes: Vec<u8>) {
-        if bytes.is_empty() {
+        if bytes.is_empty()
+            || press.target.as_ref().is_some_and(|target| {
+                !target.same_attachment(self) || (self.current_control(target.connection) && !target.is_current(self))
+            })
+        {
             return;
         }
         // The current encoder owns an uninterrupted release. Only replaying
@@ -142,6 +166,7 @@ impl Workspace {
                 press_connection,
                 release,
                 check: None,
+                target: press.target,
             });
             self.check_recovered_mouse_modes();
         }
@@ -210,9 +235,14 @@ impl Workspace {
             && self.terminal_presence(self.shown_id(), &block) == Some(true)
             && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
             && self.mouse_mode(&block) == mode;
-        self.surface.mouse_reports.pending.retain_mut(|report| {
+        // The existing mode check also needs the original presentation after a resume.
+        let mut pending = std::mem::take(&mut self.surface.mouse_reports.pending);
+        pending.retain_mut(|report| {
             if report.block == block && report.check == Some(check) {
-                if valid && report.recovery_mode == mode {
+                if valid
+                    && report.recovery_mode == mode
+                    && report.target.as_ref().is_none_or(|target| target.can_recover_mouse(self, check.connection))
+                {
                     report.release.recover(check.connection);
                 } else {
                     report.release.cancel();
@@ -220,6 +250,7 @@ impl Workspace {
             }
             report.release.pending()
         });
+        self.surface.mouse_reports.pending = pending;
     }
 
     pub(super) fn check_mouse_report_mode(&mut self, block: &str) {

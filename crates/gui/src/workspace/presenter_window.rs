@@ -153,6 +153,57 @@ pub(super) fn retire_closed_workspace(workspace: WeakEntity<Workspace>, cx: &mut
 }
 
 impl Workspace {
+    pub(crate) fn activate_presented_header(&mut self, hit: &crate::header::BtnHit, cx: &mut Context<Self>) {
+        use crate::header::HeaderBtn;
+        use serde_json::json;
+        if self.surface.key.allows_stage_input() || !hit.enabled {
+            return;
+        }
+        let Some(target) = self.presented_block_target(self.entered_presenter(), &hit.block) else { return };
+        let Some(tx) = self.ordered_tx.clone() else { return };
+        let (session, block) = (&target.session, &target.block);
+        let (method, payload) = match hit.btn {
+            HeaderBtn::SplitRight | HeaderBtn::SplitDown => {
+                self.split_presented_pane(target, hit.btn == HeaderBtn::SplitDown, cx);
+                return;
+            }
+            HeaderBtn::Close => {
+                let blocks =
+                    if hit.float { self.surface.placement.layer_blocks(&hit.key) } else { vec![block.clone()] };
+                for pane in blocks.into_iter().filter(|pane| self.pointer_pane_current(pane)).collect::<Vec<_>>() {
+                    self.queue_undoable_close(
+                        target.connection,
+                        "block.close",
+                        json!({"session_id": session, "block_id": pane}),
+                    );
+                }
+                return;
+            }
+            HeaderBtn::Zoom => ("session.zoom_block", json!({"session_id": session, "block_id": block})),
+            HeaderBtn::Float => (
+                "session.float_block",
+                json!({"session_id": session, "block_id": block,
+                "bounds": super::float_tab::FLOAT_BOUNDS}),
+            ),
+            HeaderBtn::Minimize => (
+                "session.set_layer_state",
+                json!({"session_id": session, "layer_id": hit.key,
+                "state": "minimized"}),
+            ),
+            HeaderBtn::Dock => {
+                let Some(anchor) = self.tiled_anchor(block) else { return };
+                (
+                    "session.move_block",
+                    json!({"session_id": session, "block_id": block, "anchor_block_id": anchor,
+                    "direction": "horizontal", "side": "after", "ratio": 0.5}),
+                )
+            }
+        };
+        let mut completed = self.focus_completion();
+        completed.failure_notice = Some("Couldn't change this pane. Check that it is still open.");
+        self.presenter_focus_order.queue(&tx, target.connection, method, payload, Some(completed), false);
+    }
+
     pub(crate) fn presented_tab(&self, tab: &str) -> Option<PresenterToken> {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
@@ -207,6 +258,7 @@ impl Workspace {
         let session = self.shown_id().to_owned();
         self.post_restore = Some(PostRestore { token, connection, session, fence: None, read: RestoreRead::Initial });
         self.reset_main_key_capture();
+        self.retain_addressed_main_keys();
         self.read_post_restore(RestoreRead::Initial);
     }
 
@@ -272,7 +324,6 @@ impl Workspace {
         self.surface.typed_by = None;
         self.surface.marked_text = None;
         self.surface.empty_preedit = EmptyPreedit::Idle;
-        self.surface.held_terminal_keys.clear();
     }
 
     #[cfg(any(test, feature = "terminal-bench"))]
@@ -433,6 +484,12 @@ impl Workspace {
             let active = self.presenters.is_active();
             let retire = self.presenters.on_view_admitted(&identity, &self.displayed);
             let view = self.displayed.snapshot();
+            let connection = self.accepted_epoch();
+            for surface in self.parked_surfaces.values_mut().chain(std::iter::once(&mut self.surface)) {
+                if let Some(choice) = &mut surface.presenter_pane_focus {
+                    choice.admit(connection, view);
+                }
+            }
             // Adopt the fallback once, rather than tracking later peer focus.
             if self.presenters.is_active()
                 && identity.matches_view(view)
@@ -539,10 +596,16 @@ impl Workspace {
     }
 
     pub(super) fn presenter_input_block(&self, token: Token) -> Option<&str> {
+        let surface = self.surface_for(SurfaceKey::Presenter(token))?;
         let view = self.snapshot();
-        let block = match self.presenters.scope(token)?.resolve_in(view)? {
-            ResolvedScope::Tab(tab) => view.window(tab)?.focused_block_id()?,
-            ResolvedScope::Layer { block, .. } => block,
+        let block = if let Some(choice) = &surface.presenter_pane_focus {
+            // Once a click chooses a pane, peer focus cannot stand in for its proof.
+            choice.input_block(self.accepted_epoch(), view)?
+        } else {
+            match self.presenters.scope(token)?.resolve_in(view)? {
+                ResolvedScope::Tab(tab) => view.window(tab)?.focused_block_id()?,
+                ResolvedScope::Layer { block, .. } => block,
+            }
         };
         self.surface_presents(Presenter::Window(token), block).then_some(block)
     }
@@ -592,6 +655,7 @@ impl Workspace {
         let handle = handle?;
         if !had_presenter {
             self.reset_main_key_capture();
+            self.surface.held_terminal_keys.clear();
             self.recover_switch_input(false, cx);
         }
         if !already_pinned && self.presenters.keeps_main_tab() {
@@ -779,20 +843,37 @@ impl PresenterWindow {
                 });
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
-                cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                cx.observe_window_activation(window, move |this: &mut Self, window, cx| {
                     crate::activation::focus_changed(window, cx);
-                    if !window.is_window_active() {
+                    let active = window.is_window_active();
+                    let held = if active {
+                        HeldKeys::new()
+                    } else {
                         let held = std::mem::take(&mut this.held);
                         this.clear_input();
-                        let owner = this.owner.clone();
-                        cx.defer(move |cx| {
-                            if let Some(owner) = owner.upgrade() {
+                        held
+                    };
+                    let owner = this.owner.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |ws, cx| {
+                            if ws
+                                .with_surface(SurfaceKey::Presenter(token), |ws| {
+                                    ws.surface.window_active = active;
+                                    if !active {
+                                        ws.surface.link_ctrl = false;
+                                        ws.cancel_geometry_capture();
+                                    }
+                                })
+                                .is_some()
+                            {
                                 for (_, key) in held {
-                                    key.release_surface(owner.read(cx), Modifiers::default());
+                                    key.release_surface(ws, Modifiers::default());
                                 }
+                                ws.badge_front_changed(cx);
+                                ws.redraw_entered_stage(cx);
                             }
                         });
-                    }
+                    });
                     cx.notify();
                 })
                 .detach();
@@ -961,6 +1042,13 @@ impl Render for PresenterWindow {
             .key_context("RawTab")
             .on_key_down(cx.listener(Self::key_down))
             .capture_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                if let Some(key) = this.stage {
+                    key.update(&this.owner, cx, |ws, cx| {
+                        ws.hover_link(ws.surface.pointer, ev.modifiers.control, cx);
+                    });
+                }
+            }))
             .child(bar)
             .child(
                 stage.child(

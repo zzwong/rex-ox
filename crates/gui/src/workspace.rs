@@ -96,6 +96,7 @@ pub(crate) mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;
+pub(crate) use pane_write::PointerWriteTarget;
 mod presenter_frames;
 mod presenter_window;
 mod presenters;
@@ -1698,7 +1699,11 @@ impl Workspace {
             Msg::RepairClosedStream { block, stream } => {
                 self.repair_closed_stream(block, stream);
             }
-            Msg::Sessions(list, seq, epoch, list_at) => self.set_sessions(list, seq, epoch, list_at),
+            Msg::Sessions(list, seq, epoch, list_at) => {
+                self.set_sessions(list, seq, epoch, list_at);
+                self.redraw_entered_stage(cx);
+                return;
+            }
             Msg::TabTransferred { stamp, outcome } => self.tab_transferred(stamp, outcome, cx),
             Msg::DirectTabReorderSettled => {}
             Msg::TabReordered { control_id, connection, session, token, result } => {

@@ -172,6 +172,10 @@ impl Workspace {
 
     pub(super) fn can_split_target(&self, vertical: bool) -> bool {
         let Some(block) = self.target_block() else { return true };
+        self.can_split_block(&block, vertical)
+    }
+
+    pub(super) fn can_split_block(&self, block: &str, vertical: bool) -> bool {
         let Some(metrics) = &self.surface.metrics else { return true };
         let unzoomed;
         let placement = match self.stage_tab() {
@@ -181,11 +185,11 @@ impl Workspace {
             }
             _ => &self.surface.placement,
         };
-        let Some(bounds) = placement.bounds_of(&block) else { return true };
+        let Some(bounds) = placement.bounds_of(block) else { return true };
         let mode = self.settings.pane_headers;
-        let top_inset = crate::header::pane_inset(placement, &block, bounds, mode);
+        let top_inset = crate::header::pane_inset(placement, block, bounds, mode);
         // A pane split off below a floating card's top is clear of its bar.
-        let lower_inset = if placement.float_of(&block).is_some() { 0.0 } else { crate::header::tiled_inset(mode) };
+        let lower_inset = if placement.float_of(block).is_some() { 0.0 } else { crate::header::tiled_inset(mode) };
         metrics.can_split(bounds, top_inset, lower_inset, vertical, self.gap())
     }
 

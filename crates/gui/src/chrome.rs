@@ -343,7 +343,7 @@ impl Render for Workspace {
                 }
                 ws.hover_link(ws.surface.pointer, ev.modifiers.control, cx);
                 // A layout, lock key or LevelThree can change the preview without changing GPUI's flags.
-                cx.notify();
+                ws.redraw_entered_stage(cx);
             }))
             .on_any_mouse_down(cx.listener(|ws, ev: &MouseDownEvent, window, cx| {
                 ws.press_elsewhere(ev, window, cx);
@@ -466,7 +466,7 @@ impl Render for Workspace {
             .child(crate::workspace::pane_gestures::cancelled_release_input(self.surface.key, cx));
         self.tab_reorder.end_frame(now);
         if animating {
-            window.request_animation_frame();
+            self.animate_stage_window(window);
         }
         let ambient = if animating || !window.is_visible() { None } else { self.ambient_interval() };
         self.schedule_ambient(ambient, window, cx);
@@ -587,11 +587,15 @@ impl Workspace {
         self.ambient_tick = interval.map(|interval| {
             let task = cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(interval).await;
-                let _ = this.update_in(cx, |ws, window, cx| {
-                    ws.ambient_tick = None;
-                    if window.is_visible() && ws.ambient_interval() == Some(interval) {
-                        cx.notify();
-                    }
+                // The shared workspace may have last rendered in a presenter.
+                // Use the window that scheduled the timer, not the entity's current window.
+                let _ = cx.update(|window, cx| {
+                    let _ = this.update(cx, |ws, _| {
+                        ws.ambient_tick = None;
+                        if window.is_visible() && ws.ambient_interval() == Some(interval) {
+                            window.refresh();
+                        }
+                    });
                 });
             });
             (interval, task)

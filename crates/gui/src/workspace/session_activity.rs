@@ -335,7 +335,16 @@ impl Workspace {
         let window = self.snapshot().window_of(block).and_then(|w| w.id()).map(str::to_owned);
         if let Some(w) = window.as_deref() {
             if let Some(a) = raw.filter(|a| a.record.is_outcome()) {
-                self.outcomes.entry(w.to_owned()).or_default().note(a);
+                if self.has_presenter_windows()
+                    && self
+                        .attention_front()
+                        .is_some_and(|(owner, tab)| tab == w && self.presents_for_attention(owner, block))
+                {
+                    self.remember_seen(w);
+                    self.badge_acknowledge(&session, std::iter::once(block), cx);
+                } else {
+                    self.outcomes.entry(w.to_owned()).or_default().note(a);
+                }
             }
             if self.tab_flags(w).muted {
                 return;

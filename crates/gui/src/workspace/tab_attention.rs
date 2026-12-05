@@ -4,7 +4,11 @@ use gpui_kit::Context;
 use rex_core::{session, view::SessionView};
 use serde_json::Value;
 
-use super::{Command, Workspace, switching::NotificationRaise};
+use super::{
+    Command, SurfaceKey, Workspace,
+    presenters::{Presenter, ResolvedScope},
+    switching::NotificationRaise,
+};
 use crate::{
     activity::{Activity, TabStatus, TabStatusMark},
     attention::{PendingOutcomes, Store, TabEdit, TabFlags, UnreadHold},
@@ -243,8 +247,14 @@ impl Workspace {
     /// is marked. What the tab on screen holds counts as seen.
     pub(super) fn take_unseen(&mut self) {
         let session = self.shown_id().to_owned();
+        if self.has_presenter_windows()
+            && let Some((_, tab)) = self.attention_front()
+        {
+            let tab = tab.to_owned();
+            self.remember_seen(&tab);
+        }
         let view = self.snapshot();
-        let in_view = self.main_tab_id().filter(|tab| self.front_covers_tab(tab));
+        let in_view = self.attention_front().map(|(_, tab)| tab).filter(|tab| self.front_covers_tab(tab));
         let quiet = |w: &str| Some(w) == in_view;
         let marks = crate::attention::marks(&self.activity, view, quiet, |b| self.attention.seen(&session, b));
         for (w, reports) in marks.tabs {
@@ -273,7 +283,7 @@ impl Workspace {
 
     pub(crate) fn front_tab_counts_as_seen(&self) -> bool {
         // A notification can raise the window while it still shows another host.
-        self.surface.window_active
+        self.main_surface().window_active
             && !self
                 .switches
                 .host
@@ -281,24 +291,46 @@ impl Workspace {
                 .is_some_and(|switch| switch.notification_raise == Some(NotificationRaise::Requested))
     }
 
-    pub(super) fn main_presents_for_attention(&self, block: &str) -> bool {
-        !self.presenters.has_assignments() || self.surface_presents(super::presenters::Presenter::Main, block)
+    pub(super) fn attention_front(&self) -> Option<(Presenter, &str)> {
+        for (&key, surface) in &self.parked_surfaces {
+            if let SurfaceKey::Presenter(token) = key
+                && surface.window_active
+                && let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(self.snapshot()))
+            {
+                let tab = match scope {
+                    ResolvedScope::Tab(tab) | ResolvedScope::Layer { tab, .. } => tab,
+                };
+                return Some((Presenter::Window(token), tab));
+            }
+        }
+        self.front_tab_counts_as_seen().then(|| self.main_tab_id().map(|tab| (Presenter::Main, tab))).flatten()
+    }
+
+    pub(super) fn presents_for_attention(&self, owner: Presenter, block: &str) -> bool {
+        !self.has_presenter_windows() || self.surface_presents(owner, block)
     }
 
     fn front_covers_tab(&self, tab: &str) -> bool {
-        self.front_tab_counts_as_seen()
-            && self.main_tab_id() == Some(tab)
-            && (!self.presenters.has_assignments()
-                || self.snapshot().window(tab).is_some_and(|tab| {
-                    tab.blocks().filter_map(|b| b.id()).all(|block| self.main_presents_for_attention(block))
-                }))
+        self.attention_front().is_some_and(|(owner, front)| {
+            front == tab
+                && (!self.has_presenter_windows()
+                    || self.snapshot().window(tab).is_some_and(|tab| {
+                        tab.blocks().filter_map(|b| b.id()).all(|block| self.presents_for_attention(owner, block))
+                    }))
+        })
     }
 
     /// Seeing a pane clears its outcome, not an outcome from a pane in another window.
     pub(crate) fn remember_seen(&mut self, window_id: &str) {
         let Some(w) = self.snapshot().window(window_id) else { return };
         let shown = self.shown_id().to_owned();
-        let shown_blocks = w.blocks().filter_map(|b| b.id()).filter(|b| self.main_presents_for_attention(b));
+        let owner = if self.has_presenter_windows() {
+            let Some((owner, _)) = self.attention_front().filter(|(_, front)| *front == window_id) else { return };
+            owner
+        } else {
+            Presenter::Main
+        };
+        let shown_blocks = w.blocks().filter_map(|b| b.id()).filter(|b| self.presents_for_attention(owner, b));
         let seen = crate::attention::newly_seen(&self.activity, shown_blocks, |b| self.attention.seen(&shown, b));
         if self.front_covers_tab(window_id) {
             self.outcomes.remove(window_id);

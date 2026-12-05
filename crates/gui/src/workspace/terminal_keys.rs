@@ -48,7 +48,7 @@ impl HeldKey {
     }
 
     pub(super) fn release_surface(self, ws: &Workspace, mods: Modifiers) {
-        if self.surface.as_ref().is_some_and(|target| target.is_current(ws)) {
+        if self.surface.as_ref().is_some_and(|target| target.can_release(ws)) {
             let release = self.release_key(mods);
             if let Some(input) = self.input {
                 input.release(release.to_json());
@@ -267,7 +267,7 @@ impl Workspace {
         if !target.is_current(self) {
             return;
         }
-        self.prepare_terminal_input(&target.block, cx);
+        self.prepare_addressed_terminal_input(&target, cx);
         let Some(input) = &self.input else { return };
         if let Some(prior) = prior.filter(|prior| prior.input.is_some()) {
             prior.repeat(&key, prefix, false);
@@ -340,6 +340,16 @@ impl Workspace {
         }
     }
 
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn retain_addressed_main_keys(&mut self) {
+        // Keep the original address until key-up, even if the key can no longer be repeated.
+        self.surface.held_terminal_keys.retain(|_, key| key.surface.is_some());
+    }
+
+    pub(super) fn addressed_key_held(&self) -> bool {
+        down_code().and_then(|code| self.surface.held_terminal_keys.get(&code)).is_some_and(|key| key.surface.is_some())
+    }
+
     pub(super) fn retain_key_releases(&mut self, connection: Option<u64>) {
         self.for_each_surface(|ws| {
             ws.surface.held_terminal_keys.retain(|_, held| {
@@ -388,17 +398,13 @@ impl Workspace {
 
     fn release_presenter_key_code(&mut self, code: u32, mods: Modifiers) {
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
-        if self.post_restore.is_none() && self.chosen_pane().is_some() {
-            held.release_surface(self, mods);
-        }
+        held.release_surface(self, mods);
     }
 
     fn release_terminal_key_code_ordinary(&mut self, code: u32, mods: Modifiers) {
         let Some(held) = self.surface.held_terminal_keys.remove(&code) else { return };
         if self.has_presenter_windows() || held.surface.is_some() {
-            if self.chosen_pane().is_some() {
-                held.release_surface(self, mods);
-            }
+            held.release_surface(self, mods);
             return;
         }
         let release = held.release_key(mods);

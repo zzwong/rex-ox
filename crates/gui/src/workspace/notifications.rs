@@ -122,9 +122,11 @@ impl Workspace {
     /// while the window is active.
     fn in_view(&self, session: &str, block: Option<&str>) -> bool {
         let Some(block) = block else { return false };
-        session == self.shown_id()
-            && self.snapshot().window_of(block).and_then(|w| w.id()) == self.main_tab_id()
-            && self.main_presents_for_attention(block)
+        if self.has_presenter_windows() {
+            return session == self.shown_id()
+                && self.attention_front().is_some_and(|(owner, _)| self.presents_for_attention(owner, block));
+        }
+        session == self.shown_id() && self.snapshot().window_of(block).and_then(|w| w.id()) == self.main_tab_id()
     }
 
     pub(super) fn notify_activity(
@@ -167,6 +169,10 @@ impl Workspace {
 
     fn activity_focus(&self, cx: &Context<Self>) -> crate::notify::ActivityFocus {
         use crate::notify::ActivityFocus;
+        #[cfg(any(test, feature = "terminal-bench"))]
+        if self.active_presenter_token(cx).is_some() {
+            return ActivityFocus::ReceivingWindow;
+        }
         match cx.active_window() {
             Some(window) if window.window_id() == self.surface.window_handle.window_id() => {
                 ActivityFocus::ReceivingWindow

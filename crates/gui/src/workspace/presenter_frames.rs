@@ -77,6 +77,15 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn animate_stage_window(&self, window: &Window) {
+        if self.has_presenter_windows() {
+            // Workspace is a draw dependency in both windows, not the owner of both animations.
+            window.on_next_frame(|window, _| window.refresh());
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
     pub(crate) fn redraw_entered_stage(&self, cx: &mut Context<Self>) {
         let key = self.surface.key;
         if key == SurfaceKey::Main && self.parked_surfaces.is_empty() {
@@ -95,7 +104,13 @@ impl Workspace {
         }
         let surface = if key == self.surface.key { Some(&self.surface) } else { self.parked_surfaces.get(&key) };
         if let Some(surface) = surface {
-            let _ = surface.window_handle.update(cx, |_, window, _| Window::refresh(window));
+            let handle = surface.window_handle;
+            if handle.update(cx, |_, window, _| window.refresh()).is_err() {
+                // A pointer or key handler may already have the native window borrowed.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                });
+            }
         }
     }
 

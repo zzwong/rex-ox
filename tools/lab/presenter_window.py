@@ -55,6 +55,12 @@ def read_frames(text):
         r"^(\d+) (workspace|presenter)-frame (\d+)(?: (ready|reconnecting))?$", text, re.M)]
 
 
+def palette_frames(paints, start, end, main, presenter):
+    frames = [(role, wid) for at, role, wid, _ in paints if start <= at < end]
+    return {"main": frames.count(("workspace", main)), "presenter": frames.count(("presenter", presenter)),
+            "presenter_stage": frames.count(("workspace", presenter))}
+
+
 def marker_windows(events, token, start):
     events.read()
     trace_token = f"RXBENCH{token:08d}".encode()
@@ -693,8 +699,21 @@ class KeyFixture(ByteFixture):
         tty.setraw(0)
         os.set_blocking(0, False)
         data, kitty = b"", False
+        pointer_mode = self.root / f"mouse-{self.request.stem}"
+        mouse = False
+        working = self.request.with_suffix(".working")
         os.write(1, b"\x1b[?2004hLab input fixture.\r\n")
+        if (self.root / "pointer-fixture").exists():
+            os.write(1, b"RXBENCH87654321 Lab scrollback\r\n" * 30 + b"\r\n" * 26
+                     + b"Fixture selection\r\nhttps://example.invalid/lab\r\n")
         while (self.root / "active").exists():
+            if not mouse and pointer_mode.exists():
+                os.write(1, b"\x1b[?1002h\x1b[?1006hMouse ready\r\n")
+                mouse = True
+                pointer_mode.with_suffix(".ready").touch()
+            if working.exists():
+                working.unlink()
+                os.write(1, b"\x1b]7501;state=working\x1b\\")
             request = read_record(self.request)
             fresh = request is not None and request[0] > self.sequence
             if fresh and request[1] and not kitty:
@@ -1244,6 +1263,7 @@ class MainTabLab(KeysLab):
         if self.enabled:
             main = self.wait(lambda: next((wid for _, role, wid, _ in read_frames(self.trace.read_text())
                                           if role == "workspace"), None), "main window paint ID")
+            self.main_surface = main
             self.bounds = BoundsFile(self.bounds.path, window=main)
 
     def fixtures(self):
@@ -1418,11 +1438,333 @@ class MainTabLab(KeysLab):
         emit("main-follows-server-after-restore", status="pass")
 
 
+class PointerLab(MainTabLab):
+    def workspace_start(self, label=None):
+        self.env["REX_GUI_OPEN_LOG"] = str(self.lab.dir / "opened-links")
+        super().workspace_start(label)
+
+    def fixtures(self):
+        (self.lab.dir / "pointer-fixture").touch()
+        super().fixtures()
+
+    def start_pointer(self):
+        self.workspace_start(LABELS[0])
+        self.move_resize(self.workspace, 35, 120, 680, 475)
+        self.workspace_ready(LABELS[0])
+
+        def main_stage_matches_window():
+            stage = self.bounds.read().get("float-stage")
+            _, _, w, h = self.rect(self.workspace)
+            return stage is not None and 0 <= w - stage.w < 90 and 0 <= h - stage.h < 100
+        self.wait(main_stage_matches_window, "main stage painted at the native window's size")
+
+        def split_grids_fit():
+            rows = self.sample()
+            return all(rows[pane].grid[0] <= 45 and rows[pane].grid[1] <= 21 for pane in ("T", "B"))
+
+        # The presenter keeps the grids it inherits. Wait for the real PTYs to fit
+        # the test window before lending them, not just for the resize animation.
+        self.wait(split_grids_fit, "both PTY grids to fit the fixture stage")
+        if self.enabled:
+            self.open()
+            self.move_resize(self.presenter, 745, 120, 650, 475)
+            self.focus(self.workspace)
+            self.click(self.workspace, "pill:" + self.tabs["U"])
+            self.showing("U")
+            self.wait(lambda: self.view().active == self.tabs["U"], "main tab selected on the server")
+            self.pointer_bounds = BoundsFile(self.bounds.path, window=self.surface)
+        else:
+            self.pointer_bounds = self.bounds
+        self.delivery("pointer-ready")
+
+    def pane_point(self, pane, dx=0, dy=100):
+        rect = self.pointer_bounds.wait_for("float-stage")
+        return self.move_at(rect.x + rect.w * (3 if pane == 'B' else 1) // 4 + dx, rect.y + dy)
+
+    def move_at(self, tx, ty):
+        x, y, width, height = self.rect(self.presenter or self.workspace)
+        require(0 < tx < width and 0 < ty < height, "pointer position left the window")
+        return f"move:{x + tx},{y + ty}"
+
+    def cell(self, pane, col, row):
+        rect = self.pointer_bounds.wait_for("pane-cell:" + self.panes[pane])
+        return self.move_at(rect.x + int(rect.w * (col + 0.5)), rect.y + int(rect.h * (row + 0.5)))
+
+    def check_unsupported_header_buttons(self):
+        stage = self.pointer_bounds.wait_for("float-stage")
+        header = self.move_at(stage.x + stage.w * 3 // 4 - 85, stage.y + 15)
+        for button in (3, 2):
+            self.display.run([header, "sleep:.25", f"click:{button}"])
+            self.delivery(f"unsupported-header-button-{button}")
+            view = self.view()
+            require(view.active == self.tabs["U"] and view.focus[self.tabs["T"]] == self.panes["T"],
+                    f"unsupported presenter header button {button} changed shared focus")
+
+    def check_same_tab_peer_choice(self):
+        hold = {"method": "session.focus_block", "nth": 1, "ms": 6000}
+        publish(self.lab.dir / "relay.json", {"hold": hold})
+        self.wait(lambda: str(hold) in self.audit.read_text(), "same-tab focus reply delay to arm")
+        audit_start = self.audit.stat().st_size
+
+        def audit_contains(text):
+            return text in self.audit.read_text()[audit_start:]
+
+        self.display.run([self.pane_point("B"), "click:1"])
+        self.wait(lambda: audit_contains("captured the held reply"), "click B reply held")
+        require(self.view().focus[self.tabs["T"]] == self.panes["B"], "Rex did not apply the click to B")
+        self.peer_focus("T", "T")
+        self.display.run(["x"])
+        self.delivery("same-tab-peer-choice-during-hold")
+        require(not audit_contains("released the held reply"), "the key did not run while the reply was held")
+        self.wait(lambda: audit_contains("released the held reply"), "held B focus reply released")
+        self.display.run(["sleep:.3", "z"])
+        self.delivery("same-tab-peer-choice-after-release")
+        self.check_main_tab("U")
+
+    def run_pointer(self):
+        self.start_pointer()
+        wid = self.presenter or self.workspace
+        self.focus(wid)
+        if self.enabled:
+            self.check_unsupported_header_buttons()
+            self.check_same_tab_peer_choice()
+        self.display.run([self.pane_point("B"), "sleep:.25", "press:1", "sleep:.1", "release:1"])
+        self.capture("pointer-click")
+        if self.enabled:
+            self.wait(lambda: self.view().active == self.tabs["T"] and self.view().focus[self.tabs["T"]] == self.panes["B"],
+                      "click to focus pane B and activate its tab")
+            chosen = "B"
+        else:
+            # In the parity run, record which pane the ordinary client chose.
+            # This is compared with the other build, not used as a presenter assertion.
+            view = self.view()
+            require(view.active == self.tabs["T"], "ordinary click changed tabs")
+            chosen = next((pane for pane in ("T", "B") if view.focus[self.tabs["T"]] == self.panes[pane]), None)
+            require(chosen is not None, "ordinary click has no known input pane")
+            emit("ordinary-click-choice", pane=chosen)
+        self.display.run(["b"])
+        self.delivery("click-B", **{chosen: b"b"})
+        if self.enabled:
+            self.focus(self.workspace)
+            self.display.run(["u"])
+            self.delivery("main-while-presenter-tab-active", U=b"u")
+            self.check_main_tab("U")
+            self.focus(wid)
+            hold = {"method": "session.focus_block", "nth": 1, "ms": 6500}
+            publish(self.lab.dir / "relay.json", {"hold": hold})
+            self.wait(lambda: str(hold) in self.audit.read_text(), "pane focus reply delay to arm")
+            audit_start = self.audit.stat().st_size
+
+            def audit_contains(text):
+                return text in self.audit.read_text()[audit_start:]
+        self.display.run([self.pane_point("T"), "click:1"])
+        self.wait(lambda: self.view().focus[self.tabs["T"]] == self.panes["T"], "click to focus pane T")
+        if self.enabled:
+            self.wait(lambda: audit_contains("captured the held reply"), "native pane focus reply held")
+            self.peer_focus("F", "F")
+            self.display.run(["x"])
+            self.delivery("key-while-click-reply-held")
+            require(not audit_contains("released the held reply"), "the key did not run while the reply was held")
+            self.wait(lambda: audit_contains("released the held reply"), "held pane focus reply released")
+            self.check_main_tab("U")
+        self.display.run(["t"])
+        self.delivery("click-T", T=b"t")
+        if self.enabled:
+            self.check_pointer_gestures(wid)
+            self.check_main_tab("U")
+        else:
+            self.run_ordinary_mouse()
+
+    def run_ordinary_mouse(self):
+        self.mouse_mode()
+        self.display.run([self.pane_point("T", dx=1), "click:1", "scroll:1"])
+        pattern = rb"\x1b\[<0;([0-9]+);([0-9]+)M"
+        def reports():
+            data = self.sample()["T"].data
+            tail = data[len(self.expected["T"]):]
+            if match := re.match(pattern, tail):
+                at = b";".join(match.groups())
+                return b"\x1b[<0;" + at + b"M\x1b[<0;" + at + b"m" + (b"\x1b[<65;" + at + b"M") * 3
+        self.delivery("ordinary-mouse-reports", T=self.wait(reports, "mouse press report"))
+        self.clipboard("ordinary")
+        self.display.run(["ctrl+shift+v"])
+        self.delivery("ordinary-bracketed-paste", T=b"\x1b[200~ordinary\x1b[201~")
+        self.kitty = True
+        self.delivery("ordinary-kitty-ready")
+        self.display.run(["j"])
+        self.delivery("ordinary-kitty-key", T=PRESS + RELEASE)
+
+    def check_pointer_gestures(self, wid):
+        # Find the fixture's visible text via grid coordinates, not through a shell running in the desktop profile.
+        rows = self.sample()["T"].grid[1]
+        start = time.monotonic_ns()
+        self.display.run([self.pane_point("T", dx=1), "scroll:-16"])
+        self.capture("pointer-scrollback")
+        self.wait(lambda: self.surface in marker_windows(self.events, 87654321, start),
+                  "scrollback marker painted after wheel")
+        self.display.run(["scroll:20"])
+        # The fixture's initial lines end in two text rows and the input counter is on the next line.
+        self.display.run([self.cell("T", 1, rows - 2), "keydown:Control_L", "click:1", "keyup:Control_L"])
+        log = self.lab.dir / "opened-links"
+        self.wait(lambda: log.exists() and log.read_text().splitlines() == ["https://example.invalid/lab"],
+                  "terminal link handed to the lab open log")
+        self.capture("pointer-link")
+        if self.args.clip and not self.wayland:
+            recording, clip = self.start_clip()
+        else:
+            recording = None
+        self.display.run([self.cell("T", 0, rows - 3), "press:1", self.cell("T", 8, rows - 3), "release:1"])
+        self.capture("pointer-selection")
+        self.display.run(["ctrl+shift+v"])
+        self.delivery("pointer-selection-pasted", T=b"\x1b[200~Fixture s\x1b[201~")
+        divider = "pane-divider:" + self.panes["T"]
+        x, y = self.pointer_bounds.wait_for(divider).center
+        self.display.run([self.move_at(x, y), "press:1", self.move_at(x - 70, y), "release:1"])
+        self.pointer_bounds.wait("divider moved left", lambda b: divider in b and b[divider].center[0] < x - 50)
+        def ratio():
+            result = self.peer.call("session.view", session_id=self.sid)
+            raw = result.get("view", result)
+            tab = next(tab for tab in raw["windows"] if tab["window_id"] == self.tabs["T"])
+            return tab["layers"][0]["layout"]["split"]["ratio"]
+        self.wait(lambda: ratio() < 0.45, "Rex admitted the divider drag in the presented tab")
+        emit("presenter-split-ratio", value=ratio())
+        self.capture("pointer-divider")
+        if recording:
+            require(recording.wait(timeout=WAIT) == 0, "X11 recording did not complete")
+            self.lab.forget("record", recording.pid)
+            shutil.copyfile(clip, self.args.out / "pointer-selection-divider.mp4")
+        if self.enabled:
+            bounds, self.bounds = self.bounds, self.pointer_bounds
+            try:
+                self.click(wid, "pane-zoom:" + self.panes["T"])
+                self.pointer_bounds.wait_for("pane-zoomed:" + self.panes["T"])
+                self.capture("pointer-header-zoom")
+                self.click(wid, "pane-zoom:" + self.panes["T"])
+                self.pointer_bounds.wait_for("pane-grid:" + self.panes["B"])
+            finally:
+                self.bounds = bounds
+        self.mouse_mode()
+        self.display.run([self.cell("T", 2, 2), "click:1", "scroll:1"])
+        self.delivery("mouse-reports", T=b"\x1b[<0;3;3M\x1b[<0;3;3m" + b"\x1b[<65;3;3M" * 3)
+        self.capture("pointer-mouse-reports")
+
+    def run_pointer_before(self):
+        self.start_pointer()
+        self.focus(self.presenter)
+        stage = self.pointer_bounds.wait_for("float-stage")
+        self.display.run([self.pane_point("B"), "click:1"])
+        self.capture("pointer-click")
+        self.display.run([self.pane_point("T"), "scroll:-16"])
+        self.capture("pointer-scrollback")
+        row_y = stage.y + stage.h - 61
+        left = stage.x + 13
+        self.display.run([self.move_at(left, row_y), "press:1", self.move_at(left + 64, row_y), "release:1"])
+        self.capture("pointer-selection")
+        self.display.run([self.move_at(left, row_y + 20), "keydown:Control_L", "click:1", "keyup:Control_L"])
+        self.capture("pointer-link")
+        x, y = stage.center
+        self.display.run([self.move_at(x, y), "press:1", self.move_at(x - 70, y), "release:1"])
+        self.capture("pointer-divider")
+        self.display.run([self.move_at(stage.x + 130, stage.y + 12)])
+        bounds, self.bounds = self.bounds, self.pointer_bounds
+        try:
+            self.click(self.presenter, "pane-zoom:" + self.panes["T"])
+        finally:
+            self.bounds = bounds
+        self.capture("pointer-header-zoom")
+        self.mouse_mode()
+        self.display.run([self.pane_point("T"), "click:1", "scroll:1"])
+        self.delivery("presenter-pointer-before")
+        self.capture("pointer-mouse-reports")
+
+    def mouse_mode(self):
+        (self.lab.dir / "mouse-T").touch()
+        self.wait(lambda: (self.lab.dir / "mouse-T.ready").exists(), "mouse fixture ready")
+        time.sleep(0.35)
+
+    def run_animation(self):
+        self.start_pointer()
+        self.focus(self.workspace)
+        time.sleep(1)
+        start = time.monotonic_ns()
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.capture("main-palette")
+        close = time.monotonic_ns()
+        self.display.run(["Escape"])
+        self.bounds.wait("palette closed", lambda bounds: "palette" not in bounds)
+        time.sleep(0.6)
+        paints = read_frames(self.trace.read_text())
+        counts = []
+        for phase, lo, hi in (("open", start, close), ("close", close, time.monotonic_ns())):
+            frames = palette_frames(paints, lo, hi, self.main_surface, self.surface)
+            emit("palette-frames", phase=phase, **frames)
+            counts.append(frames)
+        require(all(c["main"] > 2 for c in counts), "Main did not animate opening and closing the palette")
+        require(all(c["presenter"] == c["presenter_stage"] == 0 for c in counts),
+                "Main's palette repainted the idle presenter")
+
+        self.display.run(["move:10,860"])
+        self.inputs["U"].request.with_suffix(".working").touch()
+        self.wait(lambda: "working" in json.dumps(self.peer.call(
+            "block.method", session_id=self.sid, block_id=self.panes["U"], method="program_status", args={})),
+            "Main's PTY reports Working")
+        time.sleep(0.65)
+        start = time.monotonic_ns()
+        time.sleep(3)
+        frames = palette_frames(read_frames(self.trace.read_text()), start, time.monotonic_ns(),
+                                self.main_surface, self.surface)
+        emit("main-working-frames", **frames)
+        require(frames["main"] > 2, "Main did not animate its Working status")
+        require(frames["presenter"] == frames["presenter_stage"] == 0,
+                "Main's Working status repainted the idle presenter")
+
+    def run_release(self):
+        self.start_pointer()
+        self.kitty = True
+        self.delivery("kitty-ready")
+        if self.wayland:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.peripherals.keyboard", "repeat", "false"],
+                           env=self.env, check=True, timeout=5)
+        else:
+            self.display.x.XAutoRepeatOff.argtypes = self.display.x.XFlush.argtypes
+            self.display.x.XAutoRepeatOff(self.display.dpy)
+            self.display.x.XFlush(self.display.dpy)
+        self.focus(self.workspace)
+        self.display.run(["keydown:j"])
+        try:
+            self.delivery("press-before-retirement", U=PRESS)
+            self.peer.call("session.close_window", session_id=self.sid, window_id=self.tabs["T"])
+            self.retired()
+            self.wait(lambda: "post-restore-admitted" in self.trace.read_text(), "Restore view admitted")
+            for pane in ("T", "B"):
+                self.inputs.pop(pane)
+                self.panes.pop(pane)
+                self.expected.pop(pane)
+        finally:
+            self.display.run(["keyup:j"])
+        self.wait(lambda: len(self.sample()["U"].data) >= len(PRESS), "PTY release sample")
+        self.capture("release-after-retirement")
+        self.delivery("release-after-retirement", U=RELEASE)
+
+    def run_repeat(self):
+        self.start_pointer()
+        self.focus(self.workspace)
+        self.display.run(["keydown:F6", "sleep:1.2", "keyup:F6"])
+        rows = self.sample()
+        byte_counts = {pane: len(row.data) for pane, row in rows.items()}
+        self.capture("held-local-send-key")
+        emit("held-local-send-key", bytes=byte_counts)
+        require(all(not rows[pane].data for pane in ("T", "B", "F")), "repeat reached an unintended PTY")
+        require(len(rows["U"].data) > 1 and set(rows["U"].data) == {ord("j")}, "local Send Key did not repeat")
+
+
 def trial(args, enabled):
     lab = GuiLab(args.name + ("p" if enabled else "b"))
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lab.interrupt)
-    with fresh_lab(lab, args.rex, restore=True), ExitStack() as stack:
+    config = 'rex.bind("F6", "pane.send_key", { key = "j" })\n' if args.case == "pointer-repeat" else None
+    with fresh_lab(lab, args.rex, restore=True, config=config), ExitStack() as stack:
         if args.backend == "gnome":
             Gnome(lab).start("1440x900", private_system_bus=True, setup_timeout=WAIT)
         else:
@@ -1430,8 +1772,11 @@ def trial(args, enabled):
         path = lab.dir / "config/rex-gui/settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         settings = {"onboarded": True, "color_scheme": "light", "pane_headers": "always"}
-        if args.case in {"live", "live-before", "sizing"}:
+        pointer = args.case.startswith("pointer")
+        if args.case in {"live", "live-before", "sizing"} or pointer:
             settings.update(blink_speed="off", toolbar_layout="above")
+        if pointer:
+            settings.update(copy_on_select=True, smooth_scrolling=False, link_handling="ctrl_click")
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
         elif args.sidebar:
@@ -1449,7 +1794,10 @@ def trial(args, enabled):
         if args.case == "sizing":
             from presenter_sizing import SizingLab
             driver["sizing"] = SizingLab
-        app = driver.get(args.case, KeysLab)(lab, args, enabled, stack)
+        app = (PointerLab if pointer else driver.get(args.case, KeysLab))(lab, args, enabled, stack)
+        if args.case == "pointer-animation" and app.wayland:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"],
+                           env=app.env, check=True, timeout=5)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
             with bus_log.open("wb") as output:
@@ -1472,6 +1820,9 @@ def trial(args, enabled):
             return app.run_live()
         if shelf:
             return app.run_shelf()
+        if pointer:
+            return {"pointer-animation": app.run_animation, "pointer-release": app.run_release,
+                    "pointer-repeat": app.run_repeat, "pointer-before": app.run_pointer_before}.get(args.case, app.run_pointer)()
         if args.case == "main-tab":
             return app.run_main_tab()
         if args.case in {"main-new-tab", "main-close-others", "main-close-panes"}:
@@ -1496,8 +1847,9 @@ def main():
     parser.add_argument("--shelf-overflow", action="store_true", help="check the shelf's overflow list")
     parser.add_argument("--sidebar", action="store_true", help="choose the main tab from the sidebar instead of the toolbar")
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
-                                           "main-new-tab", "main-close-others", "main-close-panes",
-                                           "live", "live-before", "sizing"),
+                                           "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
+                                           "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
+                                           "pointer-release", "pointer-repeat"),
                         default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
@@ -1524,7 +1876,7 @@ def main():
             compare(baseline, presented)
             emit("baseline-comparison", status="pass", checkpoints=list(baseline))
         else:
-            trial(args, True)
+            trial(args, args.case != "pointer-ordinary")
         emit("teardown", status="pass")
     except (BenchError, Failed, ProbeFailure, OSError, subprocess.SubprocessError, ValueError) as error:
         emit("failure", status="fail", error=str(error))

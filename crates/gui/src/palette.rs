@@ -389,7 +389,7 @@ impl Palette {
                 ws.refresh_palette_sessions(cx);
                 ws.browse_list(cx);
                 ws.preview_selected(cx);
-                cx.notify();
+                ws.redraw_entered_stage(cx);
             }
             InputEvent::PressEnter { secondary, .. } if ws.overlay_action_takes_key("enter") => {
                 ws.palette_enter(*secondary, window, cx);
@@ -736,7 +736,7 @@ impl Workspace {
             self.begin_browse(purpose, window, cx);
         }
         self.preview_selected(cx);
-        cx.notify();
+        self.redraw_entered_stage(cx);
     }
 
     pub(crate) fn begin_restart_check(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
@@ -927,7 +927,7 @@ impl Workspace {
                 let previous = p.dialog_title().and(p.prior_focus.as_ref());
                 previous.unwrap_or(&self.surface.focus).focus(window, cx);
             }
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 
@@ -1641,7 +1641,7 @@ impl Workspace {
             _ => return false,
         }
         self.preview_selected(cx);
-        cx.notify();
+        self.redraw_entered_stage(cx);
         true
     }
 

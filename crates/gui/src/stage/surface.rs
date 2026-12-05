@@ -23,7 +23,7 @@ pub(crate) enum SurfaceKey {
 }
 
 impl SurfaceKey {
-    /// Parked stages are display-only. Main owns interactive stage and PTY state.
+    /// Main owns workspace chrome, PTY sizing and command dispatch.
     pub(crate) fn allows_stage_input(self) -> bool {
         self == Self::Main
     }
@@ -139,6 +139,8 @@ pub struct Surface {
     pub marked_text: Option<String>,
     pub(super) empty_preedit: EmptyPreedit,
     pub(super) held_terminal_keys: terminal_keys::HeldKeys,
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) presenter_pane_focus: Option<super::pane_focus::PresenterPaneFocus>,
     /// The key-down whose input method commit is still pending.
     pub(super) typed_by: Option<TypedBy>,
 
@@ -226,6 +228,8 @@ impl Surface {
             copy: None,
             typed_by: None,
             held_terminal_keys: terminal_keys::HeldKeys::default(),
+            #[cfg(any(test, feature = "terminal-bench"))]
+            presenter_pane_focus: None,
             mouse_reports: Default::default(),
             last_click: None,
             last_find: String::new(),
@@ -239,6 +243,15 @@ impl Workspace {
     /// Native handlers can run outside the frame that registered them.
     pub(crate) fn stage_input_in(&self, window: &Window) -> bool {
         self.surface.key.allows_stage_input() && self.surface.window_handle == window.window_handle()
+    }
+
+    pub(crate) fn stage_pointer_in(&self, window: &Window) -> bool {
+        self.surface.window_handle == window.window_handle() && self.has_surface(self.surface.key)
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(super) fn surface_for(&self, key: SurfaceKey) -> Option<&Surface> {
+        if key == self.surface.key { Some(&self.surface) } else { self.parked_surfaces.get(&key) }
     }
 
     #[cfg(any(test, feature = "terminal-bench"))]

@@ -1193,8 +1193,7 @@ The lab opens tab T in a presenter and selects tab U in the workspace with
 native key events. Distinct PTY markers must paint in their own windows
 while inactive and in the presenter while the workspace is minimized. The
 workspace stage is blank while its selected tab is presented elsewhere.
-The presenter stage does not accept pane clicks. Ten quiet seconds must
-produce no frames with cursor blinking turned off.
+Ten quiet seconds must produce no frames with cursor blinking turned off.
 
 The driver compares clients, direct attachments, owners, relay streams and
 tickets with the one-window baseline. It records PTY grids and resize requests
@@ -1258,6 +1257,30 @@ focus while each confirmation is open. The bulk close keeps the tab or pane
 that was selected when the main window asked. Use `--case main-new-tab` to
 check that the first letter typed after New Tab appears only in the new PTY.
 Run these cases with the same two server pins on both backends.
+
+### Use the pointer in a presenter window
+
+With the same marker build, use `presenter_window.py --case pointer` on
+X11 and native GNOME Wayland. The driver checks a split presenter and a
+separate main tab. It delays a pane choice while a peer selects another pane
+in the same tab or switches tabs, then checks the exact PTY bytes in every
+pane. The driver also checks unsupported header buttons, scrollback, link
+activation through the lab open log, selection through a paste, a divider
+drag and a zoom button, and exact mouse reports.
+
+Use `--case pointer-before` with the parent build for comparison screenshots.
+Add `--clip` on X11 for a short recording of selection and the divider drag.
+Use `--case pointer-ordinary` on both builds to compare the key and mouse
+bytes with no presenter ever opened. `pointer-animation` checks that Main's
+palette and sustained Working status paint zero frames in the idle
+presenter. `pointer-release` and `pointer-repeat` check the key release
+after Restore and a held local Send Key binding, respectively.
+
+The presenter discards keys typed before it can confirm a clicked pane. If
+the choice fails or is superseded, click a pane again before typing. Links
+that need an approval dialog do not open from
+the presenter. Restore the tab to use those links or pane commands from the
+palette or menu.
 
 ## Check desktop relaunch
 

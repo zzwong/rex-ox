@@ -51,7 +51,7 @@ class GuiLab(BenchLab):
 
 
 @contextlib.contextmanager
-def fresh_lab(lab, rex, *, restore=False):
+def fresh_lab(lab, rex, *, restore=False, config=None):
     prepare_private_directory(lab.dir.parent)
     prepare_private_directory(lab.dir.parent / ".locks")
     guard_socket_paths(lab)
@@ -61,6 +61,8 @@ def fresh_lab(lab, rex, *, restore=False):
         active = lab.dir / "active"
         try:
             active.touch()
+            if config is not None:
+                (lab.dir / "init.lua").write_text(config)
             _server_start(lab, str(rex), restore=restore)
             yield
         finally:

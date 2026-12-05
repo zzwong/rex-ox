@@ -39,7 +39,7 @@ impl Workspace {
         if !self.settings.copy_on_select {
             // Keep middle-click's primary selection separate from explicit Copy.
             cx.write_to_primary(ClipboardItem::new_string(text));
-        } else if self.settings.copy_animation {
+        } else if self.settings.copy_animation && self.surface.key.allows_stage_input() {
             self.copied(block, text, Some(at), cx);
         } else {
             write_selection(text, cx);

@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
 from presenter_sizing import exact_requests, resize_requests
-from presenter_window import LiveLab, PresenterLab, check_bytes, compare, marker_windows, raised_windows, read_frames
+from presenter_window import (LiveLab, PresenterLab, check_bytes, compare, marker_windows, palette_frames,
+                              raised_windows, read_frames)
 from terminal_bench import Events
 
 
@@ -99,6 +100,12 @@ class PresenterWindowTests(unittest.TestCase):
             calls = [item.args[0] for item in display.result.call_args_list]
             self.assertIn("bannerBlocked = true", calls[0])
             self.assertIn("bannerBlocked = false", calls[-1])
+
+    def test_palette_probe_counts_presenter_window_and_stage_paints_separately(self):
+        trace = read_frames("10 workspace-frame 1\n11 presenter-frame 2 ready\n12 workspace-frame 2\n"
+                            "13 workspace-frame 1\n14 presenter-frame 2 ready\n")
+        self.assertEqual(palette_frames(trace, 10, 14, 1, 2), {"main": 2, "presenter": 1, "presenter_stage": 1})
+        self.assertEqual(palette_frames(trace, 13, 14, 1, 2), {"main": 1, "presenter": 0, "presenter_stage": 0})
 
     def test_live_retirement_waits_for_a_new_restore_admission(self):
         with TemporaryDirectory() as root:

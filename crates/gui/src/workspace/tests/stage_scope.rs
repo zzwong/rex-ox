@@ -42,6 +42,7 @@ fn rex_active_tab_reads_are_not_stage_queries() {
                 "fn location_ordinary(&self) -> Option<crate::history::Location> { let w = session::active_window(self.snapshot().raw())?;",
                 "let active = view.active_window_id();",
                 "self.main_tab_id() == self.snapshot().active_window_id()",
+                "view.active_window_id() == Some(tab)",
                 "session::focused_block(self.snapshot().raw())",
             ],
             "anything.rs" => &[
@@ -59,7 +60,6 @@ fn rex_active_tab_reads_are_not_stage_queries() {
                 "SessionView::of(&view).active_window().unwrap()", // Inline protocol fixture.
             ],
             "workspace/ordered_queue.rs" => &["session::focused_block(&session::unwrap_view(view))"],
-            "workspace/drag_geometry.rs" => &["self.snapshot().active_window_id() != Some(id)"],
             "workspace/float_tab.rs" => &[
                 "active: view.active_window_id().map(str::to_owned)",
                 "self.float_tab_supported(view.active_window_id() == Some(source))",

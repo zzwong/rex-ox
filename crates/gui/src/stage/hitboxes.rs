@@ -30,7 +30,7 @@ impl Workspace {
         shift: Point<Pixels>,
         window: &mut Window,
     ) -> Vec<(Hitbox, StageCursor)> {
-        if !self.stage_input_in(window) {
+        if !self.stage_pointer_in(window) {
             return Vec::new();
         }
         let mut cursors = Vec::new();

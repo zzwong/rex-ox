@@ -155,6 +155,7 @@ pub struct Term {
     theme_revision: u64,
     painted_rows_revision: u64,
     frame_link_view: Option<PaintedLinkView>,
+    display_link_view: Option<LinkViewRevision>,
     frame_link_anchor: Option<TrackedGridRef>,
     frame_link_rows: Vec<Option<links::LinkRowFingerprint>>,
     link_rows_pending: bool,
@@ -237,6 +238,7 @@ pub(crate) struct PaintedLinkView {
     active_top: u64,
     cols: u16,
     rows: usize,
+    exact: bool,
 }
 
 impl PaintedLinkView {
@@ -245,7 +247,7 @@ impl PaintedLinkView {
         if self.revision == current {
             return true;
         }
-        if fractional || !self.revision.same_painted_view(current) {
+        if self.exact || fractional || !self.revision.same_painted_view(current) {
             return false;
         }
         let (Some(t), Ok(y)) = (term.pane.terminal(), u16::try_from(row)) else { return false };
@@ -308,6 +310,7 @@ impl Term {
             theme_revision: 0,
             painted_rows_revision: 0,
             frame_link_view: None,
+            display_link_view: None,
             frame_link_anchor: None,
             frame_link_rows: Vec::new(),
             link_rows_pending: false,
@@ -490,6 +493,19 @@ impl Term {
 
     pub(crate) fn frame_link_view(&self) -> Option<PaintedLinkView> {
         self.frame_link_view
+    }
+
+    pub(crate) fn display_link_view(&self) -> Option<PaintedLinkView> {
+        Some(PaintedLinkView {
+            revision: self.display_link_view?,
+            // Parked paints don't own the interactive row anchor. Any intervening
+            // output invalidates their link hit until their next paint.
+            exact: true,
+            alternate: self.frame.alternate_screen,
+            active_top: 0,
+            cols: self.frame.cols,
+            rows: self.frame.rows.len(),
+        })
     }
 
     pub(crate) fn link_view_revision(&self) -> LinkViewRevision {
@@ -692,6 +708,7 @@ impl Term {
         if interactive {
             self.update_frame_link_view(rebuilt);
         }
+        self.display_link_view = rebuilt.then(|| self.link_view_revision());
         rebuilt
     }
 
@@ -710,6 +727,7 @@ impl Term {
             active_top,
             cols: self.frame.cols,
             rows: self.frame.rows.len(),
+            exact: false,
         });
         if self.frame_link_anchor.is_none()
             || previous.is_none_or(|view| {

@@ -95,12 +95,16 @@ impl Workspace {
     }
 
     pub(super) fn badge_front_changed(&mut self, cx: &mut Context<Self>) {
-        let front = self.main_tab_id().map(str::to_owned);
-        self.release_unread_hold(front.as_deref());
-        if self.front_tab_counts_as_seen()
-            && self.badge_connected()
+        let front = self.attention_front().map(|(owner, tab)| (owner, tab.to_owned()));
+        let hold = if self.has_presenter_windows() {
+            front.as_ref().map(|(_, tab)| tab.clone())
+        } else {
+            self.main_tab_id().map(str::to_owned)
+        };
+        self.release_unread_hold(hold.as_deref());
+        if self.badge_connected()
             && !self.was_destroyed()
-            && let Some(id) = front
+            && let Some((owner, id)) = front
         {
             self.remember_seen(&id);
             if let Some(tab) = self.snapshot().window(&id) {
@@ -109,7 +113,7 @@ impl Workspace {
                     tab.blocks()
                         .filter(|b| session::is_terminal(b.raw()))
                         .filter_map(|b| b.id())
-                        .filter(|block| self.main_presents_for_attention(block)),
+                        .filter(|block| self.presents_for_attention(owner, block)),
                     cx,
                 );
             }

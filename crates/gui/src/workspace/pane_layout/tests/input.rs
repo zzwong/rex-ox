@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     attachments::Attachments,
-    header::{BtnHit, HeaderBtn},
+    header::HeaderBtn,
     settings::{CustomSchemes, HeaderMode, LinkHandling, Settings},
     workspace::{
         Command, ordered_queue,
@@ -131,7 +131,7 @@ fn parked_link_does_not_install_a_prompt_or_capture_keys_after_retirement() {
         |main, cx| {
             Settings::update_committed(|s| s.custom_schemes = CustomSchemes::AskFirst).unwrap();
             let stages = Stages::new(main, Scope::Tab("other".into()), cx);
-            let opened = stages
+            let consumed = stages
                 .second
                 .update(cx, |_, window, cx| {
                     stages.ws.update(cx, |ws, cx| {
@@ -143,7 +143,7 @@ fn parked_link_does_not_install_a_prompt_or_capture_keys_after_retirement() {
             let prompted = stages.ws.read(cx).pending_terminal_link.is_some();
             retire(&stages.ws, stages.key, cx);
             assert!(!stages.key("tab", cx), "the retired stage intercepted Tab");
-            assert!(!opened && !prompted, "the parked stage installed a workspace-wide prompt");
+            assert!(consumed && !prompted, "a link requiring approval must not open or install a Main prompt");
             assert!(main.update(cx, |ws, window, cx| try_link(ws, "right", window, cx)).unwrap());
             assert!(stages.ws.read(cx).pending_terminal_link.is_some());
             assert!(!stages.key("tab", cx), "the main prompt must not consume the retired window's keys");
@@ -159,10 +159,10 @@ fn parked_link_does_not_install_a_prompt_or_capture_keys_after_retirement() {
 }
 
 #[test]
-fn parked_stage_input_leaves_the_main_stage_and_server_alone() {
+fn commands_in_a_presenter_and_pointer_events_after_retirement_do_not_reach_main() {
     with_test_clipboard_workspace(
         module_path!(),
-        "parked_stage_input_leaves_the_main_stage_and_server_alone",
+        "commands_in_a_presenter_and_pointer_events_after_retirement_do_not_reach_main",
         |main, app| {
             let mut stages = app.update(|cx| Stages::new(main, Scope::Tab("main".into()), cx));
             app.update(|cx| {
@@ -200,23 +200,23 @@ fn parked_stage_input_leaves_the_main_stage_and_server_alone() {
                         ws.replace_and_mark_text_in_range(None, "parked preedit", None, window, cx);
                         ws.replace_text_in_range(None, "parked commit", window, cx);
                         ws.with_surface(stages.key, |ws| {
-                            assert!(!try_link(ws, "right", window, cx));
                             assert!(ws.terminal_menu("right").is_empty());
                             ws.open_find(window, cx);
                             ws.command_on("left", Command::CopyMode, window, cx);
                             ws.queue_pane_clipboard(true, cx);
                             ws.command_on("left", Command::SplitRight, window, cx);
-                            ws.run_header_button(&BtnHit { enabled: true, ..button }, window, cx);
                         })
                         .unwrap();
                     });
                 })
                 .unwrap();
                 assert!(!stages.key("x", cx));
+                retire(&stages.ws, stages.key, cx);
+                // The native frame still holds the old listeners until it draws again.
                 let float_header = point(float.center().x, float.top() + px(8.));
                 let float_edge = point(float.right() - px(1.), float.center().y);
                 let tile_header = point(right.left() + px(17.), right.top() + px(8.));
-                for at in [tile_header, float_header, float_edge, divider, left.center()] {
+                for at in [tile_header, float_header, float_edge, divider, left.center(), button.bounds.center()] {
                     stages.gesture(MouseButton::Left, at, at + point(px(20.), px(15.)), Modifiers::default(), cx);
                 }
                 stages.gesture(MouseButton::Right, right.center(), right.center(), Modifiers::default(), cx);
@@ -243,20 +243,8 @@ fn parked_stage_input_leaves_the_main_stage_and_server_alone() {
                         && ws.surface.find.is_none()
                 );
                 assert!(ws.pending_terminal_link.is_none() && ws.pending_pane_focus().is_none());
-                stages.ws.update(cx, |ws, _| {
-                    ws.with_surface(stages.key, |ws| {
-                        assert!(
-                            ws.surface.drag.is_none()
-                                && ws.surface.menu.is_none()
-                                && ws.surface.copy.is_none()
-                                && ws.surface.find.is_none()
-                        );
-                        assert!(ws.geometry_previews().is_empty());
-                    })
-                    .unwrap();
-                });
+                assert!(!ws.has_surface(stages.key));
             });
-            app.update(|cx| retire(&stages.ws, stages.key, cx));
             stages.assert_no_request();
         },
     );

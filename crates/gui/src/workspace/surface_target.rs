@@ -2,10 +2,10 @@
 
 use gpui_kit::Context;
 
-use crate::workspace::{Workspace, presenters::Presenter};
+use crate::workspace::{SurfaceKey, Workspace, presenters::Presenter};
 
 #[derive(Clone)]
-pub(in crate::workspace) struct SurfaceTarget {
+pub(crate) struct SurfaceTarget {
     pub(in crate::workspace) block: String,
     pub(in crate::workspace) session: String,
     pub(in crate::workspace) connection: u64,
@@ -15,16 +15,39 @@ pub(in crate::workspace) struct SurfaceTarget {
 }
 
 impl SurfaceTarget {
+    pub(in crate::workspace) fn surface_key(&self) -> SurfaceKey {
+        match self.surface {
+            Presenter::Main => SurfaceKey::Main,
+            Presenter::Window(token) => SurfaceKey::Presenter(token),
+        }
+    }
+
     pub(in crate::workspace) fn is_current(&self, ws: &Workspace) -> bool {
-        self.incarnation == ws.incarnation()
-            && self.session == ws.shown_id()
+        self.is_live(ws) && ws.surface_presents(self.surface, &self.block)
+    }
+
+    pub(in crate::workspace) fn can_release(&self, ws: &Workspace) -> bool {
+        self.is_current(ws) || (self.surface == Presenter::Main && !ws.has_presenter_windows() && self.is_live(ws))
+    }
+
+    pub(in crate::workspace) fn same_attachment(&self, ws: &Workspace) -> bool {
+        self.incarnation == ws.incarnation() && self.session == ws.shown_id() && !ws.was_destroyed()
+    }
+
+    pub(in crate::workspace) fn can_recover_mouse(&self, ws: &Workspace, connection: u64) -> bool {
+        self.same_attachment(ws)
+            && ws.installed_control().is_some_and(|ctl| ctl.same_client_on_connection(self.connection, connection))
+            && ws.surface_target(self.surface, &self.block).is_some()
+    }
+
+    fn is_live(&self, ws: &Workspace) -> bool {
+        self.same_attachment(ws)
             && self.connection == ws.accepted_epoch()
             && self.direct == ws.last_direct_epoch()
             && self.connection == self.direct
             && ws.current_control(self.connection)
-            && !ws.was_destroyed()
             && !ws.pane_is_closed(&self.block)
-            && ws.surface_presents(self.surface, &self.block)
+            && ws.snapshot().block(&self.block).is_some()
     }
 }
 
@@ -52,6 +75,14 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn surface_target(&self, surface: Presenter, block: &str) -> Option<SurfaceTarget> {
+        self.is_terminal_block(block).then(|| self.presented_block_target(surface, block)).flatten()
+    }
+
+    pub(in crate::workspace) fn presented_block_target(
+        &self,
+        surface: Presenter,
+        block: &str,
+    ) -> Option<SurfaceTarget> {
         let target = SurfaceTarget {
             block: block.into(),
             session: self.shown_id().into(),
@@ -60,7 +91,19 @@ impl Workspace {
             incarnation: self.incarnation(),
             direct: self.last_direct_epoch(),
         };
-        (self.is_terminal_block(block) && target.is_current(self)).then_some(target)
+        target.is_current(self).then_some(target)
+    }
+
+    pub(in crate::workspace) fn entered_presenter(&self) -> Presenter {
+        match self.surface.key {
+            SurfaceKey::Main => Presenter::Main,
+            SurfaceKey::Presenter(token) => Presenter::Window(token),
+        }
+    }
+
+    pub(crate) fn pointer_pane_current(&self, block: &str) -> bool {
+        !self.main_stage_requires_address()
+            || (self.post_restore.is_none() && self.presented_block_target(self.entered_presenter(), block).is_some())
     }
 
     pub(in crate::workspace) fn main_pane_is_lent(&self, block: &str) -> bool {

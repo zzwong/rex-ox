@@ -496,8 +496,16 @@ impl Workspace {
     ) {
         if target.is_current(self) && reservation.fill(text) {
             // Only accepted terminal input may end Copy Mode and clear its selection.
-            self.prepare_terminal_input(&target.block, cx);
+            self.prepare_paste_input(target, cx);
             self.note_pane_key();
+        }
+    }
+
+    fn prepare_paste_input(&mut self, target: &PasteTarget, cx: &mut Context<Self>) {
+        if let Some(surface) = &target.surface {
+            self.prepare_addressed_terminal_input(surface, cx);
+        } else {
+            self.prepare_terminal_input(&target.block, cx);
         }
     }
 
@@ -524,7 +532,7 @@ impl Workspace {
             return Err(UNSUPPORTED);
         }
         let claim = claim.map_or_else(|| self.image_paste.start(), Ok)?;
-        self.prepare_terminal_input(&target.block, cx);
+        self.prepare_paste_input(&target, cx);
 
         let connection = target.connection;
         let send = upload::send_bytes_on_connection(

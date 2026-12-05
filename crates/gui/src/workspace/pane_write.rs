@@ -4,7 +4,12 @@ use gpui_kit::Context;
 use rex_core::input::{InputFailure, MouseWrite, TerminalInput};
 use tokio::sync::oneshot;
 
-use super::{Workspace, ordered_queue::PaneWriteEnqueue};
+use super::{SurfaceKey, Workspace, ordered_queue::PaneWriteEnqueue, presenter_window::surface_target::SurfaceTarget};
+
+pub(crate) enum PointerWriteTarget<'a> {
+    Ordinary(&'a str),
+    Addressed(SurfaceTarget),
+}
 
 pub(super) struct FailedPaneInput {
     pub(super) connection: u64,
@@ -146,23 +151,23 @@ impl Workspace {
     }
 
     pub(super) fn write_pane_input(&mut self, block: &str, bytes: &[u8]) {
-        self.route_pane_write(block, ReportData::Raw(Cow::Borrowed(bytes)));
+        self.route_pane_write(block, ReportData::Raw(Cow::Borrowed(bytes)), None);
     }
 
     pub(super) fn write_mouse_input(&mut self, block: &str, write: MouseWrite) -> bool {
-        self.route_pane_write(block, ReportData::Mouse(write))
+        self.route_pane_write(block, ReportData::Mouse(write), None)
     }
 
-    fn route_pane_write(&mut self, block: &str, data: ReportData<'_>) -> bool {
+    fn route_pane_write(&mut self, block: &str, data: ReportData<'_>, target: Option<&SurfaceTarget>) -> bool {
         let Some(input) = &self.input else { return false };
-        let connection = self.accepted_epoch();
+        let connection = target.map_or_else(|| self.accepted_epoch(), |target| target.connection);
         if let Some(queue) = &self.ordered_tx
             && self.earlier_pane_input(connection)
         {
             // A pending paste may not know its lane yet. Keep reports in the
             // same queue as the paste and any later focus changes and keys.
             // The job tracks its order through `focus_order`, so it can't also borrow the whole root.
-            let session = self.shown_id().to_owned();
+            let session = target.map_or_else(|| self.shown_id().to_owned(), |target| target.session.clone());
             let outcome = queue.queue_pane_write(PaneWrite::charge(data.byte_len()), &self.msg_tx, || {
                 PaneWrite::new(
                     connection,
@@ -183,10 +188,13 @@ impl Workspace {
             }
         } else {
             match data {
-                ReportData::Raw(bytes) => {
-                    input.write(self.shown_id(), block, &bytes);
-                    true
-                }
+                ReportData::Raw(bytes) => match target {
+                    Some(target) => input.write_on_connection(connection, &target.session, block, &bytes).is_some(),
+                    None => {
+                        input.write(self.shown_id(), block, &bytes);
+                        true
+                    }
+                },
                 ReportData::Mouse(write) => write.submit(),
             }
         }
@@ -199,6 +207,30 @@ impl Workspace {
         #[cfg(test)]
         self.test_writes.borrow_mut().push((block.to_owned(), bytes.to_vec()));
         self.write_pane_input(block, bytes);
+    }
+
+    pub(crate) fn pointer_write_target<'a>(&self, block: &'a str) -> Option<PointerWriteTarget<'a>> {
+        if !self.main_stage_requires_address() {
+            return Some(PointerWriteTarget::Ordinary(block));
+        }
+        if self.post_restore.is_some() {
+            return None;
+        }
+        self.surface_target(self.entered_presenter(), block).map(PointerWriteTarget::Addressed)
+    }
+
+    pub(crate) fn write_pointer_input(&mut self, target: PointerWriteTarget<'_>, bytes: &[u8]) {
+        match target {
+            PointerWriteTarget::Ordinary(block) => self.write(block, bytes),
+            PointerWriteTarget::Addressed(target) => self.write_addressed_pointer_input(&target, bytes),
+        }
+    }
+
+    pub(super) fn write_addressed_pointer_input(&mut self, target: &SurfaceTarget, bytes: &[u8]) {
+        if bytes.is_empty() || !self.terminals.contains(&target.block) || !target.same_attachment(self) {
+            return;
+        }
+        self.route_pane_write(&target.block, ReportData::Raw(Cow::Borrowed(bytes)), Some(target));
     }
 
     pub fn reset_cursor_blink_at(&mut self, now: Instant) {
@@ -240,6 +272,21 @@ impl Workspace {
         }
     }
 
+    pub(super) fn prepare_addressed_terminal_input(&mut self, target: &SurfaceTarget, cx: &mut Context<Self>) {
+        let key = target.surface_key();
+        if key == SurfaceKey::Main {
+            self.prepare_terminal_input(&target.block, cx);
+        } else {
+            self.with_surface(key, |ws| {
+                ws.prepare_terminal_input(&target.block, cx);
+                if let Some(mut term) = ws.terminals.present(&target.block) {
+                    term.refresh();
+                }
+                ws.redraw_entered_stage(cx);
+            });
+        }
+    }
+
     /// Typing returns the pane to its live screen, not its copy-mode entry view.
     pub(super) fn prepare_terminal_input(&mut self, block: &str, cx: &mut Context<Self>) {
         if self.surface.copy.as_ref().is_some_and(|copy| copy.block == block) {
@@ -258,6 +305,12 @@ impl Workspace {
     /// The pane is named because a click that focuses it pastes before the
     /// server has said it's focused.
     pub fn paste_into(&mut self, block: &str, text: String, cx: &mut Context<Self>) {
+        if !self.surface.key.allows_stage_input() {
+            if let Some(target) = self.surface_target(self.entered_presenter(), block) {
+                self.paste_on_surface(target, super::image_paste::PasteContent::Text(text), cx);
+            }
+            return;
+        }
         if !self.is_terminal_block(block) {
             return;
         }

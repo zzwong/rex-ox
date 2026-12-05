@@ -48,24 +48,14 @@ pub(super) struct Previews {
 impl Workspace {
     fn geometry_tab(&self) -> Option<(u64, &str)> {
         let id = self.stage_tab()?.id()?;
-        let connection = if self.surface.scope.is_some() {
-            // A parked surface can settle an admitted resize, but cannot start native input.
-            if self.is_layer_stage() || self.snapshot().active_window_id() != Some(id) {
-                return None;
-            }
-            self.shelf_tab()?.connection
-        } else {
-            self.stage_shelf_tab(id)?.connection
-        };
+        let connection = self.stage_shelf_tab(id)?.connection;
         (!self.was_destroyed() && self.last_direct_epoch() == connection).then_some((connection, id))
     }
 
     pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
         if self.surface.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
             self.surface.stage_frame = None;
-            if self.surface.key.allows_stage_input() {
-                return self.cancel_tiled_drag() | self.cancel_geometry_capture();
-            }
+            return self.cancel_tiled_drag() | self.cancel_geometry_capture();
         }
         false
     }

@@ -83,7 +83,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 if local_peer(ws.endpoint(), ws.installed_control()).is_ok_and(|(_, current)| current == peer) {
                     ws.restart_probe = Probe(Some((peer, result)));
-                    cx.notify();
+                    ws.redraw_entered_stage(cx);
                 }
             });
         })

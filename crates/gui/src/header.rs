@@ -608,7 +608,7 @@ impl Workspace {
                     block: block.to_owned(),
                     btn,
                     bounds,
-                    enabled: allow.enabled(btn) && self.surface.key.allows_stage_input(),
+                    enabled: allow.enabled(btn),
                     float: false,
                 })
             }
@@ -630,7 +630,7 @@ impl Workspace {
     }
 
     fn float_button_enabled(&self, btn: HeaderBtn, block: &str) -> bool {
-        self.surface.key.allows_stage_input() && (btn != HeaderBtn::Dock || self.tiled_anchor(block).is_some())
+        btn != HeaderBtn::Dock || self.tiled_anchor(block).is_some()
     }
 
     /// The block a floating card's buttons act on: its focused pane, or its first.
@@ -696,7 +696,7 @@ impl Workspace {
             let key = self.surface.key;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::tooltip::DELAY).await;
-                key.update(&this, cx, |_, cx| cx.notify());
+                key.update(&this, cx, |ws, cx| ws.redraw_entered_stage(cx));
             })
             .detach();
         }
@@ -788,6 +788,9 @@ impl Workspace {
     }
 
     fn header_action_band(&self, hb: Bounds<Pixels>) -> Bounds<Pixels> {
+        if !self.surface.key.allows_stage_input() {
+            return hb;
+        }
         let [left, right] = self.toolbar.header_buttons.map(|band| band.filter(|b| hb.intersects(b)));
         let start = left.map_or(hb.origin.x, |b| b.right().min(hb.right()));
         let end = right.map_or(hb.right(), |b| b.origin.x);
@@ -988,7 +991,7 @@ impl Workspace {
                         };
                         crate::bounds::painted(format!("{name}:{block}"), b, window);
                     }
-                    let enabled = allow.enabled(btn) && self.surface.key.allows_stage_input();
+                    let enabled = allow.enabled(btn);
                     let hover = self.btn_hover(block, btn, enabled, now, moving);
                     let look = Look {
                         hover,
@@ -1103,11 +1106,15 @@ impl Workspace {
 
     /// Runs a header button on the block it belongs to.
     pub fn run_header_button(&mut self, hit: &BtnHit, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.stage_input_in(window) {
+        if !self.stage_pointer_in(window) {
             return;
         }
         // The active tab can change before the next paint replaces the old card.
         if hit.float && self.floating_layer_id(&hit.block) != Some(hit.key.as_str()) {
+            return;
+        }
+        if !self.surface.key.allows_stage_input() {
+            self.activate_presented_header(hit, cx);
             return;
         }
         let cmd = match hit.btn {

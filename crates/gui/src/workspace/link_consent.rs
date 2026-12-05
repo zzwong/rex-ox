@@ -236,10 +236,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.stage_input_in(window) {
+        if !self.stage_pointer_in(window) || !self.pointer_pane_current(block) {
             return false;
         }
-        if self.pending_terminal_link.is_some() {
+        let main = self.surface.key.allows_stage_input();
+        if main && self.pending_terminal_link.is_some() {
             return true;
         }
         let (Ok(x), Ok(y)) = (u16::try_from(at.x), u16::try_from(at.y)) else { return false };
@@ -272,8 +273,11 @@ impl Workspace {
                 self.report_link_failure(links::open_terminal_custom(uri, cx), LINK_OPEN_FAILED, cx);
             }
             (Decision::Ask, TerminalTarget::Custom(uri)) => {
-                let uri = uri.clone();
-                self.ask_terminal_link(block, (x, y), projection, uri, rows, pointer, window, cx);
+                // The approval dialog is owned by Main; don't open a link without it.
+                if main {
+                    let uri = uri.clone();
+                    self.ask_terminal_link(block, (x, y), projection, uri, rows, pointer, window, cx);
+                }
                 return true;
             }
             _ => return false,
@@ -305,12 +309,14 @@ impl Workspace {
     /// link was handed to the desktop. They don't say an app took it.
     fn finish_terminal_link(&mut self, block: &str, rows: Rows, url: String, at: Point<Pixels>) {
         let now = std::time::Instant::now();
-        self.chip = Some(super::Chip {
-            at,
-            start: now,
-            icon: crate::icons::IconName::ArrowUpRight,
-            text: format!("Opening {}", links::label(&url)).into(),
-        });
+        if self.surface.key.allows_stage_input() {
+            self.chip = Some(super::Chip {
+                at,
+                start: now,
+                icon: crate::icons::IconName::ArrowUpRight,
+                text: format!("Opening {}", links::label(&url)).into(),
+            });
+        }
         self.surface.opened_link = Some(links::Hover { block: block.to_owned(), rows, url, since: now, site: None });
     }
 

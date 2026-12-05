@@ -120,7 +120,7 @@ impl Workspace {
                 }
                 if let Some(offered) = offered {
                     ws.file_transfer.creator = Some((connection, offered));
-                    cx.notify();
+                    ws.redraw_entered_stage(cx);
                 }
             });
         })

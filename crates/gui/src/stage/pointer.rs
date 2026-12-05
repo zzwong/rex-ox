@@ -25,7 +25,7 @@ use crate::{
     split::Divider,
     term::{LinkViewRevision, PresentedTerm, Term},
     workspace::{
-        Command, Drag, SelectionDrag, Workspace,
+        Command, Drag, PointerWriteTarget, SelectionDrag, Workspace,
         mouse_reports::{MouseMode, ReportPress},
     },
 };
@@ -316,40 +316,18 @@ impl Workspace {
         let stage = hits.stage.clone();
         let this = cx.entity().downgrade();
         let key = self.surface.key;
-        if !self.stage_input_in(window) {
-            // Keep hover-only chrome local without arming a gesture or changing focus.
-            window.on_mouse_event({
-                let this = this.clone();
-                move |ev: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble {
-                        key.update(&this, cx, |ws, cx| {
-                            let at = stage.is_hovered(window).then_some(ev.position);
-                            ws.lent_shelf_hover(at, cx);
-                            if ws.header_pointer(at, cx) {
-                                cx.notify();
-                            }
-                        });
-                    }
-                }
-            });
-            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                if phase == DispatchPhase::Bubble {
-                    key.update(&this, cx, |ws, cx| {
-                        ws.lent_shelf_hover(None, cx);
-                        if ws.header_pointer(None, cx) {
-                            cx.notify();
-                        }
-                    });
-                }
-            });
+        if !self.stage_pointer_in(window) {
             return;
         }
+        let main = key.allows_stage_input();
         window.on_mouse_event({
             let (this, stage) = (this.clone(), stage.clone());
             move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     let _ = key.update(&this, cx, |ws, cx| {
-                        ws.sidebar_swipe.reset();
+                        if main {
+                            ws.sidebar_swipe.reset();
+                        }
                         if (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
                             || ws.press_held_report(ev)
                         {
@@ -368,15 +346,19 @@ impl Workspace {
             move |_: &MouseExitEvent, phase, window, cx| {
                 let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
-                        ws.sidebar_swipe = Default::default();
+                        if main {
+                            ws.sidebar_swipe = Default::default();
+                        }
                     } else {
                         ws.lent_shelf_hover(None, cx);
                         ws.surface.hover_focus.left();
                         let drag_changed = ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left();
                         ws.hover_link(None, false, cx);
-                        ws.toolbar_pointer(None, window, cx);
+                        if main {
+                            ws.toolbar_pointer(None, window, cx);
+                        }
                         if ws.header_pointer(None, cx) || drag_changed {
-                            cx.notify();
+                            ws.redraw_entered_stage(cx);
                         }
                     }
                 });
@@ -391,12 +373,15 @@ impl Workspace {
                     if cx.has_active_drag() {
                         return;
                     }
-                    let _ = key.update(&this, cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
+                    if main {
+                        let _ = key.update(&this, cx, |ws, cx| ws.toolbar_pointer_at(ev.position, window, cx));
+                    }
                     let stage_hovered = stage.is_hovered(window);
                     let _ = key.update(&this, cx, |ws, cx| ws.mouse_move(ev, stage_hovered, window, cx));
                 } else {
                     let _ = key.update(&this, cx, |ws, cx| {
-                        if ws.sidebar_swipe.pending()
+                        if main
+                            && ws.sidebar_swipe.pending()
                             && (!ws.sidebar_swipe_allowed(ev.modifiers, window, cx)
                                 || !ws.sidebar_swipe.continues_on(ws.sidebar_swipe_target(ev.position, &stage, window)))
                         {
@@ -406,7 +391,7 @@ impl Workspace {
                             || ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx)
                         {
                             cx.stop_propagation();
-                            cx.notify();
+                            ws.redraw_entered_stage(cx);
                             return;
                         }
                         let Some(Drag::Divider { capture, .. } | Drag::Float { capture, .. }) = &mut ws.surface.drag
@@ -418,7 +403,7 @@ impl Workspace {
                         }
                         if ev.pressed_button.is_none() && !capture.other_button_released {
                             if ws.cancel_geometry_capture() {
-                                cx.notify();
+                                ws.redraw_entered_stage(cx);
                             }
                         } else if !cx.has_active_drag() {
                             ws.sample_geometry_drag(ev.position, false, cx);
@@ -437,7 +422,7 @@ impl Workspace {
                         if ws.release_cancelled_pane_drag(ev.button)
                             || ws.release_tiled_drag(ev, stage_hovered, window, cx)
                         {
-                            if ev.button == MouseButton::Left {
+                            if main && ev.button == MouseButton::Left {
                                 let insets = crate::chrome::client_frame_insets(window.window_decorations());
                                 let frame = Bounds {
                                     origin: point(insets.left, insets.top),
@@ -449,7 +434,7 @@ impl Workspace {
                             }
                             ws.update_release_hover(ev, stage_hovered, cx);
                             cx.stop_propagation();
-                            cx.notify();
+                            ws.redraw_entered_stage(cx);
                             return;
                         }
                         if ev.button != MouseButton::Left
@@ -466,7 +451,7 @@ impl Workspace {
                         }
                         if geometry_released || report_released {
                             cx.stop_propagation();
-                            cx.notify();
+                            ws.redraw_entered_stage(cx);
                         }
                     });
                 } else if !cx.has_active_drag() {
@@ -478,6 +463,9 @@ impl Workspace {
         window.on_mouse_event({
             let (this, stage) = (this.clone(), stage.clone());
             move |ev: &PinchEvent, phase, window, cx| {
+                if !main {
+                    return;
+                }
                 let _ = key.update(&this, cx, |ws, cx| {
                     if phase == DispatchPhase::Capture {
                         ws.sidebar_swipe.pinch(ev.phase);
@@ -492,21 +480,28 @@ impl Workspace {
             if phase == DispatchPhase::Capture {
                 let _ = key.update(&this, cx, |ws, cx| {
                     if ws.pane_drag_captures_pointer() {
-                        ws.sidebar_swipe.reset();
+                        if main {
+                            ws.sidebar_swipe.reset();
+                        }
                         cx.stop_propagation();
                     } else if let Some(Drag::Report { block, held, .. }) = &ws.surface.drag {
-                        ws.sidebar_swipe.reset();
+                        if main {
+                            ws.sidebar_swipe.reset();
+                        }
                         let block = block.clone();
                         let grid = ws.captured_report_grid(&block, held.grid);
-                        ws.report_wheel(&block, grid, true, ev, cx);
+                        if let Some(target) = ws.pointer_write_target(&block) {
+                            ws.report_wheel(&block, target, grid, true, ev, cx);
+                        }
                         cx.stop_propagation();
-                    } else if ws.capture_sidebar_swipe(ev, finger, &stage, window, cx) {
+                    } else if main && ws.capture_sidebar_swipe(ev, finger, &stage, window, cx) {
                         cx.stop_propagation();
                     }
                 });
             } else {
-                // The modifier key for a swipe can leave GPUI in keyboard modality.
-                let hovered = if finger { stage.is_hovered_at(ev.position, window) } else { stage.is_hovered(window) };
+                // A wheel can follow typing without moving the pointer out of keyboard modality.
+                let hovered =
+                    if finger || !main { stage.is_hovered_at(ev.position, window) } else { stage.is_hovered(window) };
                 if !hovered {
                     return;
                 }
@@ -514,8 +509,11 @@ impl Workspace {
                     if !ws.surface.float_shelf.covers_point(ev.position)
                         && !matches!(ws.surface.drag, Some(Drag::MinimizedFloat(_)))
                     {
-                        let outcome =
-                            if finger { ws.sidebar_swipe_sample(ev, &stage, window, cx) } else { Outcome::Pass };
+                        let outcome = if main && finger {
+                            ws.sidebar_swipe_sample(ev, &stage, window, cx)
+                        } else {
+                            Outcome::Pass
+                        };
                         match outcome {
                             Outcome::Pass => ws.scroll(ev, cx),
                             Outcome::Consume => cx.stop_propagation(),
@@ -703,14 +701,16 @@ impl Workspace {
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Captured presses are routed before hit-testing the stage.
-        if self.pending_terminal_link.is_some()
+        let main = self.surface.key.allows_stage_input();
+        if (main && self.pending_terminal_link.is_some())
             || (ev.button == MouseButton::Left && self.surface.drag.is_some())
             || matches!(self.surface.drag, Some(Drag::Report { .. } | Drag::Float { .. } | Drag::Divider { .. }))
         {
             return;
         }
         if self.surface.float_shelf.covers_point(ev.position) {
-            if ev.button == MouseButton::Left
+            if main
+                && ev.button == MouseButton::Left
                 && let Some(slot) = self.surface.float_shelf.hit(ev.position)
                 && let Some(tab) = self.surface.float_shelf.tab()
             {
@@ -728,7 +728,8 @@ impl Workspace {
         if ev.button == MouseButton::Left && self.surface.float_shelf.morph_covers_point(ev.position) {
             return;
         }
-        if ev.button == MouseButton::Left
+        if main
+            && ev.button == MouseButton::Left
             && !self.over_folding_toolbar(ev.position, window)
             && let Some(block) = self.tiled_drag_handle_at(ev.position, window, |block| self.can_drag_tiled(block))
             && self.arm_tiled_drag(block, ev.position)
@@ -744,18 +745,20 @@ impl Workspace {
             self.surface.header_press = None;
         }
         // Any press in the stage closes find so its field doesn't keep the keys.
-        self.close_find(window, cx);
-        if ev.button == MouseButton::Left && self.sidebar_toggle_at(ev.position, window).is_some() {
+        if main {
+            self.close_find(window, cx);
+        }
+        if main && ev.button == MouseButton::Left && self.sidebar_toggle_at(ev.position, window).is_some() {
             self.command(Command::ToggleSidebar, cx);
             cx.notify();
             return;
         }
         if let Some(hit) = self.button_at(ev.position) {
-            if ev.button == MouseButton::Left && hit.enabled {
+            if ev.button == MouseButton::Left && hit.enabled && self.pointer_pane_current(&hit.block) {
                 self.surface.drag = Some(Drag::HeaderButton { key: hit.key.clone(), block: hit.block, btn: hit.btn });
                 self.surface.hovered_btn = Some((hit.key, hit.btn));
             }
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
         let float_hit = float_resize::topmost_at(
@@ -764,13 +767,16 @@ impl Workspace {
             ev.position,
             &self.surface.float_shelf,
         );
-        // A header is chrome: a press on one never reaches the program, and
-        // the right button there always opens the pane's menu.
+        // Header presses never reach the program. Only Main has a pane menu.
         let on_header = match float_hit {
             Some((f, f_b)) => header::bar(f_b).contains(&ev.position).then(|| self.float_target(f)),
             None => self.header_at(ev.position),
         };
-        if let Some(block) = on_header.clone()
+        if !main && on_header.is_some() && ev.button != MouseButton::Left {
+            return;
+        }
+        if main
+            && let Some(block) = on_header.clone()
             && ev.button == MouseButton::Right
         {
             self.focus_pane(&block, cx);
@@ -803,12 +809,12 @@ impl Workspace {
                     if let Some(b) = block {
                         self.focus_pane(&b, cx);
                     }
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                     return;
                 }
                 if let Some(d) = self.divider_at(ev.position).cloned() {
                     self.start_divider_drag(d, ev.position, cx);
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                     return;
                 }
             }
@@ -816,10 +822,10 @@ impl Workspace {
             && let Some(d) = self.divider_at(ev.position).cloned()
         {
             self.start_divider_drag(d, ev.position, cx);
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
-        let Some(block) = self.pane_at(ev.position) else { return };
+        let Some(block) = self.pane_at(ev.position).filter(|block| self.pointer_pane_current(block)) else { return };
         let grid = self.surface.painted_grids.get(&block).copied();
         let press = self.terminals.get(&block).map(|t| {
             press_action(
@@ -831,20 +837,15 @@ impl Workspace {
         });
         // The menu has its own target. Inspecting it need not select that pane.
         if on_header.is_none() && press == Some(Press::Menu) {
-            if !grid.is_some_and(|g| g.projected) {
+            if main && !grid.is_some_and(|g| g.projected) {
                 self.open_terminal_menu(&block, ev.position, cx);
             }
             return;
         }
-        let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
-        for (b, mut t) in self.terminals.present_each() {
-            if b != block && !selecting.is_some_and(|s| s.block == b) {
-                t.clear_selection();
-            }
-        }
+        self.clear_pointer_selections(&block);
         self.focus_pane(&block, cx);
         if on_header.is_some() {
-            if ev.button == MouseButton::Left {
+            if main && ev.button == MouseButton::Left {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
                 } else if self.settings.toolbar_layout.has_sidebar() {
@@ -853,11 +854,11 @@ impl Workspace {
                     self.surface.header_press = Some(ev.position);
                 }
             }
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
         let Some(grid) = grid else {
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         };
         let Some(press) = press else { return };
@@ -885,7 +886,7 @@ impl Workspace {
                 cx,
             )
         {
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
         let at_time = self.clock.elapsed();
@@ -919,7 +920,7 @@ impl Workspace {
                     return;
                 }
                 let Some(at) = self.terminals.get(&block).and_then(|t| grid.hit_cell(t, ev.position)) else {
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                     return;
                 };
                 let click = links::opens_on_click_release(self.settings.link_handling, ev.modifiers.shift)
@@ -932,6 +933,9 @@ impl Workspace {
                     t.scroll_rows(advance);
                 }
                 t.select_press(at, at_time);
+                if !main {
+                    t.refresh();
+                }
                 self.surface.drag = Some(Drag::Select(Box::new(SelectionDrag {
                     block: block.clone(),
                     start: ev.position,
@@ -949,7 +953,36 @@ impl Workspace {
             }
             Press::Menu | Press::Nothing => {}
         }
-        cx.notify();
+        self.redraw_entered_stage(cx);
+    }
+
+    fn clear_pointer_selections(&mut self, block: &str) {
+        let selecting = self.surface.drag.as_ref().and_then(Drag::selection);
+        let other = |b: &str| b != block && !selecting.is_some_and(|s| s.block == b);
+        if !self.main_stage_requires_address() {
+            for (b, mut term) in self.terminals.present_each() {
+                if other(b) {
+                    term.clear_selection();
+                }
+            }
+        } else {
+            let blocks: Vec<_> = self
+                .surface
+                .painted
+                .iter()
+                .map(|(b, _)| b)
+                .filter(|b| other(b) && self.pointer_pane_current(b))
+                .cloned()
+                .collect();
+            for b in blocks {
+                if let Some(mut term) = self.terminals.present(&b) {
+                    term.clear_selection();
+                    if !self.surface.key.allows_stage_input() {
+                        term.refresh();
+                    }
+                }
+            }
+        }
     }
 
     fn press_held_report(&mut self, ev: &MouseDownEvent) -> bool {
@@ -1029,7 +1062,7 @@ impl Workspace {
         let Some(capture) = self.surface.drag.as_ref().and_then(Drag::geometry_capture).cloned() else { return };
         if !self.geometry_capture_is_current(&capture) {
             self.cancel_geometry_capture();
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
         if released {
@@ -1048,7 +1081,7 @@ impl Workspace {
                     // A view can change the ratio without changing the captured parent.
                     let Some(current) = self.current_divider(divider, &divider.target()) else {
                         self.cancel_geometry_capture();
-                        cx.notify();
+                        self.redraw_entered_stage(cx);
                         return;
                     };
                     divider_geometry(&current, capture.grab, at, *gap, *minimum, false)
@@ -1061,13 +1094,13 @@ impl Workspace {
                 if let Some(crate::drag_resize::Geometry::BoundsFractions(bounds)) = geometry
                     && header.preview.replace(bounds) != Some(bounds)
                 {
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                 }
                 return;
             }
             if geometry.is_none() {
                 self.cancel_geometry_capture();
-                cx.notify();
+                self.redraw_entered_stage(cx);
                 return;
             }
         }
@@ -1075,7 +1108,7 @@ impl Workspace {
             self.surface.drag = None;
         }
         if self.update_geometry_preview(&capture, geometry, released) || released {
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 
@@ -1092,12 +1125,12 @@ impl Workspace {
         if !self.surface.float_shelf.update_lent_hover(at, Instant::now()) {
             return;
         }
-        cx.notify();
+        self.redraw_entered_stage(cx);
         if at.is_some_and(|at| self.surface.float_shelf.lent_tooltip(at).is_some()) {
             let key = self.surface.key;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::tooltip::DELAY).await;
-                let _ = key.update(&this, cx, |_, cx| cx.notify());
+                let _ = key.update(&this, cx, |ws, cx| ws.redraw_entered_stage(cx));
             })
             .detach();
         }
@@ -1106,16 +1139,14 @@ impl Workspace {
     fn mouse_move(&mut self, ev: &MouseMoveEvent, stage_hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.lent_shelf_hover(stage_hovered.then_some(ev.position), cx);
         if let Some(Drag::Report { block, held, .. }) = &self.surface.drag {
+            let (block, grid) = (block.clone(), held.grid);
             if let Some((button, press)) = held.first()
-                && self.can_move_terminal_mouse(press)
+                && let Some(target) = self.mouse_motion_target(&block, press)
             {
-                let (block, grid) = (block.clone(), held.grid);
                 let mods = report_mods(mouse_mods(&ev.modifiers), press.unshifted);
                 let hit = self.captured_report_hit(&block, grid, ev.position);
                 let bytes = self.encode_mouse_report(&block, mouse::Action::Motion, button, mods, true, hit);
-                if !bytes.is_empty() {
-                    self.write(&block, &bytes);
-                }
+                self.write_pointer_input(target, &bytes);
             }
             self.move_selection(ev.position, cx);
             return;
@@ -1152,14 +1183,16 @@ impl Workspace {
             let pointer = (!over_shelf).then_some(ev.position);
             self.header_pointer(pointer, cx);
             self.hover_link(pointer, ev.modifiers.control, cx);
-            cx.notify();
+            self.redraw_entered_stage(cx);
             return;
         }
         let mods = mouse_mods(&ev.modifiers);
-        if stage_hovered && self.over_tiled_drag_header(ev.position) {
-            self.surface.hover_focus.over_chrome();
-        } else {
-            self.hover_focus_moved(ev.position, ev.pressed_button.is_some(), stage_hovered, cx);
+        if self.surface.key.allows_stage_input() {
+            if stage_hovered && self.over_tiled_drag_header(ev.position) {
+                self.surface.hover_focus.over_chrome();
+            } else {
+                self.hover_focus_moved(ev.position, ev.pressed_button.is_some(), stage_hovered, cx);
+            }
         }
         match &mut self.surface.drag {
             Some(Drag::Float { .. } | Drag::Divider { .. }) => unreachable!("geometry uses capture"),
@@ -1174,7 +1207,7 @@ impl Workspace {
                     .map(|h| (h.key, h.btn));
                 if over != self.surface.hovered_btn {
                     self.surface.hovered_btn = over;
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                 }
             }
             Some(Drag::Select(_)) => self.move_selection(ev.position, cx),
@@ -1187,7 +1220,7 @@ impl Workspace {
                 self.hover_link(pointer, ev.modifiers.control, cx);
                 if !stage_hovered {
                     if self.surface.hovered_divider.take().is_some() || headers {
-                        cx.notify();
+                        self.redraw_entered_stage(cx);
                     }
                     return;
                 }
@@ -1196,9 +1229,11 @@ impl Workspace {
                 let hovered = self.divider_at(ev.position).map(|d| (d.before.clone(), d.after.clone()));
                 if hovered != self.surface.hovered_divider || headers {
                     self.surface.hovered_divider = hovered;
-                    cx.notify();
+                    self.redraw_entered_stage(cx);
                 }
-                if self.header_at(ev.position).is_some() || self.pending_terminal_link.is_some() {
+                if self.header_at(ev.position).is_some()
+                    || (self.surface.key.allows_stage_input() && self.pending_terminal_link.is_some())
+                {
                     return;
                 }
                 if let Some(block) = self.pane_at(ev.position).filter(|b| self.projected(b))
@@ -1208,12 +1243,13 @@ impl Workspace {
                     return;
                 }
                 if let Some(block) = self.pane_at(ev.position)
+                    && let Some(target) = self.pointer_write_target(&block)
                     && let Some(hit) = self.report_hit_at(&block, ev.position)
                     && let Some(mut t) = self.terminals.present(&block)
                     && t.pane.mouse_tracking()
                 {
                     let bytes = t.encode_mouse_hit(mouse::Action::Motion, None, mods, false, hit);
-                    self.write(&block, &bytes);
+                    self.write_pointer_input(target, &bytes);
                 }
             }
         }
@@ -1226,11 +1262,15 @@ impl Workspace {
             selection.click = None;
         }
         let block = selection.block.clone();
-        if let Some(p) = self.aligned_cell_at(&block, at)
+        if self.pointer_pane_current(&block)
+            && let Some(p) = self.aligned_cell_at(&block, at)
             && let Some(mut t) = self.terminals.present(&block)
         {
             t.select_drag(p);
-            cx.notify();
+            if !self.surface.key.allows_stage_input() {
+                t.refresh();
+            }
+            self.redraw_entered_stage(cx);
         }
     }
 
@@ -1284,7 +1324,9 @@ impl Workspace {
             }
             Some(Drag::Select(selection)) => {
                 let SelectionDrag { block, start, click, .. } = *selection;
-                if let Some(p) = self.aligned_cell_at(&block, ev.position) {
+                if self.pointer_pane_current(&block)
+                    && let Some(p) = self.aligned_cell_at(&block, ev.position)
+                {
                     if let Some(text) = self.terminals.present(&block).and_then(|mut t| t.select_release(p)) {
                         self.copy_released_selection(&block, text, ev.position, cx);
                     } else if stage_hovered
@@ -1305,12 +1347,12 @@ impl Workspace {
         }
         if matches!(self.surface.drag, Some(Drag::Report { .. })) {
             if was_dragging {
-                cx.notify();
+                self.redraw_entered_stage(cx);
             }
             return;
         }
         if self.update_release_hover(ev, stage_hovered, cx) || was_dragging {
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 
@@ -1322,6 +1364,7 @@ impl Workspace {
 
     pub(crate) fn focus_pane(&mut self, block: &str, cx: &mut Context<Self>) {
         if !self.surface.key.allows_stage_input() {
+            self.focus_presented_pane(block);
             return;
         }
         if self.should_focus_pane(block) {
@@ -1402,12 +1445,13 @@ impl Workspace {
             || ((ctrl_changed || (ctrl && pointer_moved))
                 && self.surface.hovered_link.as_ref().is_some_and(|h| h.site.is_some()))
         {
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 
     pub(super) fn update_link_hover(&mut self, at: Option<Point<Pixels>>, ctrl: bool, just_painted: bool) -> bool {
-        let active = links::hover_active(self.settings.link_handling, ctrl) && self.pending_terminal_link.is_none();
+        let active = links::hover_active(self.settings.link_handling, ctrl)
+            && (!self.surface.key.allows_stage_input() || self.pending_terminal_link.is_none());
         let hit = at
             .filter(|&p| active && self.surface.drag.is_none() && !self.surface.float_shelf.occludes_point(p))
             .and_then(|p| self.link_hover_cell(p, just_painted));
@@ -1451,11 +1495,15 @@ impl Workspace {
                         return false;
                     };
                     let at = selection.at;
-                    if let Some(p) = ws.aligned_cell_at(&block, at)
+                    if ws.pointer_pane_current(&block)
+                        && let Some(p) = ws.aligned_cell_at(&block, at)
                         && let Some(mut t) = ws.terminals.present(&block)
                         && t.select_autoscroll(p)
                     {
-                        cx.notify();
+                        if !ws.surface.key.allows_stage_input() {
+                            t.refresh();
+                        }
+                        ws.redraw_entered_stage(cx);
                     }
                     true
                 });
@@ -1474,7 +1522,8 @@ impl Workspace {
 
     pub(crate) fn scroll_route_for(&self, block: &str) -> Option<ScrollRoute> {
         let t = self.terminals.get(block)?;
-        let primary = self.settings.smooth_scrolling
+        let primary = self.surface.key.allows_stage_input()
+            && self.settings.smooth_scrolling
             && t.precise_ready()
             && t.pane.terminal().is_some_and(|term| term.active_screen().ok() == Some(Screen::Primary));
         let busy = self.surface.find.is_some()
@@ -1492,16 +1541,18 @@ impl Workspace {
         {
             return;
         }
-        if self.pending_terminal_link.is_some() {
+        if self.surface.key.allows_stage_input() && self.pending_terminal_link.is_some() {
             return;
         }
         let Some(line_h) = self.surface.metrics.as_ref().map(|m| m.line_h) else { return };
         let Some(block) = self.pane_at(ev.position) else { return };
+        let Some(target) = self.pointer_write_target(&block) else { return };
         if self.projected(&block) {
             self.cancel_resize_preview(&block, cx);
             return;
         }
-        if self.settings.smooth_scrolling
+        if self.surface.key.allows_stage_input()
+            && self.settings.smooth_scrolling
             && let Some(mut t) = self.terminals.present(&block)
         {
             t.retry_precise_scroll();
@@ -1509,7 +1560,7 @@ impl Workspace {
         let Some(route) = self.scroll_route_for(&block) else { return };
         if route == ScrollRoute::Report {
             if let Some(grid) = self.surface.painted_grids.get(&block).copied() {
-                self.report_wheel(&block, grid, false, ev, cx);
+                self.report_wheel(&block, target, grid, false, ev, cx);
             }
             return;
         }
@@ -1517,21 +1568,25 @@ impl Workspace {
         let Some(effect) = scroll_in_pane(&mut t, &mut self.surface.scroll_rows, &block, route, ev, line_h) else {
             return;
         };
+        if effect.repaint && !self.surface.key.allows_stage_input() {
+            t.refresh();
+        }
         if self.clear_scroll_overlays(&block) || effect.repaint {
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
         let rows = effect.program_rows;
         if rows != 0
             && let Some(t) = self.terminals.get(&block)
         {
             let keys = t.pane.arrow(rows > 0).repeat(rows.unsigned_abs());
-            self.write(&block, keys.as_bytes());
+            self.write_pointer_input(target, keys.as_bytes());
         }
     }
 
     fn report_wheel(
         &mut self,
         block: &str,
+        target: PointerWriteTarget<'_>,
         grid: GridView,
         any_pressed: bool,
         ev: &ScrollEvent,
@@ -1557,11 +1612,9 @@ impl Workspace {
                 bytes.extend(t.encode_mouse_hit(mouse::Action::Press, Some(button), mods, any_pressed, hit));
             }
         }
-        if !bytes.is_empty() {
-            self.write(block, &bytes);
-        }
+        self.write_pointer_input(target, &bytes);
         if self.clear_scroll_overlays(block) || repaint {
-            cx.notify();
+            self.redraw_entered_stage(cx);
         }
     }
 }

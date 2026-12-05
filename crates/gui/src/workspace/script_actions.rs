@@ -21,7 +21,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.main_stage_requires_address() {
+        let held_address = action == "pane.send_key" && is_held && self.addressed_key_held();
+        if !self.main_stage_requires_address() && !held_address {
             return self.run_action_ordinary(action, args, origin, is_held, window, cx);
         }
         self.run_presenter_action(action, args, origin, is_held, window, cx);
@@ -75,10 +76,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(mut cmd) = self.actions.command(action, args.as_ref()) {
-            if is_held && let Command::SendKey(key) = &mut cmd {
-                key.action = "repeat";
-            }
+        if let Some(cmd) = self.actions.command(action, args.as_ref()) {
+            let cmd = match (cmd, &origin) {
+                (Command::SendKey(mut key), ActionOrigin::Key(_)) => {
+                    if is_held {
+                        key.action = "repeat";
+                    }
+                    // The binding emits a synthetic key but repeats with the actual key that invoked it.
+                    let physical = super::terminal_keys::down_code()
+                        .map(|code| rex_core::input::PhysicalKey { code, pair_release: false });
+                    self.send_key_with_prefix(key, &[], physical, cx);
+                    self.redraw_entered_stage(cx);
+                    return;
+                }
+                (cmd, _) => cmd,
+            };
             let intent = match (&cmd, &origin) {
                 (Command::Paste, ActionOrigin::Key(press)) => self.paste_key_intent(*press),
                 (Command::Paste, ActionOrigin::Palette) => SwitchIntent::Automatic,
@@ -109,7 +121,7 @@ impl Workspace {
             }
             self.queue_script_action(payload);
         }
-        cx.notify();
+        self.redraw_entered_stage(cx);
     }
 
     /// Enters or leaves a keymap mode. False for any other action.
