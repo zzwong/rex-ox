@@ -190,7 +190,7 @@ impl Workspace {
     }
 
     fn link_source(&self, block: &str, cell: (u16, u16), projection: Option<Projection>) -> Option<Source> {
-        let shown = self.surface.painted.iter().any(|(b, _)| b == block) && self.terms.contains_key(block);
+        let shown = self.surface.painted.iter().any(|(b, _)| b == block) && self.terms.contains(block);
         (shown && self.current_control(self.accepted_epoch()) && !self.is_switching()).then(|| Source {
             epoch: self.accepted_epoch(),
             server: self.endpoint().to_owned(),

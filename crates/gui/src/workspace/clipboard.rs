@@ -1070,7 +1070,7 @@ pub(super) mod tests {
                     assert!(pane.select_all());
                     let text = pane.selection_text().unwrap();
                     assert!(text.contains("selected text"));
-                    ws.terms.insert("focused".into(), crate::term::Term::new(pane));
+                    crate::workspace::tests::install_test_mirror(ws, "focused", pane);
                     ws.command_in(Command::Copy, window, cx);
                     text
                 })

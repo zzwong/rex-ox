@@ -1046,7 +1046,7 @@ fn track_mouse(ws: WindowHandle<Workspace>, cx: &mut App) {
                 .unwrap();
         tty.resize(100, 80, 8, 20).unwrap();
         tty.vt_write(b"\x1b[?1002h\x1b[?1006h");
-        ws.terms.insert("target".into(), crate::term::Term::new(rex_core::pane::Pane::for_terminal(tty).unwrap()));
+        crate::workspace::tests::install_test_mirror(ws, "target", rex_core::pane::Pane::for_terminal(tty).unwrap());
     })
     .unwrap();
     draw(ws, cx);

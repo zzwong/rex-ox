@@ -378,7 +378,7 @@ pub(super) fn show_fixture_listing(p: &mut Palette, title: &str, cx: &mut Contex
 pub(super) fn install_fixture_term(ws: &mut Workspace) {
     use ghostty_vt::{Terminal, terminal::Options};
     let terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
-    ws.terms.insert("b1".into(), crate::term::Term::new(rex_core::pane::Pane::for_terminal(terminal).unwrap()));
+    crate::workspace::tests::install_test_mirror(ws, "b1", rex_core::pane::Pane::for_terminal(terminal).unwrap());
 }
 
 #[::core::prelude::v1::test]

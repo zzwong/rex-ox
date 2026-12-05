@@ -36,13 +36,13 @@ use tokio_tungstenite::{
 
 use crate::{
     remote::Plan,
-    term::Term,
     workspace::{
         Command, Msg, ShownLease, SwitchHandoff, Workspace,
         terminal_keys::{TEST_DOWN, TEST_UP},
         tests::{
-            accept_test_stream_with_limit, reinstall_test_control_at_accepted_epoch, with_test_clipboard_workspace,
-            with_test_clipboard_workspace_configured, with_test_workspace_then, with_test_workspace_using,
+            accept_test_stream_with_limit, install_test_mirror, reinstall_test_control_at_accepted_epoch,
+            with_test_clipboard_workspace, with_test_clipboard_workspace_configured, with_test_workspace_then,
+            with_test_workspace_using,
         },
     },
 };
@@ -345,7 +345,7 @@ fn a_menu_pastes_an_image_into_a_pane_outside_copy_mode() {
                     peer.install(ws);
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
-                    ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, A, Pane::for_terminal(terminal).unwrap());
                     ws.command_in(Command::CopyMode, window, cx);
                     assert_eq!(ws.surface.copy.as_ref().unwrap().block, A);
                     ws.open_context_menu(
@@ -389,7 +389,7 @@ fn copy_mode_and_remote_paste_take_only_text_from_a_mixed_clipboard() {
                     peer.install(ws);
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
-                    ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, A, Pane::for_terminal(terminal).unwrap());
                     ws.command_in(Command::CopyMode, window, cx);
                     assert!(ws.surface.copy.is_some());
                     ws.command_in(Command::Paste, window, cx);
@@ -683,13 +683,13 @@ fn gated_copy_mode_paste(
                         if interleave_focus {
                             terminal.vt_write(b"\x1b[>11u");
                         }
-                        ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                        install_test_mirror(ws, A, Pane::for_terminal(terminal).unwrap());
                         ws.surface.focus.focus(window, cx);
                         ws.command_in(Command::CopyMode, window, cx);
                         for chord in ["k", "0", "v", "l", "l"] {
                             ws.on_key_down(&key(chord, None), window, cx);
                         }
-                        assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("sel"));
+                        assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
                         ws.on_key_down(&key("ctrl-shift-v", None), window, cx);
                     })
                     .unwrap();
@@ -740,7 +740,7 @@ fn gated_copy_mode_paste(
                             Some("original clipboard")
                         );
                         assert!(ws.surface.copy.is_some());
-                        assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("sel"));
+                        assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("sel"));
                     })
                     .unwrap();
             });
@@ -815,13 +815,13 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
                     start_mouse_ordered(ws, &peer.ctl);
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"selected\r\nlive");
-                    ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, A, Pane::for_terminal(terminal).unwrap());
                     ws.surface.focus.focus(window, cx);
                     ws.command_in(Command::CopyMode, window, cx);
                     for chord in ["k", "0", "v", "l"] {
                         ws.on_key_down(&key(chord), window, cx);
                     }
-                    assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("se"));
+                    assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
                     ws.on_key_down(&key("ctrl-shift-v"), window, cx);
                 })
                 .unwrap();
@@ -831,7 +831,7 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
             workspace
                 .update(cx, |ws, window, cx| {
                     assert!(ws.surface.copy.is_some());
-                    assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("se"));
+                    assert_eq!(ws.terms.get(A).unwrap().pane.selection_text().as_deref(), Some("se"));
                     ws.on_key_down(&key("enter"), window, cx);
                     assert!(ws.surface.copy.is_none());
                     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("se"));
@@ -1007,11 +1007,12 @@ fn slow_text_keeps_its_place_before_enter_and_uses_the_original_bracketed_mode()
                         let terminal = |enabled| {
                             let mut term = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                             term.vt_write(if enabled { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
-                            Term::new(Pane::for_terminal(term).unwrap())
+                            Pane::for_terminal(term).unwrap()
                         };
-                        ws.terms.insert(A.into(), terminal(true));
+                        install_test_mirror(ws, A, terminal(true));
                         ws.command_in(Command::Paste, window, cx);
-                        ws.terms.insert(A.into(), terminal(false));
+                        install_test_mirror(ws, A, terminal(false));
+                        install_test_mirror(ws, B, terminal(false));
                         ws.send_key(enter.clone(), cx);
                         let mut snapshot = ws.snapshot().raw().clone();
                         snapshot["windows"][0]["focused_block_id"] = json!(B);
@@ -1044,7 +1045,7 @@ fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
             let terminal = |enabled| {
                 let mut term = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                 term.vt_write(if enabled { b"\x1b[?2004h" } else { b"\x1b[?2004l" });
-                Term::new(Pane::for_terminal(term).unwrap())
+                Pane::for_terminal(term).unwrap()
             };
             app.update(|cx| {
                 let started = probing.clone();
@@ -1060,7 +1061,7 @@ fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
                         start_ordered(ws, &peer.ctl);
-                        ws.terms.insert(A.into(), terminal(true));
+                        install_test_mirror(ws, A, terminal(true));
                         ws.command_in(Command::Paste, window, cx);
                     })
                     .unwrap();
@@ -1071,7 +1072,7 @@ fn pending_clipboard_negotiation_keeps_the_original_bracketed_mode() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        ws.terms.insert(A.into(), terminal(false));
+                        install_test_mirror(ws, A, terminal(false));
                         ws.send_key(enter.clone(), cx);
                     })
                     .unwrap();
@@ -1340,7 +1341,7 @@ fn start_mouse_ordered(ws: &mut Workspace, ctl: &Control) {
     start_ordered(ws, ctl);
     for block in [A, B] {
         let terminal = Terminal::new(Options::default()).unwrap();
-        ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+        install_test_mirror(ws, block, Pane::for_terminal(terminal).unwrap());
     }
 }
 
@@ -2175,7 +2176,7 @@ fn relative_focus_keeps_the_physical_key_release() {
                     // to the other pane before it runs the press, even without a new view.
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"\x1b[>2u");
-                    ws.terms.insert(B.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, B, Pane::for_terminal(terminal).unwrap());
                     ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
                     ws.send_key_with_prefix(
                         RexKey::named("enter"),
@@ -2303,7 +2304,7 @@ fn focus_cannot_overtake_key(test: &'static str, queued: bool) {
                     )));
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"\x1b[>2u");
-                    ws.terms.insert(B.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                    install_test_mirror(ws, B, Pane::for_terminal(terminal).unwrap());
                     ws.submit_focus("session.focus_next_pane", json!({"session_id": SESSION}));
                     ws.send_key_with_prefix(
                         RexKey::named("f5"),
@@ -2439,7 +2440,7 @@ fn review_printable_key_uses_the_receiving_panes_release_mode() {
                         let _pending = ws.focus_order.track(ws.accepted_epoch());
                         let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                         terminal.vt_write(b"\x1b[>2u");
-                        ws.terms.insert(B.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
+                        install_test_mirror(ws, B, Pane::for_terminal(terminal).unwrap());
                         assert!(!ws.reports_key_releases(A));
                         assert!(ws.reports_key_releases(B));
                         ws.focus_pane(B, cx);

@@ -168,22 +168,26 @@ fn path_browser_only_records_submitted_input_with_its_kind() {
         "path_browser_only_records_submitted_input_with_its_kind",
         |workspace, app| {
             let (dropped, mut reports) = tokio::sync::mpsc::unbounded_channel();
+            let accept = |ws: &mut Workspace, ctrl, window: &mut Window, cx: &mut Context<Workspace>| {
+                ws.palette_enter_at(ctrl, false, Instant::now(), window, cx);
+                ws.run_pending(window, cx);
+            };
             let (rt, _, mut peer, host) = app.update(|cx| {
                 workspace
-                    .update(cx, |ws, _, _| {
+                    .update(cx, |ws, window, cx| {
                         let (rt, listener, peer) = install_test_terminal_peer_with_report(ws, move |why| {
                             let _ = dropped.send(why);
                         });
+                        open_fixture_browser(ws, Purpose::Insert, "fixture", window, cx);
+                        accept(ws, false, window, cx);
+                        assert!(ws.test_writes.borrow().is_empty(), "missing mirror must not send input");
+
                         install_fixture_term(ws);
                         (rt, listener, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap()
             });
             let history = |cx: &App| RecentPaths::for_host(cx, Some(&host));
-            let accept = |ws: &mut Workspace, ctrl, window: &mut Window, cx: &mut Context<Workspace>| {
-                ws.palette_enter_at(ctrl, false, Instant::now(), window, cx);
-                ws.run_pending(window, cx);
-            };
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, window, cx| {
@@ -300,12 +304,6 @@ fn path_browser_only_records_submitted_input_with_its_kind() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, window, cx| {
-                        open_fixture_browser(ws, Purpose::Insert, "fixture", window, cx);
-                        ws.terms.remove("b1");
-                        let writes = ws.test_writes.borrow().len();
-                        accept(ws, false, window, cx);
-                        assert_eq!(ws.test_writes.borrow().len(), writes, "missing pane must not send input");
-
                         open_fixture_browser(ws, Purpose::Insert, "fixture", window, cx);
                         assert!(ws.palette.as_ref().unwrap().items.iter().any(|row| row.detail.is_some()));
                         ws.settings.recent_paths = false;

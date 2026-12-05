@@ -31,7 +31,7 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        if self.path_browser_connection(session, block) != Some(connection) || !self.terms.contains_key(block) {
+        if self.path_browser_connection(session, block) != Some(connection) || !self.terms.contains(block) {
             return None;
         }
         self.prepare_terminal_input(block, cx);
@@ -52,7 +52,7 @@ impl Workspace {
         record: Option<(String, u64)>,
         cx: &mut Context<Self>,
     ) {
-        if !self.terms.contains_key(&block) {
+        if !self.terms.contains(&block) {
             return;
         }
         let (Some(ctl), Some(input)) = (self.installed_control().cloned(), self.input.as_ref()) else { return };
@@ -70,7 +70,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let process = task.await.ok().and_then(Result::ok);
             let _ = this.update(cx, move |ws, cx| {
-                if ws.path_browser_connection(&session, &block) != Some(connection) || !ws.terms.contains_key(&block) {
+                if ws.path_browser_connection(&session, &block) != Some(connection) || !ws.terms.contains(&block) {
                     return;
                 }
                 match process {
