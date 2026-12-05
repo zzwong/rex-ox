@@ -41,8 +41,8 @@ use crate::{
     stage,
     status_motion::STATUS_FRAME,
     theme::{Theme, alpha, color},
-    toolbar::{Claim, TOOLBAR_H},
-    workspace::{Command, LEADER_WAIT, Link, Workspace},
+    toolbar::{CLOSE_TAB, Claim, PRESENTED_TAB, TOOLBAR_H},
+    workspace::{Command, LEADER_WAIT, Link, PresenterToken, Workspace},
 };
 
 /// How close together two clicks on the same row make a double click.
@@ -191,6 +191,15 @@ impl Render for Workspace {
         } else {
             div().into_any_element()
         };
+        let presented = self
+            .snapshot()
+            .active_window_id()
+            .and_then(|tab| self.presented_tab(tab).map(|token| (tab.to_owned(), token)));
+        if self.presented_close_focus().is_some_and(|focus| focus.is_focused(window))
+            && presented.as_ref().is_none_or(|(_, token)| !self.presented_tab_close_enabled(*token))
+        {
+            self.focus.focus(window, cx);
+        }
         let mut overlay_groups = if layout.has_sidebar() { [left, right] } else { Default::default() };
         if sidebar_shown {
             overlay_groups[usize::from(layout.is_right())] = ButtonGroup::default();
@@ -199,7 +208,7 @@ impl Render for Workspace {
         // the folding toolbar. Only persistent groups can take space from the panes.
         let transient_buttons = sidebar_shown && folds;
         let title_strip = !transient_buttons
-            && self.settings.pane_headers != crate::settings::HeaderMode::Always
+            && (presented.is_some() || self.settings.pane_headers != crate::settings::HeaderMode::Always)
             && overlay_groups.iter().any(|group| group.width() > 0.0);
         self.toolbar.chrome_title_strip = title_strip;
         let (top, height, shown) = if sidebar_shown {
@@ -244,7 +253,10 @@ impl Render for Workspace {
             }
             Link::StartupFailed(_) => self.startup_failure_stage(&interface, cx),
             _ if self.shows_empty_session() => self.empty_stage(&interface, cx),
-            _ => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
+            _ => match &presented {
+                Some((tab, token)) => self.presented_stage(tab, *token, &interface, cx),
+                None => stage::stage(cx.entity(), stage_bounds_moving).into_any_element(),
+            },
         };
         let title_inset = if title_strip { TITLE_H } else { 0.0 };
         let pane_strip =
@@ -258,8 +270,10 @@ impl Render for Workspace {
             .h_full()
             .pt(px(title_inset))
             .child(stage)
-            .children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
-            .on_drop(cx.listener(Self::drop_on_stage))
+            .when(presented.is_none(), |d| {
+                d.children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
+                    .on_drop(cx.listener(Self::drop_on_stage))
+            })
             .into_any_element();
         let (first, last) = if layout.is_right() { (stage, sidebar) } else { (sidebar, stage) };
         let body = div().flex().flex_row().flex_1().min_h_0().child(first).child(last);
@@ -386,7 +400,8 @@ impl Render for Workspace {
         let root = root.children(self.tab_menu_overlay(&interface, now, &mut animating, viewport, window, cx));
         let hints = self.hints_overlay_in(&interface, now, &mut animating, viewport, cx);
         let root = root.children(above_bottom_bar(hints, bottom_bar));
-        let root = root.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar));
+        let root =
+            root.when(presented.is_none(), |d| d.children(above_bottom_bar(self.mode_chip(&interface), bottom_bar)));
         let root = root.children(self.palette_overlay_in(&interface, now, &mut animating, viewport, cx));
         let floating_question =
             self.palette.is_some() || self.popover_has_keys() || (layout.has_sidebar() && !self.sidebar_open);
@@ -409,8 +424,11 @@ impl Render for Workspace {
         let resume_card = self.resume_card_overlay(&interface, frame_origin, viewport, window, cx);
         let resume_open = resume_card.is_some();
         let root = root.children(resume_card);
-        let root = root.children(self.pane_rename_overlay(&interface, frame_origin, viewport, cx));
-        let root = root.children(self.find_overlay(&interface, frame_origin, now, &mut animating, viewport, cx));
+        let root =
+            root.when(presented.is_none(), |d| {
+                d.children(self.pane_rename_overlay(&interface, frame_origin, viewport, cx))
+                    .children(self.find_overlay(&interface, frame_origin, now, &mut animating, viewport, cx))
+            });
         let root =
             root.children(self.toast_overlay(&interface, (top_bar, bottom_bar), now, &mut animating, viewport, cx));
         let root = root.children(self.ssh_ask_overlay(&interface, cx));
@@ -466,6 +484,62 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    fn presented_stage(&self, tab: &str, token: PresenterToken, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let tab = tab.to_owned();
+        let key = Self::presented_tab_close_key(token);
+        let armed = matches!(&self.armed_close, Some((armed, at)) if armed == &key && at.elapsed() < ARMED_CLOSE);
+        let pending = self.presented_tab_close_pending(token);
+        let label = if pending {
+            "Close requested"
+        } else if armed {
+            "Close?"
+        } else {
+            CLOSE_TAB
+        };
+        let focus = self.presented_close_focus().filter(|_| self.presented_tab_close_enabled(token));
+        let button = div()
+            .id("presented-close-tab")
+            .role(Role::Button)
+            .aria_label(if armed { "Confirm Close Tab" } else { label })
+            .flex_none()
+            .px(px(12.0))
+            .h(px(32.0))
+            .flex()
+            .items_center()
+            .rounded(px(7.0))
+            .border_1()
+            .border_color(alpha(theme.faint, 0.25))
+            .bg(alpha(theme.text, 0.06))
+            .text_color(color(if focus.is_some() { theme.text } else { theme.muted }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(armed, |d| d.bg(alpha(theme.danger, 0.16)).text_color(color(theme.danger)))
+            .when_some(focus, |d, focus| {
+                d.track_focus(focus)
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_color(color(theme.accent)))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        if !window.has_active_prompt() {
+                            ws.close_presented_tab(&tab, token, cx);
+                        }
+                    }))
+            })
+            .child(label);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .text_color(color(theme.muted))
+            .child(PRESENTED_TAB)
+            .child(crate::bounds::watching(crate::a11y::Control::new(button, focus.is_some()), "presented-close-tab"))
+            .into_any_element()
+    }
+
     pub(crate) fn tab_drag_obscured(&self) -> bool {
         self.activity_sidebar || self.drag_obscured_by_overlay()
     }
@@ -606,7 +680,7 @@ impl Workspace {
         }
     }
 
-    fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn confirm_tab_close(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let now = Instant::now();
         let armed = matches!(&self.armed_close, Some((w, at)) if w == key && now.duration_since(*at) < ARMED_CLOSE);
         if armed {

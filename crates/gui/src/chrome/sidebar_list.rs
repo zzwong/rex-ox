@@ -783,7 +783,8 @@ impl Workspace {
                         let tkey = row_key(host, multi_host, &key);
                         let hover = self.hover_amount(&tkey, now, animating);
                         let go = wid.clone();
-                        let (close, close_width) = self.sidebar_close_button(host, &s.id, &wid, hover, theme, cx);
+                        let (control, close_width, presented) =
+                            self.sidebar_tab_control(host, &s.id, &wid, hover, theme, cx);
                         let clock = row_visible(y, row_h).then_some(now);
                         let status = self
                             .snapshot()
@@ -856,13 +857,21 @@ impl Workspace {
                                 // While the filter owns the keys, selection describes what Enter will open.
                                 .aria_selected(if filter_focused { is_kbd_selected } else { is_active })
                                 .aria_level(if multi_host { 3 } else { 2 })
+                                .when(presented, |d| d.aria_description(crate::toolbar::PRESENTED_TAB))
                                 .when(is_active && folding.is_some(), |d| d.rounded_full().bg(color(theme.raised)))
                                 .when(lifted, |d| d.bg(color(theme.raised)))
                                 .when(is_kbd_selected, |d| {
                                     d.bg(alpha(theme.accent, 0.16)).border_1().border_color(alpha(theme.accent, 0.55))
                                 })
-                                .children(self.tab_icon_group(&m.tab.icons, is_active, status.mark, theme))
-                                .child(label)
+                                .children(
+                                    self.tab_icon_group(&m.tab.icons, is_active, status.mark, theme)
+                                        .map(|d| d.when(presented, |d| d.opacity(0.55))),
+                                )
+                                .child(if presented {
+                                    div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
+                                } else {
+                                    label
+                                })
                                 .children(hint)
                                 .on_mouse_down(
                                     MouseButton::Right,
@@ -878,7 +887,7 @@ impl Workspace {
                                         );
                                     }),
                                 )
-                                .child(close)
+                                .child(control)
                                 .on_click(cx.listener(move |ws, ev: &ClickEvent, window, cx| {
                                     if ws.tab_reorder.suppress_click(ev) {
                                         return;
@@ -893,7 +902,7 @@ impl Workspace {
                                     }
                                 }))
                                 .map(|d| {
-                                    if menu_open {
+                                    if menu_open || presented {
                                         d
                                     } else {
                                         crate::tooltip::anchor_tab(

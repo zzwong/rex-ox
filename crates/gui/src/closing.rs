@@ -3,14 +3,14 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{prelude::*, *};
-use rex_core::session;
+use rex_core::{control, session};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::{
     attachments::Socket,
     theme::{Theme, alpha, color},
-    workspace::{Command, Msg, Workspace},
+    workspace::{Command, Msg, PresenterToken, Workspace},
 };
 
 #[cfg(test)]
@@ -192,11 +192,36 @@ pub(crate) struct UndoableClose {
     payload: Value,
     connection: u64,
     empty_confirmed: bool,
+    presenter: Option<PresenterToken>,
+}
+
+struct CloseFailure {
+    error: anyhow::Error,
+    outcome_unknown: bool,
+}
+
+impl From<anyhow::Error> for CloseFailure {
+    fn from(error: anyhow::Error) -> Self {
+        // A failed preflight cannot have sent the close, even if the preflight itself went unanswered.
+        Self { error, outcome_unknown: false }
+    }
+}
+
+impl CloseFailure {
+    fn from_close(error: anyhow::Error) -> Self {
+        Self { outcome_unknown: control::is_outcome_unknown(&error), error }
+    }
 }
 
 impl UndoableClose {
     pub(crate) fn new(method: &'static str, payload: Value, connection: u64) -> Self {
-        Self { method, payload: session::close::undoable(payload), connection, empty_confirmed: false }
+        Self { method, payload: session::close::undoable(payload), connection, empty_confirmed: false, presenter: None }
+    }
+
+    #[cfg(any(test, feature = "terminal-bench"))]
+    pub(crate) fn for_presenter(mut self, token: PresenterToken) -> Self {
+        self.presenter = Some(token);
+        self
     }
 
     fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
@@ -204,10 +229,13 @@ impl UndoableClose {
     }
 
     pub(crate) async fn run(self, replies: &mpsc::UnboundedSender<Msg>, attachments: &crate::attachments::Attachments) {
-        let (method, connection) = (self.method, self.connection);
+        let (method, connection, presenter) = (self.method, self.connection, self.presenter);
         let session = self.payload["session_id"].as_str().unwrap().to_owned();
-        if let Err(e) = self.request(attachments, &session, replies).await {
-            let _ = replies.send(Msg::Status(format!("{method}: {e:#}")));
+        if let Err(CloseFailure { error, outcome_unknown }) = self.request(attachments, &session, replies).await {
+            if let Some(token) = presenter.filter(|_| !outcome_unknown) {
+                let _ = replies.send(Msg::PresentedCloseFailed(token));
+            }
+            let _ = replies.send(Msg::Status(format!("{method}: {error:#}")));
             if method == "session.destroy" {
                 let _ = replies.send(Msg::SessionKept { connection, session });
             }
@@ -219,18 +247,23 @@ impl UndoableClose {
         attachments: &crate::attachments::Attachments,
         session: &str,
         replies: &mpsc::UnboundedSender<Msg>,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), CloseFailure> {
         let mut attach = attachments.begin(self.connection).await?;
         let view = attach.attach_without_ownership(session).await?;
         if self.method == "session.destroy" {
             // An earlier close on this queue may have emptied the session.
             if !self.empty_confirmed && session::windows(&view).next().is_none() {
                 attach.release_idle(session).await;
-                anyhow::bail!(
+                return Err(anyhow::anyhow!(
                     "The session has no tabs. Choose Close Session again to confirm discarding any held panes."
-                );
+                )
+                .into());
             }
-            return attach.close(self.method, session, self.payload).await.map(|_| ());
+            return attach
+                .close(self.method, session, self.payload)
+                .await
+                .map(|_| ())
+                .map_err(CloseFailure::from_close);
         }
         let target = sole_target_tab(&view, self.method, &self.payload);
         if let Some(tab) = target
@@ -250,9 +283,9 @@ impl UndoableClose {
             if result.is_err() {
                 let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
             }
-            return result.map(|_| ());
+            return result.map(|_| ()).map_err(CloseFailure::from_close);
         }
-        let reply = attach.close(self.method, session, self.payload).await?;
+        let reply = attach.close(self.method, session, self.payload).await.map_err(CloseFailure::from_close)?;
         // A last-tab or last-pane close that did not pass the guard must not
         // turn into a deferred destroy. For other closes, a peer may have
         // removed the other tab after our preflight; use only our close's revision.

@@ -316,6 +316,27 @@ impl Workspace {
         rows
     }
 
+    pub(super) fn sidebar_tab_control(
+        &self,
+        host: &SidebarHost,
+        session: &str,
+        tab: &str,
+        hover: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, f32, bool) {
+        if host.is_current
+            && session == self.shown_id()
+            && let Some(token) = self.presented_tab(tab)
+        {
+            let restore = self.tab_restore_button(tab, token, TAB_CLOSE_SIDE, theme, cx);
+            (restore.into_any_element(), TAB_CLOSE_SIDE, true)
+        } else {
+            let (close, width) = self.sidebar_close_button(host, session, tab, hover, theme, cx);
+            (close, width, false)
+        }
+    }
+
     pub(super) fn sidebar_close_button(
         &self,
         host: &SidebarHost,

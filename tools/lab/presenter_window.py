@@ -110,13 +110,20 @@ class PresenterLab(Trial):
         self.fixtures_by_name, self.sessions, self.blocks = {}, {}, {}
         for index, label in enumerate(LABELS, 1):
             fixture = Fixture(self.lab.dir, str(index), secrets.token_hex(12))
-            result = self.peer.call("session.create", label=label, initial_windows=[{
-                "window_label": label, "layout": fixture.layout(self.lab.home)}])
-            (tab,) = result["initial_windows"]
+            windows = [{"window_label": label, "layout": fixture.layout(self.lab.home)}]
+            if self.args.chrome and index == 1:
+                spare = Fixture(self.lab.dir, "3", secrets.token_hex(12))
+                windows.append({"window_label": "Lab Spare", "layout": spare.layout(self.lab.home)})
+            result = self.peer.call("session.create", label=label, initial_windows=windows)
+            tab, *other = result["initial_windows"]
+            if other:
+                self.tab, self.spare = tab["window_id"], other[0]["window_id"]
             self.fixtures_by_name[label] = fixture
             self.sessions[label] = result["session_id"]
             self.blocks[label] = single_block(tab)
         self.observe_sessions()
+        if self.args.chrome:
+            self.peer.call("session.focus_window", session_id=self.sessions[LABELS[0]], window_id=self.tab)
 
     def observe_sessions(self):
         for session in self.sessions.values():
@@ -144,7 +151,7 @@ class PresenterLab(Trial):
             require(self.wid_eval(wid, "w.get_client_type() === imports.gi.Meta.WindowClientType.WAYLAND"),
                     "the compositor did not report native Wayland")
 
-    def workspace_ready(self, label, handshake="fresh", *, previous=None):
+    def workspace_ready(self, label, handshake="fresh", *, previous=None, blank=False):
         session = self.sessions[label]
         rows = self.wait(lambda: self.attached(session), "one direct workspace attachment")
         (identity,) = rows
@@ -155,8 +162,7 @@ class PresenterLab(Trial):
         if previous is not None:
             require((identity == previous) == (handshake == "resumed"), "connection identity did not match WELCOME")
         self.identity = identity
-        self.bounds.wait_for("pane-split-right:" + self.blocks[label])
-        self.paint(label)
+        self.stage_sample(label, blank)
         emit("welcome", mode=self.mode, handshake=handshake, revision=welcomes[-1][1])
 
     def attached(self, session):
@@ -170,6 +176,22 @@ class PresenterLab(Trial):
     def gui_clients(self):
         return {r["client_id"]: r["connection_state"] for r in self.peer.call("client.list")["clients"] or []
                 if r["info"]["name"] == "rex-gui"}
+
+    def stage_sample(self, label, blank=False):
+        header = "pane-split-right:" + self.blocks[label]
+        if not blank:
+            self.bounds.wait_for(header)
+            result = self.paint(label)
+            self.workspace_paint_id = result[1]
+            return result
+        self.bounds.wait("blank stage without terminal controls", lambda b: "presented-close-tab" in b and header not in b)
+        start = time.monotonic_ns()
+        fixture = self.fixtures_by_name[label]
+        sample = fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt, action="paint")
+        time.sleep(0.3)
+        require(sample.counts == (0, 0, 0), "the chrome controls sent bytes to the terminal")
+        require(not self.events.painted_after([fixture.paint_token], start), "the blank stage painted a PTY marker")
+        return sample.grid, self.workspace_paint_id
 
     def paint(self, label):
         if self.restarted:
@@ -228,9 +250,9 @@ class PresenterLab(Trial):
                       "expected live server-facing terminal streams", running=count > 0)
         snap["streams"] = want_streams
         if label:
-            grid, gpui_id = self.paint(label)
-            view = View.read(self.peer, self.sessions[label])
-            require(view.owners == {self.blocks[label]: self.identity}, "PTY owner changed")
+            grid, gpui_id = self.stage_sample(label, bool(self.presenter))
+            self.wait(lambda: View.read(self.peer, self.sessions[label]).owners == {self.blocks[label]: self.identity},
+                      "the active workspace to own the PTY")
             snap.update(grid=list(grid), owner="workspace")
         else:
             gpui_id = None
@@ -336,13 +358,9 @@ class PresenterLab(Trial):
             r = bounds[name]
             require(0 <= r.x < r.x + r.w <= width and 0 <= r.y < r.y + r.h <= height,
                     "minimum-size frame clipped a presenter control")
-        if self.wayland:
-            # The private shell may still be showing its startup notification.
-            self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray._notification)"),
-                      "GNOME startup notification to clear")
         emit("minimum-geometry", mode=self.mode, status="pass", frame=list(size()), controls=sorted(buttons),
              independent=independent, screenshot_rects=[self.rect(self.workspace), self.rect(wid)])
-        shutil.copyfile(kit.shot(self.lab, "presenter", deadline=time.monotonic() + WAIT), self.args.out / "presenter.png")
+        self.capture("presenter")
 
     def stacking(self):
         if self.wayland:
@@ -424,7 +442,8 @@ class PresenterLab(Trial):
             self.restarted = True
         resumed_after = time.monotonic_ns()
         self.relay_up()
-        self.workspace_ready(LABELS[0], "fresh" if fresh else "resumed", previous=old)
+        self.workspace_ready(LABELS[0], "fresh" if fresh else "resumed", previous=old,
+                             blank=self.enabled and not fresh)
         if self.enabled:
             if fresh:
                 self.retired()
@@ -444,6 +463,130 @@ class PresenterLab(Trial):
                 record.pop("owner", None)
             saved[path.name] = record
         return saved
+
+    def capture(self, name):
+        with ExitStack() as stack:
+            if self.wayland:
+                # A critical startup banner need not expire. Hide banners only on the private shell
+                # while capturing, and wait for the tray to be invisible rather than for it to empty.
+                blocked = self.display.result("let tray = Main.messageTray; let blocked = !!tray._bannerBlocked; "
+                                              "tray.bannerBlocked = true; JSON.stringify(blocked)")
+                if not blocked:
+                    stack.callback(self.display.result, "Main.messageTray.bannerBlocked = false; JSON.stringify(true)")
+                self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray.visible)"),
+                          "GNOME notification banner to hide")
+            shutil.copyfile(kit.shot(self.lab, name, deadline=time.monotonic() + WAIT), self.args.out / f"{name}.png")
+
+    def chrome_case(self):
+        label = LABELS[0]
+        self.workspace_start(label)
+        self.move_resize(self.workspace, 35, 160, 760, 560)
+        self.workspace_ready(label)
+        self.stable_grid(label)
+        close_button = "presented-close-tab"
+        restore = f"tab-restore:{self.tab}"
+        prefix = "pill:" if self.args.chrome == "above" else "w:"
+        close_before = self.close_requests()
+        shown = self.sessions[label]
+
+        def view():
+            reply = self.peer.call("session.view", session_id=shown)
+            return reply.get("view", reply)
+
+        def tabs():
+            return [tab["window_id"] for tab in view()["windows"]]
+
+        baseline = view()
+        sessions = self.inventory()[1]
+        def live_streams():
+            return {conn for conn, kind in self.streams.read().items() if kind == "data"}
+
+        streams = live_streams()
+        opened = self.streams.opened["data"]
+        require(streams, "no baseline terminal stream")
+
+        def expect_preserved():
+            require(tabs() == [self.tab, self.spare], "tab order changed")
+            require(self.close_requests() == close_before, "a restore sent a tab close")
+            require(self.inventory()[1] == sessions and self.attached(shown) == {self.identity},
+                    "a presenter changed the session list or direct attachment")
+            require(self.gui_clients() == {self.identity: "connected"}, "a presenter added a client")
+            require(live_streams() == streams and self.streams.opened["data"] == opened,
+                    "a presenter changed the live terminal streams")
+
+        def open_alongside():
+            self.open()
+            self.move_resize(self.presenter, 820, 160, 570, 220)
+            self.focus(self.workspace)
+
+        open_alongside()
+        self.capture("presented")
+        require(restore in self.bounds.read(), "the presented tab has no Restore to This Window control")
+        self.stage_sample(label, blank=True)
+        self.display.run(["tab", "sleep:.25"])
+        self.capture("close-focus")
+        self.display.run(["shift+tab"])
+        require(view() == baseline, "showing the tab changed the server's view")
+        expect_preserved()
+
+        x, y, _, _ = self.rect(self.workspace)
+        tx, ty = self.bounds.wait_for(restore).center
+        self.display.run([f"move:{x + tx},{y + ty}", "sleep:.8"])
+        self.capture("restore-control")
+        self.click(self.workspace, close_button)  # Arm Close, then restore instead of confirming.
+        self.capture("confirm-close")
+        self.click(self.workspace, restore)
+        self.retired()
+        self.stage_sample(label)
+        self.capture("restored")
+        expect_preserved()
+        emit("restore-control", status="pass", layout=self.args.chrome, close_requests=0,
+             clients=1, attachments=1, streams=len(streams))
+
+        open_alongside()
+        self.click(self.workspace, prefix + self.spare)
+        self.wait(lambda: view()["active_window_id"] == self.spare and close_button not in self.bounds.read(),
+                  "the other tab to appear in the main stage")
+        self.click(self.workspace, prefix + self.tab)
+        self.wait(lambda: view()["active_window_id"] == self.tab, "presented tab to be selected")
+        self.stage_sample(label, blank=True)
+        self.click(self.workspace, close_button)
+        self.click(self.presenter, f"presenter:{self.surface}:close")
+        self.retired()
+        self.stage_sample(label)
+        expect_preserved()
+        emit("title-close", mode=self.mode, status="pass", close_requests=0)
+
+        open_alongside()
+        self.stage_sample(label, blank=True)
+        idle_width = self.bounds.wait_for(close_button).w
+        self.click(self.workspace, close_button)
+        require(self.close_requests() == close_before, "a previous assignment's confirmation carried over")
+        # Keep the ordered close in preflight long enough to inspect its pending label.
+        (self.lab.dir / "relay.json").write_text(json.dumps({"hold": {"method": "session.attach", "nth": 1, "ms": 4000}}))
+        self.click(self.workspace, close_button)
+        self.wait(lambda: "holding the reply to session.attach" in self.audit.read_text(), "close preflight to pause")
+        pending_width = self.bounds.wait("the button to grow to fit Close requested",
+                                         lambda b: close_button in b and b[close_button].w > idle_width and b[close_button].w)
+        self.capture("close-pending")
+        emit("close-pending", status="pass", idle_width=idle_width, pending_width=pending_width)
+        self.wait(lambda: tabs() == [self.spare], "Close Tab to remove only the presented tab")
+        self.retired()
+        require(self.close_requests() == close_before + 1, "Close Tab did not send exactly one ordinary close")
+        self.capture("closed")
+        self.focus(self.workspace)
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.display.run(["text:undo close", "sleep:.25", "enter"])
+        self.wait(lambda: len(tabs()) == 2 and view()["active_window_id"] != self.spare, "Undo Close to restore the tab")
+        self.bounds.wait("an inline terminal after Undo Close", lambda b: close_button not in b and
+                         any(name.startswith("pane-split-right:") for name in b))
+        require(not self.window_of_presenter(), "Undo Close reopened the presenter")
+        self.capture("undo")
+        emit("close-and-undo", status="pass", layout=self.args.chrome, close_requests=1, presenter_reopened=False)
+
+    def close_requests(self):
+        return len(re.findall(r"control up request session.close_window session=", self.audit.read_text()))
 
     def run_cases(self):
         self.workspace_start(LABELS[0])
@@ -641,9 +784,6 @@ class KeysLab(PresenterLab):
              new_bytes={p: len(addition.get(p, b"")) for p in rows}, grids={p: list(v.grid) for p, v in rows.items()}, owners=owners,
              direct_gui_attachments=1, connected_guis=list(self.gui_clients().values()).count("connected"))
 
-    def shot(self, name):
-        shutil.copyfile(kit.shot(self.lab, name, deadline=time.monotonic() + WAIT), self.args.out / (name + ".png"))
-
     def clipboard(self, text):
         if self.wayland:
             self.display.set_clipboard_text(text)
@@ -674,20 +814,17 @@ new GLib.MainLoop(null, false).run();"""
         self.workspace_ready(LABELS[0])
         self.open()
         self.move_resize(self.presenter, 820, 135, 530, 180)
-        if self.wayland:
-            self.wait(lambda: self.display.result("JSON.stringify(!Main.messageTray._notification)"),
-                      "private desktop notification to clear")
 
     def run_before(self):
         self.start_windows()
         self.focus(self.presenter)
         self.display.run(["text:presenter"])
         self.delivery("baseline-presenter-ignores-text")
-        self.shot("presenter-before")
+        self.capture("presenter-before")
         self.focus(self.workspace)
         self.display.run(["text:blocked"])
         self.delivery("baseline-main-reaches-lent-pane", T=b"blocked")
-        self.shot("blocked-before")
+        self.capture("blocked-before")
         self.focus(self.presenter)
         self.display.run([RESTORE])
         self.retired()
@@ -699,14 +836,14 @@ new GLib.MainLoop(null, false).run();"""
         self.focus(self.workspace)
         self.display.run(["text:blocked"])
         self.delivery("baseline-main-reaches-focused-float", F=b"blocked")
-        self.shot("blocked-float-before")
+        self.capture("blocked-float-before")
 
     def run_keys(self):
         self.start_windows()
         self.focus(self.presenter)
         self.display.run(["text:presenter"])
         self.delivery("presenter-types-into-its-pane", T=b"presenter")
-        self.shot("presenter-after")
+        self.capture("presenter-after")
         self.focus(self.workspace)
         if self.args.clip and not self.wayland:
             clip = self.lab.dir / "blocked.mp4"
@@ -717,13 +854,13 @@ new GLib.MainLoop(null, false).run();"""
                 "-pix_fmt", "yuv420p", str(clip)], self.env)
             self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), WAIT, "clip started", child)
             self.display.run(["text:blocked"])
-            self.shot("blocked-after")
+            self.capture("blocked-after")
             require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
             self.lab.forget("record", child.pid)
             shutil.copyfile(clip, self.args.out / clip.name)
         else:
             self.display.run(["text:blocked"])
-            self.shot("blocked-after")
+            self.capture("blocked-after")
         self.delivery("blocked-whole-tab")
         self.click(self.workspace, "pill:" + self.tabs["U"])
         self.wait(lambda: self.view().active == self.tabs["U"], "tab U selected on the server")
@@ -733,7 +870,7 @@ new GLib.MainLoop(null, false).run();"""
         self.focus(self.workspace)
         self.click(self.workspace, "pill:" + self.tabs["T"])
         self.wait(lambda: self.view().active == self.tabs["T"], "tab T selected on the server")
-        self.bounds.wait_for("pane-split-right:" + self.panes["T"], timeout=WAIT)
+        self.bounds.wait_for("presented-close-tab", timeout=WAIT)
         # Retain the GUI's tab-selection reply while another client changes the active tab.
         hold = {"method": "session.focus_window", "nth": 1, "ms": 10000}
 
@@ -784,7 +921,7 @@ new GLib.MainLoop(null, false).run();"""
         self.focus(self.workspace)
         self.display.run(["text:blocked", "ctrl+shift+v"])
         self.delivery("lent-float-zero-new-bytes")
-        self.shot("blocked-float-after")
+        self.capture("blocked-float-after")
         self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["U"])
         self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["U"], "tile focused beside the loan")
         self.bounds.wait_for("pane-split-right:" + self.panes["U"], timeout=WAIT)
@@ -805,7 +942,10 @@ def trial(args, enabled):
             kit.x11_start(lab, f":{200 + secrets.randbelow(30000)}", "1440x900", handle_signals=False)
         path = lab.dir / "config/rex-gui/settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"onboarded": True, "color_scheme": "light", "pane_headers": "always"}))
+        settings = {"onboarded": True, "color_scheme": "light", "pane_headers": "always"}
+        if args.chrome:
+            settings.update(toolbar_layout=args.chrome, sidebar_width=250)
+        path.write_text(json.dumps(settings))
         keys = args.case != "lifetime"
         app = (KeysLab if keys else PresenterLab)(lab, args, enabled, stack)
         if not app.wayland:
@@ -828,7 +968,7 @@ def trial(args, enabled):
         app.relay_up()
         if keys:
             return app.run_before() if args.case == "keys-before" else app.run_keys()
-        return app.run_cases()
+        return app.chrome_case() if args.chrome else app.run_cases()
 
 
 def main():
@@ -845,8 +985,11 @@ def main():
     parser.add_argument("--clip", action="store_true", help="record the blocked main-window input on X11")
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before"), default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
+    parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
+    if args.chrome and args.case != "lifetime":
+        parser.error("--chrome cannot be combined with a key routing case")
     try:
         args.rex = dedicated_server(args.rex)
         binary = args.bin.read_bytes()
@@ -856,7 +999,7 @@ def main():
         args.out.mkdir(parents=True, exist_ok=False)
         emit("run", backend=args.backend, binary_sha256=digest(args.bin), expected_revision=args.revision,
              driver="lavapipe")
-        if args.case == "lifetime":
+        if args.case == "lifetime" and not args.chrome:
             baseline = trial(args, False)
             presented = trial(args, True)
             compare(baseline, presented)

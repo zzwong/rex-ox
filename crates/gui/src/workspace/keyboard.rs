@@ -820,7 +820,9 @@ impl Workspace {
             self.note_pane_key();
             return;
         }
-        if !self.overlay_has_keys(window, cx) && self.onboarding_footer_tab(back, window, cx) {
+        if !self.overlay_has_keys(window, cx)
+            && (self.onboarding_footer_tab(back, window, cx) || self.presented_stage_tab_key(window, cx))
+        {
             return;
         }
         let key = rex_core::keys::RexKey {

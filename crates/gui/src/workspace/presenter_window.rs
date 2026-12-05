@@ -1,13 +1,12 @@
 //! Desktop windows for local presenter assignments, without a second workspace or transport.
 
 #[cfg(any(test, feature = "terminal-bench"))]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use gpui_kit::{App, WeakEntity};
+use gpui_kit::{App, Context, FocusHandle, WeakEntity, Window};
 #[cfg(any(test, feature = "terminal-bench"))]
 use gpui_kit::{prelude::*, *};
 
-use super::Workspace;
 #[cfg(any(test, feature = "terminal-bench"))]
 use super::{
     Msg,
@@ -16,6 +15,7 @@ use super::{
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token},
     terminal_keys::{self, HeldKeys},
 };
+use super::{PresenterToken, Workspace};
 #[cfg(any(test, feature = "terminal-bench"))]
 use crate::keys::{self, Route};
 #[cfg(any(test, feature = "terminal-bench"))]
@@ -39,14 +39,19 @@ const MIN_WIDTH: f32 = 460.0;
 const MIN_HEIGHT: f32 = chrome::TITLE_H + 60.0;
 
 #[cfg(any(test, feature = "terminal-bench"))]
-#[derive(Default)]
 pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
+    closing_tabs: BTreeSet<Token>,
+    close_focus: FocusHandle,
 }
 
 #[cfg(any(test, feature = "terminal-bench"))]
 impl Windows {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self { handles: BTreeMap::new(), hinted: false, closing_tabs: BTreeSet::new(), close_focus: cx.focus_handle() }
+    }
+
     fn open(
         &mut self,
         assignments: &mut Presenters,
@@ -68,6 +73,7 @@ impl Windows {
 
     pub(super) fn reconcile(&mut self, retire: Vec<Token>, assignments: &Presenters, cx: &mut App) {
         for token in retire {
+            self.closing_tabs.remove(&token);
             if let Some(handle) = self.handles.remove(&token) {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
@@ -89,15 +95,16 @@ impl Windows {
 
     pub(super) fn retire_all(&mut self, cx: &mut App) {
         // Include windows already retired by the model but awaiting their native close.
+        self.closing_tabs.clear();
         for (_, handle) in std::mem::take(&mut self.handles) {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
-    fn window_closed(&mut self, assignments: &mut Presenters, token: Token) {
-        for token in assignments.on_window_closed_or_restored(token) {
-            self.handles.remove(&token);
-        }
+    fn window_closed(&mut self, assignments: &mut Presenters, token: Token) -> bool {
+        self.closing_tabs.remove(&token);
+        self.handles.remove(&token);
+        !assignments.on_window_closed_or_restored(token).is_empty()
     }
 }
 
@@ -122,6 +129,116 @@ pub(super) fn retire_closed_workspace(workspace: WeakEntity<Workspace>, cx: &mut
 }
 
 impl Workspace {
+    pub(crate) fn presented_tab(&self, tab: &str) -> Option<PresenterToken> {
+        #[cfg(any(test, feature = "terminal-bench"))]
+        {
+            self.presenters.assigned(&self.presenter_identity(), &Scope::Tab(tab.into()))
+        }
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        {
+            let _ = tab;
+            None
+        }
+    }
+
+    pub(crate) fn restore_presented_tab(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        let _ = (token, cx);
+        #[cfg(any(test, feature = "terminal-bench"))]
+        {
+            let retire = self.presenters.on_window_closed_or_restored(token);
+            if !retire.is_empty() {
+                self.presenter_windows.reconcile(retire, &self.presenters, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn presented_tab_close_pending(&self, token: PresenterToken) -> bool {
+        #[cfg(any(test, feature = "terminal-bench"))]
+        {
+            self.presenter_windows.closing_tabs.contains(&token)
+        }
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        {
+            let _ = token;
+            false
+        }
+    }
+
+    pub(crate) fn presented_tab_close_enabled(&self, token: PresenterToken) -> bool {
+        !self.presented_tab_close_pending(token) && self.close_connection().is_some()
+    }
+
+    pub(crate) fn presented_close_focus(&self) -> Option<&FocusHandle> {
+        #[cfg(any(test, feature = "terminal-bench"))]
+        {
+            Some(&self.presenter_windows.close_focus)
+        }
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        {
+            None
+        }
+    }
+
+    pub(super) fn presented_stage_tab_key(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(focus) = self.presented_close_focus() else { return false };
+        if !self.focus.is_focused(window) && !focus.is_focused(window) {
+            return false;
+        }
+        let Some(token) = self.snapshot().active_window_id().and_then(|tab| self.presented_tab(tab)) else {
+            return false;
+        };
+        if focus.is_focused(window) {
+            self.focus.focus(window, cx);
+        } else if self.presented_tab_close_enabled(token) {
+            focus.focus(window, cx);
+        }
+        true
+    }
+
+    pub(super) fn presented_close_failed(&mut self, token: PresenterToken, cx: &mut Context<Self>) {
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        let _ = (token, cx);
+        #[cfg(any(test, feature = "terminal-bench"))]
+        if self.presenter_windows.closing_tabs.remove(&token) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn presented_tab_close_key(token: PresenterToken) -> String {
+        format!("presented-close:{token:?}")
+    }
+
+    pub(crate) fn close_presented_tab(&mut self, tab: &str, token: PresenterToken, cx: &mut Context<Self>) {
+        #[cfg(not(any(test, feature = "terminal-bench")))]
+        let _ = (tab, token, cx);
+        #[cfg(any(test, feature = "terminal-bench"))]
+        {
+            // A close click painted for an old assignment must not close a restored tab.
+            if self.snapshot().active_window_id() != Some(tab)
+                || self.presented_tab(tab) != Some(token)
+                || self.presented_tab_close_pending(token)
+            {
+                return;
+            }
+            let Some(connection) = self.close_connection() else { return };
+            if self.confirm_tab_close(&Self::presented_tab_close_key(token), cx)
+                && self.queue_close(
+                    crate::closing::UndoableClose::new(
+                        "session.close_window",
+                        serde_json::json!({"session_id": self.shown_id(), "window_id": tab}),
+                        connection,
+                    )
+                    .for_presenter(token),
+                )
+            {
+                // Keep the assignment until an admitted view removes the tab. Don't replay an unanswered close.
+                self.presenter_windows.closing_tabs.insert(token);
+            }
+        }
+    }
+
     pub(super) fn presenters_view_installed(&mut self) {
         #[cfg(any(test, feature = "terminal-bench"))]
         {
@@ -206,7 +323,7 @@ impl Workspace {
         let owner = cx.weak_entity();
         let owner_window = self.window_handle;
         let theme = self.theme.clone();
-        self.presenter_windows.open(
+        let handle = self.presenter_windows.open(
             &mut self.presenters,
             scope,
             identity,
@@ -217,7 +334,11 @@ impl Workspace {
                     .inspect_err(|error| crate::window_open::log_failure("the presenter window", error))
                     .ok()
             },
-        )
+        );
+        if handle.is_some() {
+            cx.notify();
+        }
+        handle
     }
 
     #[cfg(test)]
@@ -283,9 +404,8 @@ impl Workspace {
                     self.open_presenter(scope, identity, title.into(), cx);
                 }
                 Some(PresenterKey::Restore) => {
-                    if let Some(token) = self.presenters.assigned(&identity, &scope) {
-                        let retire = self.presenters.on_window_closed_or_restored(token);
-                        self.presenter_windows.reconcile(retire, &self.presenters, cx);
+                    if let Some(token) = self.presented_tab(&tab) {
+                        self.restore_presented_tab(token, cx);
                     }
                 }
                 _ => {}
@@ -350,8 +470,10 @@ impl PresenterWindow {
                         let owner = closed_owner.clone();
                         // Retirement can close this window from inside an update of the workspace.
                         cx.defer(move |cx| {
-                            let _ = owner.update(cx, |ws, _| {
-                                ws.presenter_windows.window_closed(&mut ws.presenters, token);
+                            let _ = owner.update(cx, |ws, cx| {
+                                if ws.presenter_windows.window_closed(&mut ws.presenters, token) {
+                                    cx.notify();
+                                }
                             });
                         });
                     }
@@ -491,11 +613,15 @@ impl PresenterWindow {
 
     pub(super) fn restore(&self, window: &mut Window, cx: &mut App) {
         if let Some(owner) = self.owner.upgrade() {
-            let target = owner.update(cx, |ws, _| {
-                ws.presenter_windows.window_closed(&mut ws.presenters, self.token);
-                ws.window_handle
+            let target = owner.update(cx, |ws, cx| {
+                ws.presenter_windows.window_closed(&mut ws.presenters, self.token).then(|| {
+                    cx.notify();
+                    ws.window_handle
+                })
             });
-            let _ = target.update(cx, |_, window, cx| super::raise_window(window, None, cx));
+            if let Some(target) = target {
+                let _ = target.update(cx, |_, window, cx| super::raise_window(window, None, cx));
+            }
         }
         window.remove_window();
     }

@@ -30,7 +30,7 @@ use crate::{
     tab_status::{TRAIL_GAP, WIDEST_TRAIL},
     theme::{Theme, alpha, color},
     themes::mix,
-    workspace::{Command, Workspace},
+    workspace::{Command, PresenterToken, Workspace},
 };
 
 const SHOW_ACTIVITY: &str = "Show Activity";
@@ -38,6 +38,8 @@ const COMMAND_PALETTE: &str = "Command Palette";
 pub(crate) const NEW_TAB: &str = "New Tab";
 pub(crate) const CHANGE_SESSION: &str = "Change Session";
 pub(crate) const CLOSE_TAB: &str = "Close Tab";
+pub(crate) const PRESENTED_TAB: &str = "This tab is in its own window.";
+const RESTORE_TAB: &str = "Restore to This Window";
 
 pub const TOOLBAR_H: f32 = 38.0;
 /// What the toolbar folds down to when it can hide: a strip that drags the
@@ -578,6 +580,7 @@ struct PillInfo {
     icons: Vec<Option<TabMark>>,
     armed: bool,
     renaming: bool,
+    presenter: Option<PresenterToken>,
 }
 
 /// One tile per pane, including idle shells. An empty view still has a shell tile.
@@ -1393,6 +1396,7 @@ impl Workspace {
                     icons: self.tab_programs(w),
                     armed,
                     renaming,
+                    presenter: self.presented_tab(&id),
                     id,
                 }
             })
@@ -1443,6 +1447,50 @@ impl Workspace {
         tab_icon_group(theme, icons, active, mark, self.settings.tab_icon_color, self.settings.shell_icon_theme)
     }
 
+    pub(crate) fn tab_restore_button(
+        &self,
+        tab: &str,
+        token: PresenterToken,
+        side: f32,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("tab-restore:{tab}");
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label(RESTORE_TAB)
+            .size(px(side))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .text_color(color(theme.text))
+            .cursor_pointer()
+            .hover(|d| d.bg(alpha(theme.text, 0.12)))
+            .child(compact(IconName::AppWindow))
+            .tooltip(crate::settings_window::kit::text_tooltip(RESTORE_TAB.into(), theme))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                cx.stop_propagation();
+                if ws.toolbar_tab_action_available(window) {
+                    ws.restore_presented_tab(token, cx);
+                }
+            }))
+            .on_a11y_action(accesskit::Action::Click, {
+                let ws = cx.weak_entity();
+                move |_, window, cx| {
+                    let _ = ws.update(cx, |ws, cx| {
+                        if ws.toolbar_tab_action_available(window) {
+                            ws.restore_presented_tab(token, cx);
+                        }
+                    });
+                }
+            });
+        crate::bounds::watching(self.focusable_toolbar_button(button, theme), id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pill(
         &mut self,
@@ -1469,8 +1517,12 @@ impl Workspace {
         let ink = if p.active { color(theme.text) } else { color(mix(theme.muted, theme.text, hover)) };
         // Every tab's close button comes out under the pointer and takes its
         // room from the title then, so a narrow tab keeps its letters at rest.
-        let close_shown = if p.armed || (!p.renaming && focus.contains_focused(window, cx)) { 1.0 } else { hover };
-        let close_w = if p.armed { CLOSE_ARMED } else { CLOSE };
+        let close_shown = if p.presenter.is_some() || p.armed || (!p.renaming && focus.contains_focused(window, cx)) {
+            1.0
+        } else {
+            hover
+        };
+        let close_w = if p.armed && p.presenter.is_none() { CLOSE_ARMED } else { CLOSE };
         let icon_count = visible_icon_count(w, p.armed, p.icons.len());
         let lead = PILL_EDGES
             + PILL_PAD_L
@@ -1591,6 +1643,11 @@ impl Workspace {
                 theme,
             )
         };
+        let trailing_button = if let Some(token) = p.presenter {
+            self.tab_restore_button(&id, token, CLOSE, theme, cx)
+        } else {
+            close_button
+        };
         let hint = shortcut.and_then(|key| {
             let title = chrome::tab_title_width(
                 &p.title,
@@ -1616,8 +1673,19 @@ impl Workspace {
             .pl(px(PILL_PAD_L))
             .pr(px(pad_r))
             .when(!p.renaming, |d| d.overflow_hidden())
-            .children(self.tab_icon_group(&p.icons[..icon_count], p.active, p.status.mark, theme))
-            .child(self.with_fading_status_trail(label, &p.status, p.icons.is_empty(), Some(now), trail_shown, theme))
+            .children(
+                self.tab_icon_group(&p.icons[..icon_count], p.active, p.status.mark, theme)
+                    .map(|d| d.when(p.presenter.is_some(), |d| d.opacity(0.55))),
+            )
+            .child({
+                let label =
+                    self.with_fading_status_trail(label, &p.status, p.icons.is_empty(), Some(now), trail_shown, theme);
+                if p.presenter.is_some() {
+                    div().flex_1().min_w_0().opacity(0.55).child(label).into_any_element()
+                } else {
+                    label
+                }
+            })
             .when(close_shown > 0.0, |d| {
                 d.child(
                     div()
@@ -1627,11 +1695,11 @@ impl Workspace {
                         .h(px(CLOSE))
                         .overflow_hidden()
                         .opacity(close_shown)
-                        .child(close_button),
+                        .child(trailing_button),
                 )
             })
             .children(hint);
-        let contents = if menu_open {
+        let contents = if menu_open || p.presenter.is_some() {
             contents
         } else {
             crate::tooltip::anchor_tab(
@@ -1651,6 +1719,7 @@ impl Workspace {
             .role(Role::Tab)
             .aria_label(p.title.clone())
             .aria_selected(p.active)
+            .when(p.presenter.is_some(), |d| d.aria_description(PRESENTED_TAB))
             .on_a11y_action(accesskit::Action::Click, {
                 let workspace = cx.weak_entity();
                 move |_, window, cx| {

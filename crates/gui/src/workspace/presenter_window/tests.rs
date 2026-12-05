@@ -1,9 +1,11 @@
 use super::*;
 use crate::workspace::{
-    Attachment, Command,
+    Attachment, Command, Ordered, ordered_queue,
     tests::{
-        bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown, install_test_switch,
-        reconnect_test_peer, show_test_snapshot, test_control_peer, with_test_clipboard_workspace, with_test_workspace,
+        bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
+        drag_resize::{reply, request, request_method},
+        install_test_switch, install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer,
+        show_test_snapshot, test_control_peer, with_test_clipboard_workspace, with_test_workspace,
     },
 };
 use serde_json::{Value, json};
@@ -98,6 +100,196 @@ fn restore_and_late_close_are_scoped_to_their_assignment() {
         assert_ne!(second.read(cx).unwrap().token, token);
         second.update(cx, |_, window, _| window.remove_window()).unwrap();
         assert!(owner.read(cx).unwrap().presenter_windows.handles.is_empty());
+    });
+}
+
+#[::core::prelude::v1::test]
+fn restoring_disarms_close_and_the_next_assignment_can_queue_only_one_close() {
+    with_test_workspace(
+        module_path!(),
+        "restoring_disarms_close_and_the_next_assignment_can_queue_only_one_close",
+        |owner, cx| {
+            let (rt, _listener, _peer) = owner
+                .update(cx, |ws, _, cx| {
+                    let fixture = bootstrap_test_terminal_peer(ws);
+                    show_test_snapshot(ws, view("fixture", 1, &["one"]));
+                    let (tx, mut rx) = ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    assert!(ws.presented_tab("one").is_none());
+                    present(ws, "one", cx);
+                    let first = ws.presented_tab("one").unwrap();
+                    ws.close_presented_tab("one", first, cx);
+                    assert!(rx.try_recv().is_err(), "the first click only asks for confirmation");
+                    ws.restore_presented_tab(first, cx);
+                    ws.close_presented_tab("one", first, cx);
+                    assert!(ws.presented_tab("one").is_none());
+                    assert!(rx.try_recv().is_err(), "restore won before the confirming click");
+                    present(ws, "one", cx);
+                    let second = ws.presented_tab("one").unwrap();
+                    ws.restore_presented_tab(first, cx);
+                    ws.close_presented_tab("one", second, cx);
+                    assert!(rx.try_recv().is_err(), "the old assignment's confirmation must not carry over");
+                    for _ in 0..4 {
+                        ws.close_presented_tab("one", second, cx);
+                    }
+                    assert!(matches!(rx.try_recv(), Ok(Ordered::Close(_))));
+                    assert!(rx.try_recv().is_err(), "the close was already queued");
+                    assert_eq!(ws.presented_tab("one"), Some(second));
+                    assert!(ws.presented_tab_close_pending(second));
+                    fixture
+                })
+                .unwrap();
+            owner.read(cx).unwrap().installed_control().unwrap().close();
+            drop(rt);
+        },
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseFailure {
+    StaleConnection,
+    AttachTimeout,
+    Refused,
+    CloseTimeout,
+    ReplyLost,
+}
+
+fn ordered_close_failure(case: CloseFailure, test: &str) {
+    use futures::SinkExt;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Message;
+
+    with_test_workspace(module_path!(), test, move |owner, cx| {
+        let (rt, mut peer, rx, ctl, token) = owner
+            .update(cx, |ws, _, cx| {
+                let (rt, peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
+                show_test_snapshot(ws, view("fixture", 1, &["one", "two"]));
+                let (tx, rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                present(ws, "one", cx);
+                let token = ws.presented_tab("one").unwrap();
+                ws.close_presented_tab("one", token, cx);
+                ws.close_presented_tab("one", token, cx);
+                assert!(ws.presented_tab_close_pending(token));
+                ws.ordered_tx = None;
+                (rt, peer, rx, ws.installed_control().unwrap().clone(), token)
+            })
+            .unwrap();
+        let connection = ctl.connection() + u64::from(case == CloseFailure::StaleConnection);
+        let attachments = crate::attachments::Attachments::new(ctl.clone(), connection, "fixture".into());
+        let messages = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+                let worker = tokio::spawn(ordered_queue::run_ordered(rx, ctl.clone(), attachments, tx, 1));
+                if case != CloseFailure::StaleConnection {
+                    let id = request(&mut peer, "session.attach", json!({"session_id":"fixture"})).await;
+                    if case != CloseFailure::AttachTimeout {
+                        reply(&mut peer, id, json!({"view":view("fixture", 1, &["one", "two"])})).await;
+                        let call = request_method(&mut peer, "session.close_window").await;
+                        assert_eq!(call["payload"]["window_id"], "one");
+                        if case == CloseFailure::Refused {
+                            peer.send(Message::text(
+                                json!({"type":"response", "id":call["id"],
+                                "error":{"code":"refused", "message":"close refused"}})
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        } else if case == CloseFailure::ReplyLost {
+                            peer.close(None).await.unwrap();
+                        }
+                    }
+                }
+                worker.await.unwrap();
+                let mut messages = Vec::new();
+                while let Some(msg) = replies.recv().await {
+                    messages.push(msg);
+                }
+                messages
+            })
+            .await
+            .expect("ordered close did not finish")
+        });
+        owner
+            .update(cx, |ws, _, cx| {
+                assert!(messages.iter().any(|msg| matches!(msg, Msg::Status(_))), "close failure should be reported");
+                for msg in messages {
+                    ws.on_msg(msg, cx);
+                }
+                assert_eq!(ws.presented_tab("one"), Some(token));
+                let unanswered = matches!(case, CloseFailure::CloseTimeout | CloseFailure::ReplyLost);
+                assert_eq!(ws.presented_tab_close_pending(token), unanswered, "{case:?}");
+                let (tx, mut rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                ws.close_presented_tab("one", token, cx);
+                assert!(rx.try_recv().is_err(), "a fresh confirmation is required");
+                ws.close_presented_tab("one", token, cx);
+                assert_eq!(matches!(rx.try_recv(), Ok(Ordered::Close(_))), !unanswered, "{case:?}");
+            })
+            .unwrap();
+        ctl.close();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn refused_presented_close_can_be_requested_again() {
+    ordered_close_failure(CloseFailure::Refused, "refused_presented_close_can_be_requested_again");
+}
+
+#[::core::prelude::v1::test]
+fn stale_connection_does_not_keep_an_unsent_presented_close_pending() {
+    ordered_close_failure(
+        CloseFailure::StaleConnection,
+        "stale_connection_does_not_keep_an_unsent_presented_close_pending",
+    );
+}
+
+#[::core::prelude::v1::test]
+fn unanswered_attach_does_not_keep_an_unsent_presented_close_pending() {
+    ordered_close_failure(
+        CloseFailure::AttachTimeout,
+        "unanswered_attach_does_not_keep_an_unsent_presented_close_pending",
+    );
+}
+
+#[::core::prelude::v1::test]
+fn unanswered_presented_close_cannot_be_requested_again() {
+    ordered_close_failure(CloseFailure::CloseTimeout, "unanswered_presented_close_cannot_be_requested_again");
+}
+
+#[::core::prelude::v1::test]
+fn lost_presented_close_reply_keeps_the_token_pending() {
+    ordered_close_failure(CloseFailure::ReplyLost, "lost_presented_close_reply_keeps_the_token_pending");
+}
+
+#[::core::prelude::v1::test]
+fn tab_reaches_the_close_button_on_the_presented_stage() {
+    with_test_workspace(module_path!(), "tab_reaches_the_close_button_on_the_presented_stage", |owner, cx| {
+        let (rt, _peer) = owner
+            .update(cx, |ws, _, cx| {
+                let fixture = install_test_terminal_peer_with_short_reply_deadline(ws);
+                present(ws, "w1", cx);
+                assert!(ws.presented_tab("w1").is_some());
+                fixture
+            })
+            .unwrap();
+        cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        owner
+            .update(cx, |ws, window, cx| {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke::parse("tab").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                ws.focus.focus(window, cx);
+                ws.tab_key(false, Some(&event), window, cx);
+                assert!(ws.presented_close_focus().unwrap().is_focused(window), "Tab should focus Close Tab");
+                ws.tab_key(true, Some(&event), window, cx);
+                assert!(ws.focus.is_focused(window), "Shift+Tab should return to the stage");
+                ws.installed_control().unwrap().close();
+            })
+            .unwrap();
+        drop(rt);
     });
 }
 

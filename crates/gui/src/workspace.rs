@@ -100,6 +100,7 @@ mod pane_layout;
 mod pane_write;
 mod presenter_window;
 mod presenters;
+pub(crate) use presenters::Token as PresenterToken;
 mod remote_control;
 pub(crate) mod resume_card;
 mod script_actions;
@@ -284,6 +285,7 @@ pub enum Msg {
         connection: u64,
         session: String,
     },
+    PresentedCloseFailed(PresenterToken),
     /// A tab made in a session the window wasn't showing, to show there.
     NewTabIn {
         control_id: u64,
@@ -1231,7 +1233,7 @@ impl Workspace {
             displayed: Displayed::default(),
             presenters: Default::default(),
             #[cfg(any(test, feature = "terminal-bench"))]
-            presenter_windows: Default::default(),
+            presenter_windows: presenter_window::Windows::new(cx),
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
@@ -1889,6 +1891,7 @@ impl Workspace {
                     self.ending.remove(&session);
                 }
             }
+            Msg::PresentedCloseFailed(token) => self.presented_close_failed(token, cx),
             Msg::NewTabIn { control_id, connection, navigation, session, result } => {
                 if self.incarnation() != control_id {
                     return;

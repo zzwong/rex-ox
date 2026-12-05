@@ -1,7 +1,11 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
-from presenter_window import check_bytes, compare, raised_windows, read_frames
+from presenter_window import PresenterLab, check_bytes, compare, raised_windows, read_frames
 
 
 class PresenterWindowTests(unittest.TestCase):
@@ -39,6 +43,31 @@ class PresenterWindowTests(unittest.TestCase):
                 check_bytes(bad, expected)
         with self.assertRaisesRegex(ProbeFailure, "missing"):
             check_bytes({"T": b"text", "U": b"\x1b[A"}, expected)
+
+    def test_gnome_capture_waits_until_the_banner_is_hidden(self):
+        with TemporaryDirectory() as root:
+            out = Path(root)
+            source = out / "shot.png"
+            source.write_bytes(b"fixture")
+            display = Mock()
+            display.result.side_effect = [False, False, True, True]
+            app = SimpleNamespace(lab=object(), display=display, wayland=True, args=SimpleNamespace(out=out))
+
+            def wait(predicate, _description):
+                self.assertFalse(predicate(), "the banner should still be visible at the first poll")
+                self.assertTrue(predicate())
+            app.wait = wait
+
+            def shot(*_args, **_kwargs):
+                self.assertEqual(display.result.call_count, 3, "the screenshot must wait for the banner")
+                return source
+
+            with patch("presenter_window.kit.shot", side_effect=shot):
+                PresenterLab.capture(app, "presenter")
+            self.assertEqual((out / "presenter.png").read_bytes(), b"fixture")
+            calls = [item.args[0] for item in display.result.call_args_list]
+            self.assertIn("bannerBlocked = true", calls[0])
+            self.assertIn("bannerBlocked = false", calls[-1])
 
     def test_group_raise_distinguishes_a_single_surface_from_both_windows(self):
         group = {1, 2}
