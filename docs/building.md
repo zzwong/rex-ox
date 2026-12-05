@@ -285,10 +285,12 @@ to install Kache and build the library if either is missing.
 `~/.cache/rex-ox/tools/kache/`, which takes about three minutes. Its policy is
 `scripts/kache.toml`: the environment cannot override it, there is no remote
 store, and the store in `~/.cache/rex-ox/kache/store` is capped at 8 GiB.
-Cargo schedules compiler jobs. Kache still shares outputs and coalesces
-misses with the same cache key across worktrees. For concurrent builds on
-a shared machine, set `CARGO_BUILD_JOBS` per build to limit CPU and memory use.
-All worktrees share one daemon, in `~/.cache/rex-ox/kache/runtime`, which exits
+Cargo schedules compiler jobs. When incremental builds are enabled, Kache
+keeps incremental state for `rex-core`, `rex-gui` and `rex-tui` in each
+worktree. It still shares compiled dependencies and coalesces misses with the
+same cache key across worktrees. For concurrent builds on a shared machine,
+set `CARGO_BUILD_JOBS` per build to limit CPU and memory use. All worktrees
+share one daemon, in `~/.cache/rex-ox/kache/runtime`, which exits
 after 15 idle minutes; `"$RUSTC_WRAPPER" daemon stop`, with the variables set,
 stops it sooner. Without `--kache`, `env` and `ensure` take the variables
 back, and `KACHE_DISABLED=1` passes a single command straight to rustc. A
@@ -306,25 +308,33 @@ check that the real build script refuses a tampered archive.
 
 ## Local checks
 
-Run these from the checkout after setting `ZIG`. Use Python 3.11 or later,
-`dbus-daemon` (the launcher badge test starts its own session bus), and
-OpenSSH client tools for release verification tests. These checks do not
-need a Rex server, a desktop session, or CI credentials. For tests that
-create Unix sockets, use a short, writable `TMPDIR` outside `/tmp`.
+Run this from the checkout after setting up the build tools and `ZIG`.
+You also need Bash, cargo-nextest (CI uses 0.9.152), Python 3.11 or later,
+`dbus-daemon` and the OpenSSH client tools. These checks do not need a Rex
+server, a desktop session, or CI credentials. The script defaults `TMPDIR`
+to `/var/tmp`. If you set it yourself, use a short, writable directory
+outside `/tmp` with no symlinks in its path.
 
 ```sh
-python3 -I -B -m unittest discover -s tools/lab -p 'test_*.py'
-cargo fmt --check
-sh scripts/test-build-cache.sh
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+scripts/check.sh
+```
+
+The script runs the CI build checks, including formatting, the lab and
+release script tests, clippy, the atlas test and the workspace tests. It
+uses Cargo's incremental builds. Clippy runs beside the tests in
+`target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a `clippy/`
+subdirectory there instead. Use `CARGO_BUILD_JOBS` to limit jobs per build
+on a shared or low-memory machine. To use the optional caches for one run:
+
+```sh
+scripts/build-cache.sh run --ensure --kache -- scripts/check.sh
 ```
 
 ## Hosted checks
 
 While the repository is private, CI runs on the maintainers' self-hosted
 Ubuntu runners rather than GitHub-hosted ones. The `checks` job runs the
-same commands and additional script tests. The
+same checks as `scripts/check.sh` and is still required. The
 `dependencies` job runs pinned `cargo deny --locked check advisories bans
 licenses sources` for changes to the dependency graph or policy and once a
 week. Both jobs report a result for fork and same-repository pull requests.

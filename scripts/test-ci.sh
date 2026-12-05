@@ -65,7 +65,7 @@ case_ true true 'echo config >deny.toml'
 case_ true true 'echo toolchain >rust-toolchain.toml'
 case_ true true 'mkdir -p .cargo; echo config >.cargo/config.toml'
 case_ true true 'mkdir -p .github/workflows; echo workflow >.github/workflows/ci.yml'
-case_ true true 'echo more >>scripts/ci.sh'
+case_ true true 'echo "# more" >>scripts/ci.sh'
 
 check_event() {
     want="code=$1

@@ -13,15 +13,7 @@ cargo build --locked -p rex-gui -p rex-tui
 
 Build caches are optional. If you work in several checkouts, the [build cache guide](docs/building.md#reusing-libghostty-vt-across-worktrees) shows how to share the libghostty-vt build and compiler output between them.
 
-Before you open a pull request, run the checks that CI runs:
-
-```sh
-python3 -I -B -m unittest discover -s tools/lab -p 'test_*.py'
-cargo fmt --check
-sh scripts/test-build-cache.sh
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-```
+Before you open a pull request, run `scripts/check.sh`. See the [local check prerequisites](docs/building.md#local-checks).
 
 For dependency changes, CI also runs `cargo deny --locked check advisories bans licenses sources`. The [Cargo license policy](docs/package-notices.md#cargo-license-policy) lists what it allows.
 

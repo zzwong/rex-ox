@@ -15,6 +15,9 @@ local_store = '~/.cache/rex-ox/kache/store'
 # output kind, so unrelated builds can wait for one another across worktrees.
 # Kache still coalesces misses that have the same full cache key.
 scheduler = false
+# Keep incremental state for the workspace crates that contributors edit.
+# Kache still shares compiled dependencies across worktrees.
+incremental_crates = ["rex_core", "rex_gui", "rex_tui"]
 # One runtime for every worktree, so they share one daemon.
 runtime_dir = '~/.cache/rex-ox/kache/runtime'
 # Kache's daemon otherwise runs until it is stopped.

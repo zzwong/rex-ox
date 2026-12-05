@@ -30,15 +30,7 @@ Attach only screenshots and clips from isolated labs using synthetic content. Ne
 
 Follow the [build guide](docs/building.md#building) to build both clients. Caches are optional.
 
-Run these checks before opening a pull request:
-
-```sh
-python3 -I -B -m unittest discover -s tools/lab -p 'test_*.py'
-cargo fmt --check
-sh scripts/test-build-cache.sh
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-```
+Run `scripts/check.sh` before opening a pull request. See the [local check prerequisites](docs/building.md#local-checks).
 
 For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qualified [server builds](docs/rex-api-compatibility.md), including stable Rex Server 1.0.1 at the default r30. Check X11 and Wayland when the display backend matters. The lab starts `rex-gui` with animations off; turn them on to check anything animated. Say which checks you could not run.
 
