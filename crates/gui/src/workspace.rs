@@ -97,6 +97,7 @@ mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;
+mod presenters;
 mod remote_control;
 pub(crate) mod resume_card;
 mod script_actions;
@@ -407,6 +408,7 @@ pub struct Workspace {
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
     displayed: Displayed,
+    _presenters: presenters::Presenters,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
@@ -1211,6 +1213,7 @@ impl Workspace {
             clipboard_binding: None,
             sidebar_control_since: None,
             displayed: Displayed::default(),
+            _presenters: presenters::Presenters::default(),
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
