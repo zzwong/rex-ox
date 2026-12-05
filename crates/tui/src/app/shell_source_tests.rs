@@ -81,8 +81,7 @@ async fn acknowledge(peer: &mut Peer, create: &Value) {
     let reply = if create["method"] == "session.new_split" {
         json!({"anchor_id":"a", "block_ids":["new"], "split_ids":["split"], "revision":3})
     } else {
-        // Window and float creation only need a successful acknowledgement.
-        json!({})
+        json!({"revision":3})
     };
     peer.answer(create, reply).await;
 }
@@ -101,9 +100,7 @@ async fn new_shells_use_the_source_directory() {
         let create = expect_create(&mut peer, method, Some("/lab/project")).await;
         acknowledge(&mut peer, &create).await;
         tokio::time::timeout(Duration::from_secs(2), app.tasks.join_next()).await.unwrap().unwrap().unwrap();
-        if command == '|' {
-            app.on_msg(msgs.try_recv().unwrap());
-        }
+        app.on_msg(msgs.try_recv().unwrap());
         assert!(msgs.try_recv().is_err());
         assert!(app.status.is_none());
         no_request(&mut peer).await;
@@ -158,7 +155,6 @@ async fn a_focus_move_during_lookup_does_not_retarget_the_split() {
     press(&mut app, '|');
     let read = lookup(&mut peer, "a").await;
     press(&mut app, '|');
-    assert_eq!(app.status.as_deref(), Some("Waiting for Rex to confirm the split."));
     no_request(&mut peer).await;
 
     app.on_view(1, view(2, Some("b"), session::SHELL_FLAVOR));
@@ -173,12 +169,22 @@ async fn a_focus_move_during_lookup_does_not_retarget_the_split() {
 
 #[tokio::test]
 async fn each_new_shell_reads_the_directory_again() {
-    let (mut app, mut peer, _, _) = fixture(view(1, Some("a"), session::SHELL_FLAVOR)).await;
-    for cwd in ["/lab/project", "/lab/second"] {
+    let (mut app, mut peer, mut msgs, _) = fixture(view(1, Some("a"), session::SHELL_FLAVOR)).await;
+    for (revision, cwd) in [(2, "/lab/project"), (3, "/lab/second")] {
         press(&mut app, 'c');
         shell_cwd(&mut peer, "a", cwd).await;
         let create = expect_create(&mut peer, "session.new_window", Some(cwd)).await;
-        acknowledge(&mut peer, &create).await;
+        peer.answer(&create, json!({"revision":revision})).await;
+        app.on_msg(msgs.recv().await.unwrap());
+        app.on_view(1, view(revision, Some("a"), session::SHELL_FLAVOR));
+        paint_layout(&mut app);
+        app.finish_painted_shell_create();
+        if revision == 2 {
+            answer_program_status(&mut peer, "s", &["a", "b"]).await;
+            for _ in 0..2 {
+                app.on_msg(msgs.recv().await.unwrap());
+            }
+        }
     }
     no_request(&mut peer).await;
     app.attachment.control().close();
@@ -190,6 +196,7 @@ async fn replacement_connection_cannot_inherit_the_reserved_create() {
         let (mut app, mut first, mut msgs, listener) = fixture(view(1, Some("a"), session::SHELL_FLAVOR)).await;
         press(&mut app, command);
         lookup(&mut first, "a").await;
+        press(&mut app, 'h');
         drop(first);
         let mut replacement =
             tokio::time::timeout(Duration::from_secs(5), Peer::accept(&listener, 27, true)).await.unwrap();
@@ -203,8 +210,10 @@ async fn replacement_connection_cannot_inherit_the_reserved_create() {
         .unwrap();
         let notice = tokio::time::timeout(Duration::from_secs(5), msgs.recv()).await.unwrap().unwrap();
         app.on_msg(notice);
-        // Split replies for a superseded layout are discarded by split_done.
-        assert_eq!(app.status.as_deref(), (command != '|').then_some(CONNECTION_CHANGED));
+        no_request(&mut replacement).await;
+        app.on_back(2, true);
+        assert_eq!(app.status.as_deref(), Some("Commands not run."));
+        request(&mut replacement, "session.view").await;
         no_request(&mut replacement).await;
         ctl.close();
     }

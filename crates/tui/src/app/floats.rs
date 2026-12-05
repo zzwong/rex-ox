@@ -60,8 +60,7 @@ impl App {
                 bounds: [0.15, 0.12, 0.7, 0.72],
                 focus: Some(true),
             },
-            "Rex did not confirm the new float. Check the tab.",
-            "Could not open a float. Check the tab and try again.",
+            ShellKind::Float,
         );
     }
 

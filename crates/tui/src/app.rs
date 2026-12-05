@@ -68,6 +68,7 @@ mod open_offer;
 mod pane_resize;
 mod pane_split;
 mod pane_surface;
+mod pending_create;
 mod pointer;
 mod rearrange;
 mod script_questions;
@@ -79,6 +80,7 @@ use attach_attempts::{AttachAttempts, Checked, CleanupRequest, DetachState, Deta
 use attachment::{AcceptedAttachment, Recovery};
 use display_fence::DisplayFence;
 use open_offer::Offer;
+use pending_create::{COMMANDS_NOT_RUN, ShellCreates, ShellKind};
 use script_questions::ScriptQuestions;
 use session_picker::Picker as SessionPicker;
 use terminals::Terminals;
@@ -132,6 +134,7 @@ enum AppMsg {
         result: Result<Value>,
     },
     SplitDone(pane_split::Reply),
+    ShellCreated(pending_create::Reply),
     ProgramStatus {
         connection: u64,
         block: String,
@@ -300,6 +303,7 @@ struct App {
     display: DisplayFence,
     resize_pending: Option<u64>,
     split_pending: Option<pane_split::Pending>,
+    shell_creates: ShellCreates,
     rearrangement_serial: u64,
     rearrangement: Option<(u64, tokio::task::AbortHandle)>,
     attach_attempts: AttachAttempts,
@@ -621,9 +625,11 @@ async fn drive(
                 if first_snapshot && app.first_snapshot_ready() {
                     first_snapshot = false;
                 }
+                app.expire_shell_create(Instant::now());
                 if app.dirty && let Err(error) = app.render(rich_output, synchronized) {
                     break Err(error);
                 }
+                if let Some(reason) = app.replay_shell_commands() { break Ok(reason) }
             }
         }
     }
@@ -790,6 +796,7 @@ impl App {
             display: DisplayFence::default(),
             resize_pending: None,
             split_pending: None,
+            shell_creates: ShellCreates::default(),
             rearrangement_serial: 0,
             rearrangement: None,
             attach_attempts: AttachAttempts::default(),
@@ -1493,10 +1500,14 @@ impl App {
     /// Calls a method in the background. Its effect comes back as events,
     /// and a failure shows in the status line.
     fn call(&mut self, method: &str, payload: Value) {
+        self.call_on(self.attachment.control().connection(), method, payload);
+    }
+
+    fn call_on(&mut self, connection: u64, method: &str, payload: Value) {
         if method.starts_with("session.focus_") {
             self.reset_navigation();
         }
-        let response = self.attachment.control().request(method, payload);
+        let response = self.attachment.control().request_on_connection(connection, method, payload);
         let (tx, method) = (self.msg_tx.clone(), method.to_owned());
         self.tasks.spawn(async move {
             if let Err(e) = response.await {
@@ -1516,7 +1527,10 @@ impl App {
         if self.navigation.holds_input() {
             return None;
         }
-        let block = if let Some(block) = self.pending_pointer_focus() {
+        let block = if let Some(block) = self.shell_creates.source() {
+            // Rex can focus the new shell before its creation reply reaches us.
+            block.to_owned()
+        } else if let Some(block) = self.pending_pointer_focus() {
             block.to_owned()
         } else if let Some(target) = &self.navigation.painted_target {
             // A peer can move Rex focus before the updated view is painted.
@@ -1546,7 +1560,11 @@ impl App {
                 self.held_keys
                     .insert(code, KeyPress::Terminal { hold, block, name: key.key, unshifted: key.unshifted });
             }
-        } else if self.pending_pointer_focus().is_some() || self.navigation.painted_target.is_some() {
+        } else if self.shell_creates.pending()
+            || self.pending_pointer_focus().is_some()
+            || self.navigation.painted_target.is_some()
+        {
+            // Rex can move focus to the new shell before the TUI paints it.
             self.input.key_to_block_on_connection(connection, self.attachment.session(), &block, key.to_json(), &[]);
         } else {
             self.input.focused_key_on_connection(connection, self.attachment.session(), &block, key.to_json(), &[]);
@@ -1589,13 +1607,7 @@ impl App {
         }
     }
 
-    fn create_in_session<T: ShellCreate + 'static>(
-        &mut self,
-        context: CommandContext,
-        input: T,
-        unconfirmed: &'static str,
-        failed: &'static str,
-    ) {
+    fn create_in_session<T: ShellCreate + 'static>(&mut self, context: CommandContext, input: T, kind: ShellKind) {
         let Some(connection) = context
             .connection
             .filter(|&connection| self.display.displayed() == Some(connection) && self.accepts(connection))
@@ -1603,18 +1615,23 @@ impl App {
             self.connection_changed();
             return;
         };
-        let Some(action) = self.prepare_creation(connection, failed) else { return };
-        let source = self.focused_block().filter(|block| self.is_terminal(block));
+        let Some(action) = self.prepare_creation(connection, kind.refused()) else { return };
+        let create = action.with(input);
+        if let Some(source) = self.focused_block().filter(|block| self.is_terminal(block)) {
+            self.start_shell_create(connection, source, kind, create);
+            return;
+        }
         self.reset_navigation();
         let (ctl, tx, session_id) =
             (self.attachment.control().clone(), self.msg_tx.clone(), self.attachment.session().to_owned());
-        let create = action.with(input);
         self.tasks.spawn(async move {
-            // Window and float creation don't need IDs from the reply.
-            if let Err(error) = create.shell_revision(source.as_deref(), None).await {
+            if let Err(error) = create.shell_revision(None, None).await {
                 let unknown = is_create_unconfirmed(&error);
-                let status =
-                    if unknown { unconfirmed.into() } else { create_failure(&ctl, connection, failed, &error) };
+                let status = if unknown {
+                    kind.unconfirmed().into()
+                } else {
+                    create_failure(&ctl, connection, kind.refused(), &error)
+                };
                 let _ = tx.send(AppMsg::Status(status));
                 if unknown && let Ok(view) = read_view(&ctl, connection, &session_id).await {
                     let _ = tx.send(AppMsg::View { connection, session_id, view: Some(view) });
@@ -1624,6 +1641,13 @@ impl App {
     }
 
     fn command(&mut self, command: Command, context: CommandContext, kind: KeyEventKind) -> Option<String> {
+        if self.hold_shell_command(command, context, kind) {
+            return None;
+        }
+        self.dispatch_command(command, context, kind)
+    }
+
+    fn dispatch_command(&mut self, command: Command, context: CommandContext, kind: KeyEventKind) -> Option<String> {
         if self.attachment.is_closed()
             && !matches!(
                 command,
@@ -1721,8 +1745,7 @@ impl App {
                 self.create_in_session(
                     context,
                     NewWindow::new(self.attachment.session(), session::shell_layout(None)),
-                    "Window not confirmed. Check the window list.",
-                    "Could not open a window. Check the session and try again.",
+                    ShellKind::Window,
                 );
                 return None;
             }
@@ -1794,10 +1817,14 @@ impl App {
                 return None;
             }
         };
-        if method.starts_with("session.focus_") {
-            self.supersede_pointer_focus();
+        if let Some(connection) = context.connection.filter(|&connection| self.accepts(connection)) {
+            if method.starts_with("session.focus_") {
+                self.supersede_pointer_focus();
+            }
+            self.call_on(connection, method, payload);
+        } else {
+            self.connection_changed();
         }
-        self.call(method, payload);
         None
     }
 
@@ -2160,6 +2187,7 @@ impl App {
                 | AppMsg::MouseMode(_)
                 | AppMsg::PaneResized { .. }
                 | AppMsg::SplitDone(_)
+                | AppMsg::ShellCreated(_)
                 | AppMsg::Ports(_)
         ) && let Some(reason) = self.drain_control(events)
         {
@@ -2212,6 +2240,7 @@ impl App {
             }
             AppMsg::PaneResized { connection, epoch, result } => self.pane_resized(connection, epoch, result),
             AppMsg::SplitDone(reply) => self.split_done(reply),
+            AppMsg::ShellCreated(reply) => self.shell_create_replied(reply),
             AppMsg::ProgramStatus { connection, block, read, sample } => {
                 if self.accepts(connection) {
                     self.dirty |= self.activity.sample(&block, read, sample);
@@ -2372,6 +2401,7 @@ impl App {
         self.display.layout_changed();
         self.clear_pending_resize();
         self.clear_pending_split();
+        self.discard_shell_create();
         self.forget_pointer_targets(|_| true);
         self.pointer_lost();
         self.clipboard.clear_view();
@@ -2512,6 +2542,7 @@ impl App {
         }
         self.clear_pending_resize();
         self.clear_pending_split();
+        self.discard_shell_create();
         self.display.on_control_lost();
         self.check_float();
         self.reset_navigation();
@@ -2525,6 +2556,7 @@ impl App {
         self.reset_navigation();
         if self.attachment.generation() != connection {
             self.clear_pending_split();
+            self.discard_shell_create();
             self.retire_active_forwards();
         }
         self.clean_retired_forwards();
@@ -2538,7 +2570,9 @@ impl App {
         let Some(recovery) = self.accept_control_back(connection, resumed) else { return };
         if matches!(&self.overlay, Some(Overlay::Sessions(picker)) if picker.connection != connection) {
             self.overlay = None;
-            self.connection_changed();
+            if self.status.as_deref() != Some(COMMANDS_NOT_RUN) {
+                self.connection_changed();
+            }
         }
         if let Some(Overlay::Activity(picker)) = &mut self.overlay {
             picker.restart(self.attachment.endpoint().to_owned(), self.attachment.session().to_owned());
@@ -2853,6 +2887,7 @@ impl App {
         let displayed = if self.attachment.is_closed() { connection } else { self.current_input_view() };
         self.display.frame_drawn(displayed, self.attachment.revision());
         self.finish_painted_split();
+        self.finish_painted_shell_create();
         self.clipboard.painted_block = focused.filter(|block| self.placement.panes().any(|(id, _)| id == block));
         self.cancel_ineligible_clipboard();
         if self.display.displayed().is_some()
@@ -3026,6 +3061,7 @@ impl App {
             matches!(
                 status,
                 CONNECTION_CHANGED
+                    | COMMANDS_NOT_RUN
                     | SESSION_CREATED_NOT_OPENED
                     | SESSION_NOT_OPENED
                     | ACTIVITY_NOT_OPENED
@@ -3053,6 +3089,8 @@ impl App {
             KEY_SESSION_NOT_REOPENED
         } else if status == KEY_NOT_SENT && !self.attachment.is_closed() && self.current_input_view().is_some() {
             KEY_INPUT_RESTORED
+        } else if status == COMMANDS_NOT_RUN && self.attachment.offline_reason().is_some() {
+            "Reconnecting. Commands not run."
         } else {
             status
         })
@@ -3093,7 +3131,8 @@ impl App {
             return StatusTabs::default();
         }
         let mut tabs = self.status_tabs(f.cols);
-        let priority = self.priority_notice();
+        let opening = self.opening_shell_notice();
+        let priority = opening.or_else(|| self.priority_notice());
         // A pending reconnect refusal and a failed reopen still need their recovery instructions.
         let paste_notice = paste_notice
             .filter(|_| !matches!(priority, Some(KEY_NOT_SENT | SESSION_NOT_REOPENED | KEY_SESSION_NOT_REOPENED)));
@@ -3242,6 +3281,8 @@ impl App {
         }
         let right = if let Some(notice) = notice.filter(|_| paste_notice.is_some()) {
             format!(" {notice} ")
+        } else if let Some(opening) = opening {
+            format!(" {opening} ")
         } else if self.copy_leader {
             " ^⇧space … [ copy mode ".to_owned()
         } else if self.prefix.is_some() {
@@ -3426,6 +3467,8 @@ fn listing_text(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod pending_create_tests;
 #[cfg(test)]
 mod shell_source_tests;
 #[cfg(test)]

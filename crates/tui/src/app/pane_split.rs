@@ -1,6 +1,6 @@
 use rex_core::session::create::{Direction, NewSplit, Side, is_create_unconfirmed};
 
-use super::{App, AppMsg, Command, CommandContext, SessionView, Value, create_failure, read_view, session};
+use super::{App, AppMsg, Command, CommandContext, SessionView, ShellKind, Value, create_failure, read_view, session};
 
 const SPLIT_PENDING: &str = "Waiting for Rex to confirm the split.";
 const SPLIT_UNCONFIRMED: &str = "Rex did not confirm the new pane. Check the tab.";
@@ -63,11 +63,16 @@ impl App {
         let from_terminal = self.is_terminal(&block);
         split.anchor_id = Some(block.clone());
         split.focus = Some(true);
+        let create = action.with(split);
+        if from_terminal {
+            self.start_shell_create(connection, block, ShellKind::Split, create);
+            return;
+        }
         self.reset_navigation();
         self.split_pending = Some(Pending { epoch, revision: None });
         let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
         self.tasks.spawn(async move {
-            let outcome = match action.with(split).shell_beside(from_terminal.then_some(block.as_str()), None).await {
+            let outcome = match create.shell_beside(None, None).await {
                 Ok(created) => {
                     if let Some(revision) = created.revision.filter(|&rev| rev > revision) {
                         Ok(Confirmed { revision, view: None })

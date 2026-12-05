@@ -500,6 +500,9 @@ impl App {
                 json!({"session_id": self.attachment.session(), "window_id": window}),
             );
         } else {
+            if self.accepts(self.attachment.generation()) {
+                self.shell_creates.follow_pointer_focus();
+            }
             self.call("session.focus_window", json!({"session_id": self.attachment.session(), "window_id": window}));
         }
     }
@@ -514,6 +517,8 @@ impl App {
             self.dirty = true;
             return;
         }
+        // A deliberate focus change takes over input routing, not the create's directory lookup.
+        self.shell_creates.follow_pointer_focus();
         self.reset_navigation();
         let id = self.pointer.next_id();
         self.pointer.focus_id = id;
@@ -567,7 +572,7 @@ impl App {
         self.follow_focused();
         let Some(block) = self.terminal_input_block() else { return };
         let bracketed = self.terminals.pane(&block).is_some_and(rex_core::pane::Pane::bracketed_paste);
-        let pending = self.pending_pointer_focus().is_some();
+        let pending = self.shell_creates.source().is_none() && self.pending_pointer_focus().is_some();
         if pending {
             let pastes = self.pointer.focus.values().flat_map(|focus| &focus.pastes);
             if pastes.clone().count() >= MAX_PENDING
