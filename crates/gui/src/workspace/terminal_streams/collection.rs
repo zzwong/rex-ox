@@ -1,4 +1,4 @@
-//! The window's terminal inbox, installed followers, mirrors and errors.
+//! The window's terminal inbox, installed followers, mirrors, errors and resize candidates.
 //!
 //! The inbox is the queue the window's data pump reads. Its generation changes
 //! only when the window starts a new inbox, after a fresh server client or a
@@ -7,7 +7,10 @@
 //! still holds its old follower's output, so neither the block ID nor the
 //! generation alone says whether a message is current.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use rex_core::{pane::Pane, stream::DataMsg};
 use serde_json::Value;
@@ -18,6 +21,23 @@ use crate::{
     term::{PresentedTerm, Term},
     workspace::connection_receipt::StreamBinding,
 };
+
+/// A size must hold this long so a pane that animates or a window being
+/// dragged larger reflows once.
+pub(in crate::workspace) const RESIZE_SETTLE: Duration = Duration::from_millis(90);
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub(super) enum SizeDecision {
+    Wait,
+    RedrawAfter(Duration),
+    Send,
+}
+
+struct SizeCandidate {
+    grid: (u16, u16),
+    since: Instant,
+}
 
 /// The generation of a new inbox and the receiver the window's pump reads.
 pub(in crate::workspace) type Inbox = (u64, mpsc::UnboundedReceiver<StreamData>);
@@ -30,6 +50,8 @@ pub(crate) struct TerminalStreams {
     /// can outlive its follower while the window reattaches.
     terms: HashMap<String, Term>,
     term_errors: HashMap<String, String>,
+    // A candidate may outlive a mirror, but cannot size a pane without one.
+    settling: HashMap<String, SizeCandidate>,
     /// Blocks the server closed, which must not get a new follower from a
     /// frame drawn before the view without them arrives. Kept apart from
     /// `streams` because these blocks have no follower.
@@ -97,6 +119,7 @@ impl TerminalStreams {
             streams: HashMap::new(),
             terms: HashMap::new(),
             term_errors: HashMap::new(),
+            settling: HashMap::new(),
             closed: HashSet::new(),
             generation: 0,
             inbox,
@@ -139,11 +162,12 @@ impl TerminalStreams {
         match pane {
             Ok(pane) => {
                 self.term_errors.remove(&block);
-                let requested = self.get(&block).and_then(|old| old.requested);
                 let mut term = Term::new(pane);
                 term.set_theme(theme);
-                // A fresh snapshot is still of the same PTY at the requested size.
-                term.requested = requested;
+                // A fresh snapshot still follows the same PTY.
+                if let Some(grid) = self.get(&block).and_then(Term::requested_grid) {
+                    term.record_size_request(grid);
+                }
                 Some(PreparedOpen { block, term })
             }
             Err(err) => {
@@ -190,16 +214,78 @@ impl TerminalStreams {
         }
     }
 
-    pub(super) fn mark_requested(&mut self, block: &str, grid: (u16, u16)) {
+    pub(super) fn has_unsized_mirror(&self, block: &str) -> bool {
+        self.get(block).is_some_and(|t| t.requested_grid().is_none())
+    }
+
+    pub(in crate::workspace) fn has_ready_sized_mirror(&self, block: &str) -> bool {
+        self.get(block).is_some_and(|t| t.pane.ready() && t.requested_grid().is_some())
+    }
+
+    /// Only check ownership for a same-grid reclaim, and only sample the
+    /// redraw clock if the offer still needs to settle after that check.
+    pub(super) fn consider_size(
+        &mut self,
+        block: &str,
+        grid: (u16, u16),
+        immediate: bool,
+        now: impl FnOnce() -> Instant,
+        needs_claim: impl FnOnce() -> bool,
+    ) -> SizeDecision {
+        if grid.0 == 0 || grid.1 == 0 {
+            self.cancel_size_candidate(block);
+            return SizeDecision::Wait;
+        }
+        let Some(term) = self.get(block) else { return SizeDecision::Wait };
+        if term.requested_grid() == Some(grid) && !needs_claim() {
+            self.cancel_size_candidate(block);
+            return SizeDecision::Wait;
+        }
+        if !immediate {
+            let now = now();
+            match self.settling.get(block) {
+                Some(candidate) if candidate.grid == grid => {
+                    if now.duration_since(candidate.since) < RESIZE_SETTLE {
+                        return SizeDecision::Wait;
+                    }
+                }
+                _ => {
+                    self.settling.insert(block.to_owned(), SizeCandidate { grid, since: now });
+                    return SizeDecision::RedrawAfter(RESIZE_SETTLE);
+                }
+            }
+        }
+        self.cancel_size_candidate(block);
+        SizeDecision::Send
+    }
+
+    /// A send decision alone isn't a request: the root must still have live control.
+    pub(super) fn record_size_request(&mut self, block: &str, grid: (u16, u16)) {
         if let Some(term) = self.terms.get_mut(block) {
-            term.requested = Some(grid);
+            term.record_size_request(grid);
         }
     }
 
     pub(in crate::workspace) fn reset_requested(&mut self) {
         for term in self.terms.values_mut() {
-            term.requested = None;
+            term.forget_size_request();
         }
+    }
+
+    pub(in crate::workspace) fn has_size_candidates(&self) -> bool {
+        !self.settling.is_empty()
+    }
+
+    pub(in crate::workspace) fn cancel_size_candidate(&mut self, block: &str) {
+        self.settling.remove(block);
+    }
+
+    pub(in crate::workspace) fn retain_size_candidates(&mut self, alive: &HashSet<&str>) {
+        self.settling.retain(|block, _| alive.contains(block.as_str()));
+    }
+
+    pub(in crate::workspace) fn clear_size_candidates(&mut self) {
+        self.settling.clear();
     }
 
     #[cfg(any(test, feature = "terminal-a11y-viewport-lab"))]
@@ -388,7 +474,15 @@ impl TerminalStreams {
 
     pub(in crate::workspace) fn install_sized_fixture(&mut self, block: &str, pane: Pane, requested: (u16, u16)) {
         self.install_fixture(block, pane);
-        self.mark_requested(block, requested);
+        self.record_size_request(block, requested);
+    }
+
+    pub(in crate::workspace) fn pending_grid(&self, block: &str) -> Option<(u16, u16)> {
+        self.settling.get(block).map(|candidate| candidate.grid)
+    }
+
+    pub(in crate::workspace) fn pending_size_candidates(&self) -> HashMap<String, ((u16, u16), Instant)> {
+        self.settling.iter().map(|(block, candidate)| (block.clone(), (candidate.grid, candidate.since))).collect()
     }
 
     /// Lets a fixture change the local encoder before workspace recovery sees it.
@@ -404,13 +498,17 @@ impl TerminalStreams {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, collections::HashSet};
+    use std::{
+        cell::Cell,
+        collections::HashSet,
+        time::{Duration, Instant},
+    };
 
     use rex_core::{pane::Pane, stream::DataMsg};
     use serde_json::Value;
     use tokio::sync::{mpsc, watch};
 
-    use super::{Follower, Started, StreamBinding, StreamData, TerminalStreams};
+    use super::{Follower, RESIZE_SETTLE, SizeDecision, Started, StreamBinding, StreamData, TerminalStreams};
 
     type Sink = Box<dyn Fn(DataMsg) -> Option<()>>;
 
@@ -532,13 +630,93 @@ mod tests {
     }
 
     #[test]
+    fn a_size_candidate_is_not_a_request() {
+        use SizeDecision::{RedrawAfter, Send, Wait};
+        let (mut streams, _) = TerminalStreams::new();
+        let block = "pane";
+        let sent = (80, 24);
+        let a = (84, 24);
+        let b = (83, 25);
+        let t = Instant::now();
+        let early = RESIZE_SETTLE - Duration::from_millis(1);
+        let changed_at = t + early;
+        let settled_at = changed_at + RESIZE_SETTLE;
+        let redraw = RedrawAfter(RESIZE_SETTLE);
+        let no_claim = || false;
+        let no_clock = || panic!("do not sample the clock unless the offer needs to settle");
+        streams.install_sized_fixture(block, Pane::new(0).unwrap(), sent);
+
+        assert_eq!(streams.consider_size(block, a, false, || t, no_claim), redraw);
+        assert_eq!(streams.consider_size(block, b, false, || changed_at, no_claim), redraw);
+        assert_eq!(streams.consider_size(block, b, false, || changed_at + early, no_claim), Wait);
+        assert_eq!(streams.get(block).unwrap().requested_grid(), Some(sent));
+        assert_eq!(streams.consider_size(block, b, false, || settled_at, no_claim), Send);
+        assert_eq!(streams.pending_grid(block), None);
+        assert_eq!(streams.get(block).unwrap().requested_grid(), Some(sent), "control may not be up");
+        assert_eq!(streams.consider_size(block, b, false, || settled_at, no_claim), redraw);
+        assert_eq!(streams.consider_size(block, b, true, no_clock, no_claim), Send);
+        streams.record_size_request(block, b);
+        assert_eq!(streams.consider_size(block, b, false, no_clock, no_claim), Wait);
+        assert_eq!(streams.pending_grid(block), None);
+
+        assert_eq!(streams.consider_size(block, a, false, || settled_at, no_claim), redraw);
+        assert_eq!(streams.consider_size(block, b, false, no_clock, no_claim), Wait);
+        assert_eq!(streams.pending_grid(block), None);
+        assert_eq!(streams.consider_size(block, b, false, || settled_at, || true), redraw, "same grid can still claim");
+        assert_eq!(streams.consider_size(block, (0, b.1), false, no_clock, no_claim), Wait);
+        assert_eq!(streams.pending_grid(block), None);
+        assert_eq!(streams.consider_size(block, b, false, || settled_at, || true), redraw);
+    }
+
+    #[test]
+    fn a_same_grid_reclaim_can_settle_during_the_claim_check() {
+        let (mut streams, _) = TerminalStreams::new();
+        let block = "pane";
+        let grid = (84, 24);
+        let start = Instant::now();
+        streams.install_sized_fixture(block, Pane::new(0).unwrap(), grid);
+        assert_eq!(
+            streams.consider_size(block, grid, false, || start, || true),
+            SizeDecision::RedrawAfter(RESIZE_SETTLE)
+        );
+
+        let deadline = start + RESIZE_SETTLE;
+        let clock = std::cell::Cell::new(deadline - Duration::from_millis(1));
+        let needs_claim = || {
+            clock.set(deadline);
+            true
+        };
+        assert_eq!(streams.consider_size(block, grid, false, || clock.get(), needs_claim), SizeDecision::Send);
+        assert_eq!(streams.pending_grid(block), None);
+    }
+
+    #[test]
+    fn nonzero_offers_without_a_mirror_leave_an_existing_candidate_alone() {
+        let (mut streams, _) = TerminalStreams::new();
+        let block = "pane";
+        let grid = (84, 24);
+        let t = Instant::now();
+        let no_claim = || panic!("do not consult ownership without a matching request");
+        let no_clock = || panic!("do not sample the clock without a mirror");
+        streams.install_fixture(block, Pane::new(0).unwrap());
+        assert_eq!(streams.consider_size(block, grid, false, || t, no_claim), SizeDecision::RedrawAfter(RESIZE_SETTLE));
+        streams.disconnect_here();
+        assert!(!streams.contains(block));
+        assert_eq!(streams.pending_grid(block), Some(grid));
+        assert_eq!(streams.consider_size(block, (82, 24), false, no_clock, no_claim), SizeDecision::Wait);
+        assert_eq!(streams.pending_grid(block), Some(grid));
+        assert_eq!(streams.consider_size(block, (82, 0), false, no_clock, no_claim), SizeDecision::Wait);
+        assert_eq!(streams.pending_grid(block), None);
+    }
+
+    #[test]
     fn open_failure_keeps_the_old_mirror_and_only_a_recorded_rejection_outlives_close() {
         let (mut streams, _) = TerminalStreams::new();
         let block = "pane";
         let theme = &Value::Null;
         let open = streams.prepare_open(block.into(), 1, theme).unwrap();
         streams.install_open(open);
-        streams.mark_requested(block, (90, 32));
+        streams.record_size_request(block, (90, 32));
         streams.feed_chunk(block, b"not a snapshot");
         let snapshot_error = streams.error(block).unwrap().to_owned();
         assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
@@ -550,7 +728,7 @@ mod tests {
         assert_eq!(streams.error(block), Some("allocation failed"));
         let old = streams.get(block).unwrap();
         assert_eq!(old.pane.error.as_deref(), Some(snapshot_error.as_str()));
-        assert_eq!(old.requested, Some((90, 32)));
+        assert_eq!(old.requested_grid(), Some((90, 32)));
         streams.feed_chunk(block, b"still corrupt");
         assert_eq!(streams.error(block), Some("allocation failed"));
         streams.ended(block.into(), "stream ended".into());
@@ -561,7 +739,7 @@ mod tests {
         assert_eq!(streams.get(block).unwrap().pane.error.as_deref(), Some(snapshot_error.as_str()));
         streams.install_open(ready_to_install);
         let new = streams.get(block).unwrap();
-        assert_eq!(new.requested, Some((90, 32)));
+        assert_eq!(new.requested_grid(), Some((90, 32)));
         assert!(new.pane.error.is_none());
     }
 

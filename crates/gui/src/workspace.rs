@@ -513,8 +513,6 @@ pub struct Workspace {
     pub shine: Option<Shine>,
     pub chip: Option<Chip>,
     pub toast: Option<Toast>,
-    /// Pending resize requests per block, sent once a size holds still.
-    pub settling: HashMap<String, ((u16, u16), Instant)>,
     pane_sizing: session::PaneSizing,
     pub link_pulse: Instant,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
@@ -1200,7 +1198,6 @@ impl Workspace {
             shine: None,
             chip: None,
             toast: None,
-            settling: HashMap::new(),
             pane_sizing: Default::default(),
             link_pulse: Instant::now(),
             sidebar_swipe: Default::default(),
@@ -2228,7 +2225,7 @@ impl Workspace {
                     self.retire_pane_gestures(|block| block == b);
                     self.terminals.retire_follower(b);
                     self.theme_delivery.forget(b);
-                    self.settling.remove(b);
+                    self.terminals.cancel_size_candidate(b);
                 }
             }
             _ => {}
@@ -2570,7 +2567,7 @@ impl Workspace {
         self.retire_pane_gestures(|b| !alive.contains(b));
         self.terminals.retain_in_view(&alive);
         self.theme_delivery.retain(&alive);
-        self.settling.retain(|b, _| alive.contains(b.as_str()));
+        self.terminals.retain_size_candidates(&alive);
         for block in &terminals {
             self.ensure_stream(block);
         }
@@ -2802,7 +2799,7 @@ impl Workspace {
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
         self.leader = None;
-        self.settling.clear();
+        self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
         self.armed_close = None;
         self.displayed.reset_switch_admission();

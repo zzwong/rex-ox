@@ -138,8 +138,8 @@ pub struct Frame {
 pub struct Term {
     pub pane: Pane,
     pub frame: Frame,
-    /// The size last asked of the server, so it's asked once per change.
-    pub requested: Option<(u16, u16)>,
+    /// The last grid requested by this client, not the grid Rex applied.
+    requested: Option<(u16, u16)>,
     /// Smooth Terminal Resizing's copy of this pane, which belongs to this
     /// stream: a replaced stream starts without one.
     pub resize_preview: crate::resize_preview::ResizePreview,
@@ -303,6 +303,18 @@ impl Term {
             #[cfg(feature = "terminal-a11y-lab")]
             a11y_cursor: None,
         }
+    }
+
+    pub(crate) fn requested_grid(&self) -> Option<(u16, u16)> {
+        self.requested
+    }
+
+    pub(crate) fn record_size_request(&mut self, grid: (u16, u16)) {
+        self.requested = Some(grid);
+    }
+
+    pub(crate) fn forget_size_request(&mut self) {
+        self.requested = None;
     }
 
     /// Sets this client's local colors, in the `set_theme` arguments' form.

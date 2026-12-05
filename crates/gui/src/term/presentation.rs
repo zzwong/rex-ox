@@ -80,7 +80,7 @@ impl PresentedTerm<'_> {
     }
 
     pub fn scroll_page(&mut self, up: bool) {
-        let page = self.0.requested.map_or(24, |(_, rows)| rows.max(2) as isize - 1);
+        let page = self.0.requested_grid().map_or(24, |(_, rows)| rows.max(2) as isize - 1);
         self.scroll_rows(if up { -page } else { page });
     }
 

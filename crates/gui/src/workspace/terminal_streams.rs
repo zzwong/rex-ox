@@ -1,7 +1,4 @@
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::Context;
 use rex_core::{
@@ -15,10 +12,11 @@ use super::{Msg, SurfaceKey, Workspace, connection_receipt::StreamBinding, prese
 
 mod collection;
 pub use collection::FollowerHandle;
-use collection::Started;
+pub(super) use collection::RESIZE_SETTLE;
 pub(crate) use collection::TerminalStreams;
 #[cfg(test)]
 pub(super) use collection::TestFollower;
+use collection::{SizeDecision, Started};
 
 /// Names one follower of a block. A block can leave the view and come back
 /// with the same ID while the inbox still holds its old follower's output, so
@@ -56,10 +54,6 @@ fn block_of(message: &DataMsg) -> &str {
         DataMsg::Open { block, .. } | DataMsg::Chunk { block, .. } | DataMsg::Closed { block, .. } => block,
     }
 }
-
-/// A size must hold this long before it's asked of the server, so a pane
-/// that animates or a window being dragged larger reflows once.
-pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(90);
 
 impl Workspace {
     pub(super) fn repair_closed_stream(&mut self, block: String, stream: FollowerHandle) {
@@ -228,7 +222,7 @@ impl Workspace {
         self.clock.elapsed() >= RESIZE_SETTLE
             && self.surface.drag.is_none()
             && !self.font_moving
-            && self.terminals.get(block).is_some_and(|t| t.requested.is_none())
+            && self.terminals.has_unsized_mirror(block)
     }
 
     /// Asks the server for a block's size immediately (when `immediate` is set)
@@ -242,54 +236,43 @@ impl Workspace {
         immediate: bool,
         cx: &mut Context<Self>,
     ) {
-        if cols == 0 || rows == 0 {
-            self.settling.remove(block);
-            return;
-        }
-        let Some(term) = self.terminals.get(block) else { return };
+        let grid = (cols, rows);
         let connection = self.last_direct_epoch();
-        let session = self.shown_id().to_owned();
         let view = self.displayed.snapshot();
-        if term.requested == Some((cols, rows)) {
-            let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(connection));
-            if !self.pane_sizing.needs_claim(client.as_deref(), view, block) {
-                self.settling.remove(block);
+        match self.terminals.consider_size(
+            block,
+            grid,
+            immediate,
+            // Use the same clock as the redraw timer, including in tests.
+            || cx.background_executor().now(),
+            || {
+                let client = self.control_state.installed().and_then(|ctl| ctl.client_on_connection(connection));
+                self.pane_sizing.needs_claim(client.as_deref(), view, block)
+            },
+        ) {
+            SizeDecision::Wait => return,
+            SizeDecision::RedrawAfter(delay) => {
+                // The next layout supplies the grid and cell pixels, not the timer.
+                let key = self.surface.key;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = key.update(&this, cx, |_, cx| cx.notify());
+                })
+                .detach();
                 return;
             }
+            SizeDecision::Send => {}
         }
-        if !immediate {
-            // Use the same clock as the redraw timer, including in tests.
-            let now = cx.background_executor().now();
-            match self.settling.get(block) {
-                Some((size, since)) if *size == (cols, rows) => {
-                    if now.duration_since(*since) < RESIZE_SETTLE {
-                        return;
-                    }
-                }
-                _ => {
-                    self.settling.insert(block.to_owned(), ((cols, rows), now));
-                    let key = self.surface.key;
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(RESIZE_SETTLE).await;
-                        let _ = key.update(&this, cx, |_, cx| cx.notify());
-                    })
-                    .detach();
-                    return;
-                }
-            }
-        }
-        self.settling.remove(block);
-        if !self.current_control(connection)
-            || self.was_destroyed()
-            || self.announced_after(&session, self.view_floor())
+        let session = self.displayed.shown_id();
+        if !self.current_control(connection) || self.was_destroyed() || self.announced_after(session, self.view_floor())
         {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
-        self.terminals.mark_requested(block, (cols, rows));
+        self.terminals.record_size_request(block, grid);
         let args = json!({"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1});
-        if let Some(reconcile) = self.pane_sizing.resize(&ctl, connection, view, &session, block, args) {
-            let (tx, session, control_id) = (self.msg_tx.clone(), session, self.incarnation());
+        if let Some(reconcile) = self.pane_sizing.resize(&ctl, connection, view, session, block, args) {
+            let (tx, session, control_id) = (self.msg_tx.clone(), session.to_owned(), self.incarnation());
             self.rt.spawn(async move {
                 if let Some(view) = reconcile.await {
                     let _ = tx.send(Msg::View { control_id, connection, session, view });

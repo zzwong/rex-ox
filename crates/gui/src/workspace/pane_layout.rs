@@ -66,7 +66,7 @@ impl Workspace {
     }
 
     pub(crate) fn retire_lent_size_candidates(&mut self) {
-        if self.settling.is_empty() || !self.presenters.has_assignments() {
+        if !self.terminals.has_size_candidates() || !self.presenters.has_assignments() {
             return;
         }
         let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
@@ -74,7 +74,7 @@ impl Workspace {
         for tab in view.windows().filter_map(|w| w.id()) {
             for (_, block, _) in self.presenters.lent_layer_windows(&identity, view, tab) {
                 // A recalled pane must settle again even if it returns at the same size.
-                self.settling.remove(block);
+                self.terminals.cancel_size_candidate(block);
             }
         }
     }

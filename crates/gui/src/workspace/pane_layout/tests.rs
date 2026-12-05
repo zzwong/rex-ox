@@ -91,8 +91,8 @@ fn the_main_stage_removes_only_the_lent_float() {
         let before = ws.surface.placement.clone();
         let point = before.bounds_of("far").unwrap().center();
         assert_eq!(ws.pane_under(point), Some("far"));
-        let mut expected_sizes = ws.settling.clone();
-        assert!(expected_sizes.remove("far").is_some());
+        let mut expected_sizes = ws.terminals.pending_size_candidates();
+        assert!(expected_sizes.remove("far").is_some(), "the main stage normally sizes the float");
         assert_eq!(expected_sizes.len(), 3);
 
         handle
@@ -107,7 +107,7 @@ fn the_main_stage_removes_only_the_lent_float() {
         assert_eq!(ws.pane_under(point), Some("right"));
         assert!(ws.surface.ghosts.is_empty());
         assert!(!ws.surface.painted_grids.contains_key("far"));
-        assert_eq!(ws.settling, expected_sizes);
+        assert_eq!(ws.terminals.pending_size_candidates(), expected_sizes);
         let mut expected = before;
         expected.panes.retain(|(block, _)| block != "far");
         expected.floats.retain(|float| float.layer != "lent");
@@ -382,7 +382,7 @@ fn interleaved_stages_keep_their_geometry_hits_and_textures() {
                 assert_eq!(ws.pane_under(hit), Some("right"));
                 assert!(!ws.surface.painted_grids.contains_key("far"));
                 assert!(!ws.surface.images.contains_key("far"));
-                assert!(!ws.settling.contains_key("far"));
+                assert!(ws.terminals.pending_grid("far").is_none());
                 assert_eq!(ws.surface.placement.dividers, original.dividers);
                 for block in ["left", "right", "near"] {
                     assert_eq!(ws.surface.placement.bounds_of(block), original.bounds_of(block));

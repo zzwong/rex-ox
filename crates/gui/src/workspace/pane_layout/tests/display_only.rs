@@ -81,7 +81,7 @@ fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
                 })
                 .unwrap();
             draw(main, cx);
-            let expected = workspace.read(cx).settling.clone();
+            let expected = workspace.read(cx).terminals.pending_size_candidates();
             assert_eq!(expected.len(), 4);
             let assert_quiet = |peer: &mut crate::workspace::tests::TestPeer| {
                 rt.block_on(async {
@@ -101,7 +101,7 @@ fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
                 })
                 .unwrap();
             draw_second(second, cx);
-            let after_ordinary = workspace.read(cx).settling.clone();
+            let after_ordinary = workspace.read(cx).terminals.pending_size_candidates();
             second
                 .update(cx, |_, window, cx| {
                     window.toggle_fullscreen();
@@ -114,9 +114,13 @@ fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
             assert_quiet(&mut peer);
             workspace.update(cx, |ws, _| {
                 assert_eq!(after_ordinary, expected, "ordinary parked resize replaced Main's candidates");
-                assert_eq!(ws.settling, expected, "discrete parked resize removed Main's candidates");
+                assert_eq!(
+                    ws.terminals.pending_size_candidates(),
+                    expected,
+                    "discrete parked resize removed Main's candidates"
+                );
                 for block in expected.keys() {
-                    assert_eq!(ws.terminals.get(block).unwrap().requested, Some((20, 4)));
+                    assert_eq!(ws.terminals.get(block).unwrap().requested_grid(), Some((20, 4)));
                 }
                 let main_area = ws.surface.stage_area;
                 ws.with_surface(key, |ws| {

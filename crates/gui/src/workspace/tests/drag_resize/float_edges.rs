@@ -463,7 +463,8 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
             let initial = ws.painted_bounds("front-top").unwrap();
-            let (cols, rows) = ws.terminals.get("front-top").unwrap().requested.expect("initial draw sized the mirror");
+            let (cols, rows) =
+                ws.terminals.get("front-top").unwrap().requested_grid().expect("initial draw sized the mirror");
             rt.block_on(async {
                 let take = request(
                     &mut peer,
@@ -485,7 +486,7 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
             assert_ne!(ws.painted_bounds("front-top"), Some(initial));
-            assert!(!ws.settling.contains_key("front-top"), "held header drag scheduled a PTY resize");
+            assert_eq!(ws.terminals.pending_grid("front-top"), None, "held header drag scheduled a PTY resize");
             let queued_while_held = rx.try_recv().ok();
 
             dispatch_key(workspace, cx, Keystroke::parse("escape").unwrap());
@@ -493,7 +494,7 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
             let ws = workspace.read(cx).unwrap();
             assert!(ws.surface.drag.is_none(), "Escape left the drag captured");
             assert_eq!(ws.painted_bounds("front-top"), Some(initial));
-            assert!(!ws.settling.contains_key("front-top"), "Escape scheduled a PTY resize");
+            assert_eq!(ws.terminals.pending_grid("front-top"), None, "Escape scheduled a PTY resize");
             assert!(queued_while_held.is_none(), "held header drag sent bounds");
             let later = outside + point(px(0.0), px(40.0));
             input(workspace, cx, [motion(later, Some(MouseButton::Left)), up(later)]);
@@ -501,7 +502,7 @@ fn escape_restores_the_float_header_without_sending_input_or_geometry() {
             let ws = workspace.read(cx).unwrap();
             assert_eq!(ws.painted_bounds("front-top"), Some(initial));
             assert!(rx.try_recv().is_err(), "late release sent bounds");
-            assert!(!ws.settling.contains_key("front-top"), "cancelled header drag scheduled a PTY resize");
+            assert_eq!(ws.terminals.pending_grid("front-top"), None, "cancelled header drag scheduled a PTY resize");
             assert!(ws.test_writes.take().is_empty());
 
             // No gesture input, resize or ownership request should precede the next normal key.

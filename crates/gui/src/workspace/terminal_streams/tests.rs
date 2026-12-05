@@ -144,7 +144,7 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                     }
                 });
                 if pane == "b1" {
-                    assert_eq!(ws.terminals.get("b2").unwrap().requested, Some((80, 24)));
+                    assert_eq!(ws.terminals.get("b2").unwrap().requested_grid(), Some((80, 24)));
                     view["revision"] = json!(3);
                     view["active_window_id"] = json!("two");
                     ws.on_view(view.clone());
@@ -538,18 +538,21 @@ fn fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error() {
     with_test_native_input_workspace(module_path!(), name, |workspace, window| {
         let (rt, listener, mut peer) = workspace.update(window, |ws, _, _| bootstrap_test_terminal_peer(ws)).unwrap();
         for resumed in [true, false] {
-            let (ctl, stamp, generation) = workspace
-                .update(window, |ws, _, _| {
+            let (ctl, stamp, generation, install) = workspace
+                .update(window, |ws, _, cx| {
                     let from = ws.terminals.install_test_follower("b1");
                     let mut pane = Pane::new(1).unwrap();
                     pane.feed(&test_terminal_snapshot(20, 3, b"kept mirror"));
                     ws.terminals.install_sized_fixture("b1", pane, (20, 3));
                     deliver(ws, &from, DataMsg::Closed { block: "b1".into(), why: "fixture ended".into() });
                     ws.terminals.control_closed("gone");
+                    ws.want_size("b1", 40, 10, (8, 16), false, cx);
+                    assert_eq!(ws.terminals.pending_grid("b1"), Some((40, 10)));
                     (
                         ws.installed_control().unwrap().clone(),
                         ws.terminals.get("b1").unwrap().view_stamp().unwrap(),
                         inbox(ws),
+                        from.install(),
                     )
                 })
                 .unwrap();
@@ -559,11 +562,15 @@ fn fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error() {
                 .update(window, |ws, window, cx| {
                     ws.on_event(rex_core::control::Event::Back { connection: ctl.connection(), resumed }, window, cx);
                     assert_eq!(inbox(ws), generation + u64::from(!resumed));
-                    assert_eq!(follows(ws, "b1"), resumed);
+                    assert_eq!(installed(ws), usize::from(resumed));
+                    if resumed {
+                        assert_eq!(ws.terminals.test_follower("b1").install(), install);
+                    }
+                    assert_eq!(ws.terminals.pending_grid("b1"), Some((40, 10)));
                     assert_eq!(suppressed(ws, "gone"), resumed);
                     assert_eq!(ws.term_error("b1"), resumed.then_some("fixture ended"));
                     assert!(stamp.same_screen_geometry(ws.terminals.get("b1").unwrap().view_stamp().unwrap()));
-                    assert_eq!(ws.terminals.get("b1").unwrap().requested, None);
+                    assert_eq!(ws.terminals.get("b1").unwrap().requested_grid(), None);
                 })
                 .unwrap();
         }
