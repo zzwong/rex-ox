@@ -13,13 +13,17 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+use crate::input::StartupInput;
+
 use super::{answered, color_query, kitty_keyboard, parse_theme};
 
 const SYNC_QUERY: &str = "\x1b[?2026$p";
 /// How long to wait for the host terminal to answer. Over SSH the replies
 /// take a round trip.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
-const MAX_STARTUP_REPLY_BYTES: usize = 64 * 1024;
+// A multiplexer can answer device attributes itself and relay colors later.
+const COLOR_REPLY_GRACE: Duration = Duration::from_millis(100);
+const MAX_STARTUP_BYTES: usize = 64 * 1024;
 
 // Each completed write has its own inverse, including each mouse protocol.
 const MODES: &[(&[u8], &[u8])] = &[
@@ -48,6 +52,7 @@ pub struct HostCapabilities {
     pub synchronized: bool,
     pub key_events: bool,
     pub rich_output: bool,
+    pub typeahead: StartupInput,
 }
 
 impl HostTerminal {
@@ -99,7 +104,7 @@ impl HostTerminal {
         let mut terminal = self.state.lock().unwrap();
         ensure!(terminal.foreground()?, "the host terminal is in the background");
         terminal.raw().context("setting the host terminal to raw mode")?;
-        let replies = terminal.query().context("querying the host terminal")?;
+        let (replies, typeahead) = terminal.query().context("querying the host terminal")?;
         let key_events = kitty_keyboard(&replies);
         terminal.install(key_events, |mut out, bytes| out.write_all(bytes)).context("setting host terminal modes")?;
         terminal.synchronized = supports_synchronized_output(&replies);
@@ -108,6 +113,7 @@ impl HostTerminal {
             synchronized: terminal.synchronized,
             key_events,
             rich_output: terminal.rich_output,
+            typeahead,
         })
     }
 
@@ -227,19 +233,24 @@ impl Terminal {
         }
     }
 
-    fn query(&self) -> io::Result<Vec<u8>> {
+    fn query(&self) -> io::Result<(Vec<u8>, StartupInput)> {
         let query = format!("\x1b[?u{SYNC_QUERY}{}", color_query());
         (&self.output).write_all(query.as_bytes())?;
 
-        // The input reader is stopped, so no other reader can consume a reply.
-        let deadline = Instant::now() + QUERY_TIMEOUT;
+        // The input reader is stopped. Keep anything but complete query replies
+        // for that reader, including a key or paste split across the handoff.
+        let mut deadline = Instant::now() + QUERY_TIMEOUT;
+        let mut attributes = false;
+        let mut background = false;
         let mut replies = Vec::new();
-        while replies.len() < MAX_STARTUP_REPLY_BYTES
-            && !answered(&replies)
-            && ready(&self.input, libc::POLLIN, deadline)?
-        {
+        let mut input = StartupInput::new(deadline);
+        let mut remaining = MAX_STARTUP_BYTES;
+        loop {
             let mut buf = [0; 1024];
-            let limit = buf.len().min(MAX_STARTUP_REPLY_BYTES - replies.len());
+            let limit = buf.len().min(remaining);
+            if limit == 0 || !ready(&self.input, libc::POLLIN, deadline)? {
+                break;
+            }
             let n = match (&self.input).read(&mut buf[..limit]) {
                 Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
                 result => result?,
@@ -247,9 +258,37 @@ impl Terminal {
             if n == 0 {
                 break;
             }
-            replies.extend_from_slice(&buf[..n]);
+            remaining -= n;
+            let at = Instant::now();
+            input.push(&buf[..n], at, |frame| {
+                let is_da = frame.starts_with(b"\x1b[?") && answered(frame);
+                if is_da && !attributes {
+                    attributes = true;
+                    deadline = deadline.min(at + COLOR_REPLY_GRACE);
+                }
+                let reply = is_da || startup_reply(frame);
+                if reply {
+                    background |= frame.starts_with(b"\x1b]11;");
+                    replies.extend_from_slice(frame);
+                }
+                reply
+            });
+            if attributes && background {
+                break;
+            }
         }
-        Ok(replies)
+        Ok((replies, input))
+    }
+}
+
+fn startup_reply(frame: &[u8]) -> bool {
+    match frame {
+        [0x1b, b'[', b'?', ..] => {
+            kitty_keyboard(frame)
+                || matches!(frame, [0x1b, b'[', b'?', b'2', b'0', b'2', b'6', b';', b'0'..=b'4', b'$', b'y'])
+        }
+        [0x1b, b']', ..] => parse_theme(frame).is_some(),
+        _ => false,
     }
 }
 
@@ -396,6 +435,48 @@ mod tests {
             wire,
             b"\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?100\x18\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?1049l\x1b[0 q\x1b[?25h"
         );
+    }
+
+    #[test]
+    fn startup_keeps_a_background_reply_after_device_attributes() {
+        let (mut master, slave) = pty();
+        let mut terminal = Terminal {
+            input: slave.try_clone().unwrap(),
+            output: slave,
+            original: None,
+            installed: 0,
+            synchronized: false,
+            rich_output: false,
+        };
+        terminal.raw().unwrap();
+        let paste = b"\x1b[200~\x1b[?0u\x1b]11;rgb:f/f/f\x07\x1b[201~";
+        let invalid = b"\x1b]11;not-a-color\x07";
+        let host = std::thread::spawn(move || {
+            let mut query = vec![0; format!("\x1b[?u{SYNC_QUERY}{}", color_query()).len()];
+            master.read_exact(&mut query).unwrap();
+            assert!(query.ends_with(b"\x1b[c"));
+            master.write_all(paste).unwrap();
+            master.write_all(b"\x1b[?1;2c").unwrap();
+            master.write_all(invalid).unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+            master.write_all(b"\x1b]11;rgb:2525/2929/3232\x1b\\").unwrap();
+            master
+        });
+        let start = Instant::now();
+        let (replies, typeahead) = terminal.query().unwrap();
+        let wait = start.elapsed();
+        use crate::input::{Input, InputTarget};
+        use crossterm::event::Event;
+
+        let (_, events) = typeahead.into_reader(0, InputTarget::default());
+        assert_eq!(
+            events.into_iter().map(|event| event.input).collect::<Vec<_>>(),
+            [Input::Event(Event::Paste("\x1b[?0u\x1b]11;rgb:f/f/f\x07".into())), Input::Osc("11;not-a-color".into())]
+        );
+        let _master = host.join().unwrap();
+        assert!(!kitty_keyboard(&replies));
+        assert_eq!(parse_theme(&replies).unwrap()["background"], "252932");
+        assert!(wait < Duration::from_millis(90), "waited {wait:?} for the late background");
     }
 
     #[test]

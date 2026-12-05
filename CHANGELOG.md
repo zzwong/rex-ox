@@ -132,6 +132,8 @@ launch is source only; older entries describe development before that launch.
 ### Fixed
 
 - Press Escape while dragging a floating pane by its header to return it to its starting position. Neither Escape nor the rest of the cancelled drag reaches a terminal.
+- Pane apps in rex-tui can read the host background color when GNU screen returns it late during attach or resume.
+- rex-tui preserves typed keys and pastes while the outer terminal negotiates colors on attach or resume. Fragmented terminal replies stay out of the pane.
 - Pane apps in rex-tui pick up terminal color changes even while a script question is open.
 - In rex-tui, the prefix hint shows while a window opens, and typing stays in a pane clicked just before Ctrl+] c.
 - In rex-gui, a terminal pane that leaves the view and returns with the same ID no longer briefly shows an error or reconnects because of output queued before it left.

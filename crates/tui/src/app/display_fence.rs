@@ -4,7 +4,7 @@
 
 use std::{fs::File, io};
 
-use crate::input::{InputTarget, PaintedConnection, Reader};
+use crate::input::{InputTarget, PaintedConnection, Reader, StartupInput};
 
 #[derive(Default)]
 pub(super) struct DisplayFence {
@@ -47,8 +47,13 @@ impl DisplayFence {
         self.painted_input.clear();
     }
 
-    pub(super) fn prepare_reader(&mut self, file: File) -> io::Result<()> {
-        self.painted_input = PaintedConnection::with_input(file)?;
+    pub(super) fn prepare_reader(
+        &mut self,
+        file: File,
+        typeahead: StartupInput,
+        connection: Option<u64>,
+    ) -> io::Result<()> {
+        self.painted_input = PaintedConnection::with_startup_input(file, self.workspace, connection, typeahead)?;
         Ok(())
     }
 

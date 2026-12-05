@@ -21,6 +21,12 @@ use std::{
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use tokio::sync::mpsc;
 
+mod buffered;
+mod negotiation;
+use buffered::BufferedInput;
+pub use negotiation::StartupInput;
+use negotiation::{FRAME_IDLE, Frame, frame};
+
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Key(KeyEvent, KeyInfo),
@@ -61,6 +67,7 @@ const REPLY_WINDOW: Duration = Duration::from_secs(2);
 const READ_BYTES: usize = 4096;
 const MAX_CONTROL_BYTES: usize = 4096;
 const MAX_PASTE_BYTES: usize = 1 << 20;
+const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 // At most 16 MiB of paste text can wait for the app, matching the core's
 // busy-lane budget. One read can also be waiting in the reader.
@@ -80,8 +87,8 @@ pub fn expect_replies() {
     REPLIES_UNTIL.store(now_ms() + REPLY_WINDOW.as_millis() as u64, Ordering::Relaxed);
 }
 
-fn replies_expected() -> bool {
-    now_ms() < REPLIES_UNTIL.load(Ordering::Relaxed)
+fn reply_deadline() -> Option<Instant> {
+    CLOCK.get().map(|start| *start + Duration::from_millis(REPLIES_UNTIL.load(Ordering::Relaxed)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +177,8 @@ struct PaintState {
     workspace: u64,
     target: InputTarget,
     backlog_workspace: u64,
-    before_paint: VecDeque<u8>,
+    before_paint: BufferedInput,
+    startup: StartupInput,
     draining: bool,
     buffered_target: InputTarget,
     host_blurred: bool,
@@ -192,9 +200,36 @@ fn readable(file: &File) -> io::Result<bool> {
 }
 
 impl PaintedConnection {
-    pub fn with_input(file: File) -> io::Result<Self> {
+    #[cfg(test)]
+    fn with_input(file: File) -> io::Result<Self> {
+        Self::with_startup_input(file, 0, None, StartupInput::default())
+    }
+
+    pub fn with_startup_input(
+        file: File,
+        workspace: u64,
+        connection: Option<u64>,
+        startup: StartupInput,
+    ) -> io::Result<Self> {
         let (wake, signal) = io::pipe()?;
-        Ok(Self { input: Some(Arc::new(HostInput { file, wake, signal })), ..Self::default() })
+        // Attach or resume has a live view, but has not painted a layout yet.
+        let target = InputTarget::Pane(connection);
+        let state = PaintState {
+            workspace,
+            target,
+            backlog_workspace: workspace,
+            buffered_target: target,
+            startup,
+            ..PaintState::default()
+        };
+        Ok(Self { input: Some(Arc::new(HostInput { file, wake, signal })), state: Arc::new(Mutex::new(state)) })
+    }
+
+    fn take_startup(&self) -> (Parser, Vec<Received>) {
+        let mut state = self.state.lock().unwrap();
+        // Pending frames and completed events have the same pre-paint fence
+        // as unread bytes that the first paint drained from the PTY.
+        std::mem::take(&mut state.startup).into_reader(state.backlog_workspace, state.buffered_target)
     }
 
     pub fn get(&self) -> InputTarget {
@@ -243,16 +278,14 @@ impl PaintedConnection {
             // Unread bytes cannot act on a target that was just drawn.
             let buffered_target =
                 previous.shared(if switching_workspace || new_review { InputTarget::default() } else { target });
-            state.buffered_target = if state.draining || !state.before_paint.is_empty() {
-                state.buffered_target.shared(buffered_target)
-            } else {
-                buffered_target
-            };
+            let was_empty = state.before_paint.is_empty();
+            let has_backlog = !was_empty || state.startup.has_input() || state.draining;
+            state.buffered_target =
+                if has_backlog { state.buffered_target.shared(buffered_target) } else { buffered_target };
             // A raw PTY exposes only one line-discipline buffer at a time. Read
             // through it to include bytes queued behind it before stamping new input.
             const MAX_BUFFERED: usize = 64 * 1024;
-            let was_empty = state.before_paint.is_empty();
-            if was_empty && !state.draining {
+            if !has_backlog {
                 state.backlog_workspace = state.workspace;
             }
             let mut buf = [0; 4096];
@@ -272,7 +305,7 @@ impl PaintedConnection {
                 if n == 0 {
                     break;
                 }
-                state.before_paint.extend(&buf[..n]);
+                state.before_paint.push(&buf[..n], Instant::now());
             }
             if was_empty && !state.before_paint.is_empty() {
                 (&input.signal).write_all(&[1])?;
@@ -283,22 +316,22 @@ impl PaintedConnection {
         Ok(())
     }
 
-    fn read_ready(&self, buf: &mut [u8]) -> io::Result<(usize, u64, InputTarget)> {
+    fn read_ready(&self, buf: &mut [u8]) -> io::Result<(usize, u64, InputTarget, Instant)> {
         let input = self.input.as_ref().expect("the input reader has a terminal");
         let mut state = self.state.lock().unwrap();
-        if !state.before_paint.is_empty() {
-            let n = state.before_paint.read(buf)?;
+        if let Some((n, arrival)) = state.before_paint.read(buf) {
             if state.before_paint.is_empty() {
                 (&input.wake).read_exact(&mut [0])?;
             }
-            return Ok((n, state.backlog_workspace, state.buffered_target));
+            return Ok((n, state.backlog_workspace, state.buffered_target, arrival));
         }
         let n = (&input.file).read(buf)?;
+        let at = Instant::now();
         if state.draining {
             state.draining = readable(&input.file)?;
-            return Ok((n, state.backlog_workspace, state.buffered_target));
+            return Ok((n, state.backlog_workspace, state.buffered_target, at));
         }
-        Ok((n, state.workspace, state.target))
+        Ok((n, state.workspace, state.target, at))
     }
 }
 
@@ -348,16 +381,23 @@ fn read_input(painted: PaintedConnection, tx: mpsc::Sender<Received>, stop: io::
         events: libc::POLLIN,
         revents: 0,
     });
-    let mut parser = Parser::default();
-    let mut out = Vec::new();
+    let (mut parser, mut out) = painted.take_startup();
     loop {
-        // SAFETY: the descriptors stay open for the lifetime of this reader.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, parser.poll_timeout()) };
-        match ready {
-            0 => {
-                parser.expecting = replies_expected();
-                parser.flush(&mut out);
+        // Clipboard replies can reach the app while the input queue is full.
+        for ev in &out {
+            painted.record_host_focus(&ev.input);
+        }
+        // Stop reading the PTY until there is room. Each event keeps
+        // the stamp it had when its bytes were read.
+        for ev in out.drain(..) {
+            if tx.blocking_send(ev).is_err() {
+                return;
             }
+        }
+        // SAFETY: the descriptors stay open for the lifetime of this reader.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, parser.poll_timeout(Instant::now())) };
+        match ready {
+            0 => parser.expire(Instant::now(), &mut out),
             n if n < 0 => {
                 if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
                     return;
@@ -369,27 +409,15 @@ fn read_input(painted: PaintedConnection, tx: mpsc::Sender<Received>, stop: io::
                 }
                 let mut buf = [0u8; READ_BYTES];
                 match painted.read_ready(&mut buf) {
-                    Ok((0, _, _)) => return,
-                    Ok((n, workspace, target)) => {
+                    Ok((0, _, _, _)) => return,
+                    Ok((n, workspace, target, at)) => {
                         parser.set_workspace(workspace);
-                        parser.expecting = replies_expected();
-                        parser.push(&buf[..n], target, &mut out);
+                        parser.push_at(&buf[..n], at, target, |_| false, &mut out);
                     }
                     // A repaint can drain the PTY while the reader waits for the paint lock.
                     Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
                     Err(_) => return,
                 }
-            }
-        }
-        // Clipboard replies can reach the app while the input queue is full.
-        for ev in &out {
-            painted.record_host_focus(&ev.input);
-        }
-        // Stop reading the PTY until there is room. Each event keeps
-        // the stamp it had when its bytes were read.
-        for ev in out.drain(..) {
-            if tx.blocking_send(ev).is_err() {
-                return;
             }
         }
     }
@@ -404,6 +432,10 @@ pub struct Parser {
     paste: Option<Paste>,
     discarding: Option<Control>,
     waiting_reply: bool,
+    read_at: Option<Instant>,
+    negotiation_until: Option<Instant>,
+    // The original key boundary, if a slow continuation could still be a frame.
+    paused_at: Option<usize>,
     /// Replies to a query may still be arriving.
     pub expecting: bool,
 }
@@ -434,24 +466,99 @@ impl Parser {
             // Preserve only a rejected paste's framing so its tail cannot
             // become commands on the new workspace.
             if self.paste.as_ref().is_none_or(|p| p.bytes.is_some()) {
-                *self = Self { workspace, expecting: self.expecting, ..Self::default() };
+                *self = Self { workspace, negotiation_until: self.negotiation_until, ..Self::default() };
             }
             self.workspace = workspace;
         }
     }
 
-    fn poll_timeout(&self) -> libc::c_int {
+    fn escape_timeout(&self) -> Option<Duration> {
         if self.paste.is_some() {
-            return -1;
+            return None;
         }
         match (self.discarding, self.buf.as_slice()) {
-            (None, []) => -1,
-            (None, [0x1b]) => LONE_ESC_TIMEOUT.as_millis() as libc::c_int,
-            _ => ESC_TIMEOUT.as_millis() as libc::c_int,
+            (None, []) => None,
+            (None, [0x1b]) => Some(LONE_ESC_TIMEOUT),
+            _ => Some(ESC_TIMEOUT),
         }
     }
 
+    fn frame_grace(&self, at: Instant) -> bool {
+        self.paused_at.is_some()
+            || (self.negotiation_until.is_some_and(|until| at <= until)
+                && self.discarding.is_none()
+                && frame(&self.buf) == Frame::Pending)
+    }
+
+    fn idle_deadline(&self) -> Option<Instant> {
+        let at = self.read_at?;
+        let short = self.escape_timeout()?;
+        let deadline = at + if self.frame_grace(at) { FRAME_IDLE } else { short };
+        // A partial string from a live query is discarded when that query's
+        // reply window closes, not interpreted as an Alt key.
+        Some(if self.waiting_reply { reply_deadline().map_or(deadline, |end| end.max(deadline)) } else { deadline })
+    }
+
+    fn poll_timeout(&self, now: Instant) -> libc::c_int {
+        self.idle_deadline().map_or(-1, |at| at.saturating_duration_since(now).as_nanos().div_ceil(1_000_000) as _)
+    }
+
+    fn expire(&mut self, now: Instant, out: &mut Vec<Received>) {
+        if self.idle_deadline().is_some_and(|end| now >= end) {
+            self.expecting = false;
+            self.flush(out);
+        }
+    }
+
+    fn push_at(
+        &mut self,
+        bytes: &[u8],
+        at: Instant,
+        target: InputTarget,
+        intercept: impl FnMut(&[u8]) -> bool,
+        out: &mut Vec<Received>,
+    ) {
+        self.expecting = reply_deadline().is_some_and(|deadline| at < deadline);
+        if let Some(previous) = self.read_at {
+            let gap = at.duration_since(previous);
+            let key_pause = self.escape_timeout().is_some_and(|timeout| gap >= timeout);
+            if key_pause || self.paused_at.is_some() {
+                let next = if gap < FRAME_IDLE && self.frame_grace(previous) {
+                    let limit = bytes.len().min(MAX_CONTROL_BYTES - self.buf.len());
+                    frame(&[&self.buf, &bytes[..limit]].concat())
+                } else {
+                    Frame::Other
+                };
+                match next {
+                    Frame::Pending => {
+                        self.paused_at.get_or_insert(self.buf.len());
+                    }
+                    Frame::Complete => self.paused_at = None,
+                    Frame::Other => {
+                        self.resolve_pause(out);
+                        if key_pause {
+                            self.flush(out);
+                        }
+                    }
+                }
+            }
+        }
+        self.read_at = Some(at);
+        self.push_with(bytes, target, intercept, out);
+    }
+
+    #[cfg(test)]
     pub fn push(&mut self, bytes: &[u8], target: InputTarget, out: &mut Vec<Received>) {
+        self.push_with(bytes, target, |_| false, out);
+    }
+
+    fn push_with(
+        &mut self,
+        bytes: &[u8],
+        target: InputTarget,
+        mut intercept: impl FnMut(&[u8]) -> bool,
+        out: &mut Vec<Received>,
+    ) {
         for chunk in bytes.chunks(READ_BYTES) {
             if let Some((len, _)) = self.stamps.back_mut().filter(|(_, stamp)| *stamp == target) {
                 *len += chunk.len();
@@ -459,15 +566,38 @@ impl Parser {
                 self.stamps.push_back((chunk.len(), target));
             }
             self.buf.extend_from_slice(chunk);
-            self.drain(out, false);
+            self.drain(out, false, &mut intercept);
             self.compact();
         }
     }
 
     /// Resolves input whose interpretation depends on a pause.
     pub fn flush(&mut self, out: &mut Vec<Received>) {
-        self.drain(out, true);
+        self.resolve_pause(out);
+        self.drain(out, true, &mut |_| false);
         self.compact();
+    }
+
+    fn resolve_pause(&mut self, out: &mut Vec<Received>) {
+        if let Some(boundary) = self.paused_at.take()
+            && !self.waiting_reply
+        {
+            self.finish_prefix(boundary, out);
+            self.compact();
+        }
+    }
+
+    fn finish_prefix(&mut self, len: usize, out: &mut Vec<Received>) {
+        match &self.buf[self.start..self.start + len] {
+            [0x1b] => self.emit(out, 1, key(KeyCode::Esc, KeyModifiers::NONE)),
+            [0x1b, b'['] => self.emit(out, 2, key(KeyCode::Char('['), KeyModifiers::ALT)),
+            [0x1b, c @ (b']' | b'P' | b'_' | b'^' | b'X'), ..] if !self.waiting_reply => {
+                self.emit(out, 2, key(KeyCode::Char(*c as char), KeyModifiers::ALT));
+            }
+            _ => {
+                self.consume(len);
+            }
+        }
     }
 
     fn compact(&mut self) {
@@ -498,7 +628,7 @@ impl Parser {
         out.push(Received { input, workspace: self.workspace, target });
     }
 
-    fn drain(&mut self, out: &mut Vec<Received>, at_end: bool) {
+    fn drain(&mut self, out: &mut Vec<Received>, at_end: bool, intercept: &mut impl FnMut(&[u8]) -> bool) {
         while self.start < self.buf.len() {
             if let Some(paste) = self.paste.take() {
                 if !self.read_paste(paste, out) {
@@ -515,8 +645,11 @@ impl Parser {
             let bytes = &self.buf[self.start..];
             match step(&bytes[..bytes.len().min(MAX_CONTROL_BYTES)]) {
                 Step::Done(used, ev) => {
+                    let intercepted = bytes[0] == 0x1b && intercept(&bytes[..used]);
                     let target = self.consume(used);
-                    out.extend(ev.map(|input| Received { input, workspace: self.workspace, target }));
+                    if !intercepted {
+                        out.extend(ev.map(|input| Received { input, workspace: self.workspace, target }));
+                    }
                 }
                 Step::PasteStart(used) => {
                     self.paste = Some(Paste { bytes: Some(Vec::new()), target: self.consume(used) });
@@ -529,16 +662,7 @@ impl Parser {
                     self.waiting_reply = true;
                     return;
                 }
-                Step::Incomplete if at_end => match bytes {
-                    [0x1b] => self.emit(out, 1, key(KeyCode::Esc, KeyModifiers::NONE)),
-                    [0x1b, b'['] => self.emit(out, 2, key(KeyCode::Char('['), KeyModifiers::ALT)),
-                    [0x1b, c @ (b']' | b'P' | b'_' | b'^' | b'X'), ..] if !self.waiting_reply => {
-                        self.emit(out, 2, key(KeyCode::Char(*c as char), KeyModifiers::ALT));
-                    }
-                    _ => {
-                        self.consume(bytes.len());
-                    }
-                },
+                Step::Incomplete if at_end => self.finish_prefix(bytes.len(), out),
                 Step::Incomplete => return,
             }
         }
@@ -940,9 +1064,18 @@ fn mouse(params: &str, press: bool) -> Option<Event> {
 }
 
 #[cfg(test)]
+#[path = "input/handoff_tests.rs"]
+mod handoff_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::property::{SplitMix64, check, seeds};
+
+    fn read_stamped(painted: &PaintedConnection, buf: &mut [u8]) -> (usize, u64, InputTarget) {
+        let (n, workspace, target, _) = painted.read_ready(buf).unwrap();
+        (n, workspace, target)
+    }
 
     fn parse(chunks: &[&[u8]]) -> Vec<Input> {
         let mut parser = Parser::default();
@@ -1036,7 +1169,7 @@ mod tests {
         let mut keys = Vec::new();
         let mut buf = [0; 2];
         while keys.len() < 6 {
-            let (n, _, stamp) = painted.read_ready(&mut buf).unwrap();
+            let (n, _, stamp) = read_stamped(&painted, &mut buf);
             assert!(n > 0);
             parser.push(&buf[..n], stamp, &mut keys);
             painted.publish(0, InputTarget::Pane(Some(2))).unwrap();
@@ -1045,6 +1178,87 @@ mod tests {
             keys.iter().map(|key| key.target.connection()).collect::<Vec<_>>(),
             [None, None, None, Some(2), Some(2), Some(2)]
         );
+    }
+
+    #[tokio::test]
+    async fn startup_bytes_precede_unread_input_and_keep_the_prepaint_stamp() {
+        use std::os::fd::OwnedFd;
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        let mut typeahead = StartupInput::default();
+        typeahead.push(b"a\xc3", Instant::now(), |_| false);
+        let painted =
+            PaintedConnection::with_startup_input(OwnedFd::from(reader).into(), 5, Some(2), typeahead).unwrap();
+        writer.write_all(b"\xa9").unwrap();
+        let layout = InputTarget::Layout { connection: 2, epoch: 1 };
+        painted.publish(5, layout).unwrap();
+        writer.write_all(b"b").unwrap();
+
+        let mut events = Reader::spawn(painted).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let pane = InputTarget::Pane(Some(2));
+            for (code, target) in [('a', pane), ('é', pane), ('b', layout)] {
+                let event = events.recv().await.unwrap();
+                assert_eq!(event.workspace, 5);
+                assert_eq!(event.target, target);
+                assert_eq!(event.input, key(KeyCode::Char(code), KeyModifiers::NONE));
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_resolves_pauses_without_splitting_a_reply_or_paste() {
+        use std::os::fd::OwnedFd;
+
+        let (reader, _writer) = io::pipe().unwrap();
+        let start = Instant::now() - Duration::from_secs(1);
+        let mut startup = StartupInput::new(start + Duration::from_secs(1));
+        for (i, bytes) in
+            [b"\x1b[".as_slice(), b"200", b"~paste\x1b[?1;2c\x1b[201", b"~\x1b[", b"x\x1b]52;c;", b"YQ==\x07\x1b", b"y"]
+                .into_iter()
+                .enumerate()
+        {
+            startup.push(bytes, start + Duration::from_millis(i as u64 * 65), |frame| frame.starts_with(b"\x1b[?"));
+        }
+        let pane = InputTarget::Pane(Some(2));
+        let painted = PaintedConnection::with_startup_input(OwnedFd::from(reader).into(), 5, Some(2), startup).unwrap();
+        let mut events = Reader::spawn(painted).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for expected in [
+                Input::Event(Event::Paste("paste\x1b[?1;2c".into())),
+                key(KeyCode::Char('['), KeyModifiers::ALT),
+                key(KeyCode::Char('x'), KeyModifiers::NONE),
+                Input::Osc("52;c;YQ==".into()),
+                key(KeyCode::Esc, KeyModifiers::NONE),
+                key(KeyCode::Char('y'), KeyModifiers::NONE),
+            ] {
+                assert_eq!(events.recv().await.unwrap(), Received { input: expected, workspace: 5, target: pane });
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn frames_completed_on_the_pty_survive_the_handoff() {
+        use std::os::fd::OwnedFd;
+
+        for (prefix, suffix, expected) in [
+            (b"\x1b[".as_slice(), b"200~data\x1b[201~".as_slice(), Input::Event(Event::Paste("data".into()))),
+            (b"\x1b]52;c;", b"YQ==\x07", Input::Osc("52;c;YQ==".into())),
+        ] {
+            let (reader, mut writer) = io::pipe().unwrap();
+            let mut startup = StartupInput::new(Instant::now() + FRAME_IDLE);
+            startup.push(prefix, Instant::now() - Duration::from_millis(65), |_| false);
+            writer.write_all(suffix).unwrap();
+            let painted =
+                PaintedConnection::with_startup_input(OwnedFd::from(reader).into(), 5, Some(2), startup).unwrap();
+            let mut events = Reader::spawn(painted).unwrap();
+            let event = tokio::time::timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+            assert_eq!(event.input, expected);
+        }
     }
 
     #[test]
@@ -1058,9 +1272,9 @@ mod tests {
         painted.publish(1, InputTarget::Pane(Some(1))).unwrap();
         writer.write_all(b"new").unwrap();
         let mut bytes = [0; 3];
-        assert_eq!(painted.read_ready(&mut bytes).unwrap(), (3, 0, InputTarget::Pane(None)));
+        assert_eq!(read_stamped(&painted, &mut bytes), (3, 0, InputTarget::Pane(None)));
         assert_eq!(&bytes, b"old");
-        assert_eq!(painted.read_ready(&mut bytes).unwrap(), (3, 1, InputTarget::Pane(Some(1))));
+        assert_eq!(read_stamped(&painted, &mut bytes), (3, 1, InputTarget::Pane(Some(1))));
         assert_eq!(&bytes, b"new");
     }
 
@@ -1186,9 +1400,9 @@ mod tests {
         writer.write_all(b"p").unwrap();
 
         let mut buf = [0; 1];
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (1, 0, InputTarget::Discard));
+        assert_eq!(read_stamped(&painted, &mut buf), (1, 0, InputTarget::Discard));
         assert_eq!(buf, *b"q");
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (1, 0, InputTarget::Pane(Some(1))));
+        assert_eq!(read_stamped(&painted, &mut buf), (1, 0, InputTarget::Pane(Some(1))));
         assert_eq!(buf, *b"p");
     }
 
@@ -1205,7 +1419,7 @@ mod tests {
         painted.publish(0, after).unwrap();
 
         let mut buf = [0; 2];
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, before));
+        assert_eq!(read_stamped(&painted, &mut buf), (2, 0, before));
         assert_eq!(buf, *b"q\r");
     }
 
@@ -1248,9 +1462,9 @@ mod tests {
         writer.write_all(b"\x1dL").unwrap();
 
         let mut buf = [0; 2];
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, InputTarget::Pane(Some(1))));
+        assert_eq!(read_stamped(&painted, &mut buf), (2, 0, InputTarget::Pane(Some(1))));
         assert_eq!(buf, *b"\x1dH");
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, after));
+        assert_eq!(read_stamped(&painted, &mut buf), (2, 0, after));
         assert_eq!(buf, *b"\x1dL");
     }
 
@@ -1269,11 +1483,11 @@ mod tests {
 
         let mut buf = [0; 2];
         assert_eq!(
-            painted.read_ready(&mut buf).unwrap(),
+            read_stamped(&painted, &mut buf),
             (2, 0, InputTarget::SessionPicker { id: 7, paint: 0, connection: None })
         );
         assert_eq!(buf, *b"a\r");
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, prompt));
+        assert_eq!(read_stamped(&painted, &mut buf), (2, 0, prompt));
         assert_eq!(buf, *b"b\r");
     }
 
@@ -1290,14 +1504,14 @@ mod tests {
         painted.publish(0, review).unwrap();
         writer.write_all(b"c").unwrap();
         let mut buf = [0];
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (1, 0, InputTarget::default()));
-        assert_eq!(painted.read_ready(&mut buf).unwrap(), (1, 0, review));
+        assert_eq!(read_stamped(&painted, &mut buf), (1, 0, InputTarget::default()));
+        assert_eq!(read_stamped(&painted, &mut buf), (1, 0, review));
 
         // Closing the review must leave a queued workspace shortcut usable.
         writer.write_all(b"\x1dc").unwrap();
         painted.publish(0, pane).unwrap();
         let mut shortcut = [0; 2];
-        assert_eq!(painted.read_ready(&mut shortcut).unwrap(), (2, 0, pane));
+        assert_eq!(read_stamped(&painted, &mut shortcut), (2, 0, pane));
         assert_eq!(&shortcut, b"\x1dc");
 
         let mut parser = Parser::default();
@@ -1536,7 +1750,7 @@ mod tests {
         let mut out = Vec::new();
         let target = InputTarget::default();
         p.push(b"\x1b", target, &mut out);
-        assert_eq!(p.poll_timeout(), LONE_ESC_TIMEOUT.as_millis() as libc::c_int);
+        assert_eq!(p.escape_timeout(), Some(LONE_ESC_TIMEOUT));
         p.flush(&mut out);
         p.push(b"x", target, &mut out);
         p.expecting = true;

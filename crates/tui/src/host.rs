@@ -13,10 +13,8 @@ use tokio::{io::AsyncWriteExt, process::Command};
 mod terminal;
 pub use terminal::{HostTerminal, Termination};
 
-/// The default colors, the 16 ANSI colors, and the primary device
-/// attributes. Every terminal answers that last one, so its reply means no
-/// more color replies are coming, and a terminal that ignores color queries
-/// costs one round trip instead of a timeout.
+/// Ask for the default colors and the 16 ANSI colors, followed by primary
+/// device attributes so even a host without color support can reply.
 fn color_query() -> String {
     let mut q = String::from("\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\");
     for i in 0..16 {
@@ -53,7 +51,11 @@ fn kitty_keyboard(replies: &[u8]) -> bool {
 fn parse_theme(replies: &[u8]) -> Option<Value> {
     let text = String::from_utf8_lossy(replies);
     // Each reply is `ESC ] code ; ... ; color`, ended by BEL or `ESC \`.
-    theme_from(text.split("\x1b]").skip(1).map(|r| r.split(['\x07', '\x1b']).next().unwrap_or_default()))
+    theme_from(text.match_indices("\x1b]").filter_map(|(start, introducer)| {
+        let rest = &text[start + introducer.len()..];
+        let (body, end) = rest.split_at(rest.find(['\x07', '\x1b'])?);
+        (end.starts_with('\x07') || end.starts_with("\x1b\\")).then_some(body)
+    }))
 }
 
 /// Turns the bodies of color replies, such as `11;rgb:1a1a/1b1b/2626`, into
@@ -240,6 +242,8 @@ mod tests {
         assert!(!answered(b"\x1b[?1;2"));
         assert!(!kitty_keyboard(replies));
         assert!(parse_theme(replies).is_none());
+        assert!(parse_theme(b"\x1b[?1;2c\x1b]11;rgb:2525/2929/32").is_none());
+        assert!(parse_theme(b"\x1b]11;rgb:2525/2929/3232\x1b").is_none());
         assert_eq!(hex("rgb:12/34"), None);
         assert_eq!(hex("rgb:12345/0/0"), None);
     }

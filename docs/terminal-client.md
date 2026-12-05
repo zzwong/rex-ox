@@ -566,17 +566,14 @@ The client asks the outer terminal about synchronized output (DEC mode 2026)
 at startup. When the terminal reports that the mode is supported and off,
 rex-tui brackets updates of up to 4 KiB so the host can show each update
 once it is complete. Larger updates and terminals without that reply use
-ordinary output. Ghostty 1.4.0+omarchy.1, Alacritty 0.17.0, and foot 1.28.0
-answered the query and drew bracketed updates in the lab.
+ordinary output. See the matrix below for observed support.
 
-With a host terminal that speaks the kitty keyboard protocol, such as Ghostty,
-kitty, foot or WezTerm, each key reaches Rex as the physical key it is, with
-the text it typed, so any keyboard layout works the way it does in the Mac
-app. Other terminals report only the character, which the client maps to the
-key that types it on a US keyboard. The text still types, and bindings such
-as ctrl+n still match, since they go by character. The client also accepts
-xterm's `modifyOtherKeys` reports, including modified Enter and Tab, when the
-host terminal uses that encoding.
+When a terminal reports both the physical key and the text it typed using
+the Kitty keyboard protocol, rex-tui sends both to Rex. When the host only
+reports the character, the client maps it to the key that types it on a US
+keyboard. The text still types, and bindings such as Ctrl+N still match by
+character. The client also accepts xterm's `modifyOtherKeys` reports,
+including modified Enter and Tab, when the terminal uses that encoding.
 
 When the host reports press, repeat, and release events, repeats and releases
 follow their press to the same pane, even after focus moves. Keys consumed by
@@ -601,219 +598,78 @@ Targets with credentials, control bytes, invalid syntax, loopback or wildcard
 addresses, or more than 2,048 bytes display as plain labels. Other URL
 schemes, other terminals and nested tmux or screen also display plain labels.
 
-### X11 and PTY matrix
+### Compatibility matrix
 
-These are lab observations, not a promise that every feature works on every
-terminal. The X11 checks used real terminals on Xvfb with injected keyboard
-and pointer events. A recording PTY captured both directions. The pane
-fixture independently logged the input bytes and its actual grid size.
+The X11 rows use real terminals on Xvfb. The container Wayland row uses
+foot on headless Sway. The tests inject keyboard and pointer events, record
+both directions of the outer PTY, and measure the pane's own input and size.
+These are lab observations, not guarantees for other versions or settings.
 
-| Host path | Version and `TERM` seen by rex-tui | Rex API | Observed |
-| --- | --- | --- | --- |
-| Ghostty, direct X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | Kitty flags `0` before attach, `31` while attached. Modified keys, US/German key positions, paste, resize, red and wide text, click and wheel, drag selection and pane OSC 52 reached the X11 clipboard, Ctrl-Z reached the pane, suspend/resume and detach restored the outer shell. |
-| Ghostty → tmux | 1.4.0-1.fc44 / 3.8, `tmux-256color` | r27 | No Kitty reply or flag push. Legacy keys, paste, resize, red and wide text, click and wheel, drag selection, Ctrl-Z, suspend/resume and detach. tmux did not pass clipboard writes to X11 with default settings. |
-| Ghostty → tmux → tmux | 1.4.0-1.fc44 / 3.8 / 3.8, `tmux-256color` | r25 | Same legacy input and clipboard limits as one tmux layer. Paste, resize, red and wide text, click and wheel, drag selection, Ctrl-Z, suspend/resume and detach. |
-| Ptyxis on Xvfb | 50.1-2.fc44, `TERM` not observed | Not checked | The window opened, but Ptyxis could not start a shell without a systemd user scope. |
-| Synthetic PTY | Lab legacy, color and Kitty profiles; not real terminals | r20, r24, r25, r27; r30 for paste, style and link bytes | Visible grid and target checks, session switch, split, copy mode, reconnect, mode restoration, and Kitty repeat/release routing. The r30 style fixture checks emitted bytes, not how another terminal draws them. |
+The full interactive checks cover attach, ASCII and modified keys, Ctrl+Z
+reaching the pane, bracketed paste, resize, red and two-cell text, pane mouse
+click and wheel, and drag selection. The client restores the outer shell
+on suspend and detach. After `fg`, a fresh key reaches the pane. Detach
+leaves the Rex session running. The last column records differences and
+whether copy reached the OS clipboard.
 
-The five input and resize runs used snapshot.2683 at r20 and r25,
-preview.25 at r24, snapshot.2742 at r27, and stable 1.0.1 at its default
-r30. Each socket selected the revision in the table. Bracketed paste reached
-the pane with both delimiters. The pane resized from 90×24 to 77×19 direct,
-90×23 to 77×18 under one tmux and 90×22 to 77×17 under two. Each run
-attached, restored the same outer termios after `SIGTSTP` and detach,
-accepted a new key after `fg`, and left the session running. Under the
-synthetic legacy profile at r20 and r30, a paste one byte over 1 MiB was
-refused in full. The pane received only the next paste, sent in pieces,
-and the following key.
-
-Direct Ghostty sent `CSI 122::121;;122 u` for `z` at the US `y` position
-on the German layout. The pane received the same bytes. Ghostty sent a
-series of press events and then one release for a held `a` in X11, not
-repeat events. tmux sent a bare `CR` for Ctrl+Enter and `0x1a` for Ctrl-Z;
-direct Ghostty sent `CSI 13;5 u` and `CSI 122;5 u` plus releases. Ghostty's
-default Ctrl+Enter binding toggles fullscreen and was disabled for the lab.
-Under tmux, a drag-selection copy reached tmux as an OSC 52 write, but the
-X11 clipboard stayed unchanged with tmux's default settings. All three paths answered the synchronized-output
-query as supported and reset and supplied the configured foreground
-`#e5e5e5` and background `#252932` at startup and on resume.
-
-On Ghostty at r30, the lab's isolated desktop settings portal signaled a
-switch from Builtin Dark to Builtin Light while a script question stayed
-open. Ghostty sent `CSI ? 997 ; 2 n` without a focus change. The client
-asked the host again, and after the question closed the pane reported
-`#ffffff`. A separate check with a color set directly in the host and an
-explicit scheme query changed the pane's reply from `#252932` to `#334455`.
-These checks do not cover live notifications in tmux or other hosts.
-
-Kitty, WezTerm, foot, Alacritty and xterm were not available for this matrix.
-The earlier results below still apply to the recorded versions. Physical
-keyboards, other layouts and IMEs, laptop checks and SSH were not tested in
-this matrix.
-
-### Earlier host checks
-
-The first qualification slice used an isolated X11 lab and Rex
-snapshot.2819 pinned to API r27. In Ghostty and Alacritty, the client attached
-to a lab session, typed an ASCII shell command, displayed its result, and detached
-with `ctrl+] d`; the session remained on the server.
-
-| Host | Version | `TERM` | Observed |
-| --- | --- | --- | --- |
-| Ghostty | 1.4.0+omarchy.1 | `xterm-ghostty` | Attach, ASCII input, resize, red and wide-cell display, keyboard flags, pane mouse click, pane OSC 52, detach |
-| Alacritty | 0.17.0 (94e7c887) | `alacritty` | Attach, ASCII input and output, keyboard flags, detach |
-| foot | 1.28.0 | `foot` | Attach, ASCII input, clipboard paste, rex-tui mouse selection, red and wide-cell display, detach |
-| Kitty | 0.51.1 | `xterm-kitty` | Attach, ASCII input, paste, resize, wide-cell display, keyboard flags, pane mouse click, pane OSC 52, color re-query, suspend and detach |
-| WezTerm | 20240203-110809-5046fc22 | `xterm-256color` | Attach, ASCII input, paste, resize, wide-cell display, keyboard flags, pane mouse click, pane OSC 52, color re-query, suspend and detach |
-| Ghostty + tmux | 1.4.0+omarchy.1 + 3.8 | `tmux-256color` | Attach, ASCII input and output, red and wide-cell display, detach; UTF-8 locale |
-| Synthetic PTY, legacy reply | lab grid fixture | fixture | Attach, ASCII input and visible grid, detach and tracked mode restoration |
-| Synthetic PTY, color replies | lab grid fixture | fixture | Bracketed paste, wide-cell output, resize, detach and tracked mode restoration |
-
-The first two real-host slices did not capture startup replies or negotiated
-keyboard flags. The synthetic PTY responds to device attributes and is not a
-real terminal.
-The lab's `tui` command with `--host legacy` and `--grid-bin` reproduces the
-synthetic check; see [the PTY lab](lab.md#rex-tui-under-a-pty).
-
-A second slice used snapshot.2819 at r27. On Ghostty, resizing the window
-changed the pane's `stty size` from 24 rows by 78 columns to 15 by 58;
-a red ANSI sample and a two-column character were visible. On foot under
-headless GNOME Wayland, a clipboard paste reached the shell, and dragging
-across its output used rex-tui's mouse selection to copy text to the lab
-clipboard. A pane's OSC 52 write also reached that clipboard. The client also
-uses `wl-copy` on Wayland, so the observed result can come from either path.
-In tmux, the same red and wide output was visible with `LANG=C.UTF-8`.
-These real-host checks did not capture negotiation flags. The synthetic
-color fixture repeats paste, wide output, resize and restoration on preview.25
-at r24 and snapshot.2819 at r20, r25 and r27. It supplies color replies;
-it does not establish a real terminal's color-query behavior. With a fresh
-single-pane lab session named s1 and the grid helper built as described in
-[the PTY lab](lab.md#rex-tui-under-a-pty), replay it with a synthetic paste
-file. Set the client API cap for the server under test (r27 in this example).
-The pane has one fewer row than the host terminal because of the status line.
-
-```sh
-paste_file="$(lab path)/qualification-paste.txt"
-printf 'printf "PASTE-%%s\\n" OK' > "$paste_file"
-lab tui --bin target/debug/rex-tui --grid-bin target/debug/examples/lab_grid \
-    --host color --session s1 --api-revision 27 --size 120x40 --out qualification \
-    'wait-grid:lab$' "paste:$paste_file" 'key:enter' 'wait-grid:PASTE-OK' \
-    'text:printf "\\033[2J\\033[H界%s\\n" OK\r' 'wait-cell:0,0:界' 'wait-cell:2,0:OK' \
-    'text:printf "BEFORE-%s\\n" "$(stty size)"\r' 'wait-grid:BEFORE-39 120' \
-    'resize:80x24' \
-    'text:for n in {1..100}; do size=$(stty size); [ "$size" = "23 80" ] && break; sleep 0.05; done; printf "AFTER-%s\\n" "$size"\r' \
-    'wait-grid:AFTER-23 80' detach restored
-```
-
-A third slice used snapshot.2819 at r27 in an isolated X11 lab. A `script`
-PTY between each host and rex-tui recorded both directions. Ghostty and
-Alacritty each answered the initial Kitty keyboard query with `CSI ? 0 u`;
-the client sent `CSI > 29 u`, and a second query while attached returned
-`CSI ? 29 u`. This establishes the selected flags, not the behavior of every
-key or layout. Both hosts also answered the synchronized-output query as
-supported and reset (`CSI ? 2026 ; 2 $ y`).
-
-In Ghostty, a synthetic pane program enabled mouse modes 1000 and 1006 and
-read its input in raw mode. One left click at pane cell 26,5 delivered
-`ESC [ < 0 ; 26 ; 5 M` followed by `ESC [ < 0 ; 26 ; 5 m` to the program.
-A pane OSC 52 write containing `QUAL7-OSC52-OK` appeared in the client-to-host
-trace and in the X11 clipboard. The client ran with `XDG_SESSION_TYPE=x11`
-and no Wayland display, isolating the terminal OSC 52 path from `wl-copy`.
-These checks cover a click and a write in Ghostty, not drags, wheel events,
-clipboard reads, other panes or other host terminals.
-
-A further slice used snapshot.2819 at r27 and recorded both sides of a
-`script` PTY between the client and each host. The initial OSC 10 and 11
-queries were `ESC ] 10 ; ? ESC \` and `ESC ] 11 ; ? ESC \`. Replies were:
-
-| Host and path | `TERM` | OSC 10 reply | OSC 11 reply | Keyboard negotiation |
+| Host path | Version and `TERM` seen by rex-tui | Rex API | Active Kitty flags / synchronized output | Other observations |
 | --- | --- | --- | --- | --- |
-| Alacritty 0.17.0 (94e7c887), X11 | `alacritty` | `rgb:d8d8/d8d8/d8d8` | `rgb:1818/1818/1818` | `CSI ? 0 u`, then client requested `CSI > 31 u` |
-| Ghostty 1.4.0+omarchy.1, X11 | `xterm-ghostty` | `rgb:ffff/ffff/ffff` | `rgb:2828/2c2c/3434` | `CSI ? 0 u`, then client requested `CSI > 31 u` |
-| foot 1.28.0, GNOME Wayland | `foot` | `rgb:ffff/ffff/ffff` | `rgb:2424/2424/2424` | `CSI ? 0 u`, then client requested `CSI > 31 u` |
-| foot 1.28.0 + tmux 3.8, GNOME Wayland | `tmux-256color` | `rgb:ffff/ffff/ffff` | `rgb:2424/2424/2424` | No Kitty reply or flag request observed |
+| Ghostty, X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | `31` / supported | US and German key positions. Drag selection and pane OSC 52 reach the clipboard. The lab disables Ghostty's Ctrl+Enter fullscreen binding. |
+| Ghostty → tmux | 1.4.0-1.fc44 / 3.8, `tmux-256color` | r27 | No Kitty reply / supported | Legacy keys. tmux's default settings leave the X11 clipboard unchanged. |
+| Ghostty → tmux → tmux | 1.4.0-1.fc44 / 3.8 / 3.8, `tmux-256color` | r25 | No Kitty reply / supported | Same input and clipboard limits as one tmux layer. |
+| xterm, X11 | XTerm(411), `xterm-256color` | r30 | No Kitty reply / unsupported | Legacy keys by default. With `modifyOtherKeys: 2`, Ctrl+Enter and Ctrl+Tab stay distinct. Drag selection and pane OSC 52 write to xterm; the default X11 clipboard stays unchanged. |
+| Kitty, X11 | 0.47.1, `xterm-kitty` | r30 | `31` / supported | Drag selection and pane OSC 52 reach the clipboard. No Ctrl+Tab press reached the client. |
+| Alacritty, X11 | 0.17.0, `alacritty` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane OSC 52 reach the clipboard. |
+| WezTerm, X11 | 20240203-110809-5046fc22, `xterm-256color` | r30 | `31` / supported | With software rendering and `enable_kitty_keyboard = true`. Drag selection reaches the clipboard. One pane OSC 52 copy left it unchanged; a repeat with the same text for both copy paths reached the clipboard from both. Ctrl+Tab sends a release but no press to rex-tui. |
+| foot, Sway Wayland | 1.27.0, `foot` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane copies reach the clipboard with `wl-copy` available. With `wl-copy` bypassed, the OSC 52 writes alone did not change the clipboard. |
+| Kitty → GNU screen, X11 | 0.47.1 / 5.0.1, `screen` | r20, r24, r25, r27, r30 | No Kitty reply / no reply | Legacy keys. At r30, Ctrl+Tab produced no bytes at Kitty's PTY. The background reply reaches the pane on attach and resume when screen sends it within 100 ms of device attributes; in 4 of 10 attaches it arrived just after that and the pane got no color. No focus reports reach the client and OSC 52 writes do not change the clipboard. |
+| Kitty → Zellij, X11 | 0.47.1 / 0.46.1, `xterm-kitty` | r30 | `1` / supported | Zellij reports only disambiguation in the active flags and sends legacy text and repeats. Ctrl+Tab produced no bytes at Kitty's PTY. Drag selection and pane OSC 52 reach the clipboard. |
+| foot → loopback SSH | foot 1.28.0 / OpenSSH 10.6p1, `foot` | r27 | Requested `31`; active flags not measured | ASCII input, output, color replies, and detach. This is an SSH terminal hop on one machine, not a remote Rex endpoint. |
+| Ptyxis on Xvfb | 50.1-2.fc44, `TERM` not observed | Not checked | Not checked | The window opens but cannot start a shell without a systemd user scope. |
+| Synthetic PTY | Lab legacy, color, and Kitty profiles; not real terminals | r20, r24, r25, r27; r30 for paste, style and link bytes | Fixture replies | Visible grid and input target, session switch, split, copy mode, reconnect, mode restoration and repeat/release routing. Style and link checks observe emitted bytes, not another terminal's rendering. |
 
-Color replies were OSC strings terminated by `ESC \`; the values are the
-lab hosts' configured colors, not defaults promised by the terminals. The
-flag request is recorded, but this slice did not query the active flags after
-it. When rex-tui ran as the first command in a fresh tmux session, startup
-color replies varied across runs. The client still attached when neither
-reply arrived.
+The full interactive checks use snapshot.2683 at r20 and r25, preview.25 at
+r24, snapshot.2742 at r27, and stable 1.0.1 at r30. Direct Ghostty, Kitty,
+Alacritty, WezTerm and foot reported Kitty flags `0` before attach, and
+Kitty, Alacritty, WezTerm, foot and Zellij reported `0` again after detach.
+At the US `y` position on a German layout, Ghostty, Kitty and WezTerm include
+the US position in their key report. Alacritty, foot and Zellij in these
+checks report the typed `z` without that position. The client forwards the text
+on both paths. A held `a` uses repeat reports in Kitty, Alacritty and foot;
+Ghostty sends a series of presses and one release. The synthetic legacy
+fixture refuses a paste one byte over 1 MiB in full, then delivers the next
+fragmented paste and key. On stable 1.0.1/r30, a synthetic legacy host sent
+Alt+[ and then `x` 65 ms later during color negotiation. Both keys reached
+the pane byte-for-byte on attach and resume. The same lab split a paste
+opener and an OSC 52 reply across three reads, with a 65 ms pause and the
+first frame drawn before the last read. The pane received only the paste
+payload, not its opener or the reply, on both attach and resume. See
+[the PTY lab](lab.md#rex-tui-under-a-pty).
 
-In foot, rex-tui received `SIGTSTP`, restored the shell, and resumed
-with `fg`. While stopped, the shell set OSC 10 to `#112233`
-and OSC 11 to `#334455`. After resume the client queried again and received
-`rgb:1111/2222/3333` and `rgb:3333/4444/5555`; a fresh shell command reached
-the pane. This checks changed colors across suspend, not a live host theme
-change notification. It did not test Ctrl-Z or suspend in the other hosts.
+Direct xterm, Kitty, Alacritty, WezTerm and foot passed the configured background
+`#252932` on attach and `#334455` after a background change and a focus round
+trip. Kitty → Zellij passed the same check. GNU screen returned `#252932`
+on attach and resume but did not report the background change. In foot
+1.28.0 → tmux 3.8 on GNOME Wayland at r27, startup color replies vary; the
+client attaches even without them.
+Ghostty at r30 reports a live dark-to-light theme switch without a focus
+change. After an open script question closes, the pane reports `#ffffff`.
+An explicit background change did not produce a live scheme report in the
+foot 1.27.0 or WezTerm checks. Live desktop theme notifications on hosts other
+than Ghostty, SSH to another machine, physical input devices, IMEs and
+other layouts are untested.
 
-A separate foot run used OpenSSH 10.6p1 through a user-level daemon on
-loopback, with a disposable key and a PTY, to run rex-tui on the same machine
-against the isolated server socket. ASCII input, output and detach worked;
-the session remained available. Its OSC replies and keyboard request matched
-the direct foot run. This checks a terminal SSH hop, not a remote machine or
-rex-tui's `ssh://` server transport.
+With WezTerm's `enable_kitty_keyboard` option unset at r24, ASCII input and
+detach work without a Kitty reply. At r27, Kitty 0.51.1 and WezTerm with
+Kitty keyboard enabled report active flags `31`; pane OSC 52 reaches the
+X11 clipboard in those checks. rex-tui preserves pane and interface colors
+even with `NO_COLOR` set.
 
-A Kitty and WezTerm slice used isolated X11 labs on preview.25 at r24 and
-snapshot.2819 at r27. Both attached, accepted ASCII shell input and detached
-at r24; the session remained on the server. The following additional checks
-used r27. A `script` PTY recorded host bytes in both directions. Kitty used
-its default configuration; WezTerm used software rendering and
-`enable_kitty_keyboard = true`. The Kitty query `CSI ? u` received `CSI ? 0 u`,
-the client requested `CSI > 31 u`, and a second query received `CSI ? 31 u`.
-WezTerm with that option gave the same three responses. With the option unset
-at r24, WezTerm sent no Kitty reply and the client sent no flag request;
-ASCII input and detach still worked.
+### Kitty graphics
 
-The initial OSC 10/11 replies were `rgb:dddd/dddd/dddd` and
-`rgb:0000/0000/0000` in Kitty, and `rgb:b2b2/b2b2/b2b2` and
-`rgb:0000/0000/0000` in WezTerm. The queries were `ESC ] 10 ; ? ESC \` and
-`ESC ] 11 ; ? ESC \`, and the replies were OSC strings terminated by
-`ESC \`. While attached, the lab set foreground `#112233` and background
-`#334455` with OSC, then moved focus away and back. In both hosts rex-tui re-queried
-and received `rgb:1111/2222/3333` and `rgb:3333/4444/5555`. This tests
-focus-triggered refresh, not a live theme-change notification.
-
-In each r27 host, a bracketed clipboard paste reached the pane; Kitty's trace
-contained `ESC [ 200 ~ echo KITTY-PASTE-OK ESC [ 201 ~`, and WezTerm's used
-the same delimiters around `echo WEZ-PASTE-OK`. Resizing changed the pane
-from 19×71 to 31×111 in Kitty and 23×80 to 26×98 in WezTerm. A wide
-character was visible. One click in a pane program requesting mouse modes
-1000 and 1006 yielded `ESC [ < 0 ; 28 ; 5 M` and `ESC [ < 0 ; 28 ; 5 m`
-in Kitty, and `ESC [ < 0 ; 25 ; 3 M` and `ESC [ < 0 ; 25 ; 3 m` in WezTerm.
-A pane OSC 52 write reached the outer X11 clipboard in each, with no Wayland
-clipboard path. The client-to-host traces contained `ESC ] 52 ; c ;
-S0lUVFktT1NDNTItT0s= BEL` and `ESC ] 52 ; c ; V0VaLU9TQzUyLU9L BEL`,
-respectively. These checks do not cover drags, wheel events or clipboard reads
-through the terminal.
-
-Ctrl-Z stopped a foreground job in the pane and `fg` resumed that job in both
-hosts. In a separate run, SIGTSTP sent to rex-tui restored the outer shell;
-`fg` resumed rex-tui and a new command reached the pane in both hosts. Ctrl-Z
-was forwarded to the pane rather than suspending rex-tui itself. The broader
-r27 cases were not repeated at r24. Colored text was not verified in WezTerm.
-That slice did not check live theme notifications, remote-machine SSH,
-or xterm.
-
-The red SGR sample from that Kitty run was investigated in a separate r27
-lab. With `NO_COLOR=1`, the earlier client sent `ESC [ 0 m ESC [ m ESC [ m
-RED` to Kitty, matching the reported missing-color trace. Without `NO_COLOR`,
-the same client sent `ESC [ 0 m ESC [ 38 ; 5 ; 1 m ESC [ 49 m RED` and Kitty
-showed red. Crossterm had suppressed the color parameters; the empty SGRs
-reset the pen. rex-tui now preserves pane and interface colors regardless of
-`NO_COLOR`. With the fix and `NO_COLOR=1`, Kitty 0.51.1, Ghostty 1.4.0 and
-foot 1.28.0 each received the latter sequence. Kitty displayed the red sample.
-The PTY fixture also checked the bytes at r24, r20, r25 and r27. The original
-run's environment was not recorded, so the matching trace does not establish
-whether `NO_COLOR` caused that particular observation.
-
-### Kitty graphics investigation
-
-Image presentation remains deferred: rex-tui draws the pane's text but has no
-host graphics presentation layer. A graphics query response is not evidence
-that the outer terminal can display the pane's images. Host image ownership,
-clipping, layering, deletion and bounded resource management still need a
-safe design. A positive query alone does not turn on image display.
+rex-tui draws the pane's text, not its graphics. A pane program can get a
+positive graphics query reply from the terminal mirror even when the image
+cannot appear in the outer terminal.
 
 A local loopback SSH check used OpenSSH 10.6p1, a private unprivileged sshd
 and key, tmux 3.8 with an empty configuration, rex-tui, and an isolated

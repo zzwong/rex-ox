@@ -456,7 +456,7 @@ async fn drive(
     app.host_key_events = host.key_events;
     app.send_theme();
     app.sync_activity(app.attachment.generation(), false);
-    let mut input = app.start_input(terminal, rich_output, synchronized)?;
+    let mut input = app.start_input(terminal, host.typeahead, rich_output, synchronized)?;
     let initial_session = app.attachment.session().to_owned();
     let initial_connection = app.attachment.generation();
     let initial_focus = app.focused_block();
@@ -554,7 +554,7 @@ async fn drive(
                 app.update_theme(host.theme);
                 let (w, h) = crossterm::terminal::size()?;
                 app.on_resize(w, h);
-                input = app.start_input(terminal, rich_output, synchronized)?;
+                input = app.start_input(terminal, host.typeahead, rich_output, synchronized)?;
             }
             event = events.recv() => {
                 let Some(event) = event else { break Ok("the Rex server closed the connection".into()) };
@@ -767,8 +767,14 @@ impl App {
             })
     }
 
-    fn start_input(&mut self, terminal: &HostTerminal, rich_output: bool, synchronized: bool) -> Result<input::Reader> {
-        self.display.prepare_reader(terminal.input()?)?;
+    fn start_input(
+        &mut self,
+        terminal: &HostTerminal,
+        typeahead: input::StartupInput,
+        rich_output: bool,
+        synchronized: bool,
+    ) -> Result<input::Reader> {
+        self.display.prepare_reader(terminal.input()?, typeahead, self.current_input_view())?;
         self.render(rich_output, synchronized)?;
         Ok(self.display.spawn_reader()?)
     }
@@ -4293,7 +4299,9 @@ mod tests {
 
     pub(super) fn host_reader(app: &mut App) -> (input::Reader, io::PipeWriter) {
         let (read, write) = io::pipe().unwrap();
-        app.display.prepare_reader(std::os::fd::OwnedFd::from(read).into()).unwrap();
+        app.display
+            .prepare_reader(std::os::fd::OwnedFd::from(read).into(), input::StartupInput::default(), None)
+            .unwrap();
         app.render_to(&mut Vec::new()).unwrap();
         (app.display.spawn_reader().unwrap(), write)
     }

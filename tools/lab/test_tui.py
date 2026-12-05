@@ -524,6 +524,88 @@ class TuiHostRestoration(TuiLab):
             self.assertLess(cycle.rindex(b"\x1b[?2026l"), cycle.index(b"\x1b[?1049l"))
 
 
+@unittest.skipUnless(SERVERS, "set REX_LAB_TUI_MATRIX to run with private pinned servers")
+class TuiStartupInput(TuiLab):
+    name = "startup-input"
+
+    def exercise_typeahead(self, *, late_background=False, pause_sensitive=False, handoff_frame=None):
+        self.lab("server", "start", "--rex", Path(SERVERS) / "1.0.1/rex")
+        received = self.lab_dir / "pane-input"
+        pane = """import os, sys, tty
+from pathlib import Path
+
+tty.setraw(0)
+os.write(1, b'PANE-READY')
+with Path(sys.argv[1]).open('ab', buffering=0) as log:
+    while True:
+        log.write(os.read(0, 4096))
+"""
+        self.lab("session", "alpha", "--", sys.executable, "-I", "-c", pane, received)
+        self.lab("relay", "start", "--audit-resume")
+        with patch.dict(os.environ, {"TMPDIR": str(self.root)}):
+            lab = Lab(self.name)
+        env = lab.env(TERM="xterm-256color")
+        pty = Pty([str(TUI), "-S", str(lab.relay_sock), "alpha"], env, 76, 14, None)
+        observed = []
+        markers = (b"!", b"@")
+        try:
+            for last_key in markers:
+                deadline = time.monotonic() + 5
+                pty.wait(lambda _: b"\x1b[c" in pty.tail, deadline)
+                pty.send(b"\x1b[?1;2c", deadline)
+                pty.settle(0.012, deadline)
+                if handoff_frame:
+                    first, middle, _, _ = handoff_frame
+                    pty.send(first, deadline)
+                    pty.settle(0.065, deadline)
+                    pty.send(middle, deadline)
+                    self.assertNotIn(b"\x1b[?1049h", pty.tail, "the prefix must be read during negotiation")
+                elif pause_sensitive:
+                    pty.send(b"\x1b[", deadline)
+                    pty.settle(0.065, deadline)
+                    pty.send(b"x", deadline)
+                    self.assertNotIn(b"\x1b[?1049h", pty.tail, "the pause must be inside negotiation")
+                elif late_background:
+                    pty.send(b"a\x1b]11;rgb:2525/2929/3232\x1b", deadline)
+                    pty.settle(0.010, deadline)
+                    pty.send(b"\\", deadline)
+                else:
+                    pty.send(b"a", deadline)
+                pty.wait(lambda _: b"PANE-READY" in pty.tail, deadline)
+                pty.send((handoff_frame[2] if handoff_frame else b"") + last_key, deadline)
+                pty.wait(lambda _: received.exists() and last_key in received.read_bytes(), deadline)
+                observed.append(received.read_bytes())
+                if last_key == markers[0]:
+                    pty.signal(signal.SIGTSTP)
+                    pty.wait(lambda _: pty.stopped(), deadline)
+                    pty.tail.clear()
+                    pty.signal(signal.SIGCONT)
+            pty.send(b"\x1dd", deadline)
+            pty.expect_exit(0, deadline)
+        finally:
+            pty.close()
+        self.assertEqual(pty.after, pty.before)
+        self.assertIn("down welcome r30\n", (self.lab_dir / "logs/relay.log").read_text())
+        data = handoff_frame[3] if handoff_frame else b"\x1b[x" if pause_sensitive else b"a"
+        expected = [data + markers[0], data + markers[0] + data + markers[1]]
+        self.assertEqual(observed, expected, "cumulative pane bytes on attach and resume")
+
+    def test_typeahead_with_a_late_background(self):
+        self.exercise_typeahead(late_background=True)
+
+    def test_typeahead_without_a_background(self):
+        self.exercise_typeahead()
+
+    def test_typeahead_preserves_legacy_key_pauses(self):
+        self.exercise_typeahead(pause_sensitive=True)
+
+    def test_paste_opener_split_across_the_handoff(self):
+        self.exercise_typeahead(handoff_frame=(b"\x1b[", b"20", b"0~PAYLOAD\x1b[201~", b"PAYLOAD"))
+
+    def test_osc_reply_split_across_the_handoff(self):
+        self.exercise_typeahead(handoff_frame=(b"\x1b]", b"52;c;", b"YQ==\x07", b""))
+
+
 @unittest.skipUnless(STYLE_REX, "set REX_LAB_TUI_STYLE_REX to run the Ghostty style fixture")
 class TuiGhosttyStyles(TuiLab):
     name = "ghostty-styles"
