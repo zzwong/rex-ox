@@ -1623,7 +1623,12 @@ impl App {
         };
         let Some(action) = self.prepare_creation(connection, kind.refused()) else { return };
         let create = action.with(input);
-        if let Some(source) = self.focused_block().filter(|block| self.is_terminal(block)) {
+        if let Some(source) = self
+            .pending_pointer_focus()
+            .map(str::to_owned)
+            .or_else(|| self.focused_block())
+            .filter(|block| self.is_terminal(block))
+        {
             self.start_shell_create(connection, source, kind, create);
             return;
         }
@@ -3289,7 +3294,11 @@ impl App {
         let right = if let Some(notice) = notice.filter(|_| paste_notice.is_some()) {
             format!(" {notice} ")
         } else if let Some(opening) = opening {
-            format!(" {opening} ")
+            if self.prefix.is_some() {
+                format!(" {opening} · {} … ", self.bindings.prefix_label())
+            } else {
+                format!(" {opening} ")
+            }
         } else if self.copy_leader {
             " ^⇧space … [ copy mode ".to_owned()
         } else if self.prefix.is_some() {

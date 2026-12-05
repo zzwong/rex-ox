@@ -74,6 +74,38 @@ async fn answer_directory(peer: &mut Peer, directory: &Value) {
 }
 
 #[tokio::test]
+async fn prefix_hint_remains_visible_while_opening_window() {
+    let (mut app, mut peer, _) = fixture(false).await;
+    start(&mut app, &mut peer, 'c', "Opening a window…").await;
+    prefix(&mut app);
+    let row = paint(&mut app);
+    assert!(row.contains("Opening a window…") && row.contains(&format!("{} …", app.bindings.prefix_label())), "{row}");
+    app.attachment.control().close();
+}
+
+#[tokio::test]
+async fn create_after_click_targets_clicked_pane_before_focus_reply() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let (mut app, mut peer, _) = fixture(false).await;
+    app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    let focus = expect(&mut peer, "session.focus_block").await;
+    assert_eq!(focus["payload"]["block_id"], "left");
+    press(&mut app, 'c');
+    let directory = expect(&mut peer, DIRECTORY).await;
+    key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    let typed = expect(&mut peer, "client.key").await;
+    assert_eq!(typed["payload"]["block_id"], "left");
+    assert_eq!(directory["payload"]["block_id"], "left");
+    app.attachment.control().close();
+}
+
+#[tokio::test]
 async fn focus_command_waits_for_the_new_window() {
     let (mut app, mut peer, mut msgs) = fixture(false).await;
     let directory = start(&mut app, &mut peer, 'c', "Opening a window…").await;
