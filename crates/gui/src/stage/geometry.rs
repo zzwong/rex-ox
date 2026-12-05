@@ -596,7 +596,7 @@ impl Workspace {
         };
         // Consume the window sample even if the grid is still interpolating.
         let discrete_window_change = self.sample_window_resize(window);
-        let discrete_resize = interactive && discrete_window_change && !self.font_moving && !stage_bounds_moving;
+        let discrete_resize = discrete_window_change && (!interactive || !self.font_moving) && !stage_bounds_moving;
         let family = self.settings.font_family.as_deref().unwrap_or(FONT_FAMILY);
         if self.surface.metrics.as_ref().is_none_or(|m| m.needs_measure(family, size, &self.settings)) {
             self.surface.metrics = Some(Metrics::measure(window.text_system(), family, size, &self.settings));
@@ -792,11 +792,11 @@ impl Workspace {
         };
         // Programs that size images by cell get device pixels.
         let cell = ((metrics.cell_w.as_f32() * scale).round() as u32, (metrics.line_h.as_f32() * scale).round() as u32);
-        if interactive {
-            self.retire_lent_size_candidates();
+        if area.is_empty() {
+            self.cancel_stage_sizes();
         }
         let mut sized_from_confirmed = HashSet::new();
-        if discrete_resize {
+        if discrete_resize && !area.is_empty() {
             let confirmed = confirmed.as_ref().unwrap_or(&placement);
             for (block, rect) in &confirmed.panes {
                 if self.want_confirmed_stage_size(block, grid_for(confirmed, block, *rect), cell, cx) {
@@ -827,10 +827,25 @@ impl Workspace {
             }
             // A locally moved card can differ in size if it started clipped.
             let (cols, rows) = grid_for(&placement, block, *rect);
-            if interactive
+            if !area.is_empty()
+                && self.offers_stage_size(block)
                 && !sized_from_confirmed.contains(block.as_str())
                 && !self.held_float_affects_pane(&placement, block)
             {
+                #[cfg(feature = "terminal-bench")]
+                if crate::terminal_bench::presenter_sizes() {
+                    let inset = header::pane_inset(&placement, block, *rect, header_mode);
+                    crate::terminal_bench::presenter_size_event(
+                        "layout",
+                        window.window_handle().window_id(),
+                        block,
+                        format_args!(
+                            "{cols}x{rows} {}x{} {inset}",
+                            rect.size.width.as_f32(),
+                            rect.size.height.as_f32()
+                        ),
+                    );
+                }
                 self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
             }
             if placement.float_of(block).is_some_and(|f| restored.contains(&f.layer)) {

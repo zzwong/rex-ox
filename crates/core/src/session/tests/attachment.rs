@@ -1044,15 +1044,16 @@ async fn presented_sizing_uses_block_membership_and_preserves_history() {
         let presented = presented.iter().copied().collect();
         let view = SessionView::of(raw);
         sizing.observe_presented(client, view, &presented);
+        let resolve = |id| presented.contains(id).then(|| view.block(id)).flatten();
         for block in view.blocks().filter_map(|b| b.id()) {
             assert_eq!(
-                sizing.needs_claim_presented(client, view, &presented, block),
+                sizing.needs_claim_presented(client, view, resolve(block), block),
                 claims.contains(&block),
                 "{case}: {block}"
             );
         }
         for &block in resizes {
-            let take = sizing.resize_presented(&ctl, ctl.connection(), view, &presented, "s2", block, size.clone());
+            let take = sizing.resize_presented(&ctl, ctl.connection(), view, resolve(block), "s2", block, size.clone());
             assert_eq!(take.is_some(), claims.contains(&block), "{case}: {block}");
             if let Some(take) = take {
                 assert!(take.await.is_none(), "{case}: {block}");
@@ -1097,7 +1098,7 @@ async fn an_unanswered_presented_take_is_not_replayed_when_the_pane_is_shown_aga
     let client = Some("c-mock");
     let size = json!({"columns": 88, "rows": 23});
     sizing.observe_presented(client, vacant, &presented);
-    let take = sizing.resize_presented(&ctl, connection, vacant, &presented, "s2", pane, size.clone()).unwrap();
+    let take = sizing.resize_presented(&ctl, connection, vacant, vacant.block(pane), "s2", pane, size.clone()).unwrap();
     let fresh = take.await.unwrap();
     let fresh = SessionView::of(&fresh);
     assert_eq!(fresh.block(pane).unwrap().owner(), Some("peer"));
@@ -1106,8 +1107,9 @@ async fn an_unanswered_presented_take_is_not_replayed_when_the_pane_is_shown_aga
     sizing.new_attachment();
     sizing.observe_presented(client, fresh, &presented);
     for view in [fresh, vacant] {
-        assert!(!sizing.needs_claim_presented(client, view, &presented, pane));
-        assert!(sizing.resize_presented(&ctl, connection, view, &presented, "s2", pane, size.clone()).is_none());
+        let block = view.block(pane);
+        assert!(!sizing.needs_claim_presented(client, view, block, pane));
+        assert!(sizing.resize_presented(&ctl, connection, view, block, "s2", pane, size.clone()).is_none());
     }
     ctl.close();
     let log = srv.await.unwrap();

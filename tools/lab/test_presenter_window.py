@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ownership_probe import ProbeFailure
+from presenter_sizing import exact_requests, resize_requests
 from presenter_window import LiveLab, PresenterLab, check_bytes, compare, marker_windows, raised_windows, read_frames
 from terminal_bench import Events
 
@@ -49,6 +50,19 @@ class PresenterWindowTests(unittest.TestCase):
                 compare(baseline, {"open": dict(resources, **{field: extra})})
         with self.assertRaisesRegex(ProbeFailure, "same checkpoints"):
             compare(baseline, {})
+
+    def test_sizing_checks_do_not_hide_duplicates_or_cross_window_requests(self):
+        line = "conn 2 control up request block.method/resize block=tag grid=88x21\n"
+        parse = lambda text: resize_requests(text, {"tag": "T", "other": "U"})
+        expected = {"T": (88, 21)}
+        self.assertFalse(exact_requests([], expected))
+        self.assertTrue(exact_requests(parse(line), expected))
+        for text in (line + line, line.replace("88x21", "89x21"), line.replace("=tag", "=other")):
+            with self.subTest(text=text), self.assertRaisesRegex(ProbeFailure, "unexpected or duplicate"):
+                exact_requests(parse(text), expected)
+        for text in (line.replace("=tag", "=unknown"), line.replace(" grid=88x21", "")):
+            with self.subTest(text=text), self.assertRaisesRegex(ProbeFailure, "unexpected block or no grid"):
+                parse(text)
 
     def test_exact_bytes_do_not_accept_swaps_duplicates_or_extra_input(self):
         expected = {"T": b"text", "U": b"\x1b[A", "F": b""}

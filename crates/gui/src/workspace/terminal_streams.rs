@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use gpui_kit::Context;
 use rex_core::{
@@ -8,7 +11,12 @@ use rex_core::{
 };
 use serde_json::json;
 
-use super::{Msg, SurfaceKey, Workspace, connection_receipt::StreamBinding};
+use super::{
+    Msg, SurfaceKey, Workspace,
+    connection_receipt::StreamBinding,
+    presenters::{Identity, Presenter},
+};
+use crate::term::TerminalSize;
 
 mod collection;
 pub use collection::FollowerHandle;
@@ -183,6 +191,50 @@ impl Workspace {
         self.terminals.error(block)
     }
 
+    pub(super) fn observe_pane_sizes(&mut self) {
+        let view = self.displayed.snapshot();
+        let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(self.accepted_epoch()));
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        let main = self.surface.selected_tab_in(view);
+        let scope = self.presenters.sizing_scope(&identity, view, main);
+        self.pane_sizing.observe_presented(client.as_deref(), view, &scope);
+        self.reconcile_size_presenters();
+    }
+
+    pub(super) fn reconcile_size_presenters(&mut self) {
+        debug_assert_eq!(self.surface.key, SurfaceKey::Main);
+        let view = self.displayed.snapshot();
+        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
+        let main = self.surface.selected_tab_in(view);
+        let mut sizes: HashMap<_, _> = self
+            .presenters
+            .presented_blocks(&identity, view, main)
+            .into_iter()
+            .map(|(block, presenter)| {
+                let key = match presenter {
+                    Presenter::Main => SurfaceKey::Main,
+                    Presenter::Window(token) => SurfaceKey::Presenter(token),
+                };
+                (block, (key, None))
+            })
+            .collect();
+        // Index only the blocks authorized to offer sizes in this snapshot.
+        for (location, pane) in view.indexed_blocks() {
+            if let Some((_, slot)) = pane.id().and_then(|id| sizes.get_mut(id)) {
+                slot.get_or_insert(location);
+            }
+        }
+        self.terminals.set_size_presenters(sizes);
+    }
+
+    pub(crate) fn offers_stage_size(&self, block: &str) -> bool {
+        self.terminals.size_offer(block, self.surface.key).is_some()
+    }
+
+    pub(crate) fn cancel_stage_sizes(&mut self) {
+        self.terminals.cancel_surface_sizes(self.surface.key);
+    }
+
     pub fn can_resize_immediately(&self, block: &str) -> bool {
         self.clock.elapsed() >= RESIZE_SETTLE
             && self.surface.drag.is_none()
@@ -201,27 +253,54 @@ impl Workspace {
         immediate: bool,
         cx: &mut Context<Self>,
     ) {
-        let grid = (cols, rows);
+        let Some((handoff, location)) = self.terminals.size_offer(block, self.surface.key) else { return };
+        let size = TerminalSize { grid: (cols, rows), cell };
         let connection = self.last_direct_epoch();
         let view = self.displayed.snapshot();
+        if handoff {
+            self.pane_sizing.keep_peer_on_first_size(block);
+        }
+        let presented = || location.and_then(|location| view.block_at(location));
         match self.terminals.consider_size(
             block,
-            grid,
-            immediate,
+            size,
+            immediate || handoff,
             // Use the same clock as the redraw timer, including in tests.
             || cx.background_executor().now(),
             || {
                 let client = self.control_state.installed().and_then(|ctl| ctl.client_on_connection(connection));
-                self.pane_sizing.needs_claim(client.as_deref(), view, block)
+                client.is_some_and(|client| {
+                    self.pane_sizing.needs_claim_presented(Some(&client), view, presented(), block)
+                })
             },
         ) {
-            SizeDecision::Wait => return,
-            SizeDecision::RedrawAfter(delay) => {
-                // The next layout supplies the grid and cell pixels, not the timer.
+            SizeDecision::Wait => {
+                if handoff && self.terminals.get(block).and_then(|term| term.requested_size()) == Some(size) {
+                    self.terminals.finish_size_handoff(block);
+                }
+                return;
+            }
+            SizeDecision::RedrawAfter(wake) => {
+                #[cfg(feature = "terminal-bench")]
+                if crate::terminal_bench::presenter_sizes() {
+                    crate::terminal_bench::presenter_size_event(
+                        "waiting",
+                        self.surface.window_handle.window_id(),
+                        block,
+                        format_args!("{cols}x{rows}"),
+                    );
+                }
+                // A canceled candidate must not wake its old window, even if a
+                // later candidate for the same block has the same grid.
                 let key = self.surface.key;
+                let block = block.to_owned();
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = key.update(&this, cx, |_, cx| cx.notify());
+                    cx.background_executor().timer(RESIZE_SETTLE).await;
+                    let _ = key.update(&this, cx, |ws, cx| {
+                        if ws.offers_stage_size(&block) && ws.terminals.awaits_size_wake(&block, wake) {
+                            ws.redraw_entered_stage(cx);
+                        }
+                    });
                 })
                 .detach();
                 return;
@@ -234,9 +313,14 @@ impl Workspace {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
-        self.terminals.record_size_request(block, grid);
+        if handoff {
+            self.terminals.finish_size_handoff(block);
+        }
+        self.terminals.record_size_request(block, size);
         let args = json!({"columns": cols, "rows": rows, "cell_width_px": cell.0, "cell_height_px": cell.1});
-        if let Some(reconcile) = self.pane_sizing.resize(&ctl, connection, view, session, block, args) {
+        if let Some(reconcile) =
+            self.pane_sizing.resize_presented(&ctl, connection, view, presented(), session, block, args)
+        {
             let (tx, session, control_id) = (self.msg_tx.clone(), session.to_owned(), self.incarnation());
             self.rt.spawn(async move {
                 if let Some(view) = reconcile.await {

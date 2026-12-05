@@ -14,6 +14,10 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug)]
 pub struct SessionView<'v>(&'v Value);
 
+/// A block's position within one snapshot. Rebuild it when replacing that snapshot.
+#[derive(Clone, Copy)]
+pub struct BlockLocation(usize, usize, usize);
+
 impl<'v> SessionView<'v> {
     pub fn of(view: &'v Value) -> Self {
         Self(view)
@@ -55,6 +59,25 @@ impl<'v> SessionView<'v> {
 
     pub fn block(self, id: &str) -> Option<Block<'v>> {
         self.blocks().find(|b| b.id() == Some(id))
+    }
+
+    pub fn indexed_blocks(self) -> impl Iterator<Item = (BlockLocation, Block<'v>)> {
+        self.windows().enumerate().flat_map(|(tab, window)| {
+            window.raw()["layers"].as_array().into_iter().flatten().enumerate().flat_map(move |(layer, raw)| {
+                raw["blocks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(move |(block, raw)| (BlockLocation(tab, layer, block), Block(raw)))
+            })
+        })
+    }
+
+    pub fn block_at(self, BlockLocation(tab, layer, block): BlockLocation) -> Option<Block<'v>> {
+        let tab = self.0["windows"].get(tab)?;
+        let layer = tab["layers"].get(layer)?;
+        layer["blocks"].get(block).map(Block)
     }
 
     /// The window that holds `block`.

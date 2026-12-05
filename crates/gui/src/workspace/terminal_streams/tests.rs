@@ -91,82 +91,98 @@ fn fragments_live_output_and_a_new_open_have_distinct_effects() {
 fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
     let name = "sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take";
     with_test_workspace(module_path!(), name, |workspace, cx| {
-        workspace.update(cx, |ws, _, cx| {
-            let (rt, mut peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            ws.msg_tx = tx;
-            let mut view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one", "windows": []});
-            for (tab, pane) in [("one", "b1"), ("two", "b2")] {
-                view["windows"].as_array_mut().unwrap().push(json!({
+        workspace
+            .update(cx, |ws, _, cx| {
+                let (rt, mut peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                let mut view =
+                    json!({"session_id": "fixture", "revision": 1, "active_window_id": "one", "windows": []});
+                for (tab, pane) in [("one", "b1"), ("two", "b2")] {
+                    view["windows"].as_array_mut().unwrap().push(json!({
                     "window_id": tab, "focused_block_id": pane,
-                    "layers": [{"blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "owner": "peer"}]}],
+                    "layers": [{"kind":"tiled", "layout":{"block_id":pane},
+                        "blocks": [{"block_id": pane, "flavor": "com.superlogical.terminal.shell", "owner": "peer"}]}],
                 }));
-                ws.terminals.install_test_follower(pane);
-                let mirror = Pane::new(0).unwrap();
-                if tab == "two" {
-                    ws.terminals.install_sized_fixture(pane, mirror, (80, 24));
-                } else {
-                    install_test_mirror(ws, pane, mirror);
-                }
-            }
-            bootstrap_test_display(ws, "fixture", 0);
-            ws.on_view(view.clone());
-            ws.want_size("b1", 80, 24, (8, 16), true, cx);
-            accept_test_terminal_generation(ws, true);
-            assert!(ws.displayed.mark_destroyed("fixture"));
-            ws.want_size("b1", 80, 24, (8, 16), true, cx);
-            ws.displayed.begin_same_id_attach("fixture", 1);
-            assert_eq!(ws.displayed.restore_on_back(ws.accepted_epoch()), (true, false));
-            assert_eq!(
-                ws.displayed.recover_current(ws.accepted_epoch(), true, ShownLease::Confirmed, true),
-                Ok(RecoveredDisplay::Restored),
-            );
-            ws.displayed.announce("fixture", 2);
-            ws.want_size("b1", 80, 24, (8, 16), true, cx);
-            assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());
-
-            let short = Duration::from_secs(3);
-            view["revision"] = json!(2);
-            ws.on_view(view.clone());
-            for pane in ["b1", "b2"] {
-                ws.want_size(pane, 80, 24, (8, 16), true, cx);
-                rt.block_on(async {
-                    let take = timeout(short, request(&mut peer)).await.unwrap();
-                    assert_eq!(take["method"], "session.own_block");
-                    assert_eq!(take["payload"], json!({"session_id": "fixture", "block_ids": [pane], "mode": "take"}));
-                    let resize = timeout(short, request(&mut peer)).await.unwrap();
-                    assert_eq!(resize["method"], "block.method");
-                    assert_eq!(resize["payload"]["block_id"], pane);
-                    assert_eq!(resize["payload"]["method"], "resize");
-                    if pane == "b1" {
-                        answer(&mut peer, &take, json!({"payload": {}})).await;
-                        assert!(timeout(Duration::from_millis(50), request(&mut peer)).await.is_err(), "hidden tab must receive no requests");
+                    ws.terminals.install_test_follower(pane);
+                    let mirror = Pane::new(0).unwrap();
+                    if tab == "two" {
+                        ws.terminals.install_sized_fixture(pane, mirror, (80, 24));
+                    } else {
+                        install_test_mirror(ws, pane, mirror);
                     }
-                });
-                if pane == "b1" {
-                    assert_eq!(ws.terminals.get("b2").unwrap().requested_grid(), Some((80, 24)));
-                    view["revision"] = json!(3);
-                    view["active_window_id"] = json!("two");
-                    ws.on_view(view.clone());
                 }
-            }
+                bootstrap_test_display(ws, "fixture", 0);
+                ws.on_view(view.clone());
+                ws.want_size("b1", 80, 24, (8, 16), true, cx);
+                accept_test_terminal_generation(ws, true);
+                assert!(ws.displayed.mark_destroyed("fixture"));
+                ws.want_size("b1", 80, 24, (8, 16), true, cx);
+                ws.displayed.begin_same_id_attach("fixture", 1);
+                assert_eq!(ws.displayed.restore_on_back(ws.accepted_epoch()), (true, false));
+                assert_eq!(
+                    ws.displayed.recover_current(ws.accepted_epoch(), true, ShownLease::Confirmed, true),
+                    Ok(RecoveredDisplay::Restored),
+                );
+                ws.displayed.announce("fixture", 2);
+                ws.want_size("b1", 80, 24, (8, 16), true, cx);
+                assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());
 
-            // Leave the second take unanswered so the workspace has to read the view.
-            let reconciled = rt.block_on(async {
-                let read = timeout(short, request(&mut peer)).await.unwrap();
-                assert_eq!(read["method"], "session.view");
-                assert_eq!(read["payload"], json!({"session_id": "fixture"}));
-                view["revision"] = json!(4);
-                view["windows"][1]["layers"][0]["blocks"][0]["owner"] = json!(null);
-                answer(&mut peer, &read, json!({"payload": view})).await;
-                timeout(short, rx.recv()).await.unwrap().unwrap()
-            });
-            assert!(matches!(&reconciled, Msg::View { session, .. } if session == "fixture"));
-            ws.on_msg(reconciled, cx);
-            assert_eq!(ws.view_floor(), 4);
-            ws.want_size("b2", 80, 24, (8, 16), true, cx);
-            assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(), "must not replay the unanswered take");
-        }).unwrap();
+                let short = Duration::from_secs(3);
+                view["revision"] = json!(2);
+                ws.on_view(view.clone());
+                ws.want_size("b2", 82, 25, (8, 16), true, cx);
+                assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());
+                for pane in ["b1", "b2"] {
+                    let cell = if pane == "b2" { (8, 20) } else { (8, 16) };
+                    ws.want_size(pane, 80, 24, cell, true, cx);
+                    rt.block_on(async {
+                        let take = timeout(short, request(&mut peer)).await.unwrap();
+                        assert_eq!(take["method"], "session.own_block");
+                        assert_eq!(
+                            take["payload"],
+                            json!({"session_id": "fixture", "block_ids": [pane], "mode": "take"})
+                        );
+                        let resize = timeout(short, request(&mut peer)).await.unwrap();
+                        assert_eq!(resize["method"], "block.method");
+                        assert_eq!(resize["payload"]["block_id"], pane);
+                        assert_eq!(resize["payload"]["method"], "resize");
+                        if pane == "b1" {
+                            answer(&mut peer, &take, json!({"payload": {}})).await;
+                            assert!(
+                                timeout(Duration::from_millis(50), request(&mut peer)).await.is_err(),
+                                "hidden tab must receive no requests"
+                            );
+                        }
+                    });
+                    if pane == "b1" {
+                        assert_eq!(ws.terminals.get("b2").unwrap().requested_grid(), Some((80, 24)));
+                        view["revision"] = json!(3);
+                        view["active_window_id"] = json!("two");
+                        ws.on_view(view.clone());
+                    }
+                }
+
+                // Leave the second take unanswered so the workspace has to read the view.
+                let reconciled = rt.block_on(async {
+                    let read = timeout(short, request(&mut peer)).await.unwrap();
+                    assert_eq!(read["method"], "session.view");
+                    assert_eq!(read["payload"], json!({"session_id": "fixture"}));
+                    view["revision"] = json!(4);
+                    view["windows"][1]["layers"][0]["blocks"][0]["owner"] = json!(null);
+                    answer(&mut peer, &read, json!({"payload": view})).await;
+                    timeout(short, rx.recv()).await.unwrap().unwrap()
+                });
+                assert!(matches!(&reconciled, Msg::View { session, .. } if session == "fixture"));
+                ws.on_msg(reconciled, cx);
+                assert_eq!(ws.view_floor(), 4);
+                ws.want_size("b2", 80, 24, (8, 20), true, cx);
+                assert!(
+                    rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
+                    "must not replay the unanswered take"
+                );
+            })
+            .unwrap();
     });
 }
 
@@ -536,7 +552,17 @@ fn an_ended_follower_stays_installed_and_shows_why() {
 fn fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error() {
     let name = "fresh_and_resumed_back_keep_the_mirror_but_only_resume_keeps_its_error";
     with_test_native_input_workspace(module_path!(), name, |workspace, window| {
-        let (rt, listener, mut peer) = workspace.update(window, |ws, _, _| bootstrap_test_terminal_peer(ws)).unwrap();
+        let (rt, listener, mut peer) = workspace
+            .update(window, |ws, _, _| {
+                let peer = bootstrap_test_terminal_peer(ws);
+                let mut view = focused_pane_view("com.superlogical.terminal.shell");
+                let layer = &mut view["windows"][0]["layers"][0];
+                layer["kind"] = json!("tiled");
+                layer["layout"] = json!({"block_id":"b1"});
+                show_test_snapshot(ws, view);
+                peer
+            })
+            .unwrap();
         for resumed in [true, false] {
             let (ctl, stamp, generation, install) = workspace
                 .update(window, |ws, _, cx| {

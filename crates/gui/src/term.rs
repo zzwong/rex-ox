@@ -138,8 +138,8 @@ pub struct Frame {
 pub struct Term {
     pub pane: Pane,
     pub frame: Frame,
-    /// The last grid requested by this client, not the grid Rex applied.
-    requested: Option<(u16, u16)>,
+    /// The last size requested by this client, not the size Rex applied.
+    requested: Option<TerminalSize>,
     /// Smooth Terminal Resizing's copy of this pane, which belongs to this
     /// stream: a replaced stream starts without one.
     pub resize_preview: crate::resize_preview::ResizePreview,
@@ -280,6 +280,12 @@ fn hex(c: RgbColor) -> u32 {
     (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TerminalSize {
+    pub grid: (u16, u16),
+    pub cell: (u32, u32),
+}
+
 impl Term {
     pub fn new(mut pane: Pane) -> Self {
         images::install_png_decoder();
@@ -312,11 +318,15 @@ impl Term {
     }
 
     pub(crate) fn requested_grid(&self) -> Option<(u16, u16)> {
+        self.requested.map(|size| size.grid)
+    }
+
+    pub(crate) fn requested_size(&self) -> Option<TerminalSize> {
         self.requested
     }
 
-    pub(crate) fn record_size_request(&mut self, grid: (u16, u16)) {
-        self.requested = Some(grid);
+    pub(crate) fn record_size_request(&mut self, size: TerminalSize) {
+        self.requested = Some(size);
     }
 
     pub(crate) fn forget_size_request(&mut self) {

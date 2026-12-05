@@ -492,6 +492,7 @@ pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
 pub(crate) fn show_test_snapshot(ws: &mut Workspace, snapshot: Value) {
     let admitted = ws.displayed.admit(snapshot, &ws.sidebar_state).expect("fixture view must be admissible");
     ws.displayed.install(admitted, |_| {});
+    ws.reconcile_size_presenters();
 }
 
 /// Land a test switch (or a same-ID restore) without running a switch RPC transaction.

@@ -63,6 +63,8 @@ impl Stages {
             .unwrap();
         let second = second_stage(&ws, cx);
         let key = park(second, scope, cx);
+        // Keep layout sizing out of the peer transcript for the input assertions.
+        ws.update(cx, |ws, _| ws.terminals.set_size_presenters(Default::default()));
         second
             .update(cx, |_, window, cx| {
                 ws.update(cx, |ws, cx| ws.with_surface(key, |ws| ws.surface.focus.focus(window, cx)));

@@ -2645,8 +2645,7 @@ impl Workspace {
         for block in &terminals {
             self.ensure_stream(block);
         }
-        let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(self.accepted_epoch()));
-        self.pane_sizing.observe_view(client.as_deref(), self.displayed.snapshot());
+        self.observe_pane_sizes();
         self.refresh_parked_frames();
         self.send_theme();
         self.read_onboarding_steps();

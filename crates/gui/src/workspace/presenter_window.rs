@@ -176,8 +176,8 @@ impl Workspace {
         {
             let retire = self.presenters.on_window_closed_or_restored(token);
             if !retire.is_empty() {
-                self.reconcile_presenter_windows(retire, cx);
                 self.presenter_closed(token);
+                self.reconcile_presenter_windows(retire, cx);
                 self.refresh_parked_frames();
                 cx.notify();
             }
@@ -480,6 +480,7 @@ impl Workspace {
         for &token in &retire {
             self.remove_surface(SurfaceKey::Presenter(token), cx);
         }
+        self.reconcile_size_presenters();
         self.presenter_windows.reconcile(retire, &self.presenters, cx);
     }
 
@@ -504,6 +505,7 @@ impl Workspace {
             let retire = self.presenters.on_shown_session_changed();
             self.reconcile_presenter_scope();
             self.guard_retired_stage(retire.last().copied());
+            self.reconcile_size_presenters();
             self.presenter_windows.retire_all(cx);
         }
     }
@@ -519,6 +521,7 @@ impl Workspace {
     fn presenter_window_closed(&mut self, token: Token, cx: &mut Context<Self>) -> bool {
         self.remove_surface(SurfaceKey::Presenter(token), cx);
         if self.native_presenter_closed(token) {
+            self.reconcile_size_presenters();
             self.refresh_parked_frames();
             cx.notify();
             true
@@ -555,6 +558,7 @@ impl Workspace {
         scope: Scope,
         identity: Identity,
         title: SharedString,
+        initial_size: Option<Size<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
         let owner = cx.weak_entity();
@@ -570,7 +574,7 @@ impl Workspace {
             self.displayed.snapshot(),
             cx,
             |token, cx| {
-                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, cx)
+                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, initial_size, cx)
                     .inspect_err(|error| crate::window_open::log_failure("the presenter window", error))
                     .ok()?;
                 // Retire the old route before the successful loan becomes visible.
@@ -601,7 +605,7 @@ impl Workspace {
                 cx.notify();
             }
         });
-        self.retire_lent_size_candidates();
+        self.reconcile_size_presenters();
         cx.notify();
         Some(handle)
     }
@@ -613,7 +617,7 @@ impl Workspace {
 
     #[cfg(test)]
     pub(super) fn open_test_presenter_scope(&mut self, scope: Scope, cx: &mut Context<Self>) -> AnyWindowHandle {
-        self.open_presenter(scope, self.presenter_identity(), "Presenter — Fixture".into(), cx)
+        self.open_presenter(scope, self.presenter_identity(), "Presenter — Fixture".into(), None, cx)
             .expect("fixture presenter window")
             .into()
     }
@@ -665,8 +669,15 @@ impl Workspace {
                     } else {
                         scope
                     };
+                    let initial_size = match &scope {
+                        Scope::Layer { block, .. } => {
+                            let Some(size) = self.float_presenter_size(block, window) else { return true };
+                            Some(size)
+                        }
+                        Scope::Tab(_) => None,
+                    };
                     let title = format!("Presenter — {}", self.tab_title_by_id(&tab));
-                    self.open_presenter(scope, identity, title.into(), cx);
+                    self.open_presenter(scope, identity, title.into(), initial_size, cx);
                 }
                 Some(PresenterKey::Restore) => {
                     if let Some(token) = self.presented_tab(&tab) {
@@ -678,6 +689,30 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+
+    #[cfg(feature = "terminal-bench")]
+    fn float_presenter_size(&self, block: &str, window: &Window) -> Option<Size<Pixels>> {
+        let card = self.painted_bounds(block).filter(|card| !card.is_empty())?;
+        let insets = crate::stage::pane_area_insets(self.settings.toolbar_layout, self.settings.pane_style);
+        let tiled_inset = crate::header::tiled_inset(self.settings.pane_headers);
+        // The new floating window uses the same decoration mode as Main, but
+        // it starts untiled even if Main is tiled. Preserve the terminal area
+        // when the card header gives way to the title strip.
+        let rim = if matches!(window.window_decorations(), Decorations::Client { .. }) {
+            2.0 * (chrome::WINDOW_SHADOW + chrome::WINDOW_BORDER)
+        } else {
+            0.0
+        };
+        Some(size(
+            px(card.size.width.as_f32().floor() + insets.left + insets.right + rim),
+            px(card.size.height.as_f32().floor() - crate::header::HEADER
+                + tiled_inset
+                + insets.top
+                + insets.bottom
+                + chrome::TITLE_H
+                + rim),
+        ))
     }
 }
 
@@ -706,16 +741,17 @@ impl PresenterWindow {
         token: Token,
         title: SharedString,
         theme: Theme,
+        initial_size: Option<Size<Pixels>>,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
-        let shadow = if cx.compositor_name() == "X11" { 2.0 * chrome::WINDOW_SHADOW } else { 0.0 };
+        let shadow = if cx.compositor_name() == "X11" { px(2.0 * chrome::WINDOW_SHADOW) } else { px(0.0) };
+        let initial = initial_size.unwrap_or(size(px(530.0) + shadow, px(180.0) + shadow));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(530.0 + shadow), px(180.0 + shadow)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(MIN_WIDTH + shadow), px(MIN_HEIGHT + shadow))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+            window_min_size: Some(size(
+                initial.width.min(px(MIN_WIDTH) + shadow),
+                initial.height.min(px(MIN_HEIGHT) + shadow),
+            )),
             kind: WindowKind::Normal,
             app_id: Some(crate::DESKTOP_APP_ID.into()),
             icon: crate::icons::window_icon(cx.compositor_name()),

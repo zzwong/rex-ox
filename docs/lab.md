@@ -1193,15 +1193,15 @@ The lab opens tab T in a presenter and selects tab U in the workspace with
 native key events. Distinct PTY markers must paint in their own windows
 while inactive and in the presenter while the workspace is minimized. The
 workspace stage is blank while its selected tab is presented elsewhere.
-The presenter stage does not accept pane clicks or report sizes. Ten quiet
-seconds must produce no frames with cursor blinking turned off.
+The presenter stage does not accept pane clicks. Ten quiet seconds must
+produce no frames with cursor blinking turned off.
 
-The driver compares clients, direct attachments, owners, PTY grids, relay
-streams, tickets and resize requests with the one-window baseline, then
-opens and closes the presenter twenty more times. After each close it waits
-for the workspace to admit the Restore view before selecting another tab.
-It saves screenshots of the blank workspace stage, both tabs live and the
-presenter alone. Add
+The driver compares clients, direct attachments, owners, relay streams and
+tickets with the one-window baseline. It records PTY grids and resize requests
+without requiring them to match the baseline. It opens and closes the presenter
+twenty more times. After each close it waits for the workspace to admit the
+Restore view before selecting another tab. It saves screenshots of the blank
+workspace stage, both tabs live and the presenter alone. Add
 `--clip` on X11 for a recording or run `--case live-before` with the earlier
 build to capture the missing live stage. The driver stops the lab and
 removes its scratch files on exit.
@@ -1210,6 +1210,20 @@ removes its scratch files on exit.
 even when the client names the pane that received the binding. A peer can
 change that focus before the binding runs. Preventing this requires the
 server to check the expected focus atomically with running the binding.
+
+### Check terminal sizes in two windows
+
+Use `--case sizing` on both display backends with preview.25 at r24 and
+stable 1.0.1 at default r30. The two windows resize independently; the
+report compares the relay requests with the presenting layout and the
+kernel PTY grids. It also checks native key delivery, sizes remembered by
+Rex across a peer's take and detach, and Undo Close from that peer.
+
+The floating card opens without changing the PTY size. The case enlarges
+its presenter with another tab selected in Main, checks ten seconds without
+requests, then returns the card while a presenter resize is waiting. The
+report checks the exact return size and counts extra requests as failures.
+Use `--clip` on X11 to record the return.
 
 ### Restore a floating pane from the shelf
 

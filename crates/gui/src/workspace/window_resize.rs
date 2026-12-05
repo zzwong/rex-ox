@@ -38,7 +38,7 @@ impl Workspace {
         cell: (u32, u32),
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.terminals.has_ready_sized_mirror(block) {
+        if !self.offers_stage_size(block) || !self.terminals.has_ready_sized_mirror(block) {
             return false;
         }
         self.want_size(block, cols, rows, cell, true, cx);
@@ -134,7 +134,7 @@ mod tests {
     enum ResizeFixture {
         ConfirmedLayout(Value),
         ShownLayout(Value),
-        TransportOnly,
+        TransportOnly(&'static [&'static str]),
     }
 
     impl ResizeFixture {
@@ -144,7 +144,11 @@ mod tests {
             crate::workspace::tests::bootstrap_test_display(ws, "fixture", ctl.connection());
             let layout = match self {
                 Self::ConfirmedLayout(view) | Self::ShownLayout(view) => Some(view),
-                Self::TransportOnly => None,
+                Self::TransportOnly(blocks) => {
+                    ws.terminals
+                        .set_size_presenters(blocks.iter().map(|&block| (block, (ws.surface.key, None))).collect());
+                    None
+                }
             };
             // Seed the layout before opening the fixture handle so size requests are the only traffic.
             if let Some(view) = layout {
@@ -448,7 +452,7 @@ mod tests {
             let old = (22, 10);
             let first = (40, 20);
             let final_grid = (41, 20);
-            let cell = (9, 21);
+            let cell = (8, 20);
             let final_cell = (10, 22);
             let offer = |(cols, rows), cell, cx: &mut App| {
                 workspace.update(cx, |ws, _, cx| ws.want_size(block, cols, rows, cell, false, cx)).unwrap();
@@ -462,7 +466,7 @@ mod tests {
             manual.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        ResizeFixture::TransportOnly.install(ws, &ctl);
+                        ResizeFixture::TransportOnly(&["pane"]).install(ws, &ctl);
                         ws.want_size(block, first.0, first.1, cell, true, cx);
                         assert_eq!(ws.terminals.pending_grid(block), None, "no mirror to size");
                         install_sized_mirror(ws, block, old, true);
@@ -481,7 +485,7 @@ mod tests {
             let tick = Duration::from_millis(1);
             app.run_until_parked();
             app.advance_clock(RESIZE_SETTLE - tick);
-            manual.update(|cx| offer(final_grid, cell, cx));
+            manual.update(|cx| offer(final_grid, final_cell, cx));
             app.run_until_parked();
 
             // Drain the first grid's wakes so they cannot satisfy the replacement assertion.
@@ -492,7 +496,7 @@ mod tests {
             app.run_until_parked();
             assert!(!woke.get(), "the replacement must not wake before its own deadline");
             manual.update(|cx| {
-                offer(final_grid, cell, cx);
+                offer(final_grid, final_cell, cx);
                 assert_eq!(requested(workspace.read(cx).unwrap(), block), Some(old));
             });
             app.run_until_parked();
@@ -531,6 +535,12 @@ mod tests {
         with_test_workspace(module_path!(), "zero_grid_clears_the_settling_candidate", |workspace, cx| {
             workspace
                 .update(cx, |ws, _, cx| {
+                    crate::workspace::tests::show_test_snapshot(
+                        ws,
+                        json!({"active_window_id": "w", "windows": [
+                            {"window_id": "w", "layers": [{"kind":"tiled", "layout":{"block_id":"pane"}}]},
+                        ]}),
+                    );
                     install_sized_mirror(ws, "pane", (22, 10), true);
                     ws.want_size("pane", 40, 20, (8, 20), false, cx);
                     assert_eq!(ws.terminals.pending_grid("pane"), Some((40, 20)));
@@ -738,7 +748,17 @@ mod tests {
             let cell = (8, 20);
             workspace
                 .update(cx, |ws, _, cx| {
-                    ResizeFixture::TransportOnly.install(ws, &ctl);
+                    ResizeFixture::TransportOnly(&[
+                        "left",
+                        "top",
+                        "bottom",
+                        "unchanged",
+                        "zero-cols",
+                        "zero-rows",
+                        "not-ready",
+                        "unrequested",
+                    ])
+                    .install(ws, &ctl);
                     for (block, old, _) in changed {
                         install_sized_mirror(ws, block, old, true);
                         ws.want_size(block, old.0 - 1, old.1, cell, false, cx);

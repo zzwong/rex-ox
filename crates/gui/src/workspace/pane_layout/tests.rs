@@ -100,6 +100,7 @@ fn the_main_stage_removes_only_the_lent_float() {
             .update(cx, |ws, _, _| {
                 let identity = Identity::new(ws.incarnation(), ws.endpoint(), ws.shown_id());
                 assert!(ws.presenters.assign(layer_scope(), identity, ws.displayed.snapshot()).is_some());
+                ws.reconcile_size_presenters();
             })
             .unwrap();
         draw(handle, cx);
@@ -114,6 +115,37 @@ fn the_main_stage_removes_only_the_lent_float() {
         expected.floats.retain(|float| float.layer != "lent");
         assert_eq!(ws.surface.placement, expected);
     });
+}
+
+#[test]
+fn local_main_tab_choice_changes_size_authority_before_server_focus() {
+    with_test_workspace(
+        module_path!(),
+        "local_main_tab_choice_changes_size_authority_before_server_focus",
+        |handle, cx| {
+            handle
+                .update(cx, |ws, _, cx| {
+                    let mut snapshot = view();
+                    snapshot["windows"].as_array_mut().unwrap().push(json!({
+                        "window_id": "third", "focused_block_id": "third-pane", "layers": [
+                            {"layer_id": "base", "kind": "tiled", "layout": {"block_id": "third-pane"},
+                             "blocks": [{"block_id": "third-pane"}]}
+                        ]
+                    }));
+                    show_test_snapshot(ws, snapshot);
+                    ws.open_test_presenter("other", cx);
+                    assert!(ws.offers_stage_size("left"));
+                    assert!(!ws.offers_stage_size("third-pane"));
+
+                    ws.choose_main_tab("third");
+                    assert_eq!(ws.snapshot().active_window_id(), Some("main"));
+                    assert!(ws.offers_stage_size("third-pane"));
+                    assert!(!ws.offers_stage_size("left"));
+                    assert!(!ws.offers_stage_size("other-pane"));
+                })
+                .unwrap();
+        },
+    );
 }
 
 #[test]
@@ -264,7 +296,9 @@ pub(in crate::workspace) fn park(handle: WindowHandle<SecondStage>, scope: Scope
             let key = stage.workspace.update(cx, |ws, cx| {
                 let identity = Identity::new(ws.incarnation(), ws.endpoint(), ws.shown_id());
                 let token = ws.presenters.assign(scope, identity, ws.displayed.snapshot()).unwrap();
-                ws.park_surface(token, cx.focus_handle(), window).unwrap()
+                let key = ws.park_surface(token, cx.focus_handle(), window).unwrap();
+                ws.reconcile_size_presenters();
+                key
             });
             stage.key.set(Some(key));
             key
@@ -277,11 +311,201 @@ pub(in crate::workspace) fn retire(workspace: &Entity<Workspace>, key: SurfaceKe
         ws.remove_surface(key, cx);
         let SurfaceKey::Presenter(token) = key else { unreachable!() };
         ws.presenters.on_window_closed_or_restored(token);
+        ws.reconcile_size_presenters();
     });
 }
 
 pub(in crate::workspace) fn draw_second(handle: WindowHandle<SecondStage>, cx: &mut App) {
     cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+}
+
+#[test]
+fn d2_assigned_parked_stage_offers_its_own_grid() {
+    use crate::workspace::{creation_tests::request, terminal_streams::RESIZE_SETTLE};
+
+    with_test_clipboard_workspace(module_path!(), "d2_assigned_parked_stage_offers_its_own_grid", |main, app| {
+        let (workspace, second, key, rt, mut peer) = app.update(|cx| {
+            let (workspace, rt, peer) = main
+                .update(cx, |ws, _, cx| {
+                    let (rt, peer) = install_test_terminal_peer(ws);
+                    ws.motion = Style::Off;
+                    let mut snapshot = view();
+                    snapshot["windows"][1]["layers"][0]["blocks"][0]["owner"] = json!("fixture");
+                    show_test_snapshot(ws, snapshot);
+                    ws.terminals.install_test_follower("other-pane");
+                    ws.terminals.install_fixture("other-pane", ready_pane());
+                    (cx.entity(), rt, peer)
+                })
+                .unwrap();
+            let second = second_stage(&workspace, cx);
+            let key = park(second, Scope::Tab("other".into()), cx);
+            draw_second(second, cx);
+            (workspace, second, key, rt, peer)
+        });
+        app.advance_clock(RESIZE_SETTLE);
+        let (grid, cell) = app.update(|cx| {
+            draw_second(second, cx);
+            workspace.update(cx, |ws, _| {
+                ws.with_surface(key, |ws| {
+                    assert_eq!(ws.surface.placement.panes.len(), 1);
+                    let placement = &ws.surface.placement;
+                    let rect = placement.bounds_of("other-pane").unwrap();
+                    let metrics = ws.surface.metrics.as_ref().unwrap();
+                    let grid = metrics.grid_for(
+                        rect,
+                        crate::header::pane_inset(placement, "other-pane", rect, ws.settings.pane_headers),
+                    );
+                    assert!(grid.0 > 0 && grid.1 > 0);
+                    let (w, h, scale) = ws.surface.scroll_geometry.unwrap();
+                    (grid, ((w.as_f32() * scale).round() as u32, (h.as_f32() * scale).round() as u32))
+                })
+                .unwrap()
+            })
+        });
+        let resize = rt.block_on(async { tokio::time::timeout(Duration::from_millis(500), request(&mut peer)).await });
+        let resize = resize
+            .unwrap_or_else(|_| panic!("presenter places other-pane at {grid:?} with cells {cell:?} but sent no size"));
+        assert_eq!(resize["method"], "block.method");
+        assert_eq!(
+            resize["payload"],
+            json!({
+                "session_id": "fixture", "block_id": "other-pane", "method": "resize",
+                "args": {"columns": grid.0, "rows": grid.1, "cell_width_px": cell.0, "cell_height_px": cell.1},
+            })
+        );
+    });
+}
+
+#[test]
+fn d2_unchanged_grid_with_different_cell_pixels_sends_again() {
+    use crate::workspace::creation_tests::request;
+
+    with_test_workspace(module_path!(), "d2_unchanged_grid_with_different_cell_pixels_sends_again", |main, cx| {
+        main.update(cx, |ws, _, cx| {
+            let (rt, mut peer) = install_test_terminal_peer(ws);
+            let mut snapshot = view();
+            snapshot["windows"][0]["layers"][0]["blocks"][0]["owner"] = json!("fixture");
+            show_test_snapshot(ws, snapshot);
+            ws.terminals.install_fixture("left", ready_pane());
+            for cell in [(8, 16), (16, 32)] {
+                ws.want_size("left", 80, 24, cell, true, cx);
+                let resize =
+                    rt.block_on(async { tokio::time::timeout(Duration::from_millis(500), request(&mut peer)).await });
+                let resize = resize.unwrap_or_else(|_| panic!("80 × 24 with cells {cell:?} sent no size"));
+                assert_eq!(resize["method"], "block.method");
+                assert_eq!(
+                    resize["payload"],
+                    json!({
+                        "session_id": "fixture", "block_id": "left", "method": "resize",
+                        "args": {"columns": 80, "rows": 24, "cell_width_px": cell.0, "cell_height_px": cell.1},
+                    })
+                );
+            }
+        })
+        .unwrap();
+    });
+}
+
+#[test]
+fn d2_handoff_replaces_pending_sizes_without_taking_a_peers_pane() {
+    check_float_return("d2_handoff_replaces_pending_sizes_without_taking_a_peers_pane", false);
+}
+
+#[test]
+fn d2_float_return_to_hidden_tab_sizes_on_first_measurable_offer() {
+    check_float_return("d2_float_return_to_hidden_tab_sizes_on_first_measurable_offer", true);
+}
+
+fn check_float_return(name: &str, hidden: bool) {
+    use crate::workspace::{creation_tests::request, terminal_streams::RESIZE_SETTLE};
+
+    with_test_clipboard_workspace(module_path!(), name, |main, app| {
+        let block = "far";
+        let cell = (8, 20);
+        let (workspace, rt, mut peer, snapshot) = app.update(|cx| {
+            main.update(cx, |ws, _, cx| {
+                let (rt, peer) = install_test_terminal_peer(ws);
+                let mut snapshot = view();
+                snapshot["windows"][0]["layers"][2]["blocks"][0]["owner"] = json!("fixture");
+                show_test_snapshot(ws, snapshot.clone());
+                ws.terminals.install_fixture(block, ready_pane());
+                ws.want_size(block, 35, 9, cell, true, cx);
+                (cx.entity(), rt, peer, snapshot)
+            })
+            .unwrap()
+        });
+        let expect = |peer: &mut crate::workspace::tests::TestPeer, (cols, rows)| {
+            let msg = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), request(peer)).await.expect("one resize")
+            });
+            assert_eq!(msg["method"], "block.method", "do not take the pane");
+            assert_eq!(
+                msg["payload"],
+                json!({
+                    "session_id":"fixture", "block_id":block, "method":"resize",
+                    "args":{"columns":cols,"rows":rows,"cell_width_px":cell.0,"cell_height_px":cell.1},
+                })
+            );
+        };
+        expect(&mut peer, (35, 9));
+        let (second, key) = app.update(|cx| {
+            workspace.update(cx, |ws, cx| {
+                let mut snapshot = snapshot.clone();
+                snapshot["revision"] = json!(2);
+                snapshot["windows"][0]["layers"][2]["blocks"][0]["owner"] = json!("peer");
+                show_test_snapshot(ws, snapshot);
+                ws.want_size(block, 36, 9, cell, false, cx);
+                assert_eq!(ws.terminals.pending_grid(block), Some((36, 9)));
+            });
+            let second = second_stage(&workspace, cx);
+            let key = park(second, layer_scope(), cx);
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.terminals.pending_grid(block), None, "revoke Main before the first presenter offer");
+                ws.want_size(block, 36, 9, cell, true, cx);
+                ws.with_surface(key, |ws| {
+                    ws.want_size(block, 50, 14, cell, false, cx);
+                    assert_eq!(ws.terminals.pending_grid(block), None, "the first measurable handoff doesn't settle");
+                    ws.want_size(block, 51, 14, cell, false, cx);
+                    assert_eq!(ws.terminals.pending_grid(block), Some((51, 14)));
+                })
+                .unwrap();
+            });
+            (second, key)
+        });
+        expect(&mut peer, (50, 14));
+        let mut returned = snapshot.clone();
+        returned["revision"] = json!(3);
+        returned["windows"][0]["layers"][2]["blocks"][0]["owner"] = json!("peer");
+        if hidden {
+            let mut away = returned.clone();
+            away["active_window_id"] = json!("other");
+            app.update(|cx| workspace.update(cx, |ws, _| show_test_snapshot(ws, away)));
+        }
+        // Restore before the old presenter's clock fires.
+        app.update(|cx| {
+            retire(&workspace, key, cx);
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.terminals.pending_grid(block), None);
+                if hidden {
+                    assert!(!ws.offers_stage_size(block));
+                    ws.want_size(block, 35, 9, cell, true, cx);
+                    returned["revision"] = json!(4);
+                    show_test_snapshot(ws, returned);
+                    ws.want_size(block, 0, 9, cell, false, cx);
+                }
+                ws.want_size(block, 35, 9, cell, false, cx);
+                assert_eq!(ws.terminals.pending_grid(block), None, "send before the settle clock advances");
+                ws.want_size(block, 35, 9, cell, false, cx);
+            });
+        });
+        expect(&mut peer, (35, 9));
+        app.advance_clock(RESIZE_SETTLE);
+        app.run_until_parked();
+        app.update(|cx| draw_second(second, cx));
+        rt.block_on(async {
+            assert!(tokio::time::timeout(Duration::from_millis(80), request(&mut peer)).await.is_err());
+        });
+    });
 }
 
 fn assert_float_fractions(card: Bounds<Pixels>, area: Bounds<Pixels>, fractions: [f32; 4]) {

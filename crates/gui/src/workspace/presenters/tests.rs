@@ -242,6 +242,33 @@ fn only_drawn_panes_of_a_tab_are_presented() {
 }
 
 #[test]
+fn a_hidden_pane_restored_into_a_presenters_tab_keeps_its_owner() {
+    let identity = identity();
+    let mut presenters = Presenters::default();
+    let mut raw = view();
+    let mut sizing = rex_core::session::PaneSizing::default();
+    let view = SessionView::of(&raw);
+    let token = presenters.assign(tab(), identity.clone(), view).unwrap();
+    sizing.observe_presented(Some("local"), view, &presenters.sizing_scope(&identity, view, Some("beta")));
+
+    raw["windows"][0]["layers"][1]["blocks"] = json!([{"block_id":"float", "owner":"peer"}]);
+    raw["windows"][0]["layers"][1]["state"] = json!("minimized");
+    let hidden = SessionView::of(&raw);
+    let scope = presenters.sizing_scope(&identity, hidden, Some("beta"));
+    assert!(scope.contains("float"));
+    assert!(!presenters.presents(&identity, hidden, Some("beta"), Presenter::Window(token), "float"));
+    sizing.observe_presented(Some("local"), hidden, &scope);
+
+    raw["windows"][0]["layers"][1]["state"] = json!("normal");
+    let shown = SessionView::of(&raw);
+    let scope = presenters.sizing_scope(&identity, shown, Some("beta"));
+    sizing.observe_presented(Some("local"), shown, &scope);
+    assert!(presenters.presents(&identity, shown, Some("beta"), Presenter::Window(token), "float"));
+    assert!(scope.contains("float"));
+    assert!(!sizing.needs_claim_presented(Some("local"), shown, shown.block("float"), "float"));
+}
+
+#[test]
 fn continuous_resume_waits_for_a_complete_admitted_view() {
     let identity = identity();
     for still_floating in [true, false] {

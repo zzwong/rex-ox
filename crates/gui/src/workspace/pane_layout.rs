@@ -20,8 +20,9 @@ impl Workspace {
     }
 
     pub(super) fn choose_main_tab(&mut self, tab: &str) {
-        if self.presenters.keeps_main_tab() {
+        if self.presenters.keeps_main_tab() && self.surface.selected_tab.as_deref() != Some(tab) {
             self.surface.selected_tab = Some(tab.to_owned());
+            self.reconcile_size_presenters();
         }
     }
 
@@ -72,20 +73,6 @@ impl Workspace {
         }
         let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
         self.presenters.lent_layers(&identity, self.snapshot(), tab)
-    }
-
-    pub(crate) fn retire_lent_size_candidates(&mut self) {
-        if !self.terminals.has_size_candidates() || !self.presenters.has_assignments() {
-            return;
-        }
-        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
-        let view = self.displayed.snapshot();
-        for tab in view.windows().filter_map(|w| w.id()) {
-            for (_, block, _) in self.presenters.lent_layer_windows(&identity, view, tab) {
-                // A recalled pane must settle again even if it returns at the same size.
-                self.terminals.cancel_size_candidate(block);
-            }
-        }
     }
 
     pub(crate) fn shelf_loans(&self, tab: &str) -> Vec<Lent> {

@@ -154,7 +154,7 @@ const WINDOW_RADIUS: f32 = 12.0;
 /// Margin reserved around an untiled CSD window for its drop shadow.
 pub(crate) const WINDOW_SHADOW: f32 = 20.0;
 /// Hairline rim on untiled CSD edges.
-pub(super) const WINDOW_BORDER: f32 = 1.0;
+pub(crate) const WINDOW_BORDER: f32 = 1.0;
 /// How far outside and inside the visible CSD edge a press resizes the window.
 const RESIZE_OUTER: f32 = 6.0;
 const RESIZE_INNER: f32 = 4.0;

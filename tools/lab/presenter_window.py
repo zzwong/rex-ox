@@ -1078,13 +1078,13 @@ class LiveLab(PresenterLab):
         self.observe_sessions()
         self.peer.call("session.focus_window", session_id=self.sid, window_id=self.tabs["T"])
 
-    def workspace_ready(self):
+    def workspace_ready(self, streams=2):
         (self.identity,) = self.wait(lambda: self.attached(self.sid), "one direct GUI attachment")
         welcomes = self.wait(lambda: [row for row in workspace_welcomes(self.audit.read_text())
                                       if row[2:4] == (identity_tag(self.identity), self.child.pid)], "GUI WELCOME")
         require({row[1] for row in welcomes} == {self.args.revision}, "GUI negotiated the wrong revision")
         emit("welcome", revision=welcomes[-1][1], native="wayland" if self.wayland else "x11")
-        self.wait(lambda: list(self.streams.read().values()).count("data") == 2, "one stream for each PTY")
+        self.wait(lambda: list(self.streams.read().values()).count("data") == streams, "one stream for each PTY")
         self.main_surface = self.wait(lambda: next((wid for _, role, wid, _ in read_frames(self.trace.read_text())
                                                    if role == "workspace"), None), "main window paint ID")
 
@@ -1112,6 +1112,11 @@ class LiveLab(PresenterLab):
                                                 action="paint" if paint else None)
 
     def check_marker(self, tab, window=None):
+        def marker_fits():
+            cols, rows = self.sample(tab).grid
+            return cols >= 20 and rows >= 4
+
+        self.wait(marker_fits, f"a grid large enough for tab {tab}'s marker")
         start = time.monotonic_ns()
         sample = self.sample(tab, paint=True)
         require(sample.counts == (0, 0, 0), "window controls reached a fixture PTY")
@@ -1135,7 +1140,8 @@ class LiveLab(PresenterLab):
 
     def assert_resources(self, case, baseline):
         actual = self.resources()
-        changed = [name for name, value in actual.items() if baseline[name] != value]
+        # This case checks painting and lifetime; the sizing case checks every grid.
+        changed = [name for name, value in actual.items() if name not in {"resizes", "grids"} and baseline[name] != value]
         require(not changed, f"{case}: changed since baseline: {', '.join(changed)}")
         emit(case, status="pass", clients=len(actual["clients"]), attachments=len(actual["attachments"]),
              streams=len(actual["streams"]), opened=actual["opened"], tickets=actual["tickets"],
@@ -1147,6 +1153,7 @@ class LiveLab(PresenterLab):
         self.open()
         self.move_resize(self.presenter, 820, 160, 570, 320)
         self.focus(self.workspace)
+        self.stable_grid("T")
 
     def run_live(self):
         self.workspace_start(LABELS[0])
@@ -1220,7 +1227,7 @@ class LiveLab(PresenterLab):
         cycles = 20
         for _ in range(cycles):
             self.select("T")
-            self.open()
+            self.arrange()
             self.check_marker("T", self.surface)
             self.close(self.presenter)
             self.retired()
@@ -1423,7 +1430,7 @@ def trial(args, enabled):
         path = lab.dir / "config/rex-gui/settings.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         settings = {"onboarded": True, "color_scheme": "light", "pane_headers": "always"}
-        if args.case in {"live", "live-before"}:
+        if args.case in {"live", "live-before", "sizing"}:
             settings.update(blink_speed="off", toolbar_layout="above")
         if args.chrome:
             settings.update(toolbar_layout=args.chrome, sidebar_width=250)
@@ -1434,11 +1441,14 @@ def trial(args, enabled):
             settings["startup_command"] = shlex.join(fixture.layout("N", lab.home)["block"]["options"]["command"])
         path.write_text(json.dumps(settings))
         shelf = args.case in {"shelf", "shelf-before"}
-        live = args.case in {"live", "live-before"}
+        live = args.case in {"live", "live-before", "sizing"}
         keys = args.case != "lifetime" and not live
         driver = {"main-tab": MainTabLab, "main-new-tab": MainTabLab, "main-close-others": MainTabLab,
                   "main-close-panes": MainTabLab, "shelf": ShelfLab, "shelf-before": ShelfLab, "lifetime": PresenterLab,
                   "live": LiveLab, "live-before": LiveLab}
+        if args.case == "sizing":
+            from presenter_sizing import SizingLab
+            driver["sizing"] = SizingLab
         app = driver.get(args.case, KeysLab)(lab, args, enabled, stack)
         if not app.wayland:
             bus_log = lab.dir / "logs/dbus-address"
@@ -1486,7 +1496,8 @@ def main():
     parser.add_argument("--shelf-overflow", action="store_true", help="check the shelf's overflow list")
     parser.add_argument("--sidebar", action="store_true", help="choose the main tab from the sidebar instead of the toolbar")
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
-                                           "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before"),
+                                           "main-new-tab", "main-close-others", "main-close-panes",
+                                           "live", "live-before", "sizing"),
                         default="lifetime")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--chrome", choices=("above", "left"), help="check presented tab controls in this layout")

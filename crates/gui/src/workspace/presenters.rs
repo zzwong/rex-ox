@@ -175,6 +175,37 @@ impl Presenters {
         })
     }
 
+    /// Ownership observation includes hidden panes in these scopes. Showing a
+    /// peer's restored pane after a zoom or minimize is not a new attachment.
+    pub(super) fn sizing_scope<'a>(
+        &self,
+        identity: &Identity,
+        view: SessionView<'a>,
+        main_tab: Option<&str>,
+    ) -> HashSet<&'a str> {
+        if !identity.matches_view(view) {
+            return HashSet::new();
+        }
+        let mut tabs: HashSet<_> = main_tab.into_iter().collect();
+        let mut blocks = HashSet::new();
+        for (_, scope) in self.in_view(identity, view) {
+            match scope {
+                ResolvedScope::Tab(tab) => {
+                    tabs.insert(tab);
+                }
+                ResolvedScope::Layer { block, .. } => {
+                    blocks.insert(block);
+                }
+            }
+        }
+        blocks.extend(
+            view.windows()
+                .filter(|w| w.id().is_some_and(|id| tabs.contains(id)))
+                .flat_map(|w| w.blocks().filter_map(|b| b.id())),
+        );
+        blocks
+    }
+
     pub(crate) fn presented_blocks<'a>(
         &self,
         identity: &Identity,

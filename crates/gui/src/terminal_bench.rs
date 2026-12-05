@@ -47,6 +47,22 @@ pub(crate) fn presenter_frame(window: WindowId, suspended: bool) {
     });
 }
 
+pub(crate) fn presenter_sizes() -> bool {
+    thread_local! {
+        static ENABLED: bool = std::env::var_os("REX_LAB_PRESENTER_SIZES").is_some_and(|v| v == "1");
+    }
+    ENABLED.with(|enabled| *enabled)
+}
+
+pub(crate) fn presenter_size_event(event: &str, window: WindowId, block: &str, detail: std::fmt::Arguments<'_>) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(t) = trace {
+            writeln!(t.file, "{} size-{event} {} {block} {detail}", now_ns(), window.as_u64()).unwrap();
+            t.file.flush().unwrap();
+        }
+    });
+}
+
 struct Trace {
     file: BufWriter<File>,
     markers: Vec<[u8; 8]>,

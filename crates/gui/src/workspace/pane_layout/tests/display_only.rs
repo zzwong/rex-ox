@@ -63,17 +63,17 @@ fn parked_draw_reads_the_frame_prepared_by_terminal_output() {
 }
 
 #[test]
-fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
+fn suspended_parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
     with_test_workspace(
         module_path!(),
-        "parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates",
+        "suspended_parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates",
         |main, cx| {
             let (workspace, rt, mut peer) = main
                 .update(cx, |ws, _, cx| {
                     let (rt, peer) = install_test_terminal_peer(ws);
                     ws.motion = Style::Off;
                     show_test_snapshot(ws, view());
-                    for block in ["left", "right", "near", "far"] {
+                    for block in ["left", "right", "near", "far", "other-pane"] {
                         ws.terminals.install_sized_fixture(block, ready_pane(), (20, 4));
                         ws.terminals.install_test_follower(block);
                     }
@@ -92,7 +92,11 @@ fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
             assert_quiet(&mut peer);
 
             let second = second_stage(&workspace, cx);
-            let key = park(second, Scope::Tab("main".into()), cx);
+            let key = park(second, Scope::Tab("other".into()), cx);
+            workspace.update(cx, |ws, _| {
+                ws.presenters.on_connection_lost();
+                ws.reconcile_size_presenters();
+            });
             draw_second(second, cx);
             second
                 .update(cx, |_, window, cx| {
@@ -125,7 +129,7 @@ fn parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
                 let main_area = ws.surface.stage_area;
                 ws.with_surface(key, |ws| {
                     assert_ne!(ws.surface.stage_area.size, main_area.size);
-                    assert!(ws.surface.painted_grids.contains_key("left"));
+                    assert!(ws.surface.painted_grids.contains_key("other-pane"));
                 })
                 .unwrap();
             });
