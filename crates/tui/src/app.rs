@@ -52,7 +52,7 @@ use crate::{
     keys,
     layout::{Border, Placement, Rect, place_window},
     status_line::{StatusTabs, Tab, columns},
-    ui,
+    text_edit, ui,
 };
 
 mod attach_attempts;
@@ -1281,25 +1281,23 @@ impl App {
                     self.overlay = Some(Overlay::Commands { menu, context });
                 }
                 _ => {
-                    menu.key(k, &self.bindings);
+                    menu.key(k, committed, &self.bindings);
                     self.overlay = Some(Overlay::Commands { menu, context });
                 }
             },
-            Overlay::PanePicker(picker) => self.rearrangement_key(picker, k, target),
-            Overlay::Transfer(panel) => self.transfer_key(panel, k, received),
+            Overlay::PanePicker(picker) => self.rearrangement_key(picker, k, committed, target),
+            Overlay::Transfer(panel) => self.transfer_key(panel, k, committed, received),
             Overlay::Prompt { kind, mut text } => match k.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => self.submit_prompt(kind, text.trim().to_owned(), received),
                 KeyCode::Backspace => {
-                    text.pop();
+                    text_edit::backspace(&mut text);
                     self.overlay = Some(Overlay::Prompt { kind, text });
                 }
                 KeyCode::Char('u') if ctrl => self.overlay = Some(Overlay::Prompt { kind, text: String::new() }),
                 KeyCode::Char('c') if ctrl => {}
                 KeyCode::Char(c) if !ctrl => {
-                    let mut fallback = [0; 4];
-                    let typed = committed.unwrap_or_else(|| c.encode_utf8(&mut fallback));
-                    text.extend(typed.chars().filter(|c| !c.is_control()));
+                    text.push_str(&text_edit::key_text(c, committed, &mut [0; 4]));
                     self.overlay = Some(Overlay::Prompt { kind, text });
                 }
                 _ => self.overlay = Some(Overlay::Prompt { kind, text }),
@@ -1319,7 +1317,7 @@ impl App {
                 self.overlay = Some(Overlay::Resume(resume));
             }
             Overlay::Ports(picker) => self.ports_key(picker, k, target),
-            Overlay::Sessions(picker) => self.session_picker_key(picker, k, target),
+            Overlay::Sessions(picker) => self.session_picker_key(picker, k, committed, target),
             Overlay::Activity(mut picker) => match k.code {
                 KeyCode::Esc => {}
                 KeyCode::Char('c') if ctrl => {}
@@ -1336,7 +1334,7 @@ impl App {
                     }
                 }
                 _ => {
-                    picker.key(k);
+                    picker.key(k, committed);
                     self.overlay = Some(Overlay::Activity(picker));
                 }
             },
@@ -1877,7 +1875,13 @@ impl App {
         }
     }
 
-    fn session_picker_key(&mut self, mut picker: Box<SessionPicker>, key: KeyEvent, target: InputTarget) {
+    fn session_picker_key(
+        &mut self,
+        mut picker: Box<SessionPicker>,
+        key: KeyEvent,
+        committed: Option<&str>,
+        target: InputTarget,
+    ) {
         let connection = picker.connection;
         let painted = InputTarget::SessionPicker { id: picker.id, paint: picker.paint, connection: Some(connection) };
         let confirm = picker.visible() && target == painted;
@@ -1900,7 +1904,7 @@ impl App {
                     }
                     KeyCode::Backspace => picker.backspace(),
                     KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => picker.move_selection(key.code),
-                    KeyCode::Char(c) => picker.paste(&c.to_string()),
+                    KeyCode::Char(c) => picker.insert(text_edit::key_text(c, committed, &mut [0; 4]).chars()),
                     _ => {}
                 }
             }
@@ -3408,6 +3412,8 @@ mod resize_resume_tests;
 
 #[cfg(test)]
 mod terminal_key_tests;
+#[cfg(test)]
+mod text_input_tests;
 
 #[cfg(test)]
 fn snapshot_chunk(app: &mut App, generation: u64, block: &str, terminal: &ghostty_vt::Terminal) {

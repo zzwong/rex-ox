@@ -16,6 +16,7 @@ mod links;
 mod ports;
 mod saved_hosts;
 mod status_line;
+mod text_edit;
 mod ui;
 
 #[cfg(test)]

@@ -427,11 +427,13 @@ impl Picker {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.insert(text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()));
+    }
+
+    pub(super) fn insert(&mut self, text: impl Iterator<Item = char>) {
         let Some(search) = &mut self.search else { return };
         let remaining = 256_usize.saturating_sub(search.query.chars().count());
-        search.query.extend(
-            text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).take(remaining),
-        );
+        search.query.extend(text.take(remaining));
         self.selected = None;
         self.painted = None;
     }

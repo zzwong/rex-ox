@@ -29,7 +29,7 @@ use crate::{
     frame::{Cell, CursorState, Frame},
     input::InputTarget,
     layout::Rect,
-    ui,
+    text_edit, ui,
 };
 
 const PATH_LIMIT: usize = 4096;
@@ -581,7 +581,7 @@ impl App {
             && binding.pane.as_ref().is_none_or(|pane| self.is_terminal(pane))
     }
 
-    pub(super) fn transfer_key(&mut self, panel: Panel, key: KeyEvent, received: Option<u64>) {
+    pub(super) fn transfer_key(&mut self, panel: Panel, key: KeyEvent, committed: Option<&str>, received: Option<u64>) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
             panel.close();
@@ -621,7 +621,7 @@ impl App {
                         }
                     }
                     KeyCode::Backspace => {
-                        draft.text.pop();
+                        text_edit::backspace(&mut draft.text);
                         draft.error = None;
                     }
                     KeyCode::Char('u') if ctrl => {
@@ -633,7 +633,11 @@ impl App {
                             .modifiers
                             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) =>
                     {
-                        draft.append(ch.encode_utf8(&mut [0; 4]))
+                        let mut fallback = [0; 4];
+                        let typed = text_edit::key_text(ch, committed, &mut fallback);
+                        if !typed.is_empty() {
+                            draft.append(&typed);
+                        }
                     }
                     _ => {}
                 }

@@ -8,7 +8,7 @@ use crate::{
     frame::{Cell, Frame},
     layout::Rect,
     status_line::columns,
-    ui,
+    text_edit, ui,
 };
 
 #[derive(Default)]
@@ -40,14 +40,14 @@ impl Menu {
         self.painted = None;
     }
 
-    pub fn key(&mut self, key: KeyEvent, bindings: &Bindings) {
+    pub fn key(&mut self, key: KeyEvent, committed: Option<&str>, bindings: &Bindings) {
         if (key.modifiers - KeyModifiers::SHIFT) != KeyModifiers::NONE {
             return;
         }
         match key.code {
-            KeyCode::Char(c) => self.paste(&c.to_string()),
+            KeyCode::Char(c) => self.paste(&text_edit::key_text(c, committed, &mut [0; 4])),
             KeyCode::Backspace => {
-                self.query.pop();
+                text_edit::backspace(&mut self.query);
                 self.selected = 0;
                 self.painted = None;
             }

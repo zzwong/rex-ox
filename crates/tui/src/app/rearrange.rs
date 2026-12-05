@@ -14,7 +14,7 @@ use crate::{
     frame::{BOLD, Cell, Frame},
     input::InputTarget,
     layout::Rect,
-    ui,
+    text_edit, ui,
 };
 
 use super::{App, AppMsg, CommandContext, Overlay, read_view};
@@ -156,13 +156,13 @@ impl Picker {
         self.painted = false;
     }
 
-    fn key(&mut self, key: KeyEvent, serial: &mut u64) {
+    fn key(&mut self, key: KeyEvent, committed: Option<&str>, serial: &mut u64) {
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return;
         }
         let last = self.matching().count().saturating_sub(1);
         match key.code {
-            KeyCode::Char(c) => return self.paste(&c.to_string(), serial),
+            KeyCode::Char(c) => return self.paste(&text_edit::key_text(c, committed, &mut [0; 4]), serial),
             KeyCode::Backspace => {
                 if let Some((start, _)) = self.query.grapheme_indices(true).next_back() {
                     self.query.truncate(start);
@@ -417,7 +417,13 @@ impl App {
         }));
     }
 
-    pub(super) fn rearrangement_key(&mut self, mut picker: Picker, key: KeyEvent, target: InputTarget) {
+    pub(super) fn rearrangement_key(
+        &mut self,
+        mut picker: Picker,
+        key: KeyEvent,
+        committed: Option<&str>,
+        target: InputTarget,
+    ) {
         if !matches!(target, InputTarget::PanePicker { id, .. } if id == picker.id) {
             self.overlay = Some(Overlay::PanePicker(picker));
             return;
@@ -447,7 +453,7 @@ impl App {
                 return;
             }
         } else {
-            picker.key(key, &mut self.rearrangement_serial);
+            picker.key(key, committed, &mut self.rearrangement_serial);
         }
         self.overlay = Some(Overlay::PanePicker(picker));
     }

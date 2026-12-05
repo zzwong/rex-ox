@@ -29,7 +29,7 @@ use crate::{
     activity,
     frame::{Cell, Frame},
     layout::Rect,
-    ui,
+    text_edit, ui,
 };
 
 const SESSIONS: usize = 64;
@@ -172,14 +172,14 @@ impl Picker {
         self.select_first();
     }
 
-    pub(crate) fn key(&mut self, key: KeyEvent) {
+    pub(crate) fn key(&mut self, key: KeyEvent, committed: Option<&str>) {
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER) {
             return;
         }
         match key.code {
-            KeyCode::Char(c) => self.paste(&c.to_string()),
+            KeyCode::Char(c) => self.paste(&text_edit::key_text(c, committed, &mut [0; 4])),
             KeyCode::Backspace => {
-                self.query.pop();
+                text_edit::backspace(&mut self.query);
                 self.select_first();
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
@@ -693,7 +693,7 @@ mod tests {
         picker.draw(&mut frame, area, Some(1), "a");
         assert!(picker.chosen().is_none());
 
-        picker.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        picker.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), None);
         assert!(picker.chosen().is_none());
         picker.draw(&mut frame, area, Some(1), "a");
         assert_eq!(picker.chosen().unwrap().1.target.session, "d");
