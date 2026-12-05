@@ -17,12 +17,10 @@ pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
 pub use find_bar::{FIND_BAR_H, FIND_INSET};
-#[cfg(feature = "terminal-bench")]
-pub(crate) use frame::WINDOW_BORDER;
 #[cfg(test)]
 pub(crate) use frame::inset_frame;
 pub(crate) use frame::visible_frame;
-pub(crate) use frame::{ButtonGroup, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
+pub(crate) use frame::{ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub use hover::hover_tracker;
 #[cfg(test)]

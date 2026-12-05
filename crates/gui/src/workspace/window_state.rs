@@ -6,7 +6,7 @@ use gpui_kit::{App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowB
 use serde_json::Value;
 
 mod persistence;
-mod x11;
+pub(super) mod x11;
 
 use persistence::{Lease, Profile};
 

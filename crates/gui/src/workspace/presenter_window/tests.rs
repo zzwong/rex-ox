@@ -3,9 +3,10 @@ use crate::workspace::{
     Attachment, Command, Ordered, ordered_queue,
     tests::{
         accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
-        drag_resize::{reply, request, request_method},
+        drag_resize::{input, reply, request, request_method, up},
         install_test_switch, install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer,
         show_test_snapshot, test_control_peer, with_test_clipboard_workspace, with_test_workspace,
+        with_test_workspace_using,
     },
 };
 use serde_json::{Value, json};
@@ -131,6 +132,205 @@ fn show_an_inactive_tab_from_the_dispatcher() {
 #[::core::prelude::v1::test]
 fn show_the_selected_tab_from_the_dispatcher() {
     public_show("show_the_selected_tab_from_the_dispatcher", &["one", "two"], None);
+}
+
+fn outside_drop(test: &str, tabs: &'static [&str], pressed: &'static str, invalidate: Option<fn(&mut Workspace)>) {
+    // The test platform models desktop activation; Linux's headless backend doesn't.
+    with_test_workspace_using(module_path!(), test, true, move |owner, cx| {
+        let (_rt, _listener, _peer) = owner
+            .update(cx, |ws, window, cx| {
+                let fixture = bootstrap_test_terminal_peer(ws);
+                show_test_snapshot(ws, view("fixture", 1, tabs));
+                let (tx, mut rx) = ordered_queue::channel();
+                ws.ordered_tx = Some(tx);
+                let scope = ws.tab_transfer_scope().expect("live drag scope");
+                if let Some(invalidate) = invalidate {
+                    invalidate(ws);
+                }
+                let before = ws.snapshot().raw().clone();
+                let release = point(px(-2.), px(40.));
+                ws.show_dragged_tab_window(&scope, pressed, release, window, cx);
+                if invalidate.is_none() {
+                    let token = ws.presented_tab(pressed).expect("the pressed tab opened");
+                    let native = ws.presenter_windows.handles[&token].window_id();
+                    window.activate_window();
+                    assert_eq!(cx.active_window().unwrap().window_id(), owner.window_id());
+                    ws.show_dragged_tab_window(&scope, pressed, release, window, cx);
+                    assert_eq!(ws.presenter_windows.handles[&token].window_id(), native);
+                    assert_eq!(cx.active_window().unwrap().window_id(), native);
+                    if let Some(other) = tabs.iter().find(|&&tab| tab != pressed) {
+                        ws.show_dragged_tab_window(&scope, other, release, window, cx);
+                        assert!(ws.presented_tab(other).is_none());
+                        assert_eq!(
+                            ws.toast.as_ref().unwrap().text.as_ref(),
+                            "Restore the other tab to this window first."
+                        );
+                    }
+                    assert_eq!(ws.presenter_windows.handles.len(), 1);
+                    assert_eq!(ws.main_tab_id(), Some(tabs[0]));
+                } else {
+                    assert!(!ws.has_presenter_windows());
+                    assert!(ws.toast.is_none());
+                }
+                assert_eq!(ws.snapshot().raw(), &before);
+                assert!(rx.try_recv().is_err(), "outside drop must not send any ordered work");
+                fixture
+            })
+            .unwrap();
+        if let Some(ctl) = owner.read(cx).unwrap().installed_control() {
+            ctl.close();
+        }
+    });
+}
+
+pub(super) struct OpenProbe {
+    pub(super) attempts: usize,
+    pub(super) fail: bool,
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_mouse_up_dispatches_once_and_returns_to_its_slot_on_failure() {
+    use crate::{
+        chrome::tab_drag::Axis,
+        motion::{Feel, Spring, Style},
+    };
+    use std::time::{Duration, Instant};
+
+    with_test_workspace(
+        module_path!(),
+        "outside_drop_mouse_up_dispatches_once_and_returns_to_its_slot_on_failure",
+        |owner, cx| {
+            let ((rt, _listener, mut peer), mut ordered_rx) = owner
+                .update(cx, |ws, _, _| {
+                    let fixture = bootstrap_test_terminal_peer(ws);
+                    show_test_snapshot(ws, view("fixture", 1, &["one", "two"]));
+                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
+                    ws.motion = Style::Off;
+                    let (tx, rx) = ordered_queue::channel();
+                    ws.ordered_tx = Some(tx);
+                    ws.presenter_windows.test_open = Some(OpenProbe { attempts: 0, fail: true });
+                    (fixture, rx)
+                })
+                .unwrap();
+            cx.update_window(owner.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            let release = point(px(-10.), px(40.));
+            let attempts = |cx: &App| owner.read(cx).unwrap().presenter_windows.test_open.as_ref().unwrap().attempts;
+            let arm = |cx: &mut App, stale| {
+                owner
+                    .update(cx, |ws, _, _| {
+                        let scope = ws.tab_transfer_scope().expect("live drag scope");
+                        ws.tab_reorder.arm_test_tab(scope, "two", 64., point(px(80.), px(40.)));
+                        let track = ws.tab_reorder.track("fixture", Axis::X);
+                        ws.tab_reorder.layout(track, &["one", "two"], &[60.; 2], 4., 0.);
+                        if stale {
+                            ws.navigation += 1;
+                        }
+                    })
+                    .unwrap()
+            };
+
+            arm(cx, true);
+            input(owner, cx, [up(release)]);
+            assert_eq!(attempts(cx), 0, "stale mouse-up must not open");
+            arm(cx, false);
+            input(owner, cx, [up(release), up(release)]);
+            assert_eq!(attempts(cx), 1, "duplicate mouse-up must not retry a failed open");
+            owner
+                .update(cx, |ws, _, _| {
+                    assert!(ws.presented_tab("two").is_none());
+                    assert!(ws.presenter_windows.handles.is_empty());
+                    assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Couldn’t open the tab window. Try again.");
+                    let track = ws.tab_reorder.track("fixture", Axis::X);
+                    let layout = ws.tab_reorder.layout(track, &["one", "two"], &[60.; 2], 4., 0.);
+                    assert_eq!(layout.order(2).collect::<Vec<_>>(), [0, 1]);
+                    let mut spring = Spring::pixels(240., Feel::Move);
+                    let (position, lifted) = layout.step(1, 64., &mut spring, Style::Off, Instant::now());
+                    assert_eq!(position, 64.);
+                    assert!(layout.has_landed(1, lifted));
+                    ws.presenter_windows.test_open.as_mut().unwrap().fail = false;
+                })
+                .unwrap();
+
+            arm(cx, false);
+            input(owner, cx, [up(release), up(release)]);
+            assert_eq!(attempts(cx), 2, "a valid drop opens exactly once");
+            let ws = owner.read(cx).unwrap();
+            assert!(ws.presented_tab("two").is_some());
+            assert_eq!(ws.main_tab_id(), Some("one"));
+            assert_eq!(ws.snapshot().raw(), &view("fixture", 1, &["one", "two"]));
+            assert!(ordered_rx.try_recv().is_err());
+            rt.block_on(async {
+                use futures::StreamExt;
+                let result = tokio::time::timeout(Duration::from_millis(100), peer.next()).await;
+                assert!(result.is_err(), "unexpected direct request: {result:?}");
+            });
+            ws.installed_control().unwrap().close();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_opens_the_pressed_inactive_tab() {
+    outside_drop("outside_drop_opens_the_pressed_inactive_tab", &["one", "two"], "two", None);
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_opens_the_selected_tab() {
+    outside_drop("outside_drop_opens_the_selected_tab", &["one", "two"], "one", None);
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_opens_the_only_tab() {
+    outside_drop("outside_drop_opens_the_only_tab", &["one"], "one", None);
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_ignores_a_removed_tab() {
+    outside_drop(
+        "outside_drop_ignores_a_removed_tab",
+        &["one", "two"],
+        "two",
+        Some(|ws| {
+            show_test_snapshot(ws, view("fixture", 2, &["one"]));
+        }),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_ignores_a_changed_session() {
+    outside_drop(
+        "outside_drop_ignores_a_changed_session",
+        &["one", "two"],
+        "two",
+        Some(|ws| {
+            crate::workspace::tests::show_test_session(ws, "other");
+            show_test_snapshot(ws, view("other", 1, &["one", "two"]));
+        }),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_ignores_a_stale_navigation_generation() {
+    outside_drop(
+        "outside_drop_ignores_a_stale_navigation_generation",
+        &["one", "two"],
+        "two",
+        Some(|ws| {
+            ws.navigation += 1;
+        }),
+    );
+}
+
+#[::core::prelude::v1::test]
+fn outside_drop_ignores_a_disconnected_workspace() {
+    outside_drop(
+        "outside_drop_ignores_a_disconnected_workspace",
+        &["one", "two"],
+        "two",
+        Some(|ws| {
+            ws.control_state.take_for_disconnect().unwrap().close();
+        }),
+    );
 }
 
 #[::core::prelude::v1::test]

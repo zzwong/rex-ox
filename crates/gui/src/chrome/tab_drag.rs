@@ -439,6 +439,12 @@ impl TabReorder {
         Layout { moving: Some(Moving { order, targets, lifted }) }
     }
 
+    #[cfg(test)]
+    pub(crate) fn arm_test_tab(&mut self, scope: Scope, tab: &str, start: f32, press: Point<Pixels>) {
+        let track = self.track(&scope.session, Axis::X);
+        self.arm(Some(scope), track, tab.into(), start, press);
+    }
+
     fn arm(&mut self, scope: Option<Scope>, track: Rc<Track>, tab: String, start: f32, press: Point<Pixels>) {
         self.landing = None;
         let origin = track.area.get().origin;
@@ -773,8 +779,7 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                                     ws.transfer_tab_to_session(scope, tab, destination, cx);
                                 }
                                 Some(Drop::Outside { scope, tab, position }) => {
-                                    // Recognized but not acted on yet; the binding keeps the fields read.
-                                    let _ = (scope, tab, position);
+                                    ws.show_dragged_tab_window(&scope, &tab, position, window, cx);
                                 }
                                 None => {}
                             }
@@ -1070,7 +1075,24 @@ mod tests {
             );
             assert!(lane.state.suppress_click);
             assert_eq!(lane.release(target, Some(&scope()), true), None);
+            assert!(!lane.state.any_pending());
         }
+    }
+
+    #[test]
+    fn an_outside_drop_lands_in_its_original_slot_even_without_a_window() {
+        let mut lane = Lane::new(Axis::X);
+        lane.press("b", 34.0, (49.0, 28.0));
+        lane.layout([30.0; 3]);
+        let target = at(282.0, 28.0);
+        assert!(lane.moved(target));
+        assert!(matches!(lane.release(target, Some(&scope()), true), Some(Drop::Outside { .. })));
+        let layout = lane.layout([30.0; 3]);
+        assert_eq!(order(&layout), [0, 1, 2]);
+        let mut spring = Spring::pixels(270.0, Feel::Move);
+        assert_eq!(layout.step(1, 34.0, &mut spring, Style::Natural, Instant::now()), (34.0, false));
+        assert!(layout.has_landed(1, false));
+        assert!(!lane.state.any_pending());
     }
 
     #[test]

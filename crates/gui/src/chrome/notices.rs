@@ -166,7 +166,16 @@ impl Workspace {
                             )
                         })
                         .id("toast")
-                        .map(|d| crate::bounds::watching(d, "toast"))
+                        .map(|d| {
+                            #[cfg(feature = "terminal-bench")]
+                            let d = if toast.text.as_ref() == "Restore the other tab to this window first." {
+                                // Don't expose arbitrary toast text through the lab bounds file.
+                                crate::bounds::watching(d, "tab-window-refusal-toast")
+                            } else {
+                                d
+                            };
+                            crate::bounds::watching(d, "toast")
+                        })
                         .when_some(question_grant, |d, grant| {
                             crate::bounds::watching(
                                 d.cursor_pointer()

@@ -1,7 +1,10 @@
 import unittest
 
-from tab_drag_out import REORDER_REPLY_MS, TRANSFER_FOLLOWUPS, classify, compare_requests, read_trace, reorder_read_before_reply
-from ownership_audit import RequestAudit
+from tab_drag_out import (REORDER_REPLY_MS, TRANSFER_FOLLOWUPS, classify, compare_requests, product_requests,
+                          read_trace, reorder_read_before_reply, unprimed_requests, with_size_owner)
+from ownership_audit import RequestAudit, SizeRequestAudit, identity_tag
+from resume_audit import block_tag
+from smoke import Failed
 
 
 def event(kind, x=20, y=20, *, surface=7, button="Left", outside=None):
@@ -127,6 +130,51 @@ class DriverTests(unittest.TestCase):
                                  ({"A": [], "B": [move]}, False),
                                  ({"A": [move, "unknown"], "B": []}, False)]:
             self.assertEqual(compare_requests(baseline, traced, ignore=TRANSFER_FOLLOWUPS), expected)
+
+    def test_product_drop_and_restore_allow_reads_and_pty_size_reports_only(self):
+        baseline = {"A": ["session.view", "block.method/resize"], "B": []}
+        self.assertTrue(product_requests(baseline))
+        for method in ("session.move_window", "session.transfer_window", "session.focus_window",
+                       "session.focus_block", "session.close_window", "block.close", "data.connect", "unknown"):
+            for actor in baseline:
+                self.assertFalse(product_requests({**baseline, actor: [*baseline[actor], method]}), (actor, method))
+
+    def test_unprimed_audit_requires_one_claim_and_one_matching_resize_for_the_target(self):
+        session, block = "session-fixture", "pane-fixture"
+        audit = SizeRequestAudit(1)
+        claim = audit({"type": "request", "method": "session.own_block", "payload": {
+            "session_id": session, "block_ids": [block], "ignored": "PRIVATE"}}, True)
+        resize = audit({"type": "request", "method": "block.method", "payload": {
+            "method": "resize", "block_id": block, "args": {"columns": 80, "rows": 24}}}, True)
+        claim = claim.removeprefix("request-name ")
+        resize = resize.removeprefix("request-name ")
+        self.assertEqual(claim, f"session.own_block session={identity_tag(session)} blocks={block_tag(block)}")
+        self.assertEqual(resize, f"block.method/resize block={block_tag(block)} grid=80x24")
+        expected = [claim, resize, "session.view"]
+        for source, peer, ok in [(expected, ["session.view"], True), (expected[1:], [], False),
+                                 ([claim, resize.replace("80x24", "81x24")], [], False),
+                                 ([claim, resize, resize], [], False),
+                                 ([*expected, "session.focus_window"], [], False), (expected, [resize], False)]:
+            self.assertEqual(unprimed_requests({"A": source, "B": peer}, session, block, (80, 24)), ok)
+
+    def test_unprimed_view_changes_only_owner_and_revision(self):
+        pane = {"block_id": "pane-fixture", "owner": None}
+        before = {"revision": 5, "active_window_id": "alpha", "windows": [{"window_id": "beta", "layers": [
+            {"kind": "tiled", "blocks": [pane]}], "focused_block_id": "pane-fixture"}]}
+        after = with_size_owner(before, "beta", "pane-fixture", "gui")
+        self.assertIsNone(pane["owner"])
+        self.assertEqual(after["revision"], 6)
+        self.assertEqual(after["active_window_id"], "alpha")
+        self.assertEqual(after["windows"][0]["layers"][0]["blocks"], [{"block_id": "pane-fixture", "owner": "gui"}])
+        with self.assertRaisesRegex(Failed, "already owned"):
+            with_size_owner(after, "beta", "pane-fixture", "gui")
+
+    def test_product_inside_drop_requires_one_mutation_from_the_source(self):
+        for mutation in ("session.move_window", "session.transfer_window"):
+            self.assertTrue(product_requests({"A": [mutation, "session.view"], "B": []}, mutation))
+            self.assertFalse(product_requests({"A": [], "B": [mutation]}, mutation))
+            self.assertFalse(product_requests({"A": [mutation, mutation], "B": []}, mutation))
+            self.assertFalse(product_requests({"A": [mutation, "session.focus_window"], "B": []}, mutation))
 
     def test_trace_ignores_other_stderr_but_rejects_truncation(self):
         self.assertEqual(read_trace('unrelated\ntab-drag {"event":"release"}\n'), [{"event": "release"}])

@@ -110,3 +110,14 @@ class RequestAudit(OwnershipAudit):
     @staticmethod
     def name(value):
         return value if isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", value) else "unknown"
+
+
+class SizeRequestAudit(RequestAudit):
+    """Keep every request name and just the approved sizing arguments."""
+
+    def __call__(self, message, upward):
+        line = super().__call__(message, upward)
+        if line in ("request-name session.own_block", "request-name block.method/resize"):
+            detail = OwnershipAudit.__call__(self, message, upward)
+            return f"{line} {detail.split(' ', 2)[2]}"
+        return line

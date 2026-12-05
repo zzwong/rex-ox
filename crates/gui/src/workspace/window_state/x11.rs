@@ -1,5 +1,6 @@
-use gpui_kit::{Pixels, Size, Window, px, size};
+use gpui_kit::{Bounds, Pixels, Point, Size, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use x11rb::connection::Connection as _;
 use x11rb::protocol::{
     randr::{ConnectionExt as _, MonitorInfo},
     xproto::{AtomEnum, ConnectionExt as _, MapState},
@@ -31,6 +32,119 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
     }
+}
+
+x11rb::atom_manager! {
+    PlacementAtoms: PlacementCookies {
+        _NET_CURRENT_DESKTOP,
+        _NET_WORKAREA,
+    }
+}
+
+pub(in crate::workspace) fn tab_drop_bounds(
+    window: &Window,
+    position: Point<Pixels>,
+    desired: Size<Pixels>,
+    title_inset: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let xid = window_id(window)?;
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let geometry = connection.get_geometry(xid).ok()?.reply().ok()?;
+    let root = geometry.root;
+    let scale = window.scale_factor();
+    let to_device = |n: Pixels| (n.as_f32() * scale).round() as i16;
+    let pos =
+        connection.translate_coordinates(xid, root, to_device(position.x), to_device(position.y)).ok()?.reply().ok()?;
+    if !pos.same_screen {
+        return None;
+    }
+    let [x, y] = [i32::from(pos.dst_x), i32::from(pos.dst_y)];
+    let monitors = connection.randr_get_monitors(root, true).ok().and_then(|request| request.reply().ok());
+    let screen = connection.setup().roots.iter().find(|screen| screen.root == root)?;
+    let monitor = match monitors {
+        Some(reply) if !reply.monitors.is_empty() => {
+            let m = monitor_at(&reply.monitors, [x, y, 1, 1])?;
+            [i32::from(m.x), i32::from(m.y), i32::from(m.width), i32::from(m.height)]
+        }
+        _ => [0, 0, i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels)],
+    };
+    let work_area = monitor_work_area(&connection, root, monitor);
+    let logical = |n| px(n as f32 / scale);
+    Some(place_tab_drop(point(logical(x), logical(y)), desired, title_inset, work_area.map(logical)))
+}
+
+fn monitor_work_area(
+    connection: &impl x11rb::connection::Connection,
+    root: u32,
+    [x, y, w, h]: [i32; 4],
+) -> Bounds<i32> {
+    let monitor = Bounds::new(point(x, y), size(w, h));
+    work_area(connection, root, monitor).unwrap_or(monitor)
+}
+
+fn work_area(connection: &impl x11rb::connection::Connection, root: u32, monitor: Bounds<i32>) -> Option<Bounds<i32>> {
+    let atoms = PlacementAtoms::new(connection).ok()?.reply().ok()?;
+    let desktop = connection
+        .get_property(false, root, atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()?;
+    // Some WMs publish one work rectangle per output. EWMH only specifies
+    // one rectangle for the whole desktop, which can miss output-local struts.
+    if let Some(area) = (|| {
+        let atom = connection.intern_atom(true, format!("_GTK_WORKAREAS_D{desktop}").as_bytes()).ok()?.reply().ok()?;
+        if atom.atom == u32::from(AtomEnum::NONE) {
+            return None;
+        }
+        let reply = connection.get_property(false, root, atom.atom, AtomEnum::CARDINAL, 0, 1024).ok()?.reply().ok()?;
+        let values: Vec<_> = reply.value32()?.collect();
+        (reply.bytes_after == 0 && values.len().is_multiple_of(4)).then_some(())?;
+        best_work_area(&values, monitor)
+    })() {
+        return Some(area);
+    }
+    let reply = connection
+        .get_property(false, root, atoms._NET_WORKAREA, AtomEnum::CARDINAL, desktop.checked_mul(4)?, 4)
+        .ok()?
+        .reply()
+        .ok()?;
+    best_work_area(&reply.value32()?.collect::<Vec<_>>(), monitor)
+}
+
+fn best_work_area(values: &[u32], monitor: Bounds<i32>) -> Option<Bounds<i32>> {
+    values
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter_map(|rect| {
+            let x = rect[0] as i32;
+            let y = rect[1] as i32;
+            let w = i32::try_from(rect[2]).ok()?;
+            let h = i32::try_from(rect[3]).ok()?;
+            x.checked_add(w)?;
+            y.checked_add(h)?;
+            let area = Bounds::new(point(x, y), size(w, h)).intersect(&monitor);
+            // A neighbouring output's work rectangle must not win off-monitor.
+            (area.size.width > 0 && area.size.height > 0).then_some(area)
+        })
+        .max_by_key(|area| i64::from(area.size.width) * i64::from(area.size.height))
+}
+
+fn place_tab_drop(
+    release: Point<Pixels>,
+    desired: Size<Pixels>,
+    title_inset: Pixels,
+    work_area: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    // Fit even a formerly maximized window on the output that received the drop.
+    let size = desired.min(&work_area.size);
+    let origin = point(
+        (release.x - size.width / 2.).clamp(work_area.left(), work_area.left() + (work_area.size.width - size.width)),
+        (release.y - title_inset).clamp(work_area.top(), work_area.top() + (work_area.size.height - size.height)),
+    );
+    Bounds::new(origin, size)
 }
 
 pub(super) fn frame(xid: u32) -> Option<Frame> {
@@ -98,6 +212,29 @@ fn monitor_at(monitors: &[MonitorInfo], [x, y, width, height]: [i32; 4]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_the_title_under_the_drop_unless_it_needs_to_fit_the_work_area() {
+        let p = |x, y| point(px(x), px(y));
+        let s = |w, h| size(px(w), px(h));
+        let work = Bounds::new(p(-800., 30.), s(800., 580.));
+        let requested = s(500., 400.);
+        let place = |x, y| place_tab_drop(p(x, y), requested, px(40.), work);
+        assert_eq!(place(-420., 150.), Bounds::new(p(-670., 110.), requested));
+        assert_eq!(place(-5., 608.), Bounds::new(p(-500., 210.), requested));
+        assert_eq!(place(-790., 10.), Bounds::new(p(-800., 30.), requested));
+        assert_eq!(place_tab_drop(p(-420., 150.), s(1280., 800.), px(40.), work), work);
+    }
+
+    #[test]
+    fn clips_each_output_to_its_own_panel_reservation() {
+        let areas = [(-850_i32) as u32, 48, 850, 572, 0, 0, 1200, 970];
+        let left = Bounds::new(point(-850, 0), size(850, 620));
+        let right = Bounds::new(point(0, 0), size(1200, 1000));
+        assert_eq!(best_work_area(&areas, left), Some(Bounds::new(point(-850, 48), size(850, 572))));
+        assert_eq!(best_work_area(&areas, right), Some(Bounds::new(point(0, 0), size(1200, 970))));
+        assert_eq!(best_work_area(&areas[..4], right), None);
+    }
 
     #[test]
     fn fits_the_monitor_with_the_most_window_overlap() {

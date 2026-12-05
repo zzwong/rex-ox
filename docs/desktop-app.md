@@ -353,10 +353,13 @@ alone rather than risk closing a program another client has put there.
 ### Show Tab in Its Own Window
 
 Choose **Show Tab in Its Own Window** in a tab's menu or in the palette.
-The tab stays in the same session and order. Unlike **Move Tab to New
-Window**, this doesn't create a session or move any panes. Other clients
-keep their tabs and focus. The new window is movable and resizable and
-shows only the tab's panes and a title strip.
+You can also drag a tab chip or sidebar row outside the window and release
+it. This does exactly what **Show Tab in Its Own Window** does: the tab
+stays in the same session and order, and Rex's tab selection and pane focus
+stay unchanged. The new window presents the tab's panes and reports their
+PTY sizes as usual. Showing a previously unvisited pane can take size
+ownership, so other clients may see an ownership or grid change. Unlike
+**Move Tab to New Window**, Show doesn't create a session or move any panes.
 
 The tab stays dimmed in the toolbar or sidebar. Select it to see a blank
 stage with **Close Tab**, or select another tab to work in both windows.
@@ -365,12 +368,22 @@ in the title strip. Closing the tab window from its title bar also returns
 the tab without closing its programs. **Close Tab** closes the tab itself;
 **Undo Close** returns it to the main window.
 
+Returning inside before releasing or pressing Escape cancels the drag.
+A drag that stays inside can still reorder tabs or drop one onto a session
+label. While the pointer is outside, the tab rests in its slot; there is no
+desktop drag preview. On X11 the app requests placement near the drop,
+fitted to the monitor's work area when available, with the desktop-wide
+work area (or monitor bounds) as a fallback. The window manager may place
+it elsewhere. On Wayland the compositor places the window. The gesture is
+qualified on X11 and native GNOME Wayland.
+
 You can show one tab in its own window per workspace, including the only
-tab in a session. Showing it again raises the existing window. Restore it
-before using **Float Tab**. The window pauses while Rex reconnects and closes
-if you switch sessions or hosts, Rex starts a new client connection, the tab
-leaves the session, or the main window closes. It doesn't reopen when you
-relaunch the app.
+tab in a session. Showing it again requests activation of the existing
+window; the desktop may deny the request. Restore it before showing
+another tab or using **Float Tab**. The
+window pauses while Rex reconnects and closes if you switch sessions or
+hosts, Rex starts a new client connection, the tab leaves the session, or
+the main window closes. It doesn't reopen when you relaunch the app.
 
 ### Empty sessions and appearance
 

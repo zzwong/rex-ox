@@ -50,6 +50,15 @@ pub(crate) fn presenter_frame(window: WindowId, suspended: bool) {
     });
 }
 
+pub(crate) fn tab_drop_placement(has_position: bool) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(t) = trace {
+            writeln!(t.file, "{} tab-drop-placement {has_position}", now_ns()).unwrap();
+            t.file.flush().unwrap();
+        }
+    });
+}
+
 pub(crate) fn presenter_sizes() -> bool {
     thread_local! {
         static ENABLED: bool = std::env::var_os("REX_LAB_PRESENTER_SIZES").is_some_and(|v| v == "1");

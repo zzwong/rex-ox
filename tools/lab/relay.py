@@ -56,7 +56,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from close_gate import ClosePreflight, SELECTORS as CLOSE_SELECTORS  # noqa: E402
-from ownership_audit import OwnershipAudit, RequestAudit  # noqa: E402
+from ownership_audit import OwnershipAudit, RequestAudit, SizeRequestAudit  # noqa: E402
 from resume_audit import summary as audit_resume  # noqa: E402
 
 settings = {"stall": 0, "delay_ms": 0, "rate_kib": 0, "only": "all", "hold": None, "drop_reply": None}
@@ -614,6 +614,8 @@ if __name__ == "__main__":
     audits.add_argument("--audit-resume", dest="audit_factory", action="store_const", const=lambda _: audit_resume)
     audits.add_argument("--audit-ownership", dest="audit_factory", action="store_const", const=OwnershipAudit.from_socket)
     audits.add_argument("--audit-requests", dest="audit_factory", action="store_const", const=RequestAudit.from_socket)
+    audits.add_argument("--audit-size-requests", dest="audit_factory", action="store_const",
+                        const=SizeRequestAudit.from_socket)
     parser.add_argument("--tcp-port", type=int)
     audits.add_argument("--audit-perf", action="store_true")
     parser.add_argument("--tls-dir", type=Path)

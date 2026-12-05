@@ -26,7 +26,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
-| `tab_drag_out.py` | window-local tab drag events and request comparison on X11 and Wayland |
+| `tab_drag_out.py` | tab drag event tracing and drag-to-window qualification on X11 and native GNOME Wayland |
 | `float_drag_out.py` | window-local float-header drag events, server bounds and PTY input on X11 and Wayland |
 | `presenter_window.py` | live presenter output, window lifetime and resource comparison on X11 and native Wayland |
 | `down`, `check` | stop everything; list anything still running |
@@ -1083,7 +1083,11 @@ transfer; only that comparison ignores asynchronous view refreshes and
 terminal setup requests.
 Returning over another tab after leaving the visible frame, releasing
 outside, and pressing Escape while held outside all leave the order
-unchanged and send no request. The lost-grab case activates the other
+unchanged. Outside releases can open a tab window; the driver closes it
+between measured gestures. A drag-out has the same PTY size and ownership
+effects as **Show Tab in Its Own Window**. The trace fixture uses an
+already-shown tab and ignores ordinary size reports and view reads for
+these releases. The lost-grab case activates the other
 window and hides the source while the button is held.
 
 The marker build writes at most 4,096 events per process plus a truncation
@@ -1108,6 +1112,49 @@ one late release; none of the four on X11 delivered a source release.
 Neither sequence moved a tab. Bare Xvfb has no window manager, so the
 managed-window runs are Wayland only. These display labs don't qualify
 physical devices or other compositors.
+
+### Check drag-to-window
+
+Use `--product` with the same marker build. Run the preview.25 and stable
+fixtures on both displays. For example:
+
+```sh
+tools/lab/tab_drag_out.py drag-product-x24 --product --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24
+tools/lab/tab_drag_out.py drag-product-w30 --product --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend gnome --revision 30
+```
+
+The driver uses native pointer events on all four tab-strip locations. It
+opens inactive, selected and only tabs, drops across another window, and
+checks out-and-back, Escape, and lost-grab cancellation. It checks that
+another drop of the same tab requests activation of the existing window
+(the desktop can deny it), and that a different tab produces a fresh
+“Restore the other tab to this window first.” notice. An ordinary reorder
+and a sidebar label transfer must still work. Repeat the GNOME runs with
+`--window-state maximized` and `--window-state tiled`.
+
+Bare X11 runs at 1.25×; the driver checks the mapped window and its controls
+against the release point and screen bounds. Managed X11 can override the
+placement request, which uses the monitor-specific work area when published
+and otherwise falls back to the desktop-wide work area clipped to the
+monitor, or to monitor bounds. On native GNOME Wayland the driver checks
+an in-app marker for the size-only path, not a protocol position assertion.
+
+An independent client compares the session inventory and full view, with
+its revision, before and after the drag and Restore. With existing size
+ownership, the view and revision must stay unchanged. The unprimed case
+(`--layout unprimed` to run it alone) leaves the inactive tab unvisited and
+unowned. It requires exactly one ownership claim and one resize for the
+dragged pane, matching the actual PTY grid. It closes the tab window to
+Restore without resizing it to uncover the chip. Only that pane's owner and
+the view revision may change, exactly as for **Show Tab in Its Own Window**.
+View reads are allowed, but not selection, reorder, transfer, pane focus,
+or close requests. The driver also checks live clients, attachments,
+terminal streams, and fresh PTY markers in the window presenting each pane.
+Pass `--shots` to save images of the tab
+window and its dimmed chip or sidebar row. On X11, `--clip` writes a silent
+clip of an out-and-back drag and an outside release to the same directory.
 
 ## Trace float-header drags past the window edge
 

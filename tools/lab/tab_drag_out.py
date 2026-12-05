@@ -1,13 +1,15 @@
 #!/usr/bin/env -S python3 -I -B
-"""Compare tab drags with and without the lab trace on a private display."""
+"""Trace tab drags or check drag-to-window on a private display."""
 
 import argparse
 from contextlib import suppress
+from copy import deepcopy
 import json
 import math
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import sys
@@ -18,17 +20,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab as kit
 from core import is_installed_rex, wait_for
 from gnome import Gnome
-from ownership_audit import workspace_welcomes
+from ownership_audit import identity_tag, workspace_welcomes
 from ownership_gui import GuiLab, fresh_lab
-from ownership_probe import ProbeFailure
+from ownership_fixture import Fixture
+from ownership_probe import ControlPeer, ProbeFailure, View, single_block
+from presenter_window import digest, marker_windows, read_frames
+from resume_audit import block_tag
+from retention_soak import RelayConnections
 from smoke import BoundsFile, Failed, Rect, Smoke, tailscale_fixture
-from terminal_bench import BenchError
+from terminal_bench import BenchError, Events
 
 SCREEN = (1600, 1050)
 X11_SCALE = 1.25
 REORDER_REPLY_MS = 500
 CASES = ("below", "right", "across-rex", "across-other", "edge", "quick", "escape", "return", "reorder")
 MANAGED_CASES = ("edge", "escape", "return", "reorder")
+TAB_WINDOW = " — Tab Window"
+# Resize changes the PTY grid, not the shared tab or pane layout.
+LOCAL_WINDOW_FOLLOWUPS = frozenset({"session.view", "block.method/resize"})
+PRODUCT_LAYOUTS = ("above", "below", "left", "right", "only", "unprimed")
 PEER_SESSION = "Rex Lab Peer"
 TRANSFER_FOLLOWUPS = frozenset({"session.view", "data.connect", "block.method/set_theme",
                               "block.method/program_status", "block.method/process", "block.method/title"})
@@ -119,6 +129,33 @@ def compare_requests(baseline, traced, *, ignore=()):
             and all("unknown" not in name.split("/") for names in traced.values() for name in names))
 
 
+def product_requests(requests, mutation=None):
+    source = [name for name in requests["A"] if name not in LOCAL_WINDOW_FOLLOWUPS]
+    peer = [name for name in requests["B"] if name not in LOCAL_WINDOW_FOLLOWUPS]
+    if mutation is None:
+        return not source and not peer
+    followups = TRANSFER_FOLLOWUPS if mutation == "session.transfer_window" else ()
+    return (source.count(mutation) == 1 and all(name == mutation or name in followups for name in source)
+            and all(name in followups for name in peer))
+
+
+def unprimed_requests(requests, session, block, grid):
+    claim = f"session.own_block session={identity_tag(session)} blocks={block_tag(block)}"
+    resize = f"block.method/resize block={block_tag(block)} grid={grid[0]}x{grid[1]}"
+    source = [line for line in requests["A"] if line != "session.view"]
+    return source == [claim, resize] and all(line == "session.view" for line in requests["B"])
+
+
+def with_size_owner(view, tab, block, owner):
+    expected = deepcopy(view)
+    window, = (window for window in expected["windows"] if window["window_id"] == tab)
+    pane, = (pane for layer in window["layers"] for pane in layer["blocks"] if pane["block_id"] == block)
+    need(pane.get("owner") is None, "the inactive pane was already owned before the drag")
+    pane["owner"] = owner
+    expected["revision"] += 1
+    return expected
+
+
 def reorder_read_before_reply(audit):
     held = re.search(fr" (conn \d+ control) up holding the reply to session\.move_window for {REORDER_REPLY_MS} ms$",
                      audit, re.M)
@@ -145,6 +182,7 @@ class DragCheck(Smoke):
         self.args = args
         self.audits = {actor: lab.dir / "logs" / f"relay-{actor}.log" for actor in ("A", "B")}
         self.trace = lab.dir / "logs/gui-A.log"
+        self.recording = False
 
     def start_display(self):
         dims = "x".join(map(str, SCREEN))
@@ -164,7 +202,8 @@ class DragCheck(Smoke):
             config = sock.with_name("relay.json")
             config.write_text("{}\n")
             self.lab.spawn("relay-" + actor, [sys.executable, "-I", "-B", str(Path(kit.__file__).with_name("relay.py")),
-                                              str(sock), str(self.lab.sock), str(config), "--audit-requests"],
+                                              str(sock), str(self.lab.sock), str(config),
+                                              "--audit-size-requests" if self.args.product else "--audit-requests"],
                            self.lab.env(), log=audit.name)
             wait_for(sock, 10, "private relay socket")
 
@@ -184,14 +223,16 @@ class DragCheck(Smoke):
             native = self.window_eval(wid, "w.get_client_type() === imports.gi.Meta.WindowClientType.WAYLAND")
             need(native, "the lab window did not use native Wayland")
 
-    def launch(self, actor, session, layout, traced):
+    def launch(self, actor, session, layout, traced, terminal_trace=None):
         bounds = BoundsFile(self.lab.dir / f"bounds-{actor}")
         bounds.path.unlink(missing_ok=True)
         settings = {"toolbar_layout": layout, "sidebar_width": 320, "color_scheme": "light"}
         proc, wid = kit.gui_start(self.lab, self.binary, session, False, json.dumps(settings), False, "snappy",
                                   bounds=bounds.path, gui_path=self.gui_path, api_revision=self.api_revision,
-                                  actor=actor, tab_drag_trace=traced)
+                                  actor=actor, tab_drag_trace=traced, terminal_trace=terminal_trace)
         self.native(wid)
+        if actor == "A":
+            self.source_pid = proc.pid
         sid = next(s["session_id"] for s in self.sessions() if s["label"] == session)
 
         def attached():
@@ -203,6 +244,23 @@ class DragCheck(Smoke):
                      if pid == proc.pid and state == "fresh"}
         need(revisions == {self.args.revision}, f"expected r{self.args.revision}, saw {sorted(revisions)}")
         return wid, bounds
+
+    def tab_window(self):
+        if self.backend == "x11":
+            windows = self.display.windows(pid=self.source_pid)
+        else:
+            windows = self.display.windows()
+        matches = [wid for wid, title in windows if title and title.endswith(TAB_WINDOW)]
+        need(len(matches) <= 1, "more than one tab window")
+        return next(iter(matches), None)
+
+    def close_tab_window(self, wid):
+        if self.backend == "x11":
+            self.display.request_window_close(wid)
+        else:
+            self.display.activate(wid)
+            self.keys("alt+F4")
+        self.wait_for("only the tab window to close", lambda: self.tab_window() is None and self.buffer(self.source))
 
     def window_eval(self, wid, expr):
         return self.display.result("let w = global.get_window_actors().map(a => a.meta_window)"
@@ -259,6 +317,13 @@ class DragCheck(Smoke):
 
     def move(self, target):
         self.keys(f"move:{target[0]},{target[1]}")
+
+    def drag_motion(self, start, target):
+        if self.recording:
+            for step in range(1, 10):
+                self.move(tuple(a + (b - a) * step // 10 for a, b in zip(start, target)))
+                time.sleep(0.04)
+        self.move(target)
 
     # These gestures depend on backend internals to inject uninterrupted input and hide the source.
     def release(self):
@@ -324,9 +389,9 @@ class DragCheck(Smoke):
                 self.move((r.x + r.w - 50, target[1]))
             if case == "return" and self.args.window_state != "floating":
                 self.move((x, frame.y + 2))
-            self.move(target)
+            self.drag_motion(start, target)
             if case == "return":
-                self.move(neighbor)
+                self.drag_motion(target, neighbor)
             elif case == "escape":
                 self.keys("esc")
             elif case == "lost":
@@ -348,8 +413,9 @@ class DragCheck(Smoke):
                     self.release()
         return target
 
-    def requests(self, positions):
-        return {actor: re.findall(r" control up request-name (\S+)$", path.read_text()[positions[actor]:], re.M)
+    def requests(self, positions, *, details=False):
+        pattern = r" control up request-name (.+)$" if details else r" control up request-name (\S+)(?: .*)?$"
+        return {actor: re.findall(pattern, path.read_text()[positions[actor]:], re.M)
                 for actor, path in self.audits.items()}
 
     def hold_reorder_reply(self, hold):
@@ -408,8 +474,10 @@ class DragCheck(Smoke):
         request_names = [name for names in requests.values() for name in names]
         moves = request_names.count("session.move_window")
         transfers = request_names.count("session.transfer_window")
+        outside_case = case not in ("reorder", "transfer", "escape", "return", "lost")
         requests_ok = (moves == (case == "reorder") and transfers == (case == "transfer")
-                       and (case in ("reorder", "transfer") or not request_names))
+                       and (case in ("reorder", "transfer") or not request_names
+                            or (outside_case and product_requests(requests))))
         case_result = {"requests": requests, "server_state_as_expected": state_ok,
                        "sessions_unchanged": same_sessions, "clients_unchanged": same_clients,
                        "selection_unchanged": same_selection, "attached_gui_clients": len(after[1]),
@@ -446,6 +514,11 @@ class DragCheck(Smoke):
         emit(phase="gesture", backend=self.backend, revision=self.args.revision, window_state=self.args.window_state,
              lane=lane, case=case, traced=traced, **case_result)
         need(state_ok and requests_ok, f"unexpected server state or requests after {lane} {case}")
+        if wid := self.tab_window():
+            # Keep the trace runs comparable with binaries that act on the drop
+            # and those that only recognize it. Restore outside the measured gesture.
+            self.close_tab_window(wid)
+            time.sleep(0.6)
         return case_result
 
     def peer_tabs(self):
@@ -492,13 +565,13 @@ class DragCheck(Smoke):
             baseline = self.lane(lane, False)
             for case in self.cases(lane):
                 result = traced[case]
-                # The transfer's view notifications and pane setup can race
-                # each other. Other gestures compare the full request sequence.
-                ignore = TRANSFER_FOLLOWUPS if case == "transfer" else ()
-                equal = compare_requests(baseline[case]["requests"], result["requests"], ignore=ignore)
-                unchanged &= equal
                 expected = {"return": "returned-release", "escape": "escape-outside", "lost": "lost-grab",
                             "reorder": "inside-release", "transfer": "inside-release"}.get(case, "outside-release")
+                # Asynchronous view and size follow-ups can vary with paint timing.
+                ignore = (TRANSFER_FOLLOWUPS if case == "transfer" else
+                          LOCAL_WINDOW_FOLLOWUPS if expected == "outside-release" else ())
+                equal = compare_requests(baseline[case]["requests"], result["requests"], ignore=ignore)
+                unchanged &= equal
                 outcome = result["proof"]["outcome"]
                 outcome_ok = outcome == expected or (case == "lost" and outcome == "cancelled-with-release")
                 observed &= outcome_ok and (not result["blocked"] or case == "lost")
@@ -508,18 +581,396 @@ class DragCheck(Smoke):
         return 0 if unchanged and observed else 1
 
 
+class ProductDrag(DragCheck):
+    def view(self, sid):
+        result = self.observer.call("session.view", session_id=sid)
+        return result.get("view", result)
+
+    def resources(self):
+        inventory = self.observer.call("session.list")["sessions"]
+        sessions = sorted((s["session_id"], s["label"]) for s in inventory)
+        clients = {c["client_id"] for c in self.observer.call("client.list")["clients"]
+                   if c["connection_state"] == "connected"}
+        attachments = {
+            sid: {c["client_id"] for c in self.observer.call("session.list_clients", session_id=sid)["clients"] or []
+                  if c["connection_state"] == "connected"}
+            for sid, _ in sessions
+        }
+        streams = {conn for conn, kind in self.streams.read().items() if kind == "data"}
+        return sessions, clients, attachments, streams, self.streams.opened["data"]
+
+    def assert_unchanged(self, before, resources, step):
+        after = self.view(self.sid)
+        changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
+        need(not changed, f"{step} changed the peer view: {changed}, revisions {before['revision']} → {after['revision']}")
+        need(self.resources() == resources, f"{step} changed the clients, attachments or streams")
+
+    def mark(self, tab, surface):
+        fixture = self.fixtures[tab]
+        start = time.monotonic_ns()
+        sample = fixture.sample(time.monotonic() + 8, self.lab.check_interrupt, action="paint")
+        need(sample.counts == (0, 0, 0), "the drag sent terminal input")
+        windows = self.wait_for("fresh PTY marker to paint", lambda: marker_windows(self.events, fixture.paint_token, start))
+        need(windows == {surface}, "a PTY marker painted in the wrong window")
+        return sample.grid
+
+    def placement(self, wid, target, tab_bounds, prefix):
+        placed = self.buffer(wid)
+        initial = self.surface
+        if self.backend == "x11":
+            x, y = target
+            # Bare Xvfb does not advertise client-side shadows.
+            want_x = min(max(x - placed.w / 2, 0), SCREEN[0] - placed.w)
+            want_y = min(max(y - 18 * X11_SCALE, 0), SCREEN[1] - placed.h)
+            need(abs(placed.x - want_x) <= 4 and abs(placed.y - want_y) <= 4,
+                 f"X11 did not place the tab near the drop: {placed} vs {(want_x, want_y)}")
+            need(abs(placed.w - initial.w) <= 2 and abs(placed.h - initial.h) <= 2,
+                 "X11 did not preserve the source size")
+        frame = self.frame(wid)
+        need(abs(frame.w - initial.w) <= 64 and abs(frame.h - initial.h) <= 64,
+             "the tab window did not ask for a size close to the source")
+        tab_bounds.wait_for(prefix + ":restore")
+        for key, button in tab_bounds.read().items():
+            if key.startswith(prefix + ":"):
+                x, y = placed.x + button.center[0], placed.y + button.center[1]
+                need(0 <= x < SCREEN[0] and 0 <= y < SCREEN[1], "a tab window control is off screen")
+        return [placed.x, placed.y, placed.w, placed.h]
+
+    def move_to_control(self, target):
+        self.move(target)
+        if self.backend == "gnome":
+            # Verify that GNOME's virtual input reached the intended chip; a
+            # newly created device can first land in the overview's hot corner.
+            for _ in range(3):
+                if self.display.result("JSON.stringify(global.get_pointer().slice(0, 2))") == list(target):
+                    break
+                self.move((target[0] + 1, target[1]))
+                self.move(target)
+            else:
+                raise Failed("the GNOME pointer did not reach the control")
+        time.sleep(0.15)
+
+    def product_case(self, layout, case, tab, neighbor=None, *, existing=None, capture=None, unprimed=None):
+        lane = "sidebar" if layout in ("left", "right") else "toolbar"
+        self.display.activate(self.source)
+        self.surface = self.buffer(self.source)
+        prefix = "w:" if lane == "sidebar" else "pill:"
+        start = self.center(prefix + tab)
+        self.move_to_control(start)
+        before, resources = self.view(self.sid), self.resources()
+        revisions = [before["revision"]]
+        expected = None
+        if case == "reorder":
+            expected = "session.move_window"
+        elif case == "transfer":
+            expected = "session.transfer_window"
+            destination = self.view(self.peer_session)
+        pos = {actor: len(path.read_text()) for actor, path in self.audits.items()}
+        if capture:
+            self.shot(layout, "before-drag")
+        paint_start, trace_pos = time.monotonic_ns(), self.trace.stat().st_size
+        target = self.drag(lane, case, start, neighbor or start, False)
+        time.sleep(0.35)
+        opens = case not in ("escape", "return", "lost", "transfer", "reorder")
+        with self.trace.open() as log:
+            log.seek(trace_pos)
+            events = read_trace(log.read())
+        proof = classify(events, self.backend)
+        want = {"escape": "escape-outside", "return": "returned-release", "lost": "lost-grab",
+                "transfer": "inside-release", "reorder": "inside-release"}.get(case, "outside-release")
+        need(proof["outcome"] == want,
+             f"{layout} {case} from {start} to {target} (source {self.surface}): unexpected gesture: {events}")
+        info = {"gesture": proof["outcome"]}
+        if opens:
+            positions = re.findall(r"^(\d+) tab-drop-placement (true|false)$", self.paint.read_text(), re.M)
+            initial_requests = [value for when, value in positions if int(when) >= paint_start]
+            need(initial_requests == ["true" if self.backend == "x11" else "false"],
+                 f"wrong number or kind of placement requests: {initial_requests}; native gesture: {events}")
+            wid = self.wait_for("outside release to open a tab window", self.tab_window)
+            self.native(wid)
+            surface = self.wait_for("presenter stage to paint", lambda: next((wid for ts, role, wid, detail in
+                read_frames(self.paint.read_text()) if ts >= paint_start and role == "presenter" and detail == "ready"), None))
+            tab_bounds = BoundsFile(self.bounds.path, window=surface)
+            prefix = f"presenter:{surface}"
+            info["initial_bounds"] = self.placement(wid, target, tab_bounds, prefix)
+            if before["active_window_id"] == tab:
+                self.bounds.wait_for("presented-close-tab")
+            restore = "tab-restore:" + tab
+            self.bounds.wait_for(restore)
+            if capture:
+                self.shot(layout, "after-release")
+            info["presenter_grid"] = list(self.mark(tab, surface))
+            if before["active_window_id"] != tab:
+                info["main_grid"] = list(self.mark(before["active_window_id"], self.main_surface))
+            if unprimed:
+                owner, block = unprimed
+                need(before["active_window_id"] != tab, "the unprimed case must drag an inactive tab")
+                after = self.view(self.sid)
+                revisions.append(after["revision"])
+                expected_view = with_size_owner(before, tab, block, owner)
+                need(after == expected_view, "the unprimed drop changed more than the pane's size owner and revision")
+                need(self.resources() == resources, "the unprimed drop changed clients, attachments or streams")
+                before = expected_view
+            else:
+                self.assert_unchanged(before, resources, "opening the tab")
+            if existing:
+                # Keep the source's chips reachable without moving the pointer on its behalf.
+                self.place_window(wid, 840, 530, 730, 490)
+                self.check_existing(case, tab, existing, wid)
+            source_frame = self.frame(self.source)
+            # The unprimed audit must not count resizes made to uncover the chip.
+            close_to_restore = unprimed or self.args.window_state != "floating"
+            if not close_to_restore:
+                self.place_window(wid, 840, 530, 730, 490)
+            self.display.activate(self.source)
+            self.surface = self.buffer(self.source)
+            if capture:
+                self.shot(layout, "dimmed-tab")
+            restore_start = time.monotonic_ns()
+            if close_to_restore:
+                self.close_tab_window(wid)
+            else:
+                self.move_to_control(self.center(restore))
+                self.keys("click:1")
+                self.wait_for("chip Restore to close the tab window", lambda: self.tab_window() is None)
+            self.bounds.wait_gone(restore)
+            self.wait_for("Main to keep its frame on Restore", lambda: self.frame(self.source) == source_frame)
+            self.wait_for("Main to admit the restored stage", lambda: any(
+                int(stamp) >= restore_start for stamp in re.findall(
+                    fr"^(\d+) post-restore-admitted {self.main_surface}$", self.paint.read_text(), re.M)))
+        elif case == "lost":
+            time.sleep(0.45)
+            need(self.tab_window() is None, "a lost release opened a tab window")
+        elif expected:
+            order = [item["window_id"] for item in before["windows"]]
+            order.remove(tab)
+            if case == "reorder":
+                order.insert(0, tab)
+            self.wait_for("the inside drop to change the tab order", lambda:
+                          [item["window_id"] for item in self.view(self.sid)["windows"]] == order)
+            if case == "transfer":
+                self.wait_for("transfer to the session label", lambda: [item["window_id"] for item in
+                              self.view(self.peer_session)["windows"]] ==
+                              [item["window_id"] for item in destination["windows"]] + [tab])
+        else:
+            time.sleep(0.45)
+            need(self.tab_window() is None, "a cancelled drag opened a tab window")
+        if not expected:
+            self.assert_unchanged(before, resources, "drag and restore")
+        requests = self.requests(pos, details=bool(unprimed))
+        if unprimed:
+            need(unprimed_requests(requests, self.sid, block, info["presenter_grid"]),
+                 f"expected only one claim and one matching PTY resize on the dragged pane plus reads: {requests}")
+            info["view_revisions"] = revisions
+        else:
+            need(product_requests(requests, expected), f"unexpected requests after {layout} {case}: {requests}")
+        emit(phase="product", backend=self.backend, revision=self.args.revision, window_state=self.args.window_state,
+             layout=layout, case=case, status="pass", opened=opens, revision_unchanged=not (expected or unprimed),
+             placement=("x11-root" if self.backend == "x11" else "compositor") if opens else None,
+             clients=len(resources[1]), attachments=len(resources[2][self.sid]), streams=len(resources[3]),
+             requests=requests, **info)
+
+    def check_existing(self, case, tab, other, wid):
+        lane = "sidebar" if self.layout in ("left", "right") else "toolbar"
+        prefix = "w:" if lane == "sidebar" else "pill:"
+        for name, candidate in (("already-out", tab), ("second-tab-refused", other)):
+            self.bounds.wait_gone("toast")
+            self.bounds.wait_gone("tab-window-refusal-toast")
+            self.display.activate(self.source)
+            self.surface = self.buffer(self.source)
+            start = self.center(prefix + candidate)
+            self.move_to_control(start)
+            observer = self.x11_activation_observer(wid) if name == "already-out" and self.backend == "x11" else None
+            offset = self.trace.stat().st_size
+            self.drag(lane, case, start, start, False)
+            time.sleep(0.4)
+            def log_since_drag():
+                with self.trace.open() as log:
+                    log.seek(offset)
+                    return log.read()
+
+            events = read_trace(log_since_drag())
+            need(classify(events, self.backend)["outcome"] == "outside-release", f"{name}: {events}")
+            need(self.tab_window() == wid, "dropping with an open tab replaced the window")
+            result = {}
+            if name == "already-out":
+                if observer:
+                    self.wait_for("the X11 window activation request", observer)
+                else:
+                    self.wait_for("the Wayland activation request", lambda:
+                                  re.search(r"xdg_activation_v1#\d+\.activate\(", log_since_drag()))
+                    result["compositor_granted_focus"] = self.window_eval(wid, "w === global.display.focus_window")
+            else:
+                self.bounds.wait_for("tab-window-refusal-toast")
+            emit(phase="product", backend=self.backend, revision=self.args.revision, layout=self.layout,
+                 case=name, status="pass", **result)
+
+    def x11_activation_observer(self, wid):
+        # Bare Xvfb has no WM to honor _NET_ACTIVE_WINDOW. Observe the request
+        # on the private root rather than giving the tab window focus ourselves.
+        import ctypes
+        from xtest import DISPLAY, XEvent, XID
+        x, d = self.display.x, self.display.dpy
+        x.XSelectInput.argtypes = [DISPLAY, XID, ctypes.c_long]
+        x.XCheckTypedEvent.argtypes = [DISPLAY, ctypes.c_int, ctypes.POINTER(XEvent)]
+        x.XSelectInput(d, x.XDefaultRootWindow(d), 1 << 19)  # SubstructureNotifyMask
+        atom = x.XInternAtom(d, b"_NET_ACTIVE_WINDOW", False)
+        event = XEvent()
+
+        def requested():
+            while x.XCheckTypedEvent(d, 33, ctypes.byref(event)):
+                if event.client.window == wid and event.client.message_type == atom:
+                    return True
+            return False
+
+        requested()  # Discard requests made before the new drag.
+        return requested
+
+    def record_clip(self, tab, neighbor):
+        clip = self.lab.dir / "drag-out.mp4"
+        progress = self.lab.dir / "record-progress"
+        env = self.lab.env(**kit.display_env(self.lab))
+        child = self.lab.spawn("record", ["ffmpeg", "-loglevel", "error", "-nostdin", "-progress", str(progress),
+            "-f", "x11grab", "-framerate", "15", "-video_size", "x".join(map(str, SCREEN)), "-i", env["DISPLAY"],
+            "-t", "10", "-an", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            str(clip)], env)
+        self.lab.wait(lambda: progress.exists() and "frame=" in progress.read_text(), 10, "recording to start", child)
+        self.recording = True
+        try:
+            self.product_case("above", "return", tab, neighbor)
+            self.product_case("above", "below", tab)
+        finally:
+            self.recording = False
+        need(child.wait(timeout=15) == 0, "drag recording did not finish")
+        self.lab.forget("record", child.pid)
+        shutil.copyfile(clip, self.args.shots / f"{self.lab.name}-drag-out-and-back.mp4")
+
+    def product_lane(self, layout):
+        self.layout = layout
+        self.SESSION = "Lab Tabs"
+        labels = {"only": ("Alpha",), "unprimed": ("Alpha", "Beta")}.get(layout, ("Alpha", "Beta", "Gamma"))
+        epoch = secrets.token_hex(12)
+        fixtures = [Fixture(self.lab.dir, str(index), epoch) for index in range(1, len(labels) + 1)]
+        created = self.observer.call("session.create", label=self.SESSION, initial_windows=[
+            {"window_label": label, "layout": fixture.layout(self.lab.home)} for label, fixture in zip(labels, fixtures)
+        ])
+        self.sid = created["session_id"]
+        tabs = [row["window_id"] for row in created["initial_windows"]]
+        alpha, *others = tabs
+        self.fixtures = dict(zip(tabs, fixtures, strict=True))
+        self.observer.call("session.attach", session_id=self.sid)
+        self.observer.call("session.focus_window", session_id=self.sid, window_id=alpha)
+        self.paint = self.lab.dir / f"{layout}-paint.log"
+        self.paint.touch()
+        self.events = Events(self.paint)
+        self.streams = RelayConnections(self.audits["A"])
+        # The compositor may refuse activation even when the app asks. Only
+        # this fixture needs to observe the protocol, and its raw log stays in the lab.
+        debug = os.environ.get("WAYLAND_DEBUG")
+        if self.backend == "gnome" and layout == "above" and self.args.window_state == "floating":
+            os.environ["WAYLAND_DEBUG"] = "client"
+        try:
+            self.source, self.bounds = self.launch("A", self.SESSION, "above" if layout in ("only", "unprimed") else layout,
+                                                   True, self.paint)
+        finally:
+            if debug is None:
+                os.environ.pop("WAYLAND_DEBUG", None)
+            else:
+                os.environ["WAYLAND_DEBUG"] = debug
+        try:
+            self.place_window(self.source, 90, 90, 840, 670)
+            self.set_window_state()
+            self.main_surface = self.wait_for("Main to paint", lambda: next((wid for _, role, wid, _ in
+                read_frames(self.paint.read_text()) if role == "workspace"), None))
+            self.wait_for("one stream per tab before any drop",
+                          lambda: list(self.streams.read().values()).count("data") == len(tabs))
+            (owner,) = [c["client_id"] for c in self.observer.call("session.list_clients", session_id=self.sid)["clients"]
+                        if c["info"]["name"] == "rex-gui" and c["connection_state"] == "connected"]
+            if layout == "unprimed":
+                alpha_block, beta_block = map(single_block, created["initial_windows"])
+                self.wait_for("the workspace to size the initial tab",
+                              lambda: View.read(self.observer, self.sid).owners[alpha_block] == owner)
+                self.mark(alpha, self.main_surface)
+                time.sleep(0.6)
+                self.product_case(layout, "below", others[0], unprimed=(owner, beta_block))
+            else:
+                self.primed_lane(layout, tabs, owner)
+        finally:
+            self.lab.stop("gui-A")
+        self.observer.call("session.destroy", session_id=self.sid)
+
+    def primed_lane(self, layout, tabs, owner):
+        # Establish the baseline of a workspace that has visited every tab.
+        alpha, *others = tabs
+        for tab in [*others, alpha]:
+            if self.view(self.sid)["active_window_id"] != tab:
+                self.keys(f"ctrl+shift+{tabs.index(tab) + 1}")
+            self.wait_for("fixture tab to be active", lambda: self.view(self.sid)["active_window_id"] == tab)
+            self.mark(tab, self.main_surface)
+        self.wait_for("the workspace to own all panes",
+                      lambda: set(View.read(self.observer, self.sid).owners.values()) == {owner})
+        time.sleep(0.6)
+        if layout == "only":
+            self.product_case(layout, "below", alpha)
+        elif self.args.window_state != "floating":
+            for case in ("edge", "return", "escape"):
+                self.surface = self.buffer(self.source)
+                self.product_case(layout, case, others[0], self.center("pill:" + alpha))
+        else:
+            prefix = "w:" if layout in ("left", "right") else "pill:"
+            beta = others[0]
+            if self.args.clip and layout == "above":
+                self.surface = self.buffer(self.source)
+                self.record_clip(beta, self.center(prefix + alpha))
+            for case in ("below", "right", "edge", "return", "escape", "across-other"):
+                self.surface = self.buffer(self.source)
+                self.product_case(layout, case, beta, self.center(prefix + alpha),
+                                  existing=alpha if case == "below" and layout == "above" else None,
+                                  capture=case == "below" and layout in ("above", "left"))
+            self.product_case(layout, "below", alpha)
+            self.surface = self.buffer(self.source)
+            self.product_case(layout, "reorder", beta, self.center(prefix + alpha))
+            if layout == "left":
+                self.surface = self.buffer(self.source)
+                self.product_case(layout, "transfer", beta, self.center("s:" + self.peer_session))
+            if self.backend == "x11" and layout == "above":
+                self.product_case(layout, "lost", beta)
+
+    def run(self):
+        self.start_display()
+        if self.backend == "gnome":
+            # Keep the private shell's activation banner from covering the chip's Restore button.
+            self.display.result("Main.messageTray.bannerBlocked = true; JSON.stringify(true)")
+        with ControlPeer(self.lab.sock, self.args.revision, "tab-drag",
+                         expected_pid=self.lab.children["server"].pid, check_interrupt=self.lab.check_interrupt) as peer:
+            self.observer = peer
+            peer.call("session.attach", session_id=self.peer_session)
+            layouts = self.args.layout or (("above",) if self.args.window_state != "floating" else PRODUCT_LAYOUTS)
+            for layout in layouts:
+                self.product_lane(layout)
+        return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name")
     p.add_argument("--bin", required=True, type=Path)
     p.add_argument("--rex", required=True, type=Path)
     p.add_argument("--backend", choices=("x11", "gnome"), default="x11")
+    p.add_argument("--product", action="store_true", help="qualify drag-to-open instead of tracing release delivery")
+    p.add_argument("--layout", choices=PRODUCT_LAYOUTS, action="append", help="limit the product run to a layout")
     p.add_argument("--window-state", choices=("floating", "maximized", "tiled"), default="floating",
                    help="test managed states with the private GNOME compositor")
     p.add_argument("--revision", required=True, type=kit.api_revision, help="expected GUI revision")
     p.add_argument("--api-revision", type=kit.api_revision, help="optional GUI revision cap")
     p.add_argument("--shots", type=Path, help="save screenshots in this existing directory outside the lab")
+    p.add_argument("--clip", action="store_true", help="also save a silent X11 product clip in --shots")
     args = p.parse_args()
+    if args.clip and (not args.shots or not args.product or args.backend != "x11"
+                     or (args.layout and "above" not in args.layout)):
+        p.error("a clip needs the X11 above-layout product case and --shots")
+    if args.layout and (not args.product or (args.window_state != "floating" and args.layout != ["above"])):
+        p.error("layout selection is for the product case; managed windows use above")
     if args.backend == "x11" and args.window_state != "floating":
         p.error("maximized and tiled windows require the GNOME backend")
     if not args.bin.is_file() or not os.access(args.bin, os.X_OK):
@@ -533,7 +984,9 @@ def main():
         signal.signal(sig, lab.interrupt)
     if args.backend == "x11":
         os.environ["GPUI_X11_SCALE_FACTOR"] = str(X11_SCALE)
-    check = DragCheck(lab, args)
+    check = (ProductDrag if args.product else DragCheck)(lab, args)
+    if args.product:
+        emit(phase="binary", backend=args.backend, revision=args.revision, sha256=digest(args.bin))
     with fresh_lab(lab, args.rex), check.display_connection:
         status = check.run()
     emit(phase="teardown", processes_remaining=0)

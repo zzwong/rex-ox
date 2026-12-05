@@ -47,6 +47,31 @@ enum RestoreRead {
 const MIN_WIDTH: f32 = 460.0;
 const MIN_HEIGHT: f32 = chrome::TITLE_H + 60.0;
 
+enum InitialPlacement {
+    Size(Size<Pixels>),
+    DropSize(Size<Pixels>),
+    At(Bounds<Pixels>),
+}
+
+impl InitialPlacement {
+    fn for_drop(window: &Window, release: Point<Pixels>, cx: &App) -> Self {
+        let size = window.viewport_size();
+        if cx.compositor_name() == "X11" {
+            // The new window starts untiled, even when the source has no shadow on its tiled edges.
+            let rim = if matches!(window.window_decorations(), Decorations::Client { .. }) {
+                chrome::WINDOW_SHADOW + chrome::WINDOW_BORDER
+            } else {
+                0.
+            };
+            let title = px(rim + chrome::TITLE_H / 2.);
+            if let Some(bounds) = super::window_state::x11::tab_drop_bounds(window, release, size, title) {
+                return Self::At(bounds);
+            }
+        }
+        if cx.compositor_name() == "Wayland" { Self::DropSize(size) } else { Self::Size(size) }
+    }
+}
+
 pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
@@ -54,6 +79,8 @@ pub(super) struct Windows {
     pending_focus: BTreeMap<Token, commands::PendingFocus>,
     close_focus: FocusHandle,
     used_close_focus: bool,
+    #[cfg(test)]
+    test_open: Option<tests::OpenProbe>,
 }
 
 impl Windows {
@@ -65,6 +92,8 @@ impl Windows {
             pending_focus: BTreeMap::new(),
             close_focus: cx.focus_handle(),
             used_close_focus: false,
+            #[cfg(test)]
+            test_open: None,
         }
     }
 
@@ -79,10 +108,20 @@ impl Windows {
     ) -> Option<WindowHandle<PresenterWindow>> {
         if let Some(token) = assignments.assigned(&identity, &scope) {
             let handle = self.handles[&token];
+            // Even when the desktop declines activation, reuse the existing assignment.
             let _ = handle.update(cx, |_, window, cx| super::raise_window(window, None, cx));
             return Some(handle);
         }
-        let (token, handle) = assignments.assign_after_open(scope, identity, view, |token| open(token, cx))?;
+        let (token, handle) = assignments.assign_after_open(scope, identity, view, |token| {
+            #[cfg(test)]
+            if let Some(probe) = &mut self.test_open {
+                probe.attempts += 1;
+                if probe.fail {
+                    return None;
+                }
+            }
+            open(token, cx)
+        })?;
         self.handles.insert(token, handle);
         Some(handle)
     }
@@ -624,11 +663,46 @@ impl Workspace {
     }
 
     pub(super) fn show_tab_window(&mut self, tab: Option<&str>, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        self.show_tab_window_at(tab, None, cx)
+    }
+
+    pub(crate) fn show_dragged_tab_window(
+        &mut self,
+        scope: &crate::chrome::tab_drag::Scope,
+        tab: &str,
+        release: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The pressed tab, not the current selection, owns the drop. A stale
+        // gesture has no effect even if a tab with the same id is visible again.
+        if self.current_tab_scope(scope)
+            && self.snapshot().window(tab).is_some()
+            && let Err(error) = self.show_tab_window_at(Some(tab), Some((window, release)), cx)
+        {
+            self.toast(error, true);
+        }
+    }
+
+    fn show_tab_window_at(
+        &mut self,
+        tab: Option<&str>,
+        drop: Option<(&Window, Point<Pixels>)>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
         let tab = self.tab_to_show_in_window(tab)?.to_owned();
+        let drop = drop.filter(|_| self.presented_tab(&tab).is_none());
         let title = format!("{} — Tab Window", self.tab_title_by_id(&tab));
-        self.open_presenter(Scope::Tab(tab), self.presenter_identity(), title.into(), None, cx)
-            .map(|_| ())
-            .ok_or("Couldn’t open the tab window. Try again.")
+        let (scope, identity) = (Scope::Tab(tab), self.presenter_identity());
+        let opened = if let Some((window, release)) = drop {
+            let placement = InitialPlacement::for_drop(window, release, cx);
+            #[cfg(feature = "terminal-bench")]
+            crate::terminal_bench::tab_drop_placement(matches!(&placement, InitialPlacement::At(_)));
+            self.open_placed_presenter(scope, identity, title.into(), Some(placement), cx)
+        } else {
+            self.open_presenter(scope, identity, title.into(), None, cx)
+        };
+        opened.map(|_| ()).ok_or("Couldn’t open the tab window. Try again.")
     }
 
     pub(crate) fn tab_window_to_restore(&self, tab: Option<&str>) -> Option<PresenterToken> {
@@ -699,6 +773,17 @@ impl Workspace {
         initial_size: Option<Size<Pixels>>,
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
+        self.open_placed_presenter(scope, identity, title, initial_size.map(InitialPlacement::Size), cx)
+    }
+
+    fn open_placed_presenter(
+        &mut self,
+        scope: Scope,
+        identity: Identity,
+        title: SharedString,
+        placement: Option<InitialPlacement>,
+        cx: &mut Context<Self>,
+    ) -> Option<WindowHandle<PresenterWindow>> {
         let owner = cx.weak_entity();
         let owner_window = self.surface.window_handle;
         let theme = self.theme.clone();
@@ -712,7 +797,7 @@ impl Workspace {
             self.displayed.snapshot(),
             cx,
             |token, cx| {
-                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, initial_size, cx)
+                let handle = PresenterWindow::open(owner, owner_window, token, title, theme, placement, cx)
                     .inspect_err(|error| crate::window_open::log_failure("the presenter window", error))
                     .ok()?;
                 // Retire the old route before the successful loan becomes visible.
@@ -913,16 +998,22 @@ impl PresenterWindow {
         token: Token,
         title: SharedString,
         theme: Theme,
-        initial_size: Option<Size<Pixels>>,
+        placement: Option<InitialPlacement>,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
         let shadow = if cx.compositor_name() == "X11" { px(2.0 * chrome::WINDOW_SHADOW) } else { px(0.0) };
-        let initial = initial_size.unwrap_or(size(px(530.0) + shadow, px(180.0) + shadow));
+        let bounds =
+            match placement.unwrap_or_else(|| InitialPlacement::Size(size(px(530.0) + shadow, px(180.0) + shadow))) {
+                InitialPlacement::At(bounds) => bounds,
+                // Only the drop path supplies a size without a proposed origin on Wayland.
+                InitialPlacement::DropSize(size) => Bounds::new(Point::default(), size),
+                InitialPlacement::Size(size) => Bounds::centered(None, size, cx),
+            };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(
-                initial.width.min(px(MIN_WIDTH) + shadow),
-                initial.height.min(px(MIN_HEIGHT) + shadow),
+                bounds.size.width.min(px(MIN_WIDTH) + shadow),
+                bounds.size.height.min(px(MIN_HEIGHT) + shadow),
             )),
             kind: WindowKind::Normal,
             app_id: Some(crate::DESKTOP_APP_ID.into()),
