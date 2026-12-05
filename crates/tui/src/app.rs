@@ -319,7 +319,8 @@ struct App {
     /// The host terminal's colors, which programs in the session's
     /// terminals see as theirs while this client owns them.
     theme: Option<Value>,
-    /// Color replies so far to a query that's still out.
+    startup_background_until: Option<Instant>,
+    /// Color replies so far to a refresh that's still out.
     theme_replies: Option<Vec<String>>,
     /// The host reported a theme change while a query was out, whose
     /// replies may describe the theme before it.
@@ -453,6 +454,7 @@ async fn drive(
     let mut synchronized = host.synchronized;
     let rich_output = host.rich_output;
     app.theme = host.theme;
+    app.startup_background_until = host.background_pending_until;
     app.host_key_events = host.key_events;
     app.send_theme();
     app.sync_activity(app.attachment.generation(), false);
@@ -551,6 +553,7 @@ async fn drive(
                 }
                 app.theme_replies = None;
                 app.theme_again = false;
+                app.startup_background_until = host.background_pending_until;
                 app.update_theme(host.theme);
                 let (w, h) = crossterm::terminal::size()?;
                 app.on_resize(w, h);
@@ -817,6 +820,7 @@ impl App {
             terminals: Terminals::default(),
             pane_sizing,
             theme: None,
+            startup_background_until: None,
             theme_replies: None,
             paste_refused_until: None,
             theme_again: false,
@@ -895,6 +899,7 @@ impl App {
         next.display = self.display.for_replacement_host();
         next.bindings.clone_from(&self.bindings);
         next.theme.clone_from(&self.theme);
+        next.startup_background_until = self.startup_background_until;
         next.host_key_events = self.host_key_events;
         next.sync_activity(connection, false);
         (next, inbox, events)
@@ -955,16 +960,23 @@ impl App {
                 return None;
             }
             Input::Osc(body) => {
-                if let Some(replies) = self.theme_replies.as_mut()
-                    && replies.len() < host::MAX_COLOR_REPLIES
-                {
-                    replies.push(body);
+                if let Some(replies) = self.theme_replies.as_mut() {
+                    if replies.len() < host::MAX_COLOR_REPLIES {
+                        replies.push(body);
+                    }
+                } else {
+                    self.accept_startup_background(&body);
                 }
                 return None;
             }
             Input::Attributes => {
                 if let Some(replies) = self.theme_replies.take() {
-                    self.update_theme(host::theme_from(replies.iter().map(String::as_str)));
+                    let theme = host::theme_from(replies.iter().map(String::as_str));
+                    // A completed refresh with a background supersedes startup.
+                    if theme.as_ref().is_some_and(|theme| theme["background"] != "") {
+                        self.startup_background_until = None;
+                    }
+                    self.update_theme(theme);
                     if std::mem::take(&mut self.theme_again) {
                         self.ask_theme(true);
                     }
@@ -2686,6 +2698,23 @@ impl App {
 
     fn blocks(&self) -> impl Iterator<Item = &Value> {
         session::blocks(self.attachment.raw_view())
+    }
+
+    /// A multiplexer can send its device attributes before relaying the host's
+    /// background. Accept that missing color without extending negotiation.
+    fn accept_startup_background(&mut self, body: &str) {
+        if self.startup_background_until.is_some_and(|until| Instant::now() < until)
+            && body.starts_with("11;")
+            && let Some(mut theme) = host::theme_from(std::iter::once(body))
+        {
+            self.startup_background_until = None;
+            if let Some(current) = &self.theme {
+                let background = theme["background"].take();
+                theme.clone_from(current);
+                theme["background"] = background;
+            }
+            self.update_theme(Some(theme));
+        }
     }
 
     /// Asks the host terminal for its colors again. Focus can come and go

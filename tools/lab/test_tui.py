@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -527,6 +528,226 @@ class TuiHostRestoration(TuiLab):
 @unittest.skipUnless(SERVERS, "set REX_LAB_TUI_MATRIX to run with private pinned servers")
 class TuiStartupInput(TuiLab):
     name = "startup-input"
+    da = b"\x1b[?1;2c"
+    query = b"\x1b]11;?\x1b\\"
+    background = b"\x1b]11;rgb:2525/2929/3232\x1b\\"
+    old_background = b"\x1b]11;rgb:3333/4444/5555\x1b\\"
+
+    @contextmanager
+    def screen_pty(self, *, probe=False, hold_theme=False):
+        self.lab("server", "start", "--rex", Path(SERVERS) / "1.0.1/rex")
+        log = self.lab_dir / "pane-input"
+        pane = r"""import os, select, sys, time, tty
+
+tty.setraw(0)
+with open(sys.argv[1], 'ab', buffering=0) as log:
+    os.write(1, b'PANE-READY')
+    while True:
+        data = os.read(0, 4096)
+        if sys.argv[2] == 'True' and data.endswith(b'z'):
+            # Query independently of the key's ordering against set_theme.
+            # Keep the latest answer, or none if Rex didn't have a background.
+            answer = b''
+            for _ in range(5):
+                os.write(1, b'\x1b]11;?\x1b\\')
+                end = time.monotonic() + 0.08
+                reply = b''
+                while select.select([0], [], [], max(0, end - time.monotonic()))[0]:
+                    reply += os.read(0, 4096)
+                if reply:
+                    answer = reply
+            log.write((data + answer).hex().encode() + b'\n')
+        else:
+            log.write(data)
+"""
+        self.lab("session", "alpha", "--", sys.executable, "-I", "-c", pane, log, probe)
+        self.lab("relay", "start", "--audit-resume")
+        audit = self.lab_dir / "logs/relay.log"
+        if hold_theme:
+            self.lab("relay", "hold", "block.method", "3000")
+        with patch.dict(os.environ, {"TMPDIR": str(self.root)}):
+            lab = Lab(self.name)
+        pty = Pty([str(TUI), "-S", str(lab.relay_sock), "alpha"], lab.env(TERM="screen"), 76, 14, None)
+        try:
+            if hold_theme:
+                pty.wait(lambda _: "'method': 'block.method'" in audit.read_text(), time.monotonic() + 5)
+            yield pty, log, audit
+            deadline = time.monotonic() + 5
+            pty.send(b"\x1dd", deadline)
+            pty.expect_exit(0, deadline)
+        finally:
+            pty.close()
+        self.assertEqual(pty.after, pty.before)
+        self.assertIn("down welcome r30\n", audit.read_text())
+
+    def wait_startup_query(self, pty, deadline):
+        pty.wait(lambda _: b"\x1b[c" in pty.tail, deadline)
+        return time.monotonic()
+
+    def wait_paint(self, pty, deadline):
+        pty.wait(lambda _: b"PANE-READY" in pty.tail, deadline)
+
+    def resume(self, pty, deadline):
+        pty.signal(signal.SIGTSTP)
+        pty.wait(lambda _: pty.stopped(), deadline)
+        pty.tail.clear()
+        pty.signal(signal.SIGCONT)
+
+    def assert_pane_color(self, pty, log, cycle, expected, deadline):
+        pty.wait(lambda _: log.exists() and log.read_bytes().count(b"\n") > cycle, deadline)
+        actual = bytes.fromhex(log.read_text().splitlines()[cycle])
+        self.assertEqual(actual.replace(b"\x07", b"\x1b\\"), b"z" + expected)
+
+    def background_cycles(self, timings):
+        with self.screen_pty(probe=True) as (pty, log, _):
+            for cycle, timing in enumerate(timings):
+                deadline = time.monotonic() + 5
+                sent = self.wait_startup_query(pty, deadline)
+                expected = self.background
+                if timing == "early":
+                    expected = self.old_background
+                    pty.send(expected + self.da, deadline)
+                    self.wait_paint(pty, deadline)
+                    pty.send(b"z", deadline)
+                else:
+                    pty.send(self.da, deadline)
+                    self.wait_paint(pty, sent + 0.6)
+                    if timing == "expired":
+                        pty.settle(max(0, sent + 1.05 - time.monotonic()), deadline)
+                        expected = self.old_background if cycle else b""
+                    pty.send(self.background + b"z", deadline)
+                with self.subTest(cycle=cycle, timing=timing):
+                    self.assert_pane_color(pty, log, cycle, expected, deadline)
+                if cycle == 0:
+                    self.resume(pty, deadline)
+
+    def test_background_after_first_attach_paint(self):
+        self.background_cycles(("late", "early"))
+
+    def test_background_after_first_resume_paint(self):
+        self.background_cycles(("early", "late"))
+
+    def test_background_after_the_startup_deadline_is_ignored(self):
+        self.background_cycles(("early", "expired"))
+
+    def interrupted_background(self, tail, expected):
+        with self.screen_pty() as (pty, log, _):
+            deadline = time.monotonic() + 5
+            sent = self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            self.wait_paint(pty, deadline)
+            pty.settle(max(0, sent + 0.85 - time.monotonic()), deadline)
+            pty.send(b"\x1b]11;rgb:2525/29", deadline)
+            pty.settle(0.015, deadline)
+            pty.send(tail, deadline)
+            pty.wait(lambda _: log.read_bytes().endswith(b"z"), deadline)
+            self.assertEqual(log.read_bytes(), expected)
+
+    def test_interrupted_background_keeps_paste_framing(self):
+        self.interrupted_background(b"\x1b[I\x1b]52;c;YQ==\x07\x1b[200~PASTE\x1b[201~z", b"PASTEz")
+
+    def test_malformed_background_is_not_pane_input(self):
+        self.interrupted_background(b"x/3232\x07z", b"z")
+
+    def test_focus_on_resume_keeps_its_refresh_query(self):
+        with self.screen_pty(probe=True) as (pty, log, _):
+            deadline = time.monotonic() + 5
+            sent = self.wait_startup_query(pty, deadline)
+            pty.send(self.old_background + self.da, deadline)
+            self.wait_paint(pty, deadline)
+            pty.settle(max(0, sent + 1.05 - time.monotonic()), deadline)
+            self.resume(pty, deadline)
+            sent = self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            self.wait_paint(pty, deadline)
+            pty.send(b"\x1b[O\x1b[I", deadline)
+            pty.wait(lambda _: pty.tail.count(self.query) == 2, sent + 0.85)
+            pty.send(self.background + self.da + b"z", deadline)
+            self.assert_pane_color(pty, log, 0, self.background, deadline)
+
+    def scheme_refresh_then_background(self, refresh):
+        with self.screen_pty(probe=True) as (pty, log, _):
+            deadline = time.monotonic() + 5
+            sent = self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            self.wait_paint(pty, deadline)
+            pty.send(b"\x1b[?997;1n", deadline)
+            pty.wait(lambda _: pty.tail.count(self.query) == 2, sent + 0.85)
+            pty.send(refresh + self.da + self.background + b"z", deadline)
+            self.assert_pane_color(pty, log, 0, refresh or self.background, deadline)
+
+    def test_scheme_refresh_with_a_background_takes_priority(self):
+        self.scheme_refresh_then_background(self.old_background)
+
+    def test_background_after_an_empty_scheme_refresh(self):
+        self.scheme_refresh_then_background(b"")
+
+    def test_split_utf8_during_held_resume_view(self):
+        with self.screen_pty() as (pty, log, audit):
+            deadline = time.monotonic() + 5
+            self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            self.wait_paint(pty, deadline)
+            self.lab("relay", "hold", "session.view", "1550")
+            self.resume(pty, deadline)
+            self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            pty.wait(lambda _: "holding the reply to session.view for 1550 ms" in audit.read_text(), deadline)
+            pty.send(b"\xc3", deadline)
+            pty.settle(0.220, deadline)
+            pty.send(b"\xa9Z", deadline)
+            pty.settle(0.100, deadline)
+            self.assertNotIn("released the held reply", audit.read_text())
+            self.assertNotIn(b"PANE-READY", pty.tail)
+            self.assertEqual(log.read_bytes(), b"")
+            self.wait_paint(pty, deadline)
+            pty.wait(lambda _: log.read_bytes().endswith(b"Z"), deadline)
+            self.assertEqual(log.read_bytes(), b"\xc3\xa9Z")
+
+    def test_alt_bracket_typing_on_attach_and_resume(self):
+        with self.screen_pty() as (pty, log, _):
+            for cycle in (1, 2):
+                deadline = time.monotonic() + 5
+                sent = self.wait_startup_query(pty, deadline)
+                pty.send(self.background + self.da, deadline)
+                self.wait_paint(pty, deadline)
+                pty.send(b"\x1b]", deadline)
+                pty.settle(0.040, deadline)
+                pty.send(b"11;", deadline)
+                pty.settle(max(0, sent + 1.25 - time.monotonic()), deadline)
+                pty.send(b"hello\r", deadline)
+                pty.wait(lambda _: log.read_bytes().count(b"\r") == cycle, deadline)
+                self.assertEqual(log.read_bytes(), b"\x1b]11;hello\r" * cycle)
+                if cycle == 1:
+                    self.resume(pty, deadline)
+
+    def test_typing_after_a_partial_background_reply(self):
+        with self.screen_pty() as (pty, log, _):
+            deadline = time.monotonic() + 5
+            sent = self.wait_startup_query(pty, deadline)
+            pty.send(self.da, deadline)
+            self.wait_paint(pty, deadline)
+            partial = b"\x1b]11;rgb:2525/292"
+            pty.send(partial, deadline)
+            pty.settle(max(0, sent + 1.07 - time.monotonic()), deadline)
+            pty.send(b"hello\rR", deadline)
+            pty.wait(lambda _: log.read_bytes().endswith(b"R"), deadline)
+            self.assertEqual(log.read_bytes(), partial + b"hello\rR")
+
+    def test_detach_preserves_keys_with_theme_reply_held(self):
+        with self.screen_pty(hold_theme=True) as (pty, log, audit):
+            deadline = time.monotonic() + 5
+            self.wait_startup_query(pty, deadline)
+            pty.send(self.background + self.da, deadline)
+            self.wait_paint(pty, deadline)
+            held = "holding the reply to block.method for 3000 ms"
+            pty.wait(lambda _: held in audit.read_text(), deadline)
+            before_hold = audit.read_text().split(held)[0].splitlines()[-2]
+            self.assertIn("request block.method/set_theme", before_hold)
+            pty.send(b"hello\r", deadline)
+            pty.settle(0.250, deadline)
+        self.assertNotIn("released the held reply", audit.read_text())
+        self.assertEqual(log.read_bytes(), b"hello\r")
 
     def exercise_typeahead(self, *, late_background=False, pause_sensitive=False, handoff_frame=None):
         self.lab("server", "start", "--rex", Path(SERVERS) / "1.0.1/rex")

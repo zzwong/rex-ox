@@ -49,6 +49,7 @@ pub struct HostTerminal {
 
 pub struct HostCapabilities {
     pub theme: Option<Value>,
+    pub background_pending_until: Option<Instant>,
     pub synchronized: bool,
     pub key_events: bool,
     pub rich_output: bool,
@@ -104,12 +105,13 @@ impl HostTerminal {
         let mut terminal = self.state.lock().unwrap();
         ensure!(terminal.foreground()?, "the host terminal is in the background");
         terminal.raw().context("setting the host terminal to raw mode")?;
-        let (replies, typeahead) = terminal.query().context("querying the host terminal")?;
+        let (replies, typeahead, background_pending_until) = terminal.query().context("querying the host terminal")?;
         let key_events = kitty_keyboard(&replies);
         terminal.install(key_events, |mut out, bytes| out.write_all(bytes)).context("setting host terminal modes")?;
         terminal.synchronized = supports_synchronized_output(&replies);
         Ok(HostCapabilities {
             theme: parse_theme(&replies),
+            background_pending_until,
             synchronized: terminal.synchronized,
             key_events,
             rich_output: terminal.rich_output,
@@ -233,13 +235,14 @@ impl Terminal {
         }
     }
 
-    fn query(&self) -> io::Result<(Vec<u8>, StartupInput)> {
+    fn query(&self) -> io::Result<(Vec<u8>, StartupInput, Option<Instant>)> {
         let query = format!("\x1b[?u{SYNC_QUERY}{}", color_query());
         (&self.output).write_all(query.as_bytes())?;
 
         // The input reader is stopped. Keep anything but complete query replies
         // for that reader, including a key or paste split across the handoff.
-        let mut deadline = Instant::now() + QUERY_TIMEOUT;
+        let query_deadline = Instant::now() + QUERY_TIMEOUT;
+        let mut deadline = query_deadline;
         let mut attributes = false;
         let mut background = false;
         let mut replies = Vec::new();
@@ -277,7 +280,7 @@ impl Terminal {
                 break;
             }
         }
-        Ok((replies, input))
+        Ok((replies, input, (!background).then_some(query_deadline)))
     }
 }
 
@@ -463,7 +466,8 @@ mod tests {
             master
         });
         let start = Instant::now();
-        let (replies, typeahead) = terminal.query().unwrap();
+        let (replies, typeahead, background_pending_until) = terminal.query().unwrap();
+        assert!(background_pending_until.is_none());
         let wait = start.elapsed();
         use crate::input::{Input, InputTarget};
         use crossterm::event::Event;
