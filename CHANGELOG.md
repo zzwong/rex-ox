@@ -132,7 +132,6 @@ launch is source only; older entries describe development before that launch.
 - Opening a dialog in rex-tui ends a text selection or divider drag immediately, so the pane stops scrolling behind the dialog.
 - After rex-tui reconnects, panes fit the current terminal size without another resize.
 - Connect to Rex servers that send a minimal welcome without a revision range or client ID.
-- Connect to Rex servers such as `example.invalid` that don't report their supported version range (#1411).
 - `rex-tui ls` writes a backslash in a session label or ID as `\\`, so a label containing the text `\u{a}` no longer looks like one holding a newline (#1392).
 - The vendor verifier reports a text-wrapping example mismatch without printing the example. Check the example and its patch, then rerun the verifier. (#1336)
 - rex-tui keeps keyboard focus in the current pane when a split will not fit and prompts you to enlarge the terminal.
