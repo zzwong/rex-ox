@@ -115,7 +115,9 @@ fn text_trace(app: &mut TestApp, seed: u64, actions: &[Action], one_pane: bool, 
                 peer.install(ws);
                 start_ordered(ws, &peer.ctl);
                 if one_pane {
-                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                 }
                 for &action in actions {
                     match action {
@@ -206,11 +208,15 @@ fn image_trace(app: &mut TestApp, seed: u64, end: ImageEnd) {
     app.update(|cx| {
         workspace
             .update(cx, |ws, _, _| match end {
-                ImageEnd::Refused => ws.view["windows"][0]["focused_block_id"] = json!(B),
+                ImageEnd::Refused => {
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["focused_block_id"] = json!(B);
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
+                }
                 ImageEnd::PaneClosed => {
                     ws.closed.insert(A.into());
                 }
-                ImageEnd::SessionChanged => ws.session_id = "fixture-other".into(),
+                ImageEnd::SessionChanged => crate::workspace::tests::show_test_session(ws, "fixture-other"),
                 ImageEnd::ConnectionChanged => crate::workspace::tests::accept_test_later_handshake(ws),
             })
             .unwrap()

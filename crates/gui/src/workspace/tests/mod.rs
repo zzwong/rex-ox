@@ -112,7 +112,7 @@ fn compose_can_continue_invisibly_after_visible_preedit() {
                     assert!(!ws.composition_owns_key(&enter));
                 }
 
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                 let tab = KeyDownEvent {
                     keystroke: Keystroke::parse("tab").unwrap(),
                     is_held: false,
@@ -137,7 +137,7 @@ fn clearing_visible_preedit_leaves_enter_for_the_terminal() {
     with_activity_workspace("clearing_visible_preedit_leaves_enter_for_the_terminal", |workspace, cx| {
         workspace
             .update(cx, |ws, window, cx| {
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                 assert!(ws.is_terminal_block("b1"));
                 let enter = Keystroke::parse("enter").unwrap();
                 for commit_first in [false, true] {
@@ -166,14 +166,14 @@ fn remote_send_key_requires_a_focused_terminal_with_or_without_a_target() {
     with_activity_workspace("remote_send_key_requires_a_focused_terminal_with_or_without_a_target", |workspace, cx| {
         workspace
             .update(cx, |ws, _, _| {
-                ws.view = focused_pane_view("com.superlogical.onboarding.onboarding");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.onboarding.onboarding"));
                 for target in [None, Some("b1")] {
                     assert_eq!(
                         ws.check_remote_send_key(target),
                         Err(Refusal::new(Code::Refused, "pane.send_key needs a terminal pane."))
                     );
                 }
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                 assert_eq!(ws.check_remote_send_key(None), Ok(()));
                 assert_eq!(ws.check_remote_send_key(Some("b1")), Ok(()));
                 assert_eq!(
@@ -318,8 +318,8 @@ pub(crate) fn install_test_terminal_control(
     rt: Handle,
     report: impl Fn(String) + Send + Sync + 'static,
 ) {
-    ws.session_id = "fixture".into();
-    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+    bootstrap_test_display(ws, "fixture", ctl.connection());
+    show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
     mark_test_attached(ws);
     install_test_control(ws, ctl, rt, report);
 }
@@ -337,7 +337,7 @@ pub(crate) fn reinstall_test_control_at_accepted_epoch(ws: &mut Workspace) {
 
 fn install_test_control(ws: &mut Workspace, ctl: Control, rt: Handle, report: impl Fn(String) + Send + Sync + 'static) {
     bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-    ws.attachment_connection = ws.accepted_epoch();
+    ws.displayed.confirm_direct(ws.accepted_epoch());
     ws.rt = rt;
     ws.input = Some(TerminalInput::new(ctl, ws.rt.clone(), report));
 }
@@ -404,8 +404,30 @@ pub(crate) fn accept_test_terminal_generation(ws: &mut Workspace, attached: bool
         Back::Skipped => panic!("the installed socket must be live"),
     }
     if attached {
-        ws.attachment_connection = connection;
+        ws.displayed.confirm_direct(connection);
     }
+}
+
+/// Seed the displayed half of a bootstrap without launching its work. Pass zero when
+/// the fixture is waiting for direct proof on its first socket.
+pub(crate) fn bootstrap_test_display(ws: &mut Workspace, session: &str, direct_epoch: u64) {
+    let landing = ws.displayed.begin_bootstrap(session.into(), direct_epoch);
+    ws.displayed.finish_bootstrap(landing, || {});
+}
+
+/// Switch the shown identity for a fixture that only checks the new destination.
+pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
+    let epoch = ws.last_direct_epoch();
+    let landing = ws.displayed.begin_switch(session.into());
+    let shown = ws.displayed.show_switch(landing);
+    ws.displayed.confirm_switch(shown, epoch);
+    ws.displayed.reset_switch_admission();
+}
+
+/// Admit a synthetic snapshot without launching followers or other view effects.
+pub(crate) fn show_test_snapshot(ws: &mut Workspace, snapshot: Value) {
+    let admitted = ws.displayed.admit(snapshot, &ws.sidebar_state).expect("fixture view must be admissible");
+    ws.displayed.install(admitted, |_| {});
 }
 
 /// Land a test switch (or a same-ID restore) without running a switch RPC transaction.
@@ -543,6 +565,72 @@ fn skipped_back_preserves_continuity_only_for_a_resumed_client() {
             ctl.close();
         }
     });
+}
+
+#[::core::prelude::v1::test]
+fn displayed_view_admission_does_not_follow_a_lease_or_an_announcement() {
+    with_test_workspace(
+        module_path!(),
+        "displayed_view_admission_does_not_follow_a_lease_or_an_announcement",
+        |ws, app| {
+            ws.update(app, |ws, _, cx| {
+                assert!(install_test_switch(ws, "shown", json!({"revision":4,"windows":[]}), cx));
+                assert_eq!(ws.last_direct_epoch(), 0);
+                let progress = ws.view_progress();
+                ws.sidebar_state.note_tab_transfer("shown", 5);
+                ws.displayed.announce("shown", 7);
+                for (id, revision, installed) in [
+                    (Some("other"), 9, false),
+                    (None, 4, false),
+                    (None, 5, true),
+                    (Some("shown"), 5, true),
+                    (Some("shown"), 3, false),
+                ] {
+                    let mut view = json!({"revision":revision,"windows":[]});
+                    if let Some(id) = id {
+                        view["session_id"] = json!(id);
+                    }
+                    let before = ws.snapshot().raw().clone();
+                    assert_eq!(ws.apply_view(json!({"view":view})), installed, "{id:?} at {revision}");
+                    assert_eq!(ws.snapshot().raw(), if installed { &view } else { &before });
+                    assert_eq!(ws.shown_id(), "shown");
+                    assert_eq!(*progress.borrow(), ws.view_floor());
+                    assert!(ws.announced_after("shown", ws.view_floor()));
+                }
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn switch_keeps_old_pixels_on_rejection_but_changes_identity_and_progress_as_before() {
+    with_test_workspace(
+        module_path!(),
+        "switch_keeps_old_pixels_on_rejection_but_changes_identity_and_progress_as_before",
+        |ws, app| {
+            ws.update(app, |ws, _, cx| {
+                let old = json!({"session_id":"shown","revision":4,"windows":[]});
+                assert!(install_test_switch(ws, "shown", old.clone(), cx));
+                let progress = ws.view_progress();
+                let wrong = json!({"session_id":"wrong","revision":9,"windows":[]});
+                assert!(!install_test_switch(ws, "shown", wrong.clone(), cx));
+                assert!(progress.same_channel(&ws.view_progress()));
+                assert_eq!(*progress.borrow(), 4);
+                assert_eq!(ws.view_floor(), 0);
+                assert_eq!(ws.snapshot().raw(), &old);
+                assert!(!install_test_switch(ws, "destination", wrong, cx));
+                let destination_progress = ws.view_progress();
+                assert!(!progress.same_channel(&destination_progress));
+                assert_eq!(*destination_progress.borrow(), 0);
+                assert_eq!(ws.shown_id(), "destination");
+                assert_eq!(ws.snapshot().raw(), &old);
+                assert!(ws.apply_view(json!({"session_id":"destination","revision":1,"windows":[]})));
+                assert_eq!(*destination_progress.borrow(), 1);
+            })
+            .unwrap();
+        },
+    );
 }
 
 /// Sockets to open (wire resumed), Backs to deliver, and the expected accepted epoch, whether
@@ -770,15 +858,15 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
         let refuse_write = matches!(tap, Tap::Queued | Tap::Dropped);
         let session = workspace
             .update(cx, |ws, window, cx| {
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                 mark_test_attached(ws);
                 bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-                ws.attachment_connection = ws.accepted_epoch();
+                ws.displayed.confirm_direct(ws.accepted_epoch());
                 let input = TerminalInput::new(ctl.clone(), rt.handle().clone(), move |err| {
                     let _ = report.send(err);
                 });
                 if refuse_write {
-                    input.write(&ws.session_id, "b1", b"paste");
+                    input.write(ws.shown_id(), "b1", b"paste");
                 }
                 ws.input = Some(input);
                 let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
@@ -791,7 +879,7 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
                     ws.key_state.enter("nav", false);
                 }
                 ws.focus.focus(window, cx);
-                ws.session_id.clone()
+                ws.shown_id().to_owned()
             })
             .unwrap();
         cx.update_window(workspace.into(), |_, window, cx| {
@@ -884,10 +972,9 @@ fn assert_copy_mode_input(
         let (ctl, _events, peer) = rt.block_on(test_control_peer());
         workspace
             .update(cx, |ws, window, cx| {
-                ws.session_id = "fixture".into();
-                payload["session_id"] = json!(ws.session_id);
+                bootstrap_test_display(ws, "fixture", ctl.connection());
+                payload["session_id"] = json!(ws.shown_id());
                 bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-                ws.attachment_connection = ws.accepted_epoch();
                 ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |err| panic!("{err}")));
                 enter_scrolled_copy_mode(ws, window, cx);
                 send(ws, window, cx);
@@ -912,7 +999,7 @@ fn assert_copy_mode_input(
 fn enter_scrolled_copy_mode(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     use ghostty_vt::{Terminal, terminal::Options};
 
-    ws.view = focused_pane_view("com.superlogical.terminal.shell");
+    show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
     let mut pane = Pane::for_terminal(terminal).unwrap();
@@ -1576,8 +1663,8 @@ fn quick_switcher_routes_only_when_both_settings_are_on() {
         workspace
             .update(cx, |ws, window, cx| {
                 ws.settings.toolbar_layout = ToolbarLayout::Above;
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
-                let session = ws.session_id.clone();
+                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
+                let session = ws.shown_id().to_owned();
                 let current = Some(Action::Switch(session.clone()));
                 let tab = Some(Action::Go(session.clone(), crate::anything::Aim::Tab("w1".into())));
                 for (developer_mode, new_quick_switcher) in [(false, false), (false, true), (true, false), (true, true)]

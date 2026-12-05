@@ -75,8 +75,8 @@ fn two_windows_edit_attention_without_blocking_the_app() {
             for handle in [one, two] {
                 handle
                     .update(cx, |ws, _, _| {
-                        ws.session_id = "s".into();
-                        ws.view = tab_attention_view();
+                        crate::workspace::tests::show_test_session(ws, "s");
+                        crate::workspace::tests::show_test_snapshot(ws, tab_attention_view());
                         ws.attention = store.clone();
                     })
                     .unwrap();

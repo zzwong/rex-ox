@@ -6,7 +6,7 @@ use tokio::{sync::mpsc, time::timeout};
 use super::{HashMap, Msg, Pane, record_stream_close};
 use crate::workspace::{
     creation_tests::{answer, request},
-    tests::{install_test_terminal_peer, with_test_workspace},
+    tests::{accept_test_terminal_generation, bootstrap_test_display, install_test_terminal_peer, with_test_workspace},
 };
 
 #[::core::prelude::v1::test]
@@ -51,15 +51,14 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                 }
                 ws.terms.insert(pane.into(), term);
             }
+            bootstrap_test_display(ws, "fixture", 0);
             ws.on_view(view.clone());
-            let connection = ws.attachment_connection;
-            ws.attachment_connection = 0;
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
-            ws.attachment_connection = connection;
+            accept_test_terminal_generation(ws, true);
             ws.shown_destroyed = true;
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
             ws.shown_destroyed = false;
-            ws.view_revisions.note("fixture", 2);
+            ws.displayed.announce("fixture", 2);
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
             assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err());
 
@@ -101,7 +100,7 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
             });
             assert!(matches!(&reconciled, Msg::View { session, .. } if session == "fixture"));
             ws.on_msg(reconciled, cx);
-            assert_eq!(ws.revision, 4);
+            assert_eq!(ws.view_floor(), 4);
             ws.want_size("b2", 80, 24, (8, 16), true, cx);
             assert!(rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(), "must not replay the unanswered take");
         }).unwrap();

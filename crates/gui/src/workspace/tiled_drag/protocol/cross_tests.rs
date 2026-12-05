@@ -430,15 +430,13 @@ fn balance_suppression_survives_a_failed_final_view_until_recovery() {
                     ws.update(cx, |ws, _, _| {
                         let connection = ctl.connection();
                         ws.rt = rt.handle().clone();
-                        ws.attachment_connection = connection;
-                        ws.session_id = SESSION.into();
+                        crate::workspace::tests::bootstrap_test_display(ws, SESSION, connection);
                         crate::workspace::tests::mark_test_attached(ws);
                         crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                         ws.msg_tx = msgs;
                         ws.ordered_tx = Some(ordered_tx);
                         ws.settings.autobalance_splits = true;
-                        ws.view = raw.clone();
-                        ws.revision = 4;
+                        crate::workspace::tests::show_test_snapshot(ws, raw.clone());
                         ws.autobalance = Default::default();
                         ws.autobalance_view();
                         let id = ws.pane_drop_pending.begin(control_id, &drop_job);
@@ -554,12 +552,10 @@ fn balance_suppression_is_scoped_and_covers_the_final_layout() {
                 ws.update(cx, |ws, _, _| {
                     let connection = ctl.connection();
                     ws.rt = rt.handle().clone();
-                    ws.attachment_connection = connection;
-                    ws.session_id = SESSION.into();
+                    crate::workspace::tests::bootstrap_test_display(ws, SESSION, connection);
                     crate::workspace::tests::mark_test_attached(ws);
                     crate::workspace::tests::bootstrap_test_control_as(ws, ID, ctl.clone(), connection);
-                    ws.view = owned(split("tab", false));
-                    ws.revision = 4;
+                    crate::workspace::tests::show_test_snapshot(ws, owned(split("tab", false)));
                     ws.pane_drop_methods = Some(MethodCache::test_methods(ID, connection));
                     let (ordered, mut calls) = ordered_queue::channel();
                     ws.ordered_tx = Some(ordered);

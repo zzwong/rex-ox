@@ -90,19 +90,25 @@ impl Peer {
     }
 
     fn install(&self, ws: &mut Workspace) {
+        self.install_with_direct_evidence(ws, self.ctl.connection());
+    }
+
+    fn install_with_direct_evidence(&self, ws: &mut Workspace, direct_epoch: u64) {
         ws.rt = self.rt.handle().clone();
         crate::workspace::tests::point_test_root_at(ws, format!("http://{}", self.listener.local_addr().unwrap()));
-        ws.session_id = SESSION.into();
-        ws.view = json!({"active_window_id": "w1", "windows": [{
-            "window_id": "w1", "focused_block_id": A,
-            "layers": [{"blocks": [
-                {"block_id": A, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
-                {"block_id": B, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
-            ]}],
-        }]});
+        crate::workspace::tests::bootstrap_test_display(ws, SESSION, direct_epoch);
+        crate::workspace::tests::show_test_snapshot(
+            ws,
+            json!({"active_window_id": "w1", "windows": [{
+                "window_id": "w1", "focused_block_id": A,
+                "layers": [{"blocks": [
+                    {"block_id": A, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
+                    {"block_id": B, "flavor": "com.superlogical.terminal.shell", "owner": "fixture"},
+                ]}],
+            }]}),
+        );
         crate::workspace::tests::mark_test_attached(ws);
         crate::workspace::tests::bootstrap_test_control(ws, self.ctl.clone(), self.ctl.connection());
-        ws.attachment_connection = ws.accepted_epoch();
         ws.input = Some(TerminalInput::new(self.ctl.clone(), ws.rt.clone(), |err| panic!("{err}")));
     }
 
@@ -276,7 +282,9 @@ fn accepting_paste_in_the_palette_pins_the_pane_before_the_next_frame() {
                     peer.install(ws);
                     assert_eq!(ws.focused_block().as_deref(), Some(A));
                     accept_palette_paste(ws, window, cx);
-                    ws.view["windows"][0]["focused_block_id"] = json!(B);
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["focused_block_id"] = json!(B);
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     ws.run_pending(window, cx);
                 })
                 .unwrap();
@@ -497,7 +505,9 @@ fn held_write_then_paste(test: &'static str, case: HeldWrite) {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         show_focus(ws, B, 2, cx);
                     })
                     .unwrap();
@@ -798,7 +808,9 @@ fn late_image_stays_with_the_captured_pane_while_text_can_paste_elsewhere() {
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
                         ws.command_in(Command::Paste, window, cx);
-                        ws.view["windows"][0]["focused_block_id"] = json!(B);
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["focused_block_id"] = json!(B);
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         ws.command_in(Command::Paste, window, cx);
                         assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "An image paste is already in progress.");
                         ws.command_in(Command::Paste, window, cx);
@@ -943,7 +955,9 @@ fn slow_text_keeps_its_place_before_enter_and_uses_the_original_bracketed_mode()
                         ws.command_in(Command::Paste, window, cx);
                         ws.terms.insert(A.into(), terminal(false));
                         ws.send_key(enter.clone(), cx);
-                        ws.view["windows"][0]["focused_block_id"] = json!(B);
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["focused_block_id"] = json!(B);
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     })
                     .unwrap();
             });
@@ -1163,7 +1177,9 @@ fn settled_paste_never_retargets_after_the_pane_closes() {
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().remove(0);
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         show_focus(ws, B, 2, cx);
                         ws.write(B, b"\x1b[<0;1;1M");
                     })
@@ -1393,7 +1409,9 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
                 .update(cx, |ws, window, cx| {
                     peer.install(ws);
                     if focused_after == A {
-                        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     }
                     ws.input = Some(TerminalInput::new(peer.ctl.clone(), ws.rt.clone(), move |msg| {
                         let _ = report.send(msg);
@@ -1662,12 +1680,14 @@ fn ordered_focus_paste_enter(
                     peer.install(ws);
                     start_ordered(ws, &peer.ctl);
                     if recipient == A || restore {
-                        let layers = ws.view["windows"][0]["layers"].as_array_mut().unwrap();
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        let layers = snapshot["windows"][0]["layers"].as_array_mut().unwrap();
                         let second = layers[0]["blocks"].as_array_mut().unwrap().pop().unwrap();
                         if restore {
                             layers.push(json!({"layer_id": "fixture-float", "kind": "floating", "state": "minimized", "blocks": [second]}));
                             ws.float_shelf.accept_tab(Some(crate::float_shelf::Tab::new(ws.accepted_epoch(), ws.endpoint(), SESSION, "w1")));
                         }
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     }
                 })
                 .unwrap();
@@ -1692,7 +1712,9 @@ fn ordered_focus_paste_enter(
                 workspace
                     .update(cx, |ws, _, cx| {
                         if restore {
-                            ws.view["windows"][0]["layers"][1]["state"] = json!("normal");
+                            let mut snapshot = ws.snapshot().raw().clone();
+                            snapshot["windows"][0]["layers"][1]["state"] = json!("normal");
+                            crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         }
                         show_focus(ws, recipient, revision, cx);
                     })
@@ -2002,7 +2024,9 @@ fn relative_focus_does_not_reuse_the_only_pane_while_a_new_tab_is_pending() {
                 workspace
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
-                        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         let (tx, worker) = crate::workspace::ordered_queue::channel();
                         ws.ordered_tx = Some(tx);
                         let attachments =
@@ -2058,7 +2082,9 @@ fn relative_focus_does_not_reuse_the_only_pane_while_undo_close_is_queued() {
                 workspace
                     .update(cx, |ws, window, cx| {
                         peer.install(ws);
-                        ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().pop();
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         ws.ordered_tx = Some(tx);
                         ws.command_in(Command::CyclePane(true), window, cx);
                         ws.command_in(Command::UndoClose, window, cx);
@@ -2108,8 +2134,10 @@ fn relative_focus_keeps_the_physical_key_release() {
         app.update(|cx| {
             workspace
                 .update(cx, |ws, _, _| {
-                    ws.view["windows"][0]["focused_block_id"] = json!(B);
-                    ws.revision = 2;
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["focused_block_id"] = json!(B);
+                    snapshot["revision"] = json!(2);
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     TEST_UP.set(Some((36, Modifiers::default())));
                     ws.release_terminal_key();
                     TEST_UP.set(None);
@@ -2466,9 +2494,8 @@ fn an_early_view_is_enough_even_if_the_recovery_read_fails() {
             cx.write_to_clipboard(mixed_clipboard("must not fall back"));
             workspace
                 .update(cx, |ws, window, cx| {
-                    peer.install(ws);
+                    peer.install_with_direct_evidence(ws, peer.ctl.connection() - 1);
                     let connection = ws.accepted_epoch();
-                    ws.attachment_connection -= 1;
                     ws.theme_delivery.suspend();
                     let mut view = ws.snapshot().raw().clone();
                     view["windows"][0]["focused_block_id"] = json!(B);

@@ -23,12 +23,12 @@ enum DirectAttachment {
 
 fn install_navigation_peer(ws: &mut Workspace, ctl: &control::Control, snapshot: Value, direct: DirectAttachment) {
     crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-    ws.attachment_connection = match direct {
+    let direct_epoch = match direct {
         DirectAttachment::Confirmed => ctl.connection(),
         DirectAttachment::AwaitingRecovery => 0,
     };
-    ws.session_id = "s".into();
-    ws.view = snapshot;
+    crate::workspace::tests::bootstrap_test_display(ws, "s", direct_epoch);
+    crate::workspace::tests::show_test_snapshot(ws, snapshot);
 }
 
 fn reverse_reply(cursor: u64, place: &Location) -> Value {

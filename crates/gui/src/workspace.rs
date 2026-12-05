@@ -55,6 +55,8 @@ use connection_receipt::{
 pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 use control_state::{Back, ControlState};
+mod displayed;
+use displayed::Displayed;
 mod copy_feedback;
 pub use copy_feedback::{Chip, Shine};
 mod copy_mode;
@@ -407,8 +409,7 @@ pub struct Workspace {
     pub(crate) attachments: Option<Attachments>,
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
-    /// The socket for which attachment setup or recovery has completed.
-    attachment_connection: u64,
+    displayed: Displayed,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
@@ -419,15 +420,8 @@ pub struct Workspace {
     input: Option<TerminalInput>,
     _close_window_sub: Subscription,
     _quit_sub: Subscription,
-    pub session_id: String,
-    pub view: Value,
-    revision: u64,
-    /// The newest revision each session has announced, which a view read
-    /// while switching may already be behind.
-    view_revisions: rex_core::view::Announced,
     tab_transfers: transfer_tab::Transfers,
     local_pane_focus: Option<LocalPaneFocus>,
-    paste_view: watch::Sender<u64>,
     badge_list_at: Option<Instant>,
     badge_views: HashMap<String, Instant>,
     pub sessions: session::SessionList,
@@ -1226,20 +1220,15 @@ impl Workspace {
             attachments: None,
             clipboard_binding: None,
             sidebar_control_since: None,
-            attachment_connection: 0,
+            displayed: Displayed::default(),
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
             control_state: ControlState::opening(server),
-            session_id: String::new(),
-            view: Value::Null,
-            revision: 0,
-            view_revisions: Default::default(),
             tab_transfers: Default::default(),
             local_pane_focus: None,
-            paste_view: watch::Sender::new(0),
             badge_list_at: None,
             badge_views: HashMap::new(),
             sessions: Default::default(),
@@ -1584,9 +1573,9 @@ impl Workspace {
         let Attachment { connection, ctl, events, session_id, view, sessions, seq, list_at, instance_id } = att;
         let bootstrap = self.control_state.begin_bootstrap(connection);
         self.sidebar_control_since = Some(Instant::now());
-        self.attachment_connection = connection;
+        let landing = self.displayed.begin_bootstrap(session_id.clone(), connection);
         self.pane_sizing.new_attachment();
-        let attachments = Attachments::new(ctl.clone(), connection, session_id.clone());
+        let attachments = Attachments::new(ctl.clone(), connection, session_id);
         self.attachments = Some(attachments.clone());
         let (tx, rx) = ordered_queue::channel();
         self.switches.handover = None;
@@ -1629,22 +1618,24 @@ impl Workspace {
         self.control_state.attached();
         self.connection_receipt.observe_back(connection, Handshake::Fresh, cx);
         self.sidebar_swipe.reset();
-        self.session_id = session_id;
-        self.remote_control.await_view();
-        self.local_pane_focus = None;
-        self.paste_view = watch::Sender::new(0);
-        self.revision = 0;
+        self.displayed.finish_bootstrap(landing, || {
+            self.remote_control.await_view();
+            self.local_pane_focus = None;
+        });
         self.theme_delivery.attached();
         self.remember_shown();
         self.attention.attached();
         self.pump_events(events, cx);
         let installed = self.apply_view(view);
-        if let Some(w) =
-            SessionView::of(&self.view).active_window_id().filter(|w| self.attention.tab(&self.session_id, w).unread)
+        if let Some(w) = self
+            .displayed
+            .snapshot()
+            .active_window_id()
+            .filter(|w| self.attention.tab(self.displayed.shown_id(), w).unread)
         {
             self.unread_hold.hold(w);
         }
-        let others: Vec<String> = sessions.iter().map(|s| s.id.clone()).filter(|id| *id != self.session_id).collect();
+        let others: Vec<String> = sessions.iter().map(|s| s.id.clone()).filter(|id| id != self.shown_id()).collect();
         self.set_sessions(sessions, seq, self.sessions.epoch(), list_at);
         self.badge_front_changed(cx);
         self.sidebar_state.mark_loading(&others);
@@ -1697,7 +1688,10 @@ impl Workspace {
                 }
             }
             Msg::View { control_id, connection, session, view } => {
-                if control_id == self.incarnation() && self.current_control(connection) && self.session_id == session {
+                if control_id == self.incarnation()
+                    && self.current_control(connection)
+                    && self.displayed.shown_id() == session
+                {
                     self.on_front_view(view, cx);
                 }
             }
@@ -1711,12 +1705,12 @@ impl Workspace {
             }
             Msg::ThemeAttachmentChecked { connection, session, view } => {
                 if self.current_control(connection)
-                    && self.session_id == session
+                    && self.displayed.shown_id() == session
                     && !self.shown_destroyed
                     && self.theme_delivery.checked(view.is_some())
                 {
                     if let Some(view) = view {
-                        self.attachment_connection = connection;
+                        self.displayed.confirm_direct(connection);
                         self.on_view(view);
                     }
                     self.send_theme();
@@ -1727,7 +1721,7 @@ impl Workspace {
             Msg::RecoveredView { control_id, connection, session, lease, restoring, view, attach_outcome } => {
                 let observed = control_id == self.incarnation()
                     && self.accepted_epoch() == connection
-                    && self.session_id == session;
+                    && self.displayed.shown_id() == session;
                 let key = AttemptKey::Recovery { connection, control_id };
                 let current = observed && self.current_control(connection);
                 // A dropped socket can still report how its attach ended.
@@ -1766,7 +1760,7 @@ impl Workspace {
                     self.probing = None;
                 }
                 if attached {
-                    self.attachment_connection = connection;
+                    self.displayed.confirm_direct(connection);
                 }
                 // A read can fail on a confirmed attachment, or succeed on an
                 // unconfirmed one. Only the direct attachment authorizes a send.
@@ -1815,7 +1809,12 @@ impl Workspace {
                     view: &view,
                     exact: exact.as_ref(),
                 };
-                match self.switches.complete_session(reply, &self.sessions, &self.sidebar_state, &self.view_revisions) {
+                match self.switches.complete_session(
+                    reply,
+                    &self.sessions,
+                    &self.sidebar_state,
+                    self.displayed.announcements(),
+                ) {
                     SessionCompletion::Stale => return,
                     SessionCompletion::Superseded => {
                         self.connection_receipt.finish_attempt(key, None, &[AttachmentPhase::Superseded]);
@@ -1919,8 +1918,8 @@ impl Workspace {
                 {
                     return;
                 }
-                let current_revision = if session == self.session_id {
-                    self.revision
+                let current_revision = if session == self.displayed.shown_id() {
+                    self.displayed.view_floor()
                 } else if let Some(crate::sidebar::SessionTabsState::Loaded { revision, .. }) =
                     self.sidebar_state.tabs_of(&session)
                 {
@@ -1966,7 +1965,7 @@ impl Workspace {
             Msg::Probed { connection, session, gone } => {
                 if self.current_control(connection) && self.probing.as_deref() == Some(session.as_str()) {
                     self.probing = None;
-                    if gone && session == self.session_id && !self.is_switching() {
+                    if gone && session == self.displayed.shown_id() && !self.is_switching() {
                         if !self.shown_destroyed {
                             self.shown_destroyed = true;
                             self.retire_tab_menu();
@@ -2145,7 +2144,7 @@ impl Workspace {
                                 ws.restore_transfer_notice(transfer_notice, cx);
                                 ws.diagnostics_destination_epoch = diagnostics_destination_epoch;
                                 if let Some((session, tab)) = sidebar_close
-                                    && session == ws.session_id
+                                    && session == ws.shown_id()
                                 {
                                     ws.command(Command::CloseTab(tab), cx);
                                 }
@@ -2308,7 +2307,7 @@ impl Workspace {
             Some("tailscale_status_changed") => self.on_tailscale_status(ev, cx),
             Some("session_created") => {
                 if let Some(id) = ev["payload"]["session"]["session_id"].as_str()
-                    && id != self.session_id
+                    && id != self.displayed.shown_id()
                 {
                     self.request_session_view(id, u64::MAX);
                 }
@@ -2316,7 +2315,7 @@ impl Workspace {
             Some("session_destroyed") => {
                 let id = ev["payload"]["session_id"].as_str().unwrap_or_default();
                 // The shown one is still ending until the window has moved on.
-                if id == self.session_id {
+                if id == self.displayed.shown_id() {
                     self.shown_destroyed = true;
                     self.retire_tab_menu();
                     self.recover_switch_input(false, cx);
@@ -2336,7 +2335,7 @@ impl Workspace {
                 self.session_outcomes.remove(id);
                 self.tab_reorder.retain_pending(|session| session != id);
                 self.attention.forget_session(id);
-                self.view_revisions.forget(id);
+                self.displayed.forget_announcements(id);
                 self.badge_views.remove(id);
                 self.sidebar_state.forget_session(id);
             }
@@ -2351,9 +2350,9 @@ impl Workspace {
                 if inner["type"] == "session_view_changed"
                     && let Some(rev) = inner["payload"]["revision"].as_u64()
                 {
-                    self.view_revisions.note(session, rev);
+                    self.displayed.announce(session, rev);
                 }
-                if session == self.session_id {
+                if session == self.displayed.shown_id() {
                     self.on_shown_session_event(seq, inner, source, cx);
                 } else {
                     self.on_other_session_event(seq, session, inner, cx);
@@ -2370,7 +2369,7 @@ impl Workspace {
         match ev["type"].as_str() {
             Some("session_view_changed") => {
                 let rev = ev["payload"]["revision"].as_u64().unwrap_or(u64::MAX);
-                if rev > self.revision {
+                if rev > self.displayed.view_floor() {
                     self.refresh_view();
                 }
             }
@@ -2415,7 +2414,7 @@ impl Workspace {
     /// says it's gone, asks the server: a session this window just made
     /// may not be in the list yet.
     fn check_shown(&mut self) {
-        if let Some(at) = self.sessions.position(&self.session_id) {
+        if let Some(at) = self.sessions.position(self.displayed.shown_id()) {
             self.shown_at = at;
             if self.shown_destroyed && self.sessions.is_loaded() {
                 self.probing = None;
@@ -2430,26 +2429,30 @@ impl Workspace {
                     .switches
                     .handover
                     .as_ref()
-                    .is_some_and(|h| h.from == self.session_id && h.switch == self.switches.attempt)
+                    .is_some_and(|h| h.from == self.displayed.shown_id() && h.switch == self.switches.attempt)
                 {
                     self.connection_receipt.supersede(AttemptKind::Session);
                     self.switches.attempt = None;
                 }
                 if !self.is_switching() {
-                    let (id, target) =
-                        self.switches.next.take().unwrap_or_else(|| (self.session_id.clone(), SessionTarget::Restored));
+                    let (id, target) = self
+                        .switches
+                        .next
+                        .take()
+                        .unwrap_or_else(|| (self.displayed.shown_id().to_owned(), SessionTarget::Restored));
                     self.show_session(id, target);
                 }
             }
             return;
         }
-        if !self.sessions.lost(&self.session_id, self.is_switching())
-            || self.probing.as_deref() == Some(self.session_id.as_str())
+        if !self.sessions.lost(self.displayed.shown_id(), self.is_switching())
+            || self.probing.as_deref() == Some(self.displayed.shown_id())
         {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.accepted_epoch());
+        let (tx, session, connection) =
+            (self.msg_tx.clone(), self.displayed.shown_id().to_owned(), self.accepted_epoch());
         self.probing = Some(session.clone());
         self.rt.spawn(async move {
             let r = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
@@ -2462,12 +2465,12 @@ impl Workspace {
     /// list, or the one before it, or a new one, but make at most one.
     fn shown_session_closed(&mut self) {
         let h = match &mut self.switches.handover {
-            Some(h) if h.from == self.session_id => h,
+            Some(h) if h.from == self.displayed.shown_id() => h,
             _ => {
-                let warn = !self.ending.contains(&self.session_id);
+                let warn = !self.ending.contains(self.displayed.shown_id());
                 self.toast(format!("{} was closed", self.session_label()), warn);
                 self.switches.handover.insert(Handover {
-                    from: self.session_id.clone(),
+                    from: self.displayed.shown_id().to_owned(),
                     tries: 0,
                     created: false,
                     attempted: HashSet::new(),
@@ -2514,12 +2517,13 @@ impl Workspace {
             }
             Some("process_changed") => {
                 if let Some(block) = ev["block_id"].as_str() {
-                    self.activity.apply_front(&self.session_id, block, fields, seq);
+                    self.activity.apply_front(self.displayed.shown_id(), block, fields, seq);
                 }
             }
             Some("title_changed") => {
                 if let Some(block) = ev["block_id"].as_str() {
-                    self.note_terminal_title(&self.session_id.clone(), block, fields, seq);
+                    let shown = self.shown_id().to_owned();
+                    self.note_terminal_title(&shown, block, fields, seq);
                 }
             }
             Some("step_changed") => self.onboarding_step_changed(ev, cx),
@@ -2557,7 +2561,7 @@ impl Workspace {
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
         self.local_pane_focus = None;
-        self.paste_view = watch::Sender::new(if continuous { self.view_floor() } else { 0 });
+        self.displayed.on_accepted_back(continuous);
         self.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.queue_open_forward_cleanup();
@@ -2590,8 +2594,7 @@ impl Workspace {
         if !continuous {
             self.pane_sizing.new_attachment();
             self.retire_pane_gestures(|_| true);
-            self.revision = 0;
-            self.view_revisions = Default::default();
+            self.displayed.reset_fresh_client_admission();
             self.sidebar_state.reset_tab_transfer_floors();
             self.closed.clear();
             self.streams.clear();
@@ -2690,7 +2693,8 @@ impl Workspace {
 
     fn read_shown_view(&self, drag: Option<DragUpdate>) {
         let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, session, connection) = (self.msg_tx.clone(), self.session_id.clone(), self.accepted_epoch());
+        let (tx, session, connection) =
+            (self.msg_tx.clone(), self.displayed.shown_id().to_owned(), self.accepted_epoch());
         let control_id = self.incarnation();
         self.rt.spawn(async move {
             let result = ctl.call_on_connection(connection, "session.view", json!({"session_id": session})).await;
@@ -2708,13 +2712,9 @@ impl Workspace {
     }
 
     fn apply_view(&mut self, v: Value) -> bool {
-        let v = session::unwrap_view(v);
-        let arriving = SessionView::of(&v);
-        if !arriving.supersedes(self.shown_id(), self.view_floor()) || self.older_than_tab_transfer(self.shown_id(), &v)
-        {
-            return false;
-        }
-        if matches!(v.get("windows"), Some(Value::Array(_) | Value::Null)) {
+        let Some(admitted) = self.displayed.admit(v, &self.sidebar_state) else { return false };
+        let arriving = admitted.snapshot();
+        if matches!(arriving.raw().get("windows"), Some(Value::Array(_) | Value::Null)) {
             self.remote_control.accepted_view();
         }
         let rev = arriving.revision();
@@ -2726,27 +2726,32 @@ impl Workspace {
             self.local_pane_focus = None;
         }
         crate::attention::reassign_pending_tabs(&mut self.outcomes, arriving);
-        let cleanup = self.ends.cleanup_revision(&self.session_id, &v, &self.view, Instant::now());
-        self.revision = rev;
-        self.paste_view.send_replace(rev);
-        self.badge_views.insert(self.session_id.clone(), Instant::now());
-        if (self.typed_by.is_some() || self.empty_preedit != EmptyPreedit::Idle)
-            && session::focused_block(&v) != self.focused_block()
-        {
-            self.typed_by = None;
-            self.empty_preedit = EmptyPreedit::Idle;
-        }
-        if arriving.active_window_id() != self.snapshot().active_window_id() {
-            self.sidebar_swipe.reset();
-        }
-        self.view = v;
+        let cleanup = self.ends.cleanup_revision(
+            self.displayed.shown_id(),
+            arriving.raw(),
+            self.displayed.snapshot().raw(),
+            Instant::now(),
+        );
+        let clear_preedit = (self.typed_by.is_some() || self.empty_preedit != EmptyPreedit::Idle)
+            && session::focused_block(arriving.raw()) != self.focused_block();
+        let reset_swipe = arriving.active_window_id() != self.snapshot().active_window_id();
+        self.displayed.install(admitted, |shown| {
+            self.badge_views.insert(shown.to_owned(), Instant::now());
+            if clear_preedit {
+                self.typed_by = None;
+                self.empty_preedit = EmptyPreedit::Idle;
+            }
+            if reset_swipe {
+                self.sidebar_swipe.reset();
+            }
+        });
         self.note_pending_resume_view();
         self.retire_file_choice_if_moved();
-        let tab = SessionView::of(&self.view).active_window().and_then(|window| {
+        let tab = self.displayed.snapshot().active_window().and_then(|window| {
             let tab = crate::float_shelf::Tab::new(
                 self.control_state.accepted_epoch(),
                 self.control_state.endpoint(),
-                &self.session_id,
+                self.displayed.shown_id(),
                 window.id()?,
             );
             self.float_shelf.note_focus(&tab, window.raw());
@@ -2759,10 +2764,10 @@ impl Workspace {
             self.cancel_shelf_press();
         }
         self.retire_resume_if_moved();
-        let shown = self.session_id.clone();
+        let shown = self.displayed.shown_id().to_owned();
         self.observe_tab_order(&shown);
         if let Some(revision) = cleanup {
-            self.close_if_emptied(self.session_id.clone(), crate::closing::EmptyAfter::Shown(revision));
+            self.close_if_emptied(self.displayed.shown_id().to_owned(), crate::closing::EmptyAfter::Shown(revision));
         }
         self.autobalance_view();
         self.observe_pane_drop_view();
@@ -2774,14 +2779,14 @@ impl Workspace {
         }
         // Every pane's output is followed from the start, so switching to a
         // tab shows its text at once instead of an empty card that fills in.
-        let terminals: Vec<String> = session::blocks(&self.view)
+        let terminals: Vec<String> = session::blocks(self.displayed.snapshot().raw())
             .filter(|b| session::is_terminal(b))
             .filter_map(|b| b["block_id"].as_str().map(str::to_owned))
             .collect();
         let alive: HashSet<&str> = terminals.iter().map(String::as_str).collect();
-        self.attention.keep_terminals(&self.session_id, &alive);
-        let tabs: HashSet<&str> = SessionView::of(&self.view).windows().filter_map(|w| w.id()).collect();
-        self.attention.keep_tabs(&self.session_id, &tabs);
+        self.attention.keep_terminals(self.displayed.shown_id(), &alive);
+        let tabs: HashSet<&str> = self.displayed.snapshot().windows().filter_map(|w| w.id()).collect();
+        self.attention.keep_tabs(self.displayed.shown_id(), &tabs);
         self.retire_pane_gestures(|b| !alive.contains(b));
         self.streams.retain(|b, _| alive.contains(b.as_str()));
         self.terms.retain(|b, _| alive.contains(b.as_str()));
@@ -2792,7 +2797,7 @@ impl Workspace {
             self.ensure_stream(block);
         }
         let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(self.accepted_epoch()));
-        self.pane_sizing.observe_view(client.as_deref(), SessionView::of(&self.view));
+        self.pane_sizing.observe_view(client.as_deref(), self.displayed.snapshot());
         self.send_theme();
         self.read_onboarding_steps();
         true
@@ -2907,7 +2912,7 @@ impl Workspace {
         if self.record_held || matches!(self.status(), Link::Paused { .. } | Link::Failed(_) | Link::StartupFailed(_)) {
             return;
         }
-        crate::last_session::remember(self.endpoint(), &self.session_id, &self.settings.remote_hosts);
+        crate::last_session::remember(self.endpoint(), self.displayed.shown_id(), &self.settings.remote_hosts);
     }
 
     fn install_switched_view(
@@ -2919,17 +2924,15 @@ impl Workspace {
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.record_held = false;
         let onboarding_done = self.onboarding_done.take_if(|done| *done != session_id);
-        if self.sessions.lost(&self.session_id, false)
-            || self.switches.handover.as_ref().is_some_and(|h| h.from == self.session_id)
-        {
-            self.ending.remove(&self.session_id);
+        let shown = self.displayed.shown_id();
+        if self.sessions.lost(shown, false) || self.switches.handover.as_ref().is_some_and(|h| h.from == shown) {
+            self.ending.remove(shown);
         }
         self.ends = Default::default();
-        let outgoing = (!self.session_id.is_empty() && self.sessions.position(&self.session_id).is_some())
-            .then(|| self.session_id.clone());
-        let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, &self.view));
+        let outgoing = (!shown.is_empty() && self.sessions.position(shown).is_some()).then(|| shown.to_owned());
+        let stale = outgoing.as_ref().is_some_and(|id| self.older_than_tab_transfer(id, self.snapshot().raw()));
         if let Some(id) = &outgoing {
-            self.sidebar_state.snapshot_view(id, &self.view);
+            self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw());
         }
         self.sidebar_state.clear_refresh_needed(&session_id);
         self.leave_outcomes();
@@ -2940,23 +2943,26 @@ impl Workspace {
         self.switches.handover = None;
         self.shown_destroyed = false;
         self.switches.restore = RestoreAttach::Idle;
-        if self.session_id != session_id {
+        let different_session = self.shown_id() != session_id;
+        if different_session {
             self.pane_sizing.new_attachment();
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
-            self.paste_view = watch::Sender::new(0);
+        }
+        let landing = self.displayed.begin_switch(session_id);
+        if different_session {
             // Tab order only applies within one session.
             self.stage_window = None;
             self.tab_shift.snap(0.0);
             self.tab_fade.snap(1.0);
         }
         self.sidebar_swipe.reset();
-        self.session_id = session_id;
+        let shown = self.displayed.show_switch(landing);
         if let Some(id) = outgoing.filter(|_| stale) {
             self.request_session_view(&id, u64::MAX);
         }
         self.local_pane_focus = None;
-        self.attachment_connection = self.accepted_epoch();
+        self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
         self.held_terminal_keys.clear();
         self.mouse_reports.forget(|_| true);
         self.streams.clear();
@@ -2990,7 +2996,7 @@ impl Workspace {
         self.last_click = None;
         self.typed_by = None;
         self.empty_preedit = EmptyPreedit::Idle;
-        self.revision = 0;
+        self.displayed.reset_switch_admission();
         self.stream_gen += 1;
         let (data_tx, data_rx) = mpsc::unbounded_channel();
         self.data_tx = data_tx;

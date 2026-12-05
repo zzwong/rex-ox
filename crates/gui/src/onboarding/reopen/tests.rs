@@ -122,7 +122,7 @@ fn reopen_requests(name: &'static str, lists: Vec<Value>, views: Value, created:
             .update(app, |ws, _, _| {
                 let (rt, mut peer) = install_test_terminal_peer(ws);
                 let ctl = ws.installed_control().cloned().unwrap();
-                ws.session_id = "main".into();
+                crate::workspace::tests::show_test_session(ws, "main");
                 ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "main".into()));
                 ws.sessions.entries = lists[0]["sessions"]
                     .as_array()
@@ -271,8 +271,8 @@ fn finishing_closes_the_session_showing_the_walkthrough_whatever_it_is_called() 
                 // The session named Onboarding holds the migration agent and must stay.
                 ws.sessions.entries =
                     vec![entry("main", "Main"), entry("left", SESSION_LABEL), entry("renamed", "Setup")];
-                ws.session_id = "renamed".into();
-                ws.view = view_of(&[("walk", FLAVOR)]);
+                crate::workspace::tests::show_test_session(ws, "renamed");
+                crate::workspace::tests::show_test_snapshot(ws, view_of(&[("walk", FLAVOR)]));
                 ws.onboarding_return = Some("main".into());
                 ws.finish_onboarding(window, cx);
                 assert_eq!(ws.onboarding_done.as_deref(), Some("renamed"));

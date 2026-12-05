@@ -75,8 +75,8 @@ fn attach(ws: &mut Workspace, rt: &Handle, ctl: Control, settings: &Settings, ad
     let connection = ctl.connection();
     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
     crate::workspace::tests::mark_test_attached(ws);
-    ws.session_id = "s1".into();
-    ws.view = two_panes();
+    crate::workspace::tests::show_test_session(ws, "s1");
+    crate::workspace::tests::show_test_snapshot(ws, two_panes());
 }
 
 fn run(ws: &mut Workspace, id: &str, action: &str, args: Value, requester: Value, cx: &mut Context<Workspace>) {
@@ -205,7 +205,9 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
                                 "principal": {"kind": "paired_device", "transport": "pairing"}});
                             run(ws, id, action, args, paired, cx);
                         }
-                        ws.view["windows"][0]["focused_block_id"] = json!("b2");
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["focused_block_id"] = json!("b2");
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         run(ws, "not-focused", "pane.send_key", json!({"key":"a"}), Value::Null, cx);
                         assert_eq!(ws.remote_control.notices.len(), 4);
                     })
@@ -240,7 +242,9 @@ fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_
                 first
                     .update(cx, |ws, _, cx| {
                         run(ws, "focus", "pane.zoom", Value::Null, Value::Null, cx);
-                        ws.view["windows"][0]["focused_block_id"] = json!("b2");
+                        let mut snapshot = ws.snapshot().raw().clone();
+                        snapshot["windows"][0]["focused_block_id"] = json!("b2");
+                        crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     })
                     .unwrap()
             });
@@ -248,7 +252,7 @@ fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_
             app.update(|cx| {
                 first
                     .update(cx, |ws, _, cx| {
-                        ws.view = two_panes();
+                        crate::workspace::tests::show_test_snapshot(ws, two_panes());
                         run(ws, "first-revoked", "pane.zoom", Value::Null, Value::Null, cx);
                     })
                     .unwrap();
@@ -629,8 +633,7 @@ fn announced_view_blocks_relative_focus_until_it_arrives() {
         app.update(|cx| {
             window
                 .update(cx, |ws, window, cx| {
-                    ws.view = view.clone();
-                    ws.revision = 7;
+                    crate::workspace::tests::show_test_snapshot(ws, view.clone());
                     run(ws, "queued-focus", "pane.focus_next", Value::Null, Value::Null, cx);
                     ws.on_server_event(
                         1,

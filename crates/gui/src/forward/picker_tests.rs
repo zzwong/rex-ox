@@ -47,9 +47,11 @@ impl Fixture {
             .update(app, |ws, _, _| {
                 install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |e| panic!("{e}"));
                 // Adopting this view would start terminal streams, whose data.connect calls the peer doesn't expect.
-                ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                let mut snapshot = ws.snapshot().raw().clone();
+                snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
                     "block_id":"b2", "flavor":"com.superlogical.terminal.shell"
                 }));
+                crate::workspace::tests::show_test_snapshot(ws, snapshot);
                 let (tx, messages) = mpsc::unbounded_channel();
                 ws.msg_tx = tx;
                 messages

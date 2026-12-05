@@ -258,9 +258,11 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
                 .update(cx, |ws, window, cx| {
                     let peer = install_test_terminal_peer(ws);
                     ws.window_active = true;
-                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
                         "block_id": "b2", "flavor": "com.superlogical.terminal.shell",
                     }));
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     ws.open_context_menu(
                         vec![Entry::item(super::LABEL, Command::ShowProgramResume)],
                         Some("b2".into()),
@@ -343,9 +345,11 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
                 .update(cx, |ws, window, cx| {
                     let peer = install_test_terminal_peer(ws);
                     ws.window_active = true;
-                    ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
                         "block_id": "b2", "flavor": "com.superlogical.terminal.shell",
                     }));
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     ws.open_context_menu(
                         vec![Entry::item(super::LABEL, Command::ShowProgramResume)],
                         Some("b2".into()),

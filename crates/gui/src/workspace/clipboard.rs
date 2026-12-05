@@ -396,9 +396,9 @@ pub(super) mod tests {
         workspace.update(cx, |ws, _| {
             peer.install(ws);
             crate::workspace::tests::point_test_root_at(ws, format!("http://{}", peer.listener.local_addr().unwrap()));
-            ws.session_id = "shown".into();
+            crate::workspace::tests::show_test_session(ws, "shown");
             // Clipboard events use control; this fixture doesn't open terminal data streams.
-            ws.view = json!({"active_window_id": "front", "windows": [
+            crate::workspace::tests::show_test_snapshot(ws, json!({"active_window_id": "front", "windows": [
                 {"window_id": "front", "focused_block_id": "focused", "layers": [
                     {"blocks": [
                         {"block_id": "focused", "host_id": "fixture-host", "owner": "fixture", "flavor": "fixture.clipboard"},
@@ -408,7 +408,7 @@ pub(super) mod tests {
                 {"window_id": "other", "focused_block_id": "other-pane", "layers": [
                     {"blocks": [{"block_id": "other-pane", "owner": "fixture", "flavor": "fixture.clipboard"}]}
                 ]}
-            ]});
+            ]}));
         });
         workspace
     }
@@ -803,7 +803,9 @@ pub(super) mod tests {
                     deliver_large(&mut peer, &tx, app, id, "focused");
                     let request = expect_read(&mut peer, id, 0);
                     app.update(|cx| match changed {
-                        "session" => workspace.update(cx, |ws, _| ws.session_id = "not shown".into()),
+                        "session" => {
+                            workspace.update(cx, |ws, _| crate::workspace::tests::show_test_session(ws, "not shown"))
+                        }
                         "incarnation" => workspace.update(cx, |ws, _| reinstall_test_control_at_accepted_epoch(ws)),
                         "connection" => {
                             workspace.update(cx, |ws, _| crate::workspace::tests::accept_test_later_handshake(ws))
@@ -813,7 +815,9 @@ pub(super) mod tests {
                             expected = "newer copy";
                         }
                         "focus" => workspace.update(cx, |ws, _| {
-                            ws.view["windows"][0]["focused_block_id"] = json!("unfocused");
+                            let mut snapshot = ws.snapshot().raw().clone();
+                            snapshot["windows"][0]["focused_block_id"] = json!("unfocused");
+                            crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         }),
                         "root" => {
                             let view = workspace.read(cx).snapshot().raw().clone();
@@ -832,8 +836,8 @@ pub(super) mod tests {
                                             cx,
                                         );
                                         peer.install(&mut ws);
-                                        ws.session_id = "shown".into();
-                                        ws.view = view;
+                                        crate::workspace::tests::show_test_session(&mut ws, "shown");
+                                        crate::workspace::tests::show_test_snapshot(&mut ws, view);
                                         ws
                                     })
                                 })
@@ -852,13 +856,15 @@ pub(super) mod tests {
                     assert_eq!(app.read(clipboard), expected, "{changed}");
                     app.update(|cx| {
                         workspace.update(cx, |ws, cx| {
-                            ws.session_id = "shown".into();
+                            crate::workspace::tests::show_test_session(ws, "shown");
                             peer.install(ws);
                             // Each installation has its own event pump.
                             let (events, rx) = mpsc::unbounded_channel();
                             ws.pump_events(rx, cx);
                             tx = events;
-                            ws.view["windows"][0]["focused_block_id"] = json!("focused");
+                            let mut snapshot = ws.snapshot().raw().clone();
+                            snapshot["windows"][0]["focused_block_id"] = json!("focused");
+                            crate::workspace::tests::show_test_snapshot(ws, snapshot);
                         })
                     });
                 }

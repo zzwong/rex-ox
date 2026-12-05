@@ -233,14 +233,17 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                 let (tx, mut rx) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
                 crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
-                ws.session_id = "shown".into();
+                crate::workspace::tests::show_test_session(ws, "shown");
                 ws.settings.color_scheme = ColorScheme::Dark;
-                ws.view = json!({"session_id": "shown", "revision": ws.view_floor(), "windows":[{"layers":[{"blocks":[
-                    {"block_id":"left", "flavor":"com.superlogical.terminal.shell"},
-                    {"block_id":"right", "flavor":"com.superlogical.terminal.shell"},
-                    {"block_id":"closed", "flavor":"com.superlogical.terminal.shell"},
-                    {"block_id":"other", "flavor":"custom"}
-                ]}]}]});
+                crate::workspace::tests::show_test_snapshot(
+                    ws,
+                    json!({"session_id": "shown", "revision": ws.view_floor(), "windows":[{"layers":[{"blocks":[
+                        {"block_id":"left", "flavor":"com.superlogical.terminal.shell"},
+                        {"block_id":"right", "flavor":"com.superlogical.terminal.shell"},
+                        {"block_id":"closed", "flavor":"com.superlogical.terminal.shell"},
+                        {"block_id":"other", "flavor":"custom"}
+                    ]}]}]}),
+                );
                 ws.closed.insert("closed".into());
                 ws.theme_delivery.attached();
                 ws.preview_theme(Some(Theme::paper()), cx);

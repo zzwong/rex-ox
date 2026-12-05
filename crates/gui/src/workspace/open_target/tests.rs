@@ -52,13 +52,14 @@ fn attach(ws: &mut Workspace, ctl: Control, settings: &Settings, address: &str) 
     ws.local_server = LOCAL.into();
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
-    ws.session_id = "fixture".into();
+    crate::workspace::tests::show_test_session(ws, "fixture");
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
     let connection = ctl.connection();
     crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
     crate::workspace::tests::mark_test_attached(ws);
-    ws.view = focused_pane_view("com.superlogical.terminal.shell");
-    ws.view["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.terminal");
+    let mut snapshot = focused_pane_view("com.superlogical.terminal.shell");
+    snapshot["windows"][0]["layers"][0]["blocks"][0]["creator_name"] = json!("com.superlogical.terminal");
+    crate::workspace::tests::show_test_snapshot(ws, snapshot);
 }
 
 fn request(ws: &mut Workspace, cx: &mut Context<Workspace>, url: &str, timeout_ms: u64) {

@@ -27,7 +27,7 @@ fn remote(id: &str, address: &str) -> RemoteHost {
 
 pub(in crate::workspace) fn seed_fold_workspace(ws: &mut super::Workspace, builder: &str) {
     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Left;
-    ws.session_id = "same".into();
+    crate::workspace::tests::show_test_session(ws, "same");
     let session = |id: &str, name: &str| SessionEntry { id: id.into(), label: name.into() };
     ws.sessions.entries = vec![session("same", "bench"), session("spare", "spare")];
     ws.settings.remote_hosts = vec![remote("builder", builder), remote("unknown", "unix:///unknown.sock")];

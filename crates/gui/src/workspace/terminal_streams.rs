@@ -180,7 +180,7 @@ impl Workspace {
         let Some(term) = self.terms.get(block) else { return };
         let connection = self.last_direct_epoch();
         let session = self.shown_id().to_owned();
-        let view = SessionView::of(&self.view);
+        let view = self.displayed.snapshot();
         if term.requested == Some((cols, rows)) {
             let client = self.installed_control().and_then(|ctl| ctl.client_on_connection(connection));
             if !self.pane_sizing.needs_claim(client.as_deref(), view, block) {

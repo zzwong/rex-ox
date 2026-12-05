@@ -237,7 +237,7 @@ impl Workspace {
     fn apply_tab_transfer(&mut self, attention: &TabTransfer, revisions: &[(String, u64); 2]) {
         self.attention.refresh_tab_transfer(attention);
         for (session, revision) in revisions {
-            self.view_revisions.note(session, *revision);
+            self.displayed.announce(session, *revision);
             self.sidebar_state.note_tab_transfer(session, *revision);
             if session != self.shown_id() || self.view_floor() < *revision {
                 self.refresh_tab_session(session, *revision);
@@ -255,7 +255,7 @@ mod tests {
     use super::*;
     use crate::{
         sidebar::SessionTabsState,
-        workspace::tests::{TestPeer, test_control_peer, with_test_workspace},
+        workspace::tests::{TestPeer, show_test_session, test_control_peer, with_test_workspace},
     };
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -432,7 +432,7 @@ mod tests {
         crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
         ws.rt = rt.clone();
         ws.ordered_tx = Some(queue);
-        ws.session_id = "s".into();
+        show_test_session(ws, "s");
         ws.on_view(view("s", 4, &["w", "other"]));
         ws.sessions.load(vec![SessionEntry { id: "d".into(), label: "Destination".into() }], 0, ws.sessions.epoch());
     }
@@ -464,7 +464,7 @@ mod tests {
                 let dest = open_test_workspace(rt.handle(), cx);
                 dest.update(cx, |ws, _, cx| {
                     crate::workspace::tests::bootstrap_test_control(ws, other_ctl.clone(), other_ctl.connection());
-                    ws.session_id = "d".into();
+                    show_test_session(ws, "d");
                     ws.attention = crate::attention::Store::at(Some(path.clone()), ws.endpoint());
                     ws.sessions.load(
                         vec![SessionEntry { id: "s".into(), label: "Source".into() }],
@@ -560,7 +560,7 @@ mod tests {
                         crate::workspace::tests::bootstrap_test_control_as(ws, 27, ctl.clone(), connection);
                         ws.rt = rt.handle().clone();
                         ws.ordered_tx = Some(tx);
-                        ws.session_id = "s".into();
+                        show_test_session(ws, "s");
                         ws.on_view(view("s", 3, &["w", "other"]));
                         ws.sessions.load(
                             ["s", "d"].map(|id| SessionEntry { id: id.into(), label: "Same label".into() }).to_vec(),

@@ -1,6 +1,6 @@
 //! Decides whether session and host switch replies can land and what reconnect may restore.
 //! Workspace supplies the current control, navigation and view evidence, then carries out
-//! the decision. The displayed attachment and its lease stay with their existing owners.
+//! the decision. Displayed evidence and attachment leases have separate owners.
 
 use std::collections::HashSet;
 

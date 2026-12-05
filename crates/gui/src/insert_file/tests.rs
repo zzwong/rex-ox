@@ -80,11 +80,13 @@ fn with_fixture(name: &str, test: impl FnOnce(&mut Fixture, &mut TestApp)) {
                         format!("http://{}", listener.local_addr().unwrap()),
                     );
                     install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| panic!("{error}"));
-                    let blocks = ws.view["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
+                    let mut snapshot = ws.snapshot().raw().clone();
+                    let blocks = snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
                     blocks[0]["owner"] = json!("fixture");
                     let mut b2 = blocks[0].clone();
                     b2["block_id"] = json!("b2");
                     blocks.push(b2);
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     for block in ["b1", "b2"] {
                         ws.streams.insert(block.to_owned(), tokio::sync::watch::channel(()).0.into());
                     }

@@ -1537,11 +1537,12 @@ mod tests {
             bind_keys(app);
             workspace
                 .update(app, |ws, window, cx| {
-                    ws.session_id = "welcome-fixture".into();
-                    ws.view = focused_pane_view(FLAVOR);
-                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    crate::workspace::tests::show_test_session(ws, "welcome-fixture");
+                    let mut snapshot = focused_pane_view(FLAVOR);
+                    let layer = &mut snapshot["windows"][0]["layers"][0];
                     layer["kind"] = json!("tiled");
                     layer["layout"] = json!({"block_id": "b1"});
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     crate::workspace::tests::mark_test_attached(ws);
                     ws.focus.focus(window, cx);
                 })
@@ -1619,11 +1620,12 @@ mod tests {
             bind_keys(app);
             workspace
                 .update(app, |ws, window, cx| {
-                    ws.session_id = "appearance-fixture".into();
-                    ws.view = focused_pane_view(FLAVOR);
-                    let layer = &mut ws.view["windows"][0]["layers"][0];
+                    crate::workspace::tests::show_test_session(ws, "appearance-fixture");
+                    let mut snapshot = focused_pane_view(FLAVOR);
+                    let layer = &mut snapshot["windows"][0]["layers"][0];
                     layer["kind"] = json!("tiled");
                     layer["layout"] = json!({"block_id": "b1"});
+                    crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     crate::workspace::tests::mark_test_attached(ws);
                     ws.onboarding_steps.insert("b1".into(), "appearance".into());
                     ws.focus.focus(window, cx);
@@ -1705,7 +1707,7 @@ mod tests {
             workspace
                 .update(app, |ws, _, _| {
                     // The old frame may still dispatch key-up while another session has taken over.
-                    ws.session_id = "other-fixture".into();
+                    crate::workspace::tests::show_test_session(ws, "other-fixture");
                 })
                 .unwrap();
             assert!(workspace.read(app).unwrap().current_footer_focus().is_none());
@@ -1714,7 +1716,7 @@ mod tests {
 
             workspace
                 .update(app, |ws, window, cx| {
-                    ws.session_id = "appearance-fixture".into();
+                    crate::workspace::tests::show_test_session(ws, "appearance-fixture");
                     ws.focus.focus(window, cx);
                 })
                 .unwrap();

@@ -70,7 +70,8 @@ mod glibc {
 
         use super::*;
         use crate::workspace::tests::{
-            focused_pane_view, mark_test_attached, open_test_workspace, with_test_clipboard_workspace,
+            focused_pane_view, mark_test_attached, open_test_workspace, show_test_snapshot,
+            with_test_clipboard_workspace,
         };
 
         #[test]
@@ -92,18 +93,18 @@ mod glibc {
                     app.update(|cx| {
                         closed
                             .update(cx, |ws, window, cx| {
-                                ws.view = focused_pane_view("com.superlogical.onboarding.onboarding");
+                                show_test_snapshot(ws, focused_pane_view("com.superlogical.onboarding.onboarding"));
                                 schedule(ws, window, &drawn, true, &ONCE, |_| panic!("trimmed while connecting"));
                                 window.simulate_next_frame(cx);
                                 assert!(!ONCE.is_completed());
                                 mark_test_attached(ws);
-                                ws.view = focused_pane_view("com.superlogical.terminal.shell");
+                                show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                                 schedule(ws, window, &drawn, true, &ONCE, |_| {
                                     panic!("trimmed before the terminal frame")
                                 });
                                 window.simulate_next_frame(cx);
                                 assert!(!ONCE.is_completed());
-                                ws.view = focused_pane_view("com.superlogical.onboarding.onboarding");
+                                show_test_snapshot(ws, focused_pane_view("com.superlogical.onboarding.onboarding"));
                                 schedule(ws, window, &drawn, true, &ONCE, |_| panic!("trimmed for a closed window"));
                                 window.remove_window();
                             })
@@ -116,7 +117,7 @@ mod glibc {
                             handle
                                 .update(cx, |ws, window, _| {
                                     mark_test_attached(ws);
-                                    ws.view = focused_pane_view("com.superlogical.onboarding.onboarding");
+                                    show_test_snapshot(ws, focused_pane_view("com.superlogical.onboarding.onboarding"));
                                     schedule(ws, window, &drawn, true, &ONCE, queue.clone());
                                 })
                                 .unwrap();

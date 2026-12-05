@@ -11,10 +11,11 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
                 {"block_id":"b1", "flavor":"com.superlogical.terminal.shell"},
                 {"block_id":"b2", "flavor":"com.superlogical.terminal.shell"},
             ]);
-            ws.view = view;
-            crate::workspace::tests::mark_test_attached(ws);
-            crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-            ws.attachment_connection = ws.accepted_epoch();
+            let shown = ws.shown_id().to_owned();
+            bootstrap_test_display(ws, &shown, ctl.connection());
+            show_test_snapshot(ws, view);
+            mark_test_attached(ws);
+            bootstrap_test_control(ws, ctl.clone(), ctl.connection());
             ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), ws.shown_id().to_owned()));
             ws.input = Some(TerminalInput::new(ctl.clone(), rt.clone(), |_| {}));
             for block in ["b1", "b2"] {
@@ -83,7 +84,9 @@ async fn answer(peer: &mut TestPeer, request: &Value, payload: Value) {
 fn focus_pane(ws: WindowHandle<Workspace>, cx: &mut App, block: &str) {
     ws.update(cx, |ws, _, _| {
         ws.show_session(ws.shown_id().to_owned(), SessionTarget::ExactPane(block.into()));
-        ws.view["windows"][0]["focused_block_id"] = json!(block);
+        let mut snapshot = ws.snapshot().raw().clone();
+        snapshot["windows"][0]["focused_block_id"] = json!(block);
+        show_test_snapshot(ws, snapshot);
         assert_eq!(ws.focused_block().as_deref(), Some(block));
     })
     .unwrap();
@@ -217,7 +220,7 @@ fn closing_a_workspace_drops_its_pending_release() {
             })
             .unwrap();
         for (ws, ctl) in [(first, &first_ctl), (second, &second_ctl)] {
-            ws.update(cx, |ws, _, _| ws.session_id = "fixture-session".into()).unwrap();
+            ws.update(cx, |ws, _, _| show_test_session(ws, "fixture-session")).unwrap();
             install_input(ws, cx, ctl, rt.handle());
         }
         key(first, cx, "f5", 71, "press");

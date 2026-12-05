@@ -747,20 +747,16 @@ mod tests {
                         ws.update(cx, |ws, _, cx| {
                             let connection = ctl.connection();
                             ws.rt = rt.handle().clone();
-                            ws.attachment_connection = connection;
-                            ws.session_id = SESSION.into();
+                            let direct_epoch = if advance_direct_epoch { connection + 1 } else { connection };
+                            crate::workspace::tests::bootstrap_test_display(ws, SESSION, direct_epoch);
                             crate::workspace::tests::mark_test_attached(ws);
                             crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                             ws.pane_drop_methods = Some(MethodCache::test_methods(control_id, connection));
-                            ws.revision = SessionView::of(&shown).revision();
                             ws.stage_window = Some("tab".into());
-                            ws.view = shown;
+                            crate::workspace::tests::show_test_snapshot(ws, shown);
                             if announced {
                                 // The held preflight and the painted layout both precede an announcement.
-                                ws.view_revisions.note(SESSION, 5);
-                            }
-                            if advance_direct_epoch {
-                                ws.attachment_connection = connection + 1;
+                                ws.displayed.announce(SESSION, 5);
                             }
                             ws.on_msg(msg, cx);
                             if authorized {

@@ -138,10 +138,9 @@ mod tests {
 
     impl ResizeFixture {
         fn install(self, ws: &mut Workspace, ctl: &Control) {
-            ws.session_id = "fixture".into();
             // Size claims are leased to the connection that attached the pane.
             let bootstrap = ws.control_state.begin_bootstrap(ctl.connection());
-            ws.attachment_connection = ctl.connection();
+            crate::workspace::tests::bootstrap_test_display(ws, "fixture", ctl.connection());
             let layout = match self {
                 Self::ConfirmedLayout(view) | Self::ShownLayout(view) => Some(view),
                 Self::TransportOnly => None,

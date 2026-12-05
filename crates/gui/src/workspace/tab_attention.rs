@@ -347,8 +347,8 @@ impl Workspace {
 
     pub(super) fn shown_tab_attention(&mut self) -> ShownTabAttention<'_> {
         ShownTabAttention {
-            view: SessionView::of(&self.view),
-            session: &self.session_id,
+            view: self.displayed.snapshot(),
+            session: self.displayed.shown_id(),
             window_active: self.front_tab_counts_as_seen(),
             settings: &self.settings,
             activity: &self.activity,

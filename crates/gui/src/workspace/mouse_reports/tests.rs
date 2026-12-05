@@ -85,10 +85,10 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                 ws.input = Some(TerminalInput::new(ctl.clone(), ws.rt.clone(), move |message| {
                     let _ = error_tx.send(message);
                 }));
-                ws.attachment_connection = ctl.connection();
-                ws.session_id = "s".into();
-                ws.view = focused_pane_view("com.superlogical.terminal.shell");
-                ws.view["windows"][0]["layers"][0]["blocks"][0]["owner"] = json!("fixture");
+                crate::workspace::tests::bootstrap_test_display(ws, "s", ctl.connection());
+                let mut snapshot = focused_pane_view("com.superlogical.terminal.shell");
+                snapshot["windows"][0]["layers"][0]["blocks"][0]["owner"] = json!("fixture");
+                crate::workspace::tests::show_test_snapshot(ws, snapshot);
                 for block in ["b1", "b2"] {
                     let mut terminal = Terminal::new(Options::default()).unwrap();
                     terminal.vt_write(b"\x1b[?1002h");
@@ -256,8 +256,7 @@ fn a_live_release_waiting_for_its_press_survives_a_mode_change() {
                 .update(app, |ws, _, _| {
                     crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
                     ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |_| {}));
-                    ws.attachment_connection = ctl.connection();
-                    ws.session_id = "s".into();
+                    crate::workspace::tests::bootstrap_test_display(ws, "s", ctl.connection());
                     let mut terminal = Terminal::new(Options::default()).unwrap();
                     terminal.vt_write(b"\x1b[?1000h\x1b[?1006h");
                     ws.terms.insert("b1".into(), Term::new(Pane::for_terminal(terminal).unwrap()));

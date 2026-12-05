@@ -129,9 +129,8 @@ fn with_drag_app(
                 ws.settings.pane_headers = HeaderMode::Always;
                 ws.settings.focus_follows_mouse = true;
                 ws.rt = rt.handle().clone();
-                ws.session_id = "s".into();
+                crate::workspace::tests::bootstrap_test_display(ws, "s", connection);
                 crate::workspace::tests::mark_test_attached(ws);
-                ws.attachment_connection = connection;
                 ws.pane_drop_methods = Some(protocol::MethodCache::test_methods(12, connection));
                 crate::workspace::tests::bootstrap_test_control_as(ws, 12, ctl, connection);
                 ws.ordered_tx = Some(tx);
@@ -1143,7 +1142,7 @@ fn only_a_failure_for_the_shown_connection_and_session_reports_and_refreshes() {
                 ws.update(cx, |ws, _, _| {
                     crate::workspace::tests::bootstrap_test_control_as(ws, 3, ctl, connection);
                     ws.rt = rt.handle().clone();
-                    ws.session_id = "s".into();
+                    crate::workspace::tests::show_test_session(ws, "s");
                     let failure = |control_id, connection, session: &str| protocol::Update::Failed {
                         control_id,
                         connection,

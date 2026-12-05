@@ -196,10 +196,9 @@ fn assert_next_source_frame(
 fn fixture(ws: &mut Workspace, rt: &Runtime, ctl: &Control) -> mpsc::UnboundedReceiver<Msg> {
     ws.rt = rt.handle().clone();
     crate::workspace::tests::mark_test_attached(ws);
-    ws.attachment_connection = ctl.connection();
+    crate::workspace::tests::bootstrap_test_display(ws, "source", ctl.connection());
     ws.attachments = Some(Attachments::new(ctl.clone(), ctl.connection(), "source".into()));
     crate::workspace::tests::bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-    ws.session_id = "source".into();
     ws.sessions.entries = ["source", "unanswered", "refused", "destination"]
         .map(|id| session::SessionEntry { id: id.into(), label: id.into() })
         .into();

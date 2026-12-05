@@ -36,7 +36,7 @@ impl Workspace {
 
     /// Last direct evidence, not a grant to send on the live socket.
     pub(crate) fn last_direct_epoch(&self) -> u64 {
-        self.attachment_connection
+        self.displayed.last_direct_epoch()
     }
 
     pub(crate) fn forward_connection_ready(&self) -> bool {
@@ -58,21 +58,21 @@ impl Workspace {
 
     /// The shown identity can outlive its attachment and can differ from a queued selection.
     pub(crate) fn shown_id(&self) -> &str {
-        &self.session_id
+        self.displayed.shown_id()
     }
 
     /// The last installed JSON (via `raw()` if needed), which can be stale.
     pub(crate) fn snapshot(&self) -> SessionView<'_> {
-        SessionView::of(&self.view)
+        self.displayed.snapshot()
     }
 
     /// The admission floor can reset while the last snapshot remains on screen.
     pub(crate) fn view_floor(&self) -> u64 {
-        self.revision
+        self.displayed.view_floor()
     }
 
     pub(crate) fn announced_after(&self, session: &str, revision: u64) -> bool {
-        self.view_revisions.newer_than(session, revision)
+        self.displayed.announcements().newer_than(session, revision)
     }
 
     pub(crate) fn was_destroyed(&self) -> bool {
@@ -82,6 +82,6 @@ impl Workspace {
     /// Back and a change of shown ID can replace this watch even at the same revision.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn view_progress(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.paste_view.subscribe()
+        self.displayed.view_progress()
     }
 }

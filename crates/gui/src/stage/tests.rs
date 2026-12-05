@@ -137,7 +137,7 @@ pub(super) fn preview_workspace_with_view(
     output: &[u8],
     view: serde_json::Value,
 ) -> Metrics {
-    ws.view = view;
+    crate::workspace::tests::show_test_snapshot(ws, view);
     let mut term = mouse_term(output);
     term.refresh();
     ws.terms.insert("b1".into(), term);
