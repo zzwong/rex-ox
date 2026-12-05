@@ -1,9 +1,10 @@
 # Linux package notices audit
 
-The published v0.1.11 x86-64 tarball, AArch64 tarball and x86-64 RPM all
-passed their release checksum checks. All three shipped rex-ox's MIT licence
-and no third-party notice file. The app embeds assets in its executable, so
-listing the archive paths alone does not show everything it redistributes.
+The pre-launch v0.1.11 x86-64 tarball, AArch64 tarball and x86-64 RPM,
+which were never published, all passed their release checksum checks. All
+three shipped rex-ox's MIT licence and no third-party notice file. The app
+embeds assets in its executable, so listing the archive paths alone does not
+show everything it redistributes.
 The initial audit compared v0.1.11 to a checkout with the same Cargo manifests,
 lockfile, third-party asset bytes and vendored source trees.
 
@@ -68,8 +69,8 @@ designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
 the X.Org colour data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
 another licence review. The tag does not assign a licence to undocumented
-artwork. The Arch recipe still repacks v0.1.11; do not carry its app-only tag
-forward without review.
+artwork. The Arch recipe still pins that pre-launch build; do not carry its
+app-only tag forward without review.
 
 For the terms carried directly in a clone or Git archive, including
 source-only files, see [Source licence and credits](source-licences.md).

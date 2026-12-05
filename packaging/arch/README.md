@@ -6,12 +6,12 @@ eight hicolor icons, docs and licences (including any notices shipped in
 the archive) as the tested release tarball. It does not build from source,
 install a server, or set up an update repository.
 
-This is a local packaging recipe, not a public binary package. The public
-launch is source only. The v0.1.11 pins record the packaging fixture and do
-not identify public downloads. Before using this recipe for a future public
-binary release, repin and qualify it as described below. Review the
-[package notices](../../docs/package-notices.md) and update the licence
-field for that payload before redistribution.
+This is a local packaging recipe, not a public binary package. It pins a
+pre-launch 0.1.11 build that was never published. `makepkg --verifysource`
+fails until the recipe is repinned to a release with binaries. No public
+release has binaries yet. Repin and qualify the recipe as described below.
+Review the [package notices](../../docs/package-notices.md) and update the
+licence field for that payload before redistribution.
 
 ## Build with local inputs
 
@@ -32,8 +32,9 @@ makepkg --verifysource
 makepkg --syncdeps
 ```
 
-The default output is `rex-ox-0.1.11-1-x86_64.pkg.tar.zst`. To qualify the
-package, use a disposable Arch guest. Build v0.1.10 in a separate directory
+The default output is `rex-ox-X.Y.Z-1-x86_64.pkg.tar.zst`. Here `X.Y.Z` is
+the release being packaged and `A.B.C` is the previous release. To qualify
+the package, use a disposable Arch guest. Build vA.B.C in a separate directory
 using its two assets and the recipe update steps below. Check each install
 before moving to the next line. Use the full path to each package if you
 built them outside the guest's working directory. In the official Arch
@@ -41,16 +42,16 @@ container image, remove `usr/share/doc/*` from `NoExtract` in the guest's
 `/etc/pacman.conf` before installing so you can check ownership of the docs.
 
 ```sh
-sudo pacman -U ./rex-ox-0.1.10-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-A.B.C-1-x86_64.pkg.tar.zst
 rex-gui --version && rex-tui --version
-sudo pacman -U ./rex-ox-0.1.11-1-x86_64.pkg.tar.zst
+sudo pacman -U ./rex-ox-X.Y.Z-1-x86_64.pkg.tar.zst
 rex-gui --version && rex-tui --version
 pacman -Qkk rex-ox
 pacman -Ql rex-ox
 sudo pacman -R rex-ox
 ```
 
-The versions should be `0.1.10` and then `0.1.11`. Both binaries should be
+The versions should be `A.B.C` and then `X.Y.Z`. Both binaries should be
 owned by `rex-ox` under `/usr/bin`, with the desktop entry, icons, docs and
 licences under `/usr/share`. After removal, the package and its files should
 be gone. `pacman -R` leaves dependencies, package caches and any user files

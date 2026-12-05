@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Desktop and terminal clients for the Rex multiplexer'
 arch=('x86_64')
 url='https://github.com/zzwong/rex-ox'
-# App licence for the pinned v0.1.11 recipe; review the next payload's terms before repinning.
+# Pins a pre-launch 0.1.11 build that was never published. Repin before use, and review that payload's licence terms.
 license=('MIT')
 # DT_NEEDED for the two release binaries, plus rex-gui's runtime font,
 # windowing and graphics libraries and the desktop icon theme.
