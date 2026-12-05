@@ -1,11 +1,14 @@
 import unittest
 
-from tab_drag_out import classify, compare_requests, read_trace
+from tab_drag_out import REORDER_REPLY_MS, TRANSFER_FOLLOWUPS, classify, compare_requests, read_trace, reorder_read_before_reply
 from ownership_audit import RequestAudit
 
 
-def event(kind, x=20, y=20, *, surface=7, button="Left"):
-    return {"event": kind, "surface": surface, "position": [x, y], "size": [900, 600], "button": button}
+def event(kind, x=20, y=20, *, surface=7, button="Left", outside=None):
+    if outside is None:
+        outside = x is not None and (not 0 <= x < 900 or not 0 <= y < 600)
+    return {"event": kind, "surface": surface, "position": [x, y], "size": [900, 600], "button": button,
+            "outside": outside}
 
 
 class ClassifierTests(unittest.TestCase):
@@ -21,6 +24,13 @@ class ClassifierTests(unittest.TestCase):
                 proof = self.classify(event("release", x, y))
                 self.assertEqual(proof["outcome"], "outside-release")
                 self.assertEqual(proof["position"], [x, y])
+
+    def test_shadow_is_outside_even_when_the_point_is_inside_the_surface(self):
+        shadow = event("motion", 882, outside=True)
+        proof = self.classify(shadow, event("release", 882, outside=True), backend="gnome")
+        self.assertEqual(proof["outcome"], "outside-release")
+        self.assertEqual(self.classify(shadow, event("motion", 200), event("release", 200),
+                                       backend="gnome")["outcome"], "returned-release")
 
     def test_release_without_a_press_or_on_another_surface_is_not_a_drop(self):
         self.assertEqual(classify([event("release", -1)], "x11")["outcome"], "unknown-source")
@@ -80,6 +90,9 @@ class ClassifierTests(unittest.TestCase):
     def test_invalid_or_stale_position_is_not_usable(self):
         bad = event("release", None)
         self.assertEqual(self.classify(bad)["outcome"], "unusable-release")
+        legacy = event("release", 920)
+        del legacy["outside"]
+        self.assertEqual(self.classify(legacy)["outcome"], "unusable-release")
         proof = self.classify(event("motion", -1, button=None), event("release", -1), backend="gnome")
         self.assertIsNone(proof["position"])
 
@@ -95,6 +108,25 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(compare_requests({"source": []}, {"source": ["session.view"]}))
         self.assertFalse(compare_requests({"source": ["session.view", "session.move_window"]},
                                           {"source": ["session.move_window", "session.view"]}))
+
+    def test_reorder_read_must_precede_the_release_on_the_same_connection(self):
+        hold = f"00:00:00 conn 1 control up holding the reply to session.move_window for {REORDER_REPLY_MS} ms\n"
+        read = "00:00:00 conn 1 control up request-name session.view\n"
+        reply = "00:00:00 conn 1 control down released the held reply at 520000000 ns after 500000000 ns\n"
+        self.assertTrue(reorder_read_before_reply(hold + read + reply))
+        for audit in (hold + reply, hold + reply + read, hold + read, read + hold + reply,
+                      hold + read.replace("conn 1", "conn 2") + reply,
+                      hold + read + reply.replace("conn 1", "conn 2")):
+            self.assertFalse(reorder_read_before_reply(audit), audit)
+
+    def test_transfer_comparison_still_checks_mutation_count_and_actor(self):
+        move = "session.transfer_window"
+        baseline = {"A": [move, "session.view"], "B": ["data.connect"]}
+        for traced, expected in [({"A": ["session.view", move], "B": []}, True),
+                                 ({"A": [move, move], "B": []}, False),
+                                 ({"A": [], "B": [move]}, False),
+                                 ({"A": [move, "unknown"], "B": []}, False)]:
+            self.assertEqual(compare_requests(baseline, traced, ignore=TRANSFER_FOLLOWUPS), expected)
 
     def test_trace_ignores_other_stderr_but_rejects_truncation(self):
         self.assertEqual(read_trace('unrelated\ntab-drag {"event":"release"}\n'), [{"event": "release"}])

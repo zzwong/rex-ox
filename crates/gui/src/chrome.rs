@@ -17,6 +17,7 @@ pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
 pub use find_bar::{FIND_BAR_H, FIND_INSET};
+pub(crate) use frame::visible_frame;
 pub(crate) use frame::{ButtonGroup, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
 pub use hover::hover_tracker;
@@ -84,9 +85,7 @@ impl Render for Workspace {
             self.close_context_menu(cx);
         }
         self.mark_seen(window);
-        if self.tab_drag_obscured() {
-            self.tab_reorder.cancel();
-        }
+        self.cancel_invalid_tab_drag();
         if self.tiled_drag_obscured() {
             self.cancel_tiled_drag();
         }

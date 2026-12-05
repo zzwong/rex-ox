@@ -15,6 +15,7 @@ struct Sample {
     width: f32,
     height: f32,
     scale: f32,
+    outside: bool,
     button: Option<MouseButton>,
 }
 
@@ -28,6 +29,7 @@ impl Sample {
             width: size.width.as_f32(),
             height: size.height.as_f32(),
             scale: window.scale_factor(),
+            outside: !crate::chrome::visible_frame(window).contains(&position),
             button,
         }
     }
@@ -70,6 +72,7 @@ impl Trace {
             "position": [sample.x, sample.y],
             "size": [sample.width, sample.height],
             "scale": sample.scale,
+            "outside": sample.outside,
             "button": sample.button.map(|button| format!("{button:?}")),
         });
         // A closed evidence stream must not interfere with input dispatch.

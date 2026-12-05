@@ -134,6 +134,7 @@ launch is source only; older entries describe development before that launch.
 - rex-tui shows when a shell is opening and holds commands until its layout is ready. Typing still goes to the source pane while you wait.
 - rex-tui drops a queued paste rather than sending it to a different pane after a reconnect. The status line tells you to paste again.
 - Accented letters and emoji stay intact in rex-tui’s file transfer paths and filters. Press Backspace once to remove a whole character there or in a name field.
+- A tab dragged past the window edge and back before release stays in its original slot.
 - Composed text stays intact when you name a window or session in rex-tui, including when you create a session.
 - Opening a dialog in rex-tui ends a text selection or divider drag immediately, so the pane stops scrolling behind the dialog.
 - In rex-tui, Enter creates a session only after the new session prompt appears. You can still start typing the name right after pressing `n`.

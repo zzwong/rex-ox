@@ -26,7 +26,12 @@ from terminal_bench import BenchError
 
 SCREEN = (1600, 1050)
 X11_SCALE = 1.25
-CASES = ("below", "right", "across-rex", "across-other", "edge", "quick", "escape", "return", "lost")
+REORDER_REPLY_MS = 500
+CASES = ("below", "right", "across-rex", "across-other", "edge", "quick", "escape", "return", "reorder")
+MANAGED_CASES = ("edge", "escape", "return", "reorder")
+PEER_SESSION = "Rex Lab Peer"
+TRANSFER_FOLLOWUPS = frozenset({"session.view", "data.connect", "block.method/set_theme",
+                              "block.method/program_status", "block.method/process", "block.method/title"})
 OTHER_TITLE = "Other Lab Window"
 GTK_WINDOW = """
 import gi
@@ -45,13 +50,11 @@ app.run([])
 def geometry(event):
     coords = [*event["position"], *event["size"]]
     return (len(coords) == 4 and all(type(v) in (int, float) and math.isfinite(v) for v in coords)
-            and min(event["size"]) > 0)
+            and min(event["size"]) > 0 and type(event.get("outside")) is bool)
 
 
 def outside(event):
-    if not geometry(event):
-        return None
-    return any(not 0 <= p < n for p, n in zip(event["position"], event["size"]))
+    return geometry(event) and event["outside"]
 
 
 def classify(events, backend):
@@ -74,7 +77,7 @@ def classify(events, backend):
         if e["event"] == "motion":
             if e["button"] == "Left":
                 motion = e
-                went_out |= outside(e) is True
+                went_out |= outside(e)
             else:
                 lost = True
                 motion = None
@@ -108,8 +111,22 @@ def read_trace(text):
     return events
 
 
-def compare_requests(baseline, traced):
-    return baseline == traced and all("unknown" not in name.split("/") for names in traced.values() for name in names)
+def compare_requests(baseline, traced, *, ignore=()):
+    def relevant(requests):
+        return {actor: [name for name in names if name not in ignore] for actor, names in requests.items()}
+
+    return (relevant(baseline) == relevant(traced)
+            and all("unknown" not in name.split("/") for names in traced.values() for name in names))
+
+
+def reorder_read_before_reply(audit):
+    held = re.search(fr" (conn \d+ control) up holding the reply to session\.move_window for {REORDER_REPLY_MS} ms$",
+                     audit, re.M)
+    if not held:
+        return False
+    connection = held[1]
+    before, delivered, _ = audit[held.end():].partition(f" {connection} down released the held reply ")
+    return bool(delivered and re.search(fr" {connection} up request-name session\.view$", before, re.M))
 
 
 def need(condition, what):
@@ -127,7 +144,6 @@ class DragCheck(Smoke):
                          backend=args.backend, api_revision=args.api_revision)
         self.args = args
         self.audits = {actor: lab.dir / "logs" / f"relay-{actor}.log" for actor in ("A", "B")}
-        self.relay_controls = {actor: lab.dir / actor / "rex/relay.json" for actor in self.audits}
         self.trace = lab.dir / "logs/gui-A.log"
 
     def start_display(self):
@@ -145,15 +161,16 @@ class DragCheck(Smoke):
             sock = self.lab.dir / actor / "rex/server.sock"
             sock.parent.mkdir(parents=True)
             need(len(os.fsencode(sock)) < 108, "choose a shorter lab name or scratch path for the relay socket")
-            config = self.relay_controls[actor]
+            config = sock.with_name("relay.json")
             config.write_text("{}\n")
             self.lab.spawn("relay-" + actor, [sys.executable, "-I", "-B", str(Path(kit.__file__).with_name("relay.py")),
                                               str(sock), str(self.lab.sock), str(config), "--audit-requests"],
                            self.lab.env(), log=audit.name)
             wait_for(sock, 10, "private relay socket")
 
-        self.cli(["new", "Rex Lab Peer", "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
-        self.peer, _ = self.launch("B", "Rex Lab Peer", "above", False)
+        self.cli(["new", PEER_SESSION, "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
+        self.peer, _ = self.launch("B", PEER_SESSION, "above", False)
+        self.peer_session = next(s["session_id"] for s in self.sessions() if s["label"] == PEER_SESSION)
         # Leave room for the peer's minimum workspace size on GNOME.
         self.place_window(self.peer, 825, 95, 750, 550)
         env = self.lab.env(**kit.display_env(self.lab), GDK_BACKEND="wayland" if self.backend == "gnome" else "x11")
@@ -198,6 +215,20 @@ class DragCheck(Smoke):
             need(self.window_eval(wid, f"(w.move_resize_frame(true, {x}, {y}, {w}, {h}), true)"), "lab window absent")
         time.sleep(0.35)
 
+    def set_window_state(self):
+        state = self.args.window_state
+        if state == "floating":
+            return
+        self.display.activate(self.source)
+        self.keys("super+Up" if state == "maximized" else "super+Left")
+        self.wait_for(state + " source window", lambda: self.window_eval(
+            self.source, "w.is_maximized()" if state == "maximized"
+            else "w.maximized_vertically && !w.maximized_horizontally"))
+        time.sleep(0.35)
+        frame = self.frame(self.source)
+        need(frame.y >= 2, "there must be room above the frame on the private display")
+        need(frame.y == self.buffer(self.source).y, "expected no shadow inset on the top edge")
+
     def buffer(self, wid):
         if self.backend == "x11":
             return Rect(*self.display.window_place(wid), *self.display.window_size(wid))
@@ -216,8 +247,7 @@ class DragCheck(Smoke):
         return ({s["session_id"] for s in self.sessions()}, clients,
                 [tab["window_id"] for tab in view["windows"]], view.get("active_window_id"))
 
-    def tab_center(self, lane, tab):
-        suffix = ("pill:" if lane == "toolbar" else "w:") + tab
+    def center(self, suffix):
         x, y = self.bounds.find(suffix=suffix)[1].center
         # The bounds file already applies the window's scale.
         return self.surface.x + x, self.surface.y + y
@@ -271,11 +301,16 @@ class DragCheck(Smoke):
         crossing = self.frame(self.peer if case in ("across-rex", "lost") else self.other)
         crossed = (max(crossing.center[0], r.x + r.w + 8), crossing.center[1])
         edge = (frame.x + frame.w + 2, y)
-        if case == "edge" and self.backend == "gnome":
-            need(edge[0] < r.x + r.w, "the edge must be beyond the visible GNOME frame but within the surface")
-        away = right if lane == "toolbar" else below
+        if self.args.window_state != "floating":
+            # The panel leaves room past the top, even on a maximized window.
+            away = edge = (x, frame.y - 2)
+        else:
+            if case == "edge" and self.backend == "gnome":
+                need(edge[0] < r.x + r.w, "the edge must be beyond the visible GNOME frame but within the surface")
+            away = right if lane == "toolbar" else below
         target = {"below": below, "right": right, "edge": edge, "escape": away, "return": away,
-                  "quick": away, "lost": crossed, "across-rex": crossed, "across-other": crossed}[case]
+                  "quick": away, "lost": crossed, "across-rex": crossed, "across-other": crossed,
+                  "reorder": neighbor, "transfer": neighbor}[case]
         need(all(0 <= p < n for p, n in zip(target, SCREEN)), "drag target did not fit the private display")
         if case in ("across-rex", "across-other", "lost"):
             need(target[0] < crossing.x + crossing.w, f"the target window {crossing} is not clear of the source {r}")
@@ -287,6 +322,8 @@ class DragCheck(Smoke):
             self.keys("press:1")
             if case in ("across-rex", "across-other", "lost"):
                 self.move((r.x + r.w - 50, target[1]))
+            if case == "return" and self.args.window_state != "floating":
+                self.move((x, frame.y + 2))
             self.move(target)
             if case == "return":
                 self.move(neighbor)
@@ -295,6 +332,9 @@ class DragCheck(Smoke):
             elif case == "lost":
                 self.display.activate(self.peer)
                 self.hide_source()
+            elif case == "reorder":
+                # The quick-release control is separate from a drop in the painted lane.
+                time.sleep(0.35)
             if case in ("across-rex", "across-other", "escape", "return", "edge"):
                 if traced:
                     self.shot(lane, case + "-held")
@@ -313,51 +353,70 @@ class DragCheck(Smoke):
                 for actor, path in self.audits.items()}
 
     def hold_reorder_reply(self, hold):
-        # A view notification can race the reorder reply. Give the normal
-        # notification-driven read the same head start in both modes.
+        # Give the notification-driven read the same head start in both modes.
         audit = self.audits["A"]
         offset = len(audit.read_text())
-        change = {"method": "session.move_window", "ms": 500} if hold else None
-        self.relay_controls["A"].write_text(json.dumps({"hold": change}))
+        change = {"method": "session.move_window", "ms": REORDER_REPLY_MS} if hold else None
+        config = self.lab.dir / "A/rex/relay.json"
+        config.write_text(json.dumps({"hold": change}))
         self.wait_for("the relay to load the reply delay", lambda: f"'hold': {change!r}" in audit.read_text()[offset:])
 
     def run_case(self, lane, case, tabs, traced):
         self.lab.check_interrupt()
         self.display.activate(self.source)
         self.surface = self.buffer(self.source)
-        start, neighbor = [self.tab_center(lane, tab) for tab in tabs]
+        prefix = "pill:" if lane == "toolbar" else "w:"
+        start = self.center(prefix + tabs[0])
+        neighbor = start
+        peer_tabs = None
+        if case in ("return", "reorder", "transfer"):
+            neighbor = self.center(prefix + tabs[1])
+        if case == "transfer":
+            start, neighbor = neighbor, self.center("s:" + self.peer_session)
+            peer_tabs = self.peer_tabs()
         self.move(start)
         self.move(start)
-        if traced and case == CASES[0]:
-            self.shot(lane, "before")
-        if case == "return":
-            self.hold_reorder_reply(True)
+        if traced and case == "return":
+            self.shot(lane, "before-return")
         before = self.snapshot()
+        if case == "reorder":
+            self.hold_reorder_reply(True)
         pos = {actor: len(path.read_text()) for actor, path in self.audits.items()}
         trace_pos = self.trace.stat().st_size
         target = self.drag(lane, case, start, neighbor, traced)
-        time.sleep(0.85 if case == "return" else 0.6)
+        if case == "reorder":
+            def delayed_reply():
+                audit = self.audits["A"].read_text()[pos["A"]:]
+                return audit if " down released the held reply " in audit else None
+
+            audit = self.wait_for("the held reorder reply to be released", delayed_reply)
+            need(reorder_read_before_reply(audit), "the view notification did not cause a read before the delayed reorder reply")
+            self.hold_reorder_reply(False)
+        time.sleep(0.6)
         after = self.snapshot()
         requests = self.requests(pos)
-        if case == "return":
-            segment = self.audits["A"].read_text()[pos["A"]:]
-            before_reply, released, _ = segment.partition("released the held reply")
-            need(released and "holding the reply to session.move_window for 500 ms" in before_reply
-                 and "control up request-name session.view" in before_reply,
-                 "the view notification did not cause a read before the delayed reorder reply")
-            self.hold_reorder_reply(False)
-        expected_before = tabs[::-1] if case == "lost" else tabs
-        expected_after = tabs[::-1] if case in ("return", "lost") else tabs
+        reordered = [tabs[1], tabs[0], tabs[2]]
+        transferred = [tabs[0], tabs[2]]
+        expected_before = {"transfer": reordered, "lost": transferred if lane == "sidebar" else reordered}.get(case, tabs)
+        expected_after = {"reorder": reordered, "transfer": transferred}.get(case, expected_before)
         same_sessions, same_clients = before[0] == after[0], before[1] == after[1]
         same_selection = before[3] == after[3] == tabs[0]
         state_ok = (same_sessions and same_clients and same_selection and len(after[1]) == 2
                     and before[2] == expected_before and after[2] == expected_after)
-        moves = sum(names.count("session.move_window") for names in requests.values())
-        case_result = {"requests": requests, "reorder_reply_delayed": case == "return", "server_state_as_expected": state_ok,
+        if peer_tabs is not None:
+            state_ok &= self.peer_tabs() == [*peer_tabs, tabs[1]]
+        request_names = [name for names in requests.values() for name in names]
+        moves = request_names.count("session.move_window")
+        transfers = request_names.count("session.transfer_window")
+        requests_ok = (moves == (case == "reorder") and transfers == (case == "transfer")
+                       and (case in ("reorder", "transfer") or not request_names))
+        case_result = {"requests": requests, "server_state_as_expected": state_ok,
                        "sessions_unchanged": same_sessions, "clients_unchanged": same_clients,
                        "selection_unchanged": same_selection, "attached_gui_clients": len(after[1]),
                        "order_before": [tabs.index(tab) for tab in before[2]],
                        "order_after": [tabs.index(tab) for tab in after[2]]}
+        if case == "reorder":
+            case_result["reorder_read_before_reply"] = True
         with self.trace.open() as log:
             log.seek(trace_pos)
             events = read_trace(log.read())
@@ -368,41 +427,62 @@ class DragCheck(Smoke):
                  "expected one ordered gesture")
             if self.backend == "x11":
                 need(events[0]["scale"] == X11_SCALE, "the X11 test did not use the requested scale")
+            if case == "return" and self.args.window_state != "floating":
+                inner_top = [start[0] - self.surface.x, 2]
+                need(any(e["event"] == "motion" and e["surface"] == events[0]["surface"] and e["button"] == "Left"
+                         and e["position"] == inner_top and e["outside"] is False for e in events),
+                     "the motion two pixels inside the tiled top edge was not reported as inside")
+                case_result["inner_top_reported_inside"] = True
             proof = classify(events, self.backend)
             blocked = proof["source_releases"] != 1 or proof["position"] is None
             case_result.update(trace=events, proof=proof, blocked=blocked,
                                target_relative_to_buffer=[target[0] - self.surface.x, target[1] - self.surface.y])
             if self.backend == "gnome" and case == "edge":
                 frame = self.frame(self.source)
-                case_result["frame_right_in_buffer"] = frame.x + frame.w - self.surface.x
+                case_result["frame_in_buffer"] = [frame.x - self.surface.x, frame.y - self.surface.y, frame.w, frame.h]
             self.shot(lane, case + "-after")
         else:
             need(not events, "the untraced run produced trace events")
-        emit(phase="gesture", backend=self.backend, revision=self.args.revision,
+        emit(phase="gesture", backend=self.backend, revision=self.args.revision, window_state=self.args.window_state,
              lane=lane, case=case, traced=traced, **case_result)
-        need(state_ok and moves == (1 if case == "return" else 0), f"unexpected server state after {lane} {case}")
+        need(state_ok and requests_ok, f"unexpected server state or requests after {lane} {case}")
         return case_result
+
+    def peer_tabs(self):
+        return [tab["window_id"] for tab in self.json(["session", "inspect", PEER_SESSION])["windows"]]
+
+    def cases(self, lane):
+        floating = self.args.window_state == "floating"
+        return (*(CASES if floating else MANAGED_CASES),
+                *(("transfer",) if lane == "sidebar" else ()),
+                *(("lost",) if floating else ()))
 
     def lane(self, lane, traced):
         self.SESSION = f"Drag {lane.title()} {'B' if traced else 'A'}"
         self.cli(["new", self.SESSION, "-c", str(self.lab.home), "--", "/bin/sh", "-i"])
+        # Keep two draggable tabs in the source after testing a transfer.
         self.cli(["window", "new", "-s", self.SESSION])
-        tabs = self.wait_tabs(2)
-        for tab, label in zip(tabs, ("Alpha", "Beta")):
+        self.cli(["window", "new", "-s", self.SESSION])
+        tabs = self.wait_tabs(3)
+        for tab, label in zip(tabs, ("Alpha", "Beta", "Gamma")):
             self.cli(["window", "rename", "-s", self.SESSION, tab, label])
         self.cli(["window", "focus", "-s", self.SESSION, tabs[0]])
         self.wait_active(tabs[0])
         self.source, self.bounds = self.launch("A", self.SESSION, "above" if lane == "toolbar" else "left", traced)
         try:
             self.place_window(self.source, 90, 90, 840, 670)
+            self.set_window_state()
             self.display.activate(self.source)
             self.surface = self.buffer(self.source)
-            self.move((self.surface.x + self.surface.w // 2, self.surface.y + self.surface.h // 2))
+            self.move(self.surface.center)
             self.keys("click")
             time.sleep(0.8)
-            return {case: self.run_case(lane, case, tabs, traced) for case in CASES}
+            results = {case: self.run_case(lane, case, tabs, traced) for case in self.cases(lane)}
         finally:
             self.lab.stop("gui-A")
+        # Previous fixtures would push the next lane below the sidebar viewport.
+        self.cli(["session", "kill", self.SESSION])
+        return results
 
     def run(self):
         self.start_display()
@@ -410,17 +490,20 @@ class DragCheck(Smoke):
         for lane in ("toolbar", "sidebar"):
             traced = self.lane(lane, True)
             baseline = self.lane(lane, False)
-            for case in CASES:
+            for case in self.cases(lane):
                 result = traced[case]
-                equal = compare_requests(baseline[case]["requests"], result["requests"])
+                # The transfer's view notifications and pane setup can race
+                # each other. Other gestures compare the full request sequence.
+                ignore = TRANSFER_FOLLOWUPS if case == "transfer" else ()
+                equal = compare_requests(baseline[case]["requests"], result["requests"], ignore=ignore)
                 unchanged &= equal
-                expected = {"return": "returned-release", "escape": "escape-outside",
-                            "lost": "lost-grab", "edge": "inside-release" if self.backend == "gnome"
-                            else "outside-release"}.get(case, "outside-release")
+                expected = {"return": "returned-release", "escape": "escape-outside", "lost": "lost-grab",
+                            "reorder": "inside-release", "transfer": "inside-release"}.get(case, "outside-release")
                 outcome = result["proof"]["outcome"]
                 outcome_ok = outcome == expected or (case == "lost" and outcome == "cancelled-with-release")
                 observed &= outcome_ok and (not result["blocked"] or case == "lost")
-                emit(phase="comparison", backend=self.backend, revision=self.args.revision, lane=lane, case=case,
+                emit(phase="comparison", backend=self.backend, revision=self.args.revision,
+                     window_state=self.args.window_state, lane=lane, case=case,
                      requests_unchanged=equal, outcome_as_expected=outcome_ok, blocked=result["blocked"])
         return 0 if unchanged and observed else 1
 
@@ -431,10 +514,14 @@ def main():
     p.add_argument("--bin", required=True, type=Path)
     p.add_argument("--rex", required=True, type=Path)
     p.add_argument("--backend", choices=("x11", "gnome"), default="x11")
+    p.add_argument("--window-state", choices=("floating", "maximized", "tiled"), default="floating",
+                   help="test managed states with the private GNOME compositor")
     p.add_argument("--revision", required=True, type=kit.api_revision, help="expected GUI revision")
     p.add_argument("--api-revision", type=kit.api_revision, help="optional GUI revision cap")
     p.add_argument("--shots", type=Path, help="save screenshots in this existing directory outside the lab")
     args = p.parse_args()
+    if args.backend == "x11" and args.window_state != "floating":
+        p.error("maximized and tiled windows require the GNOME backend")
     if not args.bin.is_file() or not os.access(args.bin, os.X_OK):
         p.error("use a built rex-gui binary")
     if not args.rex.is_file() or not os.access(args.rex, os.X_OK) or is_installed_rex(args.rex):

@@ -1016,40 +1016,48 @@ tools/lab/tab_drag_out.py drag-w30 --bin target/debug/rex-gui \
 
 The driver needs Python with GTK 4 introspection for a non-Rex window. It
 also opens a second Rex workspace. It uses native Wayland on headless GNOME
-or Xvfb at 1.25×, with animations on. Pass `--shots` to save screenshots in
-an existing directory outside the lab. Use a short private `TMPDIR` outside
-`/tmp`. The driver stops the display, server, and clients before returning.
+or Xvfb at 1.25×, with animations on. Repeat the GNOME checks with
+`--window-state maximized` and `--window-state tiled` to drag past an edge
+without a shadow inset. Pass `--shots` to save screenshots in an existing
+directory outside the lab. Use a short private `TMPDIR` outside `/tmp`.
+The driver stops the display, server, and clients before returning.
 
 For each layout the driver repeats the same drags with tracing off and on.
 It compares ordered request names from both GUI profiles, without arguments,
 and checks session membership, tab order, selection and live GUI attachments.
-Both runs delay the reorder reply by 500 ms so the normal view notification
-can trigger its read first. This keeps the comparison from depending on
-which refresh wins the race. Releasing after returning over a different tab
-still reorders. Releasing outside doesn't. The lost-grab case deliberately
-activates the other window and hides the source while the button is held.
+An inside reorder sends one move. In both tracing modes the relay holds
+its reply for 500 ms and the driver requires a notification-driven view
+read on the same connection before the reply. It then compares the full
+request sequences. An inside sidebar drag onto a session label sends one
+transfer; only that comparison ignores asynchronous view refreshes and
+terminal setup requests.
+Returning over another tab after leaving the visible frame, releasing
+outside, and pressing Escape while held outside all leave the order
+unchanged and send no request. The lost-grab case activates the other
+window and hides the source while the button is held.
 
 The marker build writes at most 4,096 events per process plus a truncation
 notice to stderr, and only when the lab opts in. It writes no terminal text,
 titles, absolute pointer positions, or GUI-managed log files. Each JSON gesture
 reports the receiving surface, local position, logical size, scale, button,
-and event order. The Wayland result uses the last motion on the source
-surface, not the button event's cached position or a desktop pointer query.
+event order, and whether the sample is outside the visible frame. The
+Wayland result uses the last motion on the source surface, not the button
+event's cached position or a desktop pointer query.
 A missing or unusable release is marked `blocked` on that sequence. The
 forced loss is a cancellation control, not grounds to reject every drag on
 that backend. The driver exits nonzero for a request mismatch, a changed
 server outcome, or an unexpected event sequence or unusable release in the
 unforced cases.
 
-At r24 and r30, each display delivered one source-window release with a
-usable position in all 16 unforced cases per revision. This includes crossing
-both the second Rex workspace and the non-Rex window. On GNOME, a release
-just past the visible frame was still inside the surface's shadow margin.
-After forced focus loss and hiding the source, X11 delivered no source release
-in four of four cases: completion is blocked for that sequence. Native GNOME
-Wayland delivered one release after cancellation in four of four cases. A
-later gesture must not treat that release as a drop. These results don't
-qualify physical devices or other compositors.
+The r24 and r30 runs passed 21 cases each on floating X11 and GNOME
+Wayland windows, and 9 each on maximized and tiled GNOME Wayland windows.
+The managed windows reported motion 2 px inside the top edge as inside;
+a floating GNOME window reported the shadow 2 px past the visible frame
+as outside. All four traced forced-loss cases on GNOME Wayland delivered
+one late release; none of the four on X11 delivered a source release.
+Neither sequence moved a tab. Bare Xvfb has no window manager, so the
+managed-window runs are Wayland only. These display labs don't qualify
+physical devices or other compositors.
 
 ## Check Compose after closing a tab menu
 

@@ -729,6 +729,10 @@ filter and its arrow keys work across groups. Collapse Other Sessions keeps
 the shown session expanded and folds other sessions across the sidebar,
 without folding the host groups. Numbered tab shortcuts, drag reordering,
 menus and fold commands with a named session still act on the current host.
+Drag a tab within the toolbar or sidebar to reorder it. If the pointer
+leaves the visible window frame, the tab stays in its original slot, even
+if you return over a different tab or a session label before releasing.
+The window shadow counts as outside. Press Escape to cancel a drag.
 In the Left or Right sidebar, drag a tab from the shown session onto another
 session’s label to move it to the end of that session without switching
 sessions or opening a window. You can drop onto a collapsed session. This

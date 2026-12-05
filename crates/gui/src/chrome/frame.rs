@@ -185,9 +185,22 @@ pub fn frame_corner_radii(decorations: Decorations) -> Corners<Pixels> {
 }
 
 pub fn frame_viewport(window: &Window) -> Size<Pixels> {
-    let vp = window.viewport_size();
-    let insets = client_frame_insets(window.window_decorations());
-    size((vp.width - insets.left - insets.right).max(px(0.0)), (vp.height - insets.top - insets.bottom).max(px(0.0)))
+    visible_frame(window).size
+}
+
+/// The frame in the same window-local logical pixels as pointer events.
+pub(crate) fn visible_frame(window: &Window) -> Bounds<Pixels> {
+    inset_frame(window.viewport_size(), client_frame_insets(window.window_decorations()))
+}
+
+pub(super) fn inset_frame(vp: Size<Pixels>, insets: Edges<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: point(insets.left, insets.top),
+        size: size(
+            (vp.width - insets.left - insets.right).max(px(0.0)),
+            (vp.height - insets.top - insets.bottom).max(px(0.0)),
+        ),
+    }
 }
 
 /// Wraps the app root in client-side window border, drop shadow, and resize

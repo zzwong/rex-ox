@@ -90,8 +90,7 @@ pub(crate) struct Grab {
     pub start: f32,
 }
 
-/// Turns a left press on a tab into the start of a reorder. Nothing lifts
-/// until the pointer passes the threshold, so a short press still selects.
+/// Arms a drag without lifting the tab, so a short press still selects.
 pub(crate) fn press(row: Stateful<Div>, grab: Option<Grab>, cx: &Context<Workspace>) -> Stateful<Div> {
     let Some(Grab { track, tab, start }) = grab else { return row };
     // Two spring-driven tabs can overlap. Only the top tab takes the press;
@@ -142,10 +141,11 @@ impl Move {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Drop {
     Reorder { session: String, movement: Move },
     Transfer { scope: Scope, tab: String, destination: String },
+    Outside { scope: Scope, tab: String, position: Point<Pixels> },
 }
 
 struct Pending {
@@ -300,6 +300,7 @@ impl TabReorder {
     pub fn cancel(&mut self) -> bool {
         #[cfg(feature = "terminal-bench")]
         self.trace_cancel();
+        self.suppress_click |= self.drag.is_some();
         self.end_drag().is_some()
     }
 
@@ -319,19 +320,19 @@ impl TabReorder {
     }
 
     pub(super) fn begin_frame(&mut self, transfer_preview: bool, window: &Window) {
-        self.pin_to_source = transfer_preview
+        self.transfer_preview = transfer_preview && self.drag.as_ref().is_some_and(|drag| !drag.excursion);
+        self.pin_to_source = self.transfer_preview
             && self
                 .drag
                 .as_ref()
                 .and_then(|drag| drag.scope.as_ref())
                 .is_some_and(|scope| self.labels.target_at(scope, window).is_some());
         self.labels.clear();
-        self.transfer_preview = transfer_preview;
     }
 
     pub fn end_frame(&mut self, now: Instant) {
         if !std::mem::take(&mut self.seen) {
-            self.forget_drag();
+            self.cancel();
             self.landing = None;
         }
         if let Some(landing) = &mut self.landing {
@@ -412,9 +413,8 @@ impl TabReorder {
                 self.seen = true;
                 drag.frame = Some(frame.clone());
                 if drag.started {
-                    // Keep the lifted tab off a destination label, but leave
-                    // the ordinary reorder preview unchanged everywhere else.
-                    let pinned = self.pin_to_source && !frame.contains(drag.pointer);
+                    // An excursion cannot land in the lane even after the pointer returns.
+                    let pinned = drag.excursion || (self.pin_to_source && !frame.contains(drag.pointer));
                     let position =
                         if pinned { frame.starts[from] } else { drag.position(frame.track.area.get().origin) };
                     let to = if pinned { from } else { frame.slot_at(drag.pointer) };
@@ -451,26 +451,41 @@ impl TabReorder {
             pointer: press,
             origin,
             started: false,
+            excursion: false,
             frame: None,
             #[cfg(feature = "terminal-bench")]
             trace: None,
         });
     }
 
-    fn moved(&mut self, position: Point<Pixels>) -> bool {
+    fn moved(&mut self, position: Point<Pixels>, visible: Bounds<Pixels>, button: Option<MouseButton>) -> bool {
+        if button != Some(MouseButton::Left) {
+            let armed = self.drag.is_some();
+            self.cancel();
+            return armed;
+        }
+        self.point_at(position, !visible.contains(&position), true)
+    }
+
+    fn point_at(&mut self, position: Point<Pixels>, outside: bool, motion: bool) -> bool {
         let Some(drag) = &mut self.drag else { return false };
         drag.pointer = position;
+        drag.excursion |= outside;
         let axis = drag.track.lane.axis;
-        if !drag.started && (axis.at(position) - axis.at(drag.press)).abs() > 4.0 {
+        if outside || (motion && (axis.at(position) - axis.at(drag.press)).abs() > 4.0) {
             drag.started = true;
             self.suppress_click = true;
         }
         drag.started
     }
 
+    fn scope_changed(&self, current: Option<&Scope>) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.scope.as_ref() != current)
+    }
+
     fn end_drag(&mut self) -> Option<Drag> {
         let drag = self.drag.take().filter(|d| d.started)?;
-        let seed = if self.pin_to_source && !drag.track.contains(drag.pointer) {
+        let seed = if drag.excursion || (self.pin_to_source && !drag.track.contains(drag.pointer)) {
             drag.frame.as_ref().and_then(|frame| Some(frame.starts[frame.index(&drag.tab)?]))
         } else {
             Some(drag.position(drag.track.area.get().origin))
@@ -482,12 +497,21 @@ impl TabReorder {
     fn release(
         &mut self,
         pointer: Point<Pixels>,
+        visible: Bounds<Pixels>,
+        shown: &str,
         destination: impl FnOnce(&session_labels::Labels, &Scope) -> Option<String>,
     ) -> Option<Drop> {
-        if let Some(drag) = &mut self.drag {
-            drag.pointer = pointer;
-        }
+        let outside = !visible.contains(&pointer);
+        // The release may be the first event beyond the frame. Only an excursion,
+        // not displacement within the frame, can lift a tab on mouse-up.
+        self.point_at(pointer, outside, false);
         let drag = self.end_drag()?;
+        if drag.excursion {
+            return drag
+                .scope
+                .filter(|scope| outside && drag.track.session() == shown && scope.session == shown)
+                .map(|scope| Drop::Outside { scope, tab: drag.tab, position: pointer });
+        }
         if let Some(scope) = drag.scope
             && let Some(destination) = destination(&self.labels, &scope)
         {
@@ -522,6 +546,7 @@ struct Drag {
     /// and the tab under the pointer must not go with it.
     origin: f32,
     started: bool,
+    excursion: bool,
     /// The last frame drawn while dragging, which holds the slots a drop
     /// lands in. A press starts without one: the next frame brings it.
     frame: Option<Rc<Frame>>,
@@ -676,6 +701,19 @@ impl Layout {
     }
 }
 
+impl Workspace {
+    // A changed workspace or an overlay can end the gesture without pointer input.
+    pub(super) fn cancel_invalid_tab_drag(&mut self) -> bool {
+        if self.tab_reorder.drag.is_some()
+            && (self.tab_drag_obscured() || self.tab_reorder.scope_changed(self.tab_transfer_scope().as_ref()))
+        {
+            self.tab_reorder.cancel();
+            return true;
+        }
+        false
+    }
+}
+
 pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
     let this = cx.entity().downgrade();
     canvas(
@@ -703,12 +741,13 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                     && ws.read(cx).tab_reorder.drag.is_some()
                 {
                     ws.update(cx, |ws, cx| {
-                        if ev.pressed_button != Some(MouseButton::Left) {
-                            ws.tab_reorder.cancel();
-                            cx.notify();
-                        } else if ws.tab_reorder.moved(ev.position) {
-                            ws.toolbar_pointer_at(ev.position, window, cx);
-                            cx.stop_propagation();
+                        if ws.cancel_invalid_tab_drag()
+                            || ws.tab_reorder.moved(ev.position, super::visible_frame(window), ev.pressed_button)
+                        {
+                            if ws.tab_reorder.carrying() {
+                                ws.toolbar_pointer_at(ev.position, window, cx);
+                                cx.stop_propagation();
+                            }
                             cx.notify();
                         }
                     });
@@ -727,26 +766,34 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                     && ws.read(cx).tab_reorder.drag.is_some()
                 {
                     ws.update(cx, |ws, cx| {
-                        if ws.tab_drag_obscured() {
-                            ws.tab_reorder.cancel();
-                        } else {
+                        if !ws.cancel_invalid_tab_drag() {
                             let transfer = ws.tab_transfer_allowed(window, cx);
-                            match ws.tab_reorder.release(ev.position, |labels, scope| {
-                                if transfer { labels.target_at(scope, window) } else { None }
-                            }) {
+                            let shown = ws.shown_id().to_owned();
+                            match ws.tab_reorder.release(
+                                ev.position,
+                                super::visible_frame(window),
+                                &shown,
+                                |labels, scope| {
+                                    if transfer { labels.target_at(scope, window) } else { None }
+                                },
+                            ) {
                                 Some(Drop::Reorder { session, movement }) => {
                                     ws.submit_tab_reorder(session, movement);
                                 }
                                 Some(Drop::Transfer { scope, tab, destination }) => {
                                     ws.transfer_tab_to_session(scope, tab, destination, cx);
                                 }
+                                Some(Drop::Outside { scope, tab, position }) => {
+                                    // Recognized but not acted on yet; the binding keeps the fields read.
+                                    let _ = (scope, tab, position);
+                                }
                                 None => {}
                             }
                         }
                         cx.notify();
                     });
-                    // Let GPUI clear the original button's click state; its
-                    // handler ignores the click once the drag threshold was crossed.
+                    // Let GPUI clear the original button's click state even when
+                    // the drag has suppressed the click.
                 }
             });
         },
@@ -759,49 +806,69 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
 mod tests {
     use std::{rc::Rc, time::Instant};
 
-    use gpui_kit::{Bounds, point, px, size};
+    use gpui_kit::{Bounds, Decorations, Edges, MouseButton, Pixels, Point, Tiling, point, px, size};
     use serde_json::json;
 
     use super::{Area, Axis, Confirmed, Drop, Move, Replied, Scope, TabReorder, Track};
-    use crate::motion::{Feel, Spring, Style};
+    use crate::{
+        chrome::frame::{WINDOW_SHADOW, client_frame_insets, inset_frame},
+        motion::{Feel, Spring, Style},
+    };
 
     struct Lane {
         state: TabReorder,
         track: Rc<Track>,
+        visible: Bounds<Pixels>,
     }
 
     impl Lane {
         fn new(axis: Axis) -> Self {
+            Self::for_session("s", axis)
+        }
+
+        fn for_session(session: &str, axis: Axis) -> Self {
             let mut state = TabReorder::default();
-            let track = state.track("s", axis);
+            let track = state.track(session, axis);
             let origin = point(px(10.0), px(20.0));
             track.area.set(Area {
                 origin: if axis == Axis::X { origin.x.as_f32() } else { origin.y.as_f32() },
                 visible: Some(Bounds { origin, size: size(px(180.0), px(180.0)) }),
             });
-            Self { state, track }
+            let visible = inset_frame(size(px(280.0), px(280.0)), Edges::all(px(0.0)));
+            Self { state, track, visible }
         }
 
         fn press(&mut self, tab: &str, start: f32, press: (f32, f32)) {
             let (x, y) = press;
-            self.state.arm(Some(scope()), self.track.clone(), tab.to_owned(), start, point(px(x), px(y)));
+            self.state.arm(Some(scope()), self.track.clone(), tab.to_owned(), start, at(x, y));
         }
 
-        fn release(
-            &mut self,
-            pointer: gpui_kit::Point<gpui_kit::Pixels>,
-            live: Option<&Scope>,
-            eligible: bool,
-        ) -> Option<Drop> {
-            self.state.release(pointer, |labels, scope| {
-                if eligible && live == Some(scope) { labels.target_rect(scope, pointer) } else { None }
-            })
+        fn moved(&mut self, pointer: Point<Pixels>) -> bool {
+            self.state.moved(pointer, self.visible, Some(MouseButton::Left))
+        }
+
+        fn release(&mut self, pointer: Point<Pixels>, live: Option<&Scope>, eligible: bool) -> Option<Drop> {
+            if self.state.scope_changed(live) {
+                self.state.cancel();
+            }
+            self.state.release(
+                pointer,
+                self.visible,
+                live.map_or("", |scope| scope.session.as_str()),
+                |labels, scope| {
+                    if eligible { labels.target_rect(scope, pointer) } else { None }
+                },
+            )
         }
 
         fn layout(&mut self, lengths: [f32; 3]) -> super::Layout {
             let ids = ["a", "b", "c"];
             self.state.layout(self.track.clone(), &ids, &lengths, 4.0, 0.0)
         }
+    }
+
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
     }
 
     fn scope() -> Scope {
@@ -827,7 +894,7 @@ mod tests {
         }
         // Grab the wide pill by its near edge. Its center never enters A,
         // but moving the pointer into the narrower slot must swap the pills.
-        assert!(lane.state.moved(point(px(19.0), px(50.0))));
+        assert!(lane.moved(at(19.0, 50.0)));
         let layout = lane.layout([20.0, 100.0, 40.0]);
         assert_eq!(order(&layout), [1, 0, 2]);
         let now = Instant::now();
@@ -847,7 +914,7 @@ mod tests {
         let mut lane = Lane::new(Axis::Y);
         lane.press("b", 30.0, (30.0, 58.0));
         lane.layout([30.0; 3]);
-        assert!(lane.state.moved(point(px(30.0), px(70.0))));
+        assert!(lane.moved(at(30.0, 70.0)));
         // A session above folds and the lane, with everything in it, rises.
         let mut area = lane.track.area.get();
         area.origin -= 40.0;
@@ -870,7 +937,7 @@ mod tests {
         lane.press("a", 0.0, (10.0, 30.0));
         let mut layout = lane.layout(lengths);
         assert_eq!(layout.extent(&lengths), Some(68.0));
-        assert!(lane.state.moved(point(px(200.0), px(30.0))));
+        assert!(lane.moved(at(200.0, 30.0)));
         layout = lane.layout(lengths);
         // The chip is out at the pointer, but the lane it left still reaches
         // the same far end, so a strip sized to it stays put.
@@ -880,22 +947,21 @@ mod tests {
     }
 
     #[test]
-    fn threshold_preserves_click_and_outside_or_escape_returns_to_original_slot() {
+    fn threshold_preserves_click_and_an_off_lane_release_lands_in_the_source_slot() {
         let mut lane = Lane::new(Axis::Y);
         let press = point(px(30.0), px(28.0));
         lane.press("a", 0.0, (30.0, 28.0));
         lane.layout([30.0; 3]);
-        assert!(!lane.state.moved(point(px(31.0), px(30.0))));
-        assert!(!lane.state.moved(point(px(50.0), px(28.0))), "cross-axis motion is not a reorder");
+        assert!(!lane.moved(at(31.0, 32.0)));
+        assert!(!lane.moved(at(50.0, 28.0)), "cross-axis motion is not a reorder");
         assert!(lane.release(press, Some(&scope()), false).is_none());
         assert!(!lane.state.suppress_click);
         assert!(lane.state.landing.is_none());
 
         lane.press("a", 0.0, (30.0, 28.0));
         lane.layout([30.0; 3]);
-        assert!(lane.state.moved(point(px(30.0), px(105.0))));
-        let outside = point(px(220.0), px(105.0));
-        assert!(lane.release(outside, Some(&scope()), false).is_none());
+        assert!(lane.moved(at(30.0, 105.0)));
+        assert!(lane.release(at(220.0, 105.0), Some(&scope()), false).is_none());
         assert!(lane.state.suppress_click);
         let layout = lane.layout([30.0; 3]);
         assert_eq!(order(&layout), [0, 1, 2]);
@@ -905,13 +971,6 @@ mod tests {
         assert!(lifted && position > 0.0 && position < 77.0);
         assert_eq!(layout.step(0, 0.0, &mut landing, Style::Off, now), (0.0, false));
         assert!(layout.has_landed(0, false));
-
-        lane.press("a", 0.0, (30.0, 28.0));
-        lane.layout([30.0; 3]);
-        lane.state.moved(point(px(30.0), px(105.0)));
-        assert!(lane.state.cancel());
-        assert!(lane.release(point(px(30.0), px(105.0)), Some(&scope()), false).is_none());
-        assert!(!lane.state.carrying());
     }
 
     #[test]
@@ -923,7 +982,7 @@ mod tests {
         lane.state.labels.record_rect("host".into(), "folded".into(), bounds, bounds);
         lane.press("a", 0.0, (30.0, 28.0));
         lane.state.layout(lane.track.clone(), &["a", "b"], &[30.0; 2], 0.0, 0.0);
-        assert!(lane.state.moved(target));
+        assert!(lane.moved(target));
         assert!(lane.state.carrying());
         assert!(!lane.state.any_pending());
         assert_eq!(
@@ -940,7 +999,7 @@ mod tests {
         lane.state.labels.record_rect("host".into(), "folded".into(), bounds, bounds);
         lane.press("a", 0.0, (30.0, 28.0));
         let target = point(px(30.0), px(226.0));
-        assert!(lane.state.moved(target));
+        assert!(lane.moved(target));
         assert!(matches!(lane.release(target, Some(&scope()), true), Some(Drop::Transfer { .. })));
         assert!(lane.state.landing.is_none());
     }
@@ -951,7 +1010,7 @@ mod tests {
         let target = point(px(30.0), px(61.0));
         lane.press("a", 0.0, (30.0, 28.0));
         lane.state.layout(lane.track.clone(), &["a", "b"], &[30.0; 2], 0.0, 0.0);
-        assert!(lane.state.moved(target));
+        assert!(lane.moved(target));
         assert_eq!(
             lane.release(target, Some(&scope()), false),
             Some(Drop::Reorder { session: "s".into(), movement: Move { tab: "a".into(), before: None } })
@@ -980,7 +1039,7 @@ mod tests {
             lane.state.labels.record_rect("host".into(), "folded".into(), bounds, bounds);
             lane.press("a", 0.0, (30.0, 28.0));
             lane.layout([30.0; 3]);
-            assert!(lane.state.moved(target));
+            assert!(lane.moved(target));
             if escape {
                 assert!(lane.state.cancel());
             }
@@ -989,6 +1048,116 @@ mod tests {
             }
             assert_eq!(lane.release(target, live.as_ref(), eligible), None);
             assert!(lane.state.suppress_click);
+        }
+    }
+
+    #[test]
+    fn returning_from_a_cross_lane_excursion_cannot_reorder_or_transfer() {
+        let label = Bounds { origin: at(20.0, 220.0), size: size(px(90.0), px(20.0)) };
+        for target in [at(30.0, 28.0), at(30.0, 61.0), at(30.0, 226.0)] {
+            let mut lane = Lane::new(Axis::Y);
+            lane.state.labels.record_rect("host".into(), "folded".into(), label, label);
+            lane.press("a", 0.0, (30.0, 28.0));
+            lane.layout([30.0; 3]);
+            assert!(lane.moved(at(-2.0, 29.0)));
+            let layout = lane.layout([30.0; 3]);
+            assert_eq!(order(&layout), [0, 1, 2]);
+            let mut spring = Spring::pixels(0.0, Feel::Move);
+            assert_eq!(layout.step(0, 0.0, &mut spring, Style::Off, Instant::now()), (0.0, true));
+            lane.moved(target);
+            assert_eq!(lane.release(target, Some(&scope()), true), None);
+            assert!(lane.state.suppress_click);
+        }
+    }
+
+    #[test]
+    fn outside_releases_need_no_painted_lift_and_consume_the_press_once() {
+        for target in [at(-2.0, 28.0), at(30.0, -2.0), at(282.0, 28.0), at(30.0, 282.0)] {
+            let mut lane = Lane::new(Axis::X);
+            lane.press("a", 0.0, (30.0, 28.0));
+            assert_eq!(
+                lane.release(target, Some(&scope()), true),
+                Some(Drop::Outside { scope: scope(), tab: "a".into(), position: target })
+            );
+            assert!(lane.state.suppress_click);
+            assert_eq!(lane.release(target, Some(&scope()), true), None);
+        }
+    }
+
+    #[test]
+    fn two_pixels_past_the_visible_edge_is_outside_even_in_the_shadow() {
+        for (decorations, inset) in
+            [(Decorations::Server, 0.0), (Decorations::Client { tiling: Default::default() }, WINDOW_SHADOW)]
+        {
+            let mut lane = Lane::new(Axis::X);
+            let target = at(lane.visible.size.width.as_f32() - inset + 2.0, 28.0);
+            lane.visible = inset_frame(lane.visible.size, client_frame_insets(decorations));
+            lane.press("a", 0.0, (30.0, 28.0));
+            assert_eq!(
+                lane.release(target, Some(&scope()), false),
+                Some(Drop::Outside { scope: scope(), tab: "a".into(), position: target })
+            );
+        }
+    }
+
+    #[test]
+    fn a_tiled_edge_keeps_its_inner_pixels_but_an_untiled_shadow_is_outside() {
+        let mut lane = Lane::new(Axis::X);
+        let in_shadow = at(lane.visible.size.width.as_f32() - WINDOW_SHADOW + 2.0, 28.0);
+        let left_half = Decorations::Client { tiling: Tiling { top: true, bottom: true, left: true, right: false } };
+        lane.visible = inset_frame(lane.visible.size, client_frame_insets(left_half));
+        lane.press("a", 0.0, (30.0, 28.0));
+        assert!(!lane.moved(at(30.0, 2.0)));
+        assert!(!lane.state.drag.as_ref().expect("press is still armed").excursion);
+        assert!(!lane.state.suppress_click);
+
+        assert_eq!(
+            lane.release(in_shadow, Some(&scope()), false),
+            Some(Drop::Outside { scope: scope(), tab: "a".into(), position: in_shadow })
+        );
+        assert!(lane.state.suppress_click);
+    }
+
+    #[test]
+    fn outside_drops_require_a_press_scope_and_the_shown_lane() {
+        let live = scope();
+        for (session, captured) in [("other", Some(live.clone())), ("s", None)] {
+            let mut lane = Lane::for_session(session, Axis::X);
+            lane.state.arm(captured, lane.track.clone(), "a".into(), 0.0, at(30.0, 28.0));
+            assert_eq!(lane.state.release(at(30.0, -2.0), lane.visible, "s", |_, _| panic!("outside")), None);
+            assert!(lane.state.suppress_click);
+        }
+    }
+
+    #[test]
+    fn cancellation_consumes_the_drag_before_a_late_release() {
+        let mut lane = Lane::new(Axis::X);
+        lane.press("a", 0.0, (30.0, 28.0));
+        assert!(!lane.state.cancel(), "an unstarted press does not consume Escape");
+        assert!(lane.state.drag.is_none());
+        assert_eq!(lane.release(at(30.0, 28.0), Some(&scope()), true), None);
+        assert!(lane.state.suppress_click);
+
+        for reason in ["escape", "lost activation", "missing button", "row disappeared", "scope changed"] {
+            let mut lane = Lane::new(Axis::X);
+            lane.press("a", 0.0, (30.0, 28.0));
+            lane.layout([30.0; 3]);
+            lane.state.end_frame(Instant::now());
+            let outside = at(30.0, -2.0);
+            assert!(lane.moved(outside));
+            match reason {
+                "missing button" => assert!(lane.state.moved(outside, lane.visible, None)),
+                "row disappeared" => lane.state.end_frame(Instant::now()),
+                "scope changed" => {
+                    let changed = Scope { connection: 42, ..scope() };
+                    assert!(lane.state.scope_changed(Some(&changed)));
+                    assert!(lane.state.cancel());
+                }
+                _ => assert!(lane.state.cancel()),
+            }
+            assert!(!lane.state.carrying(), "{reason}");
+            assert_eq!(lane.release(outside, Some(&scope()), true), None, "{reason}");
+            assert!(lane.state.suppress_click, "{reason}");
         }
     }
 
