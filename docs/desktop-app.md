@@ -810,6 +810,24 @@ or a percent-encoded host. Refused saved hosts show **Invalid address** in
 **Settings > Remote Hosts**, where you can edit or remove them. Loading a
 refused host does not change its saved address.
 
+For a host with no scheme or port, rex-gui tries HTTPS on port 443, then
+HTTPS on port 7297, then plain HTTP on port 7297. It uses plain HTTP only
+if both ends of the socket are loopback or both are in Tailscale address
+ranges, excluding 4via6. This range check does not verify the network
+route; for example, carrier-grade NAT may use the same IPv4 range. Rex does
+not encrypt plain HTTP. Specify a scheme or port to skip the search.
+
+**Remote Hosts** keeps the address as saved and shows a caption if the
+remembered choice uses port 7297. The caption describes new connections,
+not an already open workspace. The first time a window connects to that
+host over the plain HTTP fallback, rex-gui shows a notice. Save or Test in
+the host form clears the remembered choice for new connections. An open
+workspace keeps its scheme and port for reconnects and pane streams. For
+HTTPS, it looks up the name again; for plain HTTP, it keeps the original
+socket address. No choice is stored across launches.
+A bare host and the same host entered as `http://HOST:7297` remain separate
+saved hosts.
+
 An `ssh://` host needs no network listener for Rex: the system `ssh`
 forwards a private local socket to the server's socket on the host. It uses
 the default socket of the user ssh logs in as unless the address names one.

@@ -24,7 +24,7 @@ pub use list::bootstrap_inventory;
 pub use list::{
     SessionEntry, SessionList, attach_all, attach_all_on_connection, bootstrap, bootstrap_on_connection,
     checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection, list_sessions_seq, probe_sessions,
-    reconcile_session_list,
+    probe_sessions_detailed, reconcile_session_list,
 };
 pub use server::{
     ServerListener, ServerStatus, ServerVersion, ServerWhoami, TailscaleHttps, TailscaleHttpsState, TailscaleState,

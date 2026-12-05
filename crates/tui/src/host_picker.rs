@@ -256,7 +256,13 @@ impl HostPicker {
         self.painted = visible;
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, current: &str) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        current: &str,
+        fallback: Option<rex_core::server::BareHostFallback>,
+    ) {
         if let Page::InvalidConfig(reason) = &self.page {
             draw_notice(frame, area, "Saved hosts", reason, "esc close");
             return;
@@ -272,12 +278,22 @@ impl HostPicker {
                 self.hosts.len(),
                 |i| {
                     let host = &self.hosts[i];
-                    let attached = if saved_hosts::same_address(&host.address, current) { " (current)" } else { "" };
                     if host.address_refusal().is_some() {
-                        format!("{}  Invalid address", host.name)
-                    } else {
-                        format!("{}{attached}  {}", host.name, safe_text(&host.address))
+                        return format!("{}  Invalid address", host.name);
                     }
+                    let is_current = saved_hosts::same_address(&host.address, current);
+                    let attached = if is_current { " (current)" } else { "" };
+                    let resolved = if is_current {
+                        use rex_core::server::BareHostFallback;
+                        match fallback {
+                            Some(BareHostFallback::Https) => " · HTTPS, port 7297",
+                            Some(BareHostFallback::Http { .. }) => " · HTTP, port 7297",
+                            None => "",
+                        }
+                    } else {
+                        ""
+                    };
+                    format!("{}{attached}  {}{resolved}", host.name, safe_text(&host.address))
                 },
             ),
             Page::Sessions { list, selected, .. } if !list.is_empty() => draw_rows(
@@ -451,6 +467,40 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn only_current_host_shows_a_non_default_resolved_port() {
+        use rex_core::server::{Transport, test_support::bare_host_choice};
+        let hosts = vec![
+            Host { id: "http".into(), name: "HTTP fixture".into(), address: "picker-http.example.test".into() },
+            Host { id: "tls".into(), name: "TLS fixture".into(), address: "picker-tls.example.test".into() },
+            Host {
+                id: "default".into(),
+                name: "Default fixture".into(),
+                address: "picker-default.example.test".into(),
+            },
+        ];
+        let _http = bare_host_choice(&hosts[0].address, Transport::Http, 7297);
+        let _tls = bare_host_choice(&hosts[1].address, Transport::Https, 7297);
+        let _default = bare_host_choice(&hosts[2].address, Transport::Https, 443);
+        let picker = HostPicker::with_fixture_hosts(hosts.clone(), RetiredControls::default());
+        for (host, want) in hosts.iter().zip(["HTTP, port 7297", "HTTPS, port 7297", ""]) {
+            let mut frame = Frame::new(120, 14);
+            picker.draw(
+                &mut frame,
+                Rect { x: 0, y: 0, w: 120, h: 14 },
+                &host.address,
+                rex_core::server::resolved_fallback(&host.address),
+            );
+            let painted: String = (0..14)
+                .flat_map(|y| (0..120).map(move |x| (x, y)))
+                .map(|(x, y)| frame.get(x, y).unwrap().text.as_str())
+                .collect();
+            assert!(painted.contains(&format!("{} (current)  {}", host.name, host.address)), "{painted}");
+            assert_eq!(painted.matches("port 7297").count(), usize::from(!want.is_empty()), "{painted}");
+            assert!(painted.contains(want) && !painted.contains(":443"), "{painted}");
+        }
     }
 
     async fn pick_remote() -> (HostPicker, Peer, serde_json::Value) {

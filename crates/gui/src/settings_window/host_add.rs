@@ -437,6 +437,7 @@ fn start_add(
     let route = route(&draft, &base, home, local_server)?;
     let key = HostWrite::Add(server::canonical_address(&draft.address));
     cx.default_global::<PendingWrites>().begin(&key)?;
+    server::forget_bare_host(&draft.address);
     let label = (!settings.client_label.trim().is_empty()).then(|| settings.client_label.clone());
     let home = home.clone();
     // Saving belongs to the app, not to either form's lifetime.

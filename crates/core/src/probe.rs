@@ -80,7 +80,9 @@ async fn check(server: &str, ctl: &Control, session_id: &str, block_id: &str) ->
             }),
         )
         .await?;
-    let mut dc = DataConn::open(server, ticket["ticket"].as_str().context("ticket")?).await?;
+    let endpoint = ctl.data_endpoint(server);
+    let mut dc =
+        DataConn::open_at(endpoint, ticket["ticket"].as_str().context("ticket")?, TERMINAL_SUBPROTOCOL).await?;
     println!("data:    WELCOME nonce={} resume_window={}ms", dc.welcome.nonce, dc.welcome.resume_window_ms);
 
     // Output written after the stream opens should arrive as live VT bytes.
@@ -97,7 +99,7 @@ async fn check(server: &str, ctl: &Control, session_id: &str, block_id: &str) ->
     drop(dc);
     write("printf '\\033[1;34mWHILE\\033[0m disconnected\\n'\n").await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut dc = DataConn::resume(server, &token, total as u64).await.context("resume")?;
+    let mut dc = DataConn::resume_at(endpoint, &token, total as u64).await.context("resume")?;
     if dc.welcome.nonce != nonce {
         bail!("resumed stream has a different nonce");
     }

@@ -239,7 +239,8 @@ impl Stream {
         let mut attempt = 0;
         while Instant::now() < deadline {
             self.observe(StreamPhase::ResumeAttempted);
-            match timeout_at(deadline, DataConn::resume(&self.server, &token, received)).await {
+            let endpoint = self.ctl.data_endpoint(&self.server);
+            match timeout_at(deadline, DataConn::resume_at(endpoint, &token, received)).await {
                 Err(_) => break,
                 Ok(Ok(dc)) => {
                     self.observe(StreamPhase::Resumed);
@@ -339,7 +340,7 @@ async fn open(ctl: &Control, server: &str, session: &str, block: &str) -> Result
         )
         .await?;
     let ticket = t["ticket"].as_str().context("data.connect returned no ticket")?;
-    DataConn::open(server, ticket).await
+    DataConn::open_at(ctl.data_endpoint(server), ticket, TERMINAL_SUBPROTOCOL).await
 }
 
 fn backoff(attempt: u32) -> Duration {

@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::{Message, protocol::CloseFrame};
 
 use crate::{
     control::Control,
-    server::{Ws, open_terminal_ws, open_ws, open_ws_limited},
+    server::{Endpoint, Ws},
 };
 
 /// A ticket is valid only on the SSH transport that issued it.
@@ -93,10 +93,14 @@ impl DataConn {
 
     /// Opens a stream of `subprotocol` on a ticket issued for it.
     pub async fn open_as(server: &str, ticket_b64: &str, subprotocol: &str) -> Result<Self> {
+        Self::open_at(Endpoint::new(server), ticket_b64, subprotocol).await
+    }
+
+    pub(crate) async fn open_at(endpoint: Endpoint<'_>, ticket_b64: &str, subprotocol: &str) -> Result<Self> {
         let ws = if subprotocol == TERMINAL_SUBPROTOCOL {
-            open_terminal_ws(server).await?
+            endpoint.open_terminal().await?
         } else {
-            open_ws(server, "/api/data", subprotocol).await?
+            endpoint.open("/api/data", subprotocol).await?.0
         };
         Self::handshake(ws, hello(ticket_b64)?).await
     }
@@ -104,18 +108,31 @@ impl DataConn {
     /// Like `open_as`, ending the connection on any server message longer
     /// than `max_message` before it is held in memory.
     pub async fn open_limited(server: &str, ticket_b64: &str, subprotocol: &str, max_message: usize) -> Result<Self> {
-        let ws = open_ws_limited(server, "/api/data", subprotocol, max_message).await?;
+        Self::open_limited_at(Endpoint::new(server), ticket_b64, subprotocol, max_message).await
+    }
+
+    pub(crate) async fn open_limited_at(
+        endpoint: Endpoint<'_>,
+        ticket_b64: &str,
+        subprotocol: &str,
+        max_message: usize,
+    ) -> Result<Self> {
+        let ws = endpoint.open_limited("/api/data", subprotocol, max_message).await?;
         Self::handshake(ws, hello(ticket_b64)?).await
     }
 
     /// Continues a dropped stream. `received` must count every stream byte
     /// taken so far across all of the stream's connections.
     pub async fn resume(server: &str, token: &[u8; 16], received: u64) -> Result<Self> {
+        Self::resume_at(Endpoint::new(server), token, received).await
+    }
+
+    pub(crate) async fn resume_at(endpoint: Endpoint<'_>, token: &[u8; 16], received: u64) -> Result<Self> {
         let mut msg = Vec::with_capacity(25);
         msg.push(0x02);
         msg.extend_from_slice(token);
         msg.extend_from_slice(&received.to_le_bytes());
-        let ws = open_terminal_ws(server).await?;
+        let ws = endpoint.open_terminal().await?;
         Self::handshake(ws, msg).await
     }
 

@@ -32,17 +32,18 @@ pub async fn start(
     ensure!(size <= LIMITS.content, "Rex download exceeds the 100 MiB limit");
     let ticket = reply["ticket"].as_str().context("download_begin returned no ticket")?;
     deadline.check()?;
-    Ok(Ticket { size, value: ticket.into() })
+    Ok(Ticket { size, value: ticket.into(), ctl: ctl.clone() })
 }
 
 pub struct Ticket {
     pub size: u64,
     value: String,
+    ctl: Control,
 }
 
 impl Ticket {
     pub async fn connect(self, server: &str) -> Result<DataConn> {
-        DataConn::open_as(server, &self.value, BYTES_SUBPROTOCOL).await
+        DataConn::open_at(self.ctl.data_endpoint(server), &self.value, BYTES_SUBPROTOCOL).await
     }
 }
 

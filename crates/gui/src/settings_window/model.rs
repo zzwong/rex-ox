@@ -274,17 +274,28 @@ pub enum RemoteHostStatus {
         sessions: usize,
     },
     Offline(String),
+    BareHostOffline {
+        message: String,
+        can_retry: bool,
+    },
     InvalidAddress(rex_core::server::AddressRefusal),
 }
 
 impl RemoteHostStatus {
+    pub(super) fn failure_detail(&self) -> Option<&str> {
+        match self {
+            Self::BareHostOffline { message, .. } => Some(message),
+            _ => None,
+        }
+    }
+
     pub fn badge(&self) -> (String, crate::agents::RollupTone) {
         use crate::agents::RollupTone;
         match self {
             Self::Connected => ("Connected".to_owned(), RollupTone::Ok),
             Self::Connecting => ("Connecting…".to_owned(), RollupTone::Warn),
             Self::Reconnecting => ("Reconnecting…".to_owned(), RollupTone::Warn),
-            Self::Unavailable => ("Offline".to_owned(), RollupTone::Error),
+            Self::Unavailable | Self::BareHostOffline { .. } => ("Offline".to_owned(), RollupTone::Error),
             Self::Unchecked => ("Not checked".to_owned(), RollupTone::Muted),
             Self::Paused => ("Paused".to_owned(), RollupTone::Muted),
             Self::Disconnected => ("Disconnected".to_owned(), RollupTone::Muted),
@@ -419,7 +430,8 @@ pub fn host_inline_action(paused: bool, status: &RemoteHostStatus) -> Option<Hos
 }
 
 fn can_retry(paused: bool, status: &RemoteHostStatus) -> bool {
-    !paused && matches!(status, RemoteHostStatus::Offline(_))
+    !paused
+        && matches!(status, RemoteHostStatus::Offline(_) | RemoteHostStatus::BareHostOffline { can_retry: true, .. })
 }
 
 /// What kind of address a host is reached at, which decides what the page
@@ -462,6 +474,16 @@ pub fn host_row_caption(address: &str) -> String {
     }
 }
 
+pub(super) const BARE_HOST_HELP: &str = "A name without a scheme or port is tried over HTTPS on port 443, then 7297. On a tailnet, plain HTTP on port 7297 is tried last.";
+
+pub(super) fn host_resolution_caption(address: &str) -> Option<&'static str> {
+    use rex_core::server::{BareHostFallback, resolved_fallback};
+    match resolved_fallback(address)? {
+        BareHostFallback::Https => Some("HTTPS, port 7297"),
+        BareHostFallback::Http { .. } => Some("HTTP, port 7297 · not encrypted by Rex"),
+    }
+}
+
 /// What the host sheet says under its title, for the address typed so far.
 pub fn host_sheet_subtitle(address: &str) -> &'static str {
     match address_kind(address) {
@@ -499,6 +521,17 @@ mod remote_host_model_tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn bare_host_status_keeps_the_full_failure_detail_beside_the_offline_badge() {
+        let detail = "host.example.test did not answer over HTTPS on port 443 or 7297, or over HTTP on port 7297.";
+        for can_retry in [false, true] {
+            let status = RemoteHostStatus::BareHostOffline { message: detail.into(), can_retry };
+            assert_eq!(status.badge().0, "Offline");
+            assert_eq!(status.failure_detail(), Some(detail));
+            assert_eq!(host_inline_action(false, &status), can_retry.then_some(HostAction::Retry));
+        }
+    }
+
+    #[test]
     fn active_windows_for_host_counts_non_paused_matching_windows_and_cli_flag() {
         let windows = [
             ("http://studio:8443", false, false),

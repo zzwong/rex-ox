@@ -268,7 +268,7 @@ async fn relay(ctl: &Control, connection: u64, server: &str, session: &str, bloc
         )
         .await?;
     let ticket = r["ticket"].as_str().ok_or_else(|| anyhow!("data.connect returned no ticket"))?;
-    let conn = DataConn::open_as(server, ticket, BYTES_SUBPROTOCOL).await?;
+    let conn = DataConn::open_at(ctl.data_endpoint(server), ticket, BYTES_SUBPROTOCOL).await?;
     let (mut ws_tx, mut ws_rx) = conn.ws.split();
     let (mut tcp_rx, mut tcp_tx) = tcp.into_split();
     let up = async {

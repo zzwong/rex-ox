@@ -356,9 +356,10 @@ fn subscribe(server: String, current: String) -> watch::Receiver<Snapshot> {
 
 async fn observe(server: String, current: String, tx: watch::Sender<Snapshot>) {
     loop {
+        let budget = rex_core::server::with_bare_host_probe_time(&server, READ_WITHIN);
         let connected = tokio::select! {
             _ = tx.closed() => return,
-            result = time::timeout(READ_WITHIN, Control::connect_activity_observer(&server)) => result,
+            result = time::timeout(budget, Control::connect_activity_observer(&server)) => result,
         };
         if let Ok(Ok((ctl, events))) = connected {
             tokio::select! {

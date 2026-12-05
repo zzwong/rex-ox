@@ -145,6 +145,7 @@ enum Kind {
     Certificate,
     NamedSession,
     InvalidAddress,
+    BareHost,
     Other,
 }
 
@@ -259,6 +260,8 @@ impl StartupFailure {
         let probe = control::classify_probe_error(e);
         let (kind, mut detail) = if let Some(reason) = e.downcast_ref::<rex_core::server::AddressRefusal>() {
             (Kind::InvalidAddress, reason.message().to_owned())
+        } else if let Some(detail) = rex_core::server::bare_host_failure(e) {
+            (Kind::BareHost, detail)
         } else if let Some((lo, hi)) = control::unqualified_server_range(e) {
             (Kind::TooOld(lo, hi), String::new())
         } else if let ProbeError::InvalidCertificate(cert) = probe {
@@ -327,6 +330,10 @@ impl StartupFailure {
         self
     }
 
+    pub(crate) fn bare_host_detail(&self) -> Option<&str> {
+        (self.kind == Kind::BareHost).then_some(&self.detail)
+    }
+
     fn presentation(&self, host: &str, endpoint: &str, is_local: bool) -> Presentation {
         use Action::*;
         if matches!(self.retry, RetryTarget::Unconfirmed(Unconfirmed::Create)) {
@@ -374,7 +381,7 @@ impl StartupFailure {
             Kind::InvalidAddress => {
                 ("Invalid server address.".to_owned(), String::new(), "Invalid address", vec![EditHost, ChangeHost])
             }
-            Kind::Other => (
+            Kind::BareHost | Kind::Other => (
                 format!("Could not connect to {host}."),
                 String::new(),
                 "Could not connect",

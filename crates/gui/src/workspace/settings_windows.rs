@@ -1,5 +1,5 @@
 use gpui_kit::{prelude::*, *};
-use rex_core::{control::Control, session};
+use rex_core::session;
 use serde_json::{Value, json};
 
 use super::{Link, Msg, Workspace, workspace_windows};
@@ -14,7 +14,10 @@ impl Workspace {
             matches!(window.window_decorations(), Decorations::Client { .. }),
         );
         r.server = self.server_version.clone();
-        r.connection = self.installed_control().and_then(Control::connection_info);
+        if let Some(ctl) = self.installed_control() {
+            r.connection = ctl.connection_info();
+            r.resolved_transport = ctl.resolved_transport();
+        }
         r.gpu = window.gpu_specs().map(|specs| crate::diagnostics::Gpu {
             device: specs.device_name,
             driver: specs.driver_name,

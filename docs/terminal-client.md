@@ -72,10 +72,17 @@ A backslash is written as `\\`, distinguishing literal text from escapes.
 The label column is padded up to 40 columns; a longer label prints in
 full without widening the other rows.
 
-`-S` takes a socket path, `unix://PATH`, or a host. A host is reached over
-HTTPS, which is how a Rex server with built-in Tailscale turned on is
-reachable from the rest of the tailnet; `rex server status` on that machine
-prints its address. Use `http://HOST:PORT` for a server behind plain HTTP or
+`-S` takes a socket path, `unix://PATH`, or a host. With no scheme or port,
+rex-tui tries HTTPS on port 443, then HTTPS on port 7297, then plain HTTP on
+port 7297. It uses plain HTTP only if both ends of the socket are loopback
+or both are in Tailscale address ranges, excluding 4via6. The range check
+does not verify the route; carrier-grade NAT can use the same IPv4 range.
+Rex does not encrypt plain HTTP. The status line shows a notice when a
+session first opens over this fallback. rex-tui remembers the choice until
+it exits. Reconnects and pane streams keep the chosen scheme and port.
+HTTPS looks up the name again; plain HTTP keeps the original socket
+address. Use `https://HOST` or `HOST:PORT` for just one HTTPS address,
+`http://HOST:PORT` for plain HTTP on a network you trust, or
 `ssh://[user@]host[:port][/socket]` to connect through SSH. Without `-S`, the
 client uses `$REX_SERVER`, then `$REX_SOCKET`, then
 `$REX_RUNTIME_DIR/server.sock` if `REX_RUNTIME_DIR` is absolute, or
@@ -102,7 +109,12 @@ defaults.
 Press `ctrl+]` then `g`, or `g` from the session list. Select a host and then
 an existing session using the arrow keys and Enter. If a host is unavailable
 or incompatible, press `r` to retry listing its sessions or Escape to go back.
-A failed or canceled switch leaves your current session open.
+A failed or canceled switch leaves your current session open. Saved bare
+hosts use the same order as `-S`: HTTPS on 443, HTTPS on 7297, then plain
+HTTP on 7297 only when both socket addresses are loopback or both are in
+Tailscale ranges (not 4via6). The picker shows the transport beside the
+current host when it uses port 7297. A bare host and `http://HOST:7297`
+remain separate entries.
 
 SSH uses the host keys already trusted by OpenSSH. Verify unknown or changed
 keys through OpenSSH before reconnecting.

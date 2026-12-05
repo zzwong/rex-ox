@@ -91,6 +91,9 @@ launch is source only; older entries describe development before that launch.
 
 ### Changed
 
+- Enter a host name without a scheme or port in either Linux client. The client tries HTTPS on ports 443 and 7297, then plain HTTP on port 7297 when both ends are on the same machine or on a Tailscale network.
+- rex-gui shows when a saved host uses port 7297 and warns on the first plain HTTP connection to that host.
+- rex-tui shows port 7297 in the host picker when it is in use and warns when a session first opens over the plain HTTP fallback.
 - Connect to Rex Server 1.0.1 using API revision 30 in both Linux clients. Older supported servers still connect at their highest shared revision (#1317).
 - Both Linux clients are tested with stable Rex Server 1.0.1. No changes to your settings are needed to connect (#1311).
 - Replace borrowed prose in the vendored text-wrapping example with original sample text.

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::control::{self, Control, ProbeError};
+use crate::control::{self, Control, OneShotError, ProbeError};
 
 use super::SOURCE_READ_TIMEOUT;
 
@@ -25,7 +25,18 @@ pub async fn probe_sessions(
     label: Option<&str>,
     timeout: std::time::Duration,
 ) -> std::result::Result<Vec<SessionEntry>, ProbeError> {
-    let list = control::one_shot_call(server, name, label, "session.list", json!({}), timeout).await?;
+    probe_sessions_detailed(server, name, label, timeout).await.map_err(OneShotError::into_probe_error)
+}
+
+/// The same one-shot session probe, preserving a safe bare-host failure for display.
+pub async fn probe_sessions_detailed(
+    server: &str,
+    name: &str,
+    label: Option<&str>,
+    timeout: std::time::Duration,
+) -> std::result::Result<Vec<SessionEntry>, OneShotError> {
+    let budget = crate::server::with_bare_host_probe_time(server, timeout);
+    let (_, list) = control::one_shot_call_detailed(server, name, label, "session.list", json!({}), budget).await?;
     Ok(entries(&list["sessions"]))
 }
 

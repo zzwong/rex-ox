@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, Message, protocol::CloseFrame};
 
 use crate::{
     program_resume,
-    server::{self, Ws},
+    server::{self, BareChoice, BareHostFallback, Endpoint, Transport, Ws},
 };
 
 /// Sanitized connection and RPC failure categories for probing configured hosts.
@@ -205,6 +205,9 @@ pub(crate) fn is_not_submitted(err: &anyhow::Error) -> bool {
 
 pub fn classify_probe_error(err: &anyhow::Error) -> ProbeError {
     for cause in err.chain() {
+        if let Some(kind) = server::bare_host_probe_error(cause) {
+            return kind;
+        }
         if let Some(ssh) = cause.downcast_ref::<crate::ssh::SshError>() {
             use crate::ssh::SshProblem as P;
             return match ssh.problem {
@@ -275,6 +278,9 @@ pub fn classify_probe_error(err: &anyhow::Error) -> ProbeError {
 
 /// Handshake details that can be displayed without the request URL or peer-supplied text.
 pub fn handshake_failure_detail(err: &anyhow::Error) -> Option<String> {
+    if let Some(message) = server::bare_host_failure(err) {
+        return Some(message);
+    }
     for cause in err.chain() {
         if let Some(compatibility) = cause.downcast_ref::<CompatibilityError>() {
             return Some(compatibility.to_string());
@@ -342,8 +348,30 @@ pub enum OneShotError {
     },
     /// The connection failed before the request went out.
     Probe(ProbeError),
+    /// The connection failed during bare-host resolution, with a safe UI message.
+    BareHost {
+        reason: ProbeError,
+        message: String,
+    },
     /// The request may have reached the server, but no reply was received.
     Unanswered(ProbeError),
+}
+
+impl OneShotError {
+    fn from_handshake(error: anyhow::Error) -> Self {
+        let reason = classify_probe_error(&error);
+        match server::bare_host_failure(&error) {
+            Some(message) => Self::BareHost { reason, message },
+            None => Self::Probe(reason),
+        }
+    }
+
+    pub fn into_probe_error(self) -> ProbeError {
+        match self {
+            Self::Rpc { code, message } => classify_probe_error(&anyhow!(RpcFailure { code, message })),
+            Self::Probe(reason) | Self::Unanswered(reason) | Self::BareHost { reason, .. } => reason,
+        }
+    }
 }
 
 impl std::fmt::Display for OneShotError {
@@ -352,6 +380,7 @@ impl std::fmt::Display for OneShotError {
             Self::Rpc { code, message } if message.is_empty() => write!(f, "RPC error ({code})"),
             Self::Rpc { code, message } => write!(f, "{code}: {message}"),
             Self::Probe(err) | Self::Unanswered(err) => err.fmt(f),
+            Self::BareHost { message, .. } => f.write_str(message),
         }
     }
 }
@@ -543,8 +572,20 @@ enum Outgoing {
     Close,
 }
 
+struct AttachedEndpoint {
+    address: Box<str>,
+    bare_choice: Option<BareChoice>,
+}
+
+impl AttachedEndpoint {
+    fn dial(&self) -> Endpoint<'_> {
+        Endpoint { address: &self.address, bare_choice: self.bare_choice }
+    }
+}
+
 #[derive(Clone)]
 pub struct Control {
+    endpoint: Arc<AttachedEndpoint>,
     out: mpsc::UnboundedSender<Outgoing>,
     pending: Pending,
     next_id: Arc<AtomicU64>,
@@ -659,7 +700,9 @@ impl Control {
         offered_max: u64,
     ) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
         let label = label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let (ws, welcome, peer) = handshake_at(server, name, label.as_deref(), None, role, offered_max).await?;
+        let (ws, welcome, peer, bare_choice) =
+            handshake_at(Endpoint::new(server), name, label.as_deref(), None, role, offered_max).await?;
+        let endpoint = Arc::new(AttachedEndpoint { address: server.into(), bare_choice });
         let (info_tx, info) = watch::channel(welcome.info);
         let (peer_tx, peer) = watch::channel((1, peer));
         let client_id = welcome.client_id;
@@ -676,7 +719,7 @@ impl Control {
         }
         let supervisor = Supervisor {
             role,
-            server: server.to_owned(),
+            endpoint: endpoint.clone(),
             name: name.to_owned(),
             label,
             token: welcome.token,
@@ -699,6 +742,7 @@ impl Control {
             peer,
             connections,
             transfer_recovery: crate::fs_transfer::Recovery::new(server),
+            endpoint,
             program_resume,
             client_id,
             answer_within: ANSWER_WITHIN,
@@ -706,6 +750,25 @@ impl Control {
         #[cfg(any(test, feature = "test-support"))]
         let ctl = if test_support::shortens_reply_deadline(server) { ctl.with_short_reply_deadline() } else { ctl };
         Ok((ctl, ev_rx))
+    }
+
+    /// Use the attachment's bare-host choice, not a later probe's result.
+    /// Other transports can supply their own endpoint, such as an SSH forward.
+    pub(crate) fn data_endpoint<'a>(&'a self, default: &'a str) -> Endpoint<'a> {
+        if self.endpoint.bare_choice.is_some() { self.endpoint.dial() } else { Endpoint::new(default) }
+    }
+
+    /// The address selected for this attachment, independent of later probes.
+    pub fn resolved_address(&self) -> Option<String> {
+        self.endpoint.bare_choice?.address_for(&self.endpoint.address)
+    }
+
+    pub fn resolved_transport(&self) -> Option<Transport> {
+        self.endpoint.bare_choice.map(BareChoice::transport)
+    }
+
+    pub fn resolved_fallback(&self) -> Option<BareHostFallback> {
+        self.endpoint.bare_choice?.fallback()
     }
 
     pub fn is_up(&self) -> bool {
@@ -1049,10 +1112,11 @@ pub async fn one_shot_call_detailed(
 ) -> std::result::Result<(ConnectionInfo, Value), OneShotError> {
     let deadline = Instant::now() + timeout;
     let label = label.map(str::trim).filter(|s| !s.is_empty());
-    let (mut ws, welcome, _) = tokio::time::timeout_at(deadline, handshake(server, name, label, None, Role::App))
-        .await
-        .map_err(|_| OneShotError::Probe(ProbeError::TimedOut))?
-        .map_err(|e| OneShotError::Probe(classify_probe_error(&e)))?;
+    let (mut ws, welcome, _, _) =
+        tokio::time::timeout_at(deadline, handshake(Endpoint::new(server), name, label, None, Role::App))
+            .await
+            .map_err(|_| OneShotError::Probe(ProbeError::TimedOut))?
+            .map_err(OneShotError::from_handshake)?;
     let req = json!({"type": "request", "id": "req-1", "method": method, "payload": payload});
     tokio::time::timeout_at(deadline, ws.feed(Message::text(req.to_string())))
         .await
@@ -1129,11 +1193,10 @@ pub async fn one_shot_call(
     payload: Value,
     timeout: Duration,
 ) -> std::result::Result<Value, ProbeError> {
-    match one_shot_call_detailed(server, name, label, method, payload, timeout).await {
-        Ok((_, payload)) => Ok(payload),
-        Err(OneShotError::Rpc { code, message }) => Err(classify_probe_error(&anyhow!(RpcFailure { code, message }))),
-        Err(OneShotError::Probe(err) | OneShotError::Unanswered(err)) => Err(err),
-    }
+    one_shot_call_detailed(server, name, label, method, payload, timeout)
+        .await
+        .map(|(_, payload)| payload)
+        .map_err(OneShotError::into_probe_error)
 }
 
 struct Welcome {
@@ -1175,24 +1238,25 @@ fn offered_revision(cap: Option<&str>) -> u64 {
 }
 
 async fn handshake(
-    server: &str,
+    endpoint: Endpoint<'_>,
     name: &str,
     label: Option<&str>,
     token: Option<&str>,
     role: Role,
-) -> Result<(Ws, Welcome, ConnectionPeer)> {
-    handshake_at(server, name, label, token, role, offered_max_revision()).await
+) -> Result<(Ws, Welcome, ConnectionPeer, Option<BareChoice>)> {
+    handshake_at(endpoint, name, label, token, role, offered_max_revision()).await
 }
 
 async fn handshake_at(
-    server: &str,
+    endpoint: Endpoint<'_>,
     name: &str,
     label: Option<&str>,
     token: Option<&str>,
     role: Role,
     offered_max: u64,
-) -> Result<(Ws, Welcome, ConnectionPeer)> {
-    let (mut ws, peer) = server::open_ws_with_peer(server, "/api/control", CONTROL_SUBPROTOCOL).await?;
+) -> Result<(Ws, Welcome, ConnectionPeer, Option<BareChoice>)> {
+    let (mut ws, peer) = endpoint.open("/api/control", CONTROL_SUBPROTOCOL).await?;
+    let bare_choice = peer.bare_choice;
     let mut client = json!({
         "kind": match role { Role::App => "app", Role::Observer => "other" },
         "platform": "linux",
@@ -1242,7 +1306,7 @@ async fn handshake_at(
         local_pid: peer.local_pid,
         local_socket: peer.local_socket,
     };
-    Ok((ws, welcome, peer))
+    Ok((ws, welcome, peer, bare_choice))
 }
 
 fn parse_welcome(text: &str, offered_max: u64) -> Result<Welcome> {
@@ -1352,7 +1416,7 @@ fn classify_close(frame: Option<&CloseFrame>) -> Ended {
 
 struct Supervisor {
     role: Role,
-    server: String,
+    endpoint: Arc<AttachedEndpoint>,
     name: String,
     label: Option<String>,
     token: Option<String>,
@@ -1501,14 +1565,15 @@ impl Supervisor {
     /// Connects again until it works. `None` means stop: this side closed,
     /// or a local server is gone.
     async fn reconnect(&mut self) -> Option<Ws> {
-        let local = server::is_local(&self.server);
+        let local = server::is_local(&self.endpoint.address);
         let started = Instant::now();
         let mut attempt = 0;
         loop {
             let wake = Instant::now() + backoff(attempt);
             let reconnect = async {
                 tokio::time::sleep_until(wake).await;
-                handshake(&self.server, &self.name, self.label.as_deref(), self.token.as_deref(), self.role).await
+                let endpoint = self.endpoint.dial();
+                handshake(endpoint, &self.name, self.label.as_deref(), self.token.as_deref(), self.role).await
             };
             let closing = async {
                 // Requests sent just before the loss cannot cross into the new connection.
@@ -1524,7 +1589,7 @@ impl Supervisor {
                 result = reconnect => result,
             };
             match result {
-                Ok((ws, welcome, mut peer)) => {
+                Ok((ws, welcome, mut peer, _)) => {
                     let connection = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
                     peer.client_since = {
                         let (_, previous) = &*self.peer.borrow();

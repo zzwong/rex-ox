@@ -90,6 +90,11 @@ const THEME_RECHECK: Duration = Duration::from_secs(1);
 /// How long a color query waits for its answer.
 const THEME_ANSWER: Duration = Duration::from_secs(5);
 
+const BARE_HTTP_NOTICE: &str = "Connected over plain HTTP on port 7297. Rex does not encrypt this connection.";
+
+fn bare_http_notice(fallback: Option<rex_core::server::BareHostFallback>) -> Option<String> {
+    matches!(fallback, Some(rex_core::server::BareHostFallback::Http { .. })).then(|| BARE_HTTP_NOTICE.to_owned())
+}
 const CONNECTION_CHANGED: &str = "Connection changed; check the session and try again";
 const SESSION_NOT_REOPENED: &str = "Could not reopen the session.";
 const KEY_SESSION_NOT_REOPENED: &str = "Key not sent. Session unavailable.";
@@ -782,6 +787,7 @@ impl App {
             let _ = dropped.send(AppMsg::Status(why));
         });
         let attachment = AcceptedAttachment::from_attached(server, ctl, session_id, (connection, view));
+        let status = bare_http_notice(attachment.control().resolved_fallback());
         let client = attachment.control().client_on_connection(connection);
         let mut pane_sizing = session::PaneSizing::default();
         pane_sizing.observe_view(client.as_deref(), attachment.view());
@@ -837,7 +843,7 @@ impl App {
             prefix: None,
             copy_leader: false,
             copy_mode: None,
-            status: None,
+            status,
             clock: Instant::now(),
             size,
             prev: None,
@@ -2527,6 +2533,7 @@ impl App {
     }
 
     fn on_lost(&mut self, why: String) {
+        self.status.take_if(|notice| notice == BARE_HTTP_NOTICE);
         self.cancel_rearrangement();
         self.held_keys.clear();
         self.clipboard.clear_view();
@@ -2873,7 +2880,7 @@ impl App {
 
         let open_offer = self.draw_open_offer(&mut f, area);
         if let Some(picker) = &self.host_picker {
-            picker.draw(&mut f, area, self.attachment.endpoint());
+            picker.draw(&mut f, area, self.attachment.endpoint(), self.attachment.control().resolved_fallback());
         }
         self.script_questions.draw(&mut f);
         f.draw(self.prev.as_ref(), out, rich_output, synchronized)?;
@@ -4968,6 +4975,96 @@ mod tests {
     fn rendered_status(app: &App) -> String {
         let frame = app.prev.as_ref().unwrap();
         (0..frame.cols).map(|x| frame.get(x, frame.rows - 1).unwrap().text.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn bare_http_notice_is_shown_once_and_not_on_reconnect() {
+        use futures_util::StreamExt;
+        use rex_core::server::test_support::BARE_HOST_TEST_PORTS;
+        use tokio::{net::TcpSocket, process::Command};
+        use tokio_tungstenite::tungstenite::Message;
+
+        const CHILD: &str = "REX_TEST_TUI_BARE_HTTP_NOTICE_CHILD";
+        const HOST: &str = "127.0.0.1";
+        const NOTICE: &str = "Connected over plain HTTP on port 7297. Rex does not encrypt this connection.";
+        if std::env::var_os(CHILD).is_none() {
+            let (listener, _) = Peer::listen().await;
+            let closed = [(); 2].map(|()| {
+                let socket = TcpSocket::new_v4().unwrap();
+                socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+                socket
+            });
+            let [first, second] = closed.each_ref().map(|socket| socket.local_addr().unwrap().port());
+            let http = listener.local_addr().unwrap().port();
+            let name = module_path!().split_once("::").unwrap().1;
+            // Apply the test-only port map without changing the other tests' environment.
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", &format!("{name}::bare_http_notice_is_shown_once_and_not_on_reconnect")])
+                .env(CHILD, "1")
+                .env(BARE_HOST_TEST_PORTS, format!("{first},{second},{http}"))
+                .env_remove("REX_OX_API_REVISION")
+                .kill_on_drop(true);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    async {
+                        let out = child.output().await.unwrap();
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        assert!(
+                            out.status.success() && stdout.contains("1 passed"),
+                            "{stdout}\n{}",
+                            String::from_utf8_lossy(&out.stderr),
+                        );
+                    },
+                    async {
+                        let view =
+                            |revision| json!({"session_id":"s", "revision":revision, "label":"main", "windows":[]});
+                        let mut first = Peer::accept(&listener, 27, false).await;
+                        let attach = first.next().await;
+                        assert_eq!(attach["method"], "session.attach");
+                        first.answer(&attach, json!({"view":view(4)})).await;
+                        // If the child fails its first-paint assertion, use its
+                        // output rather than panicking on the closed socket.
+                        let Some(Ok(Message::Text(read))) = first.0.next().await else { return };
+                        let read: Value = serde_json::from_str(&read).unwrap();
+                        assert_eq!(read["method"], "session.view");
+                        first.answer(&read, view(5)).await;
+                        drop(first);
+                        let mut next = Peer::accept(&listener, 27, true).await;
+                        let read = next.next().await;
+                        assert_eq!(read["method"], "session.view");
+                        next.answer(&read, view(6)).await;
+                        while let Some(Ok(_)) = next.0.next().await {}
+                    }
+                );
+            })
+            .await
+            .unwrap();
+            return;
+        }
+
+        assert!(std::env::var_os(BARE_HOST_TEST_PORTS).is_some(), "missing loopback port map");
+        let (ctl, mut events) = Control::connect_as(HOST, "rex-tui").await.unwrap();
+        let connection = ctl.connection();
+        let view = attach_on_connection(&ctl, connection, "s").await.unwrap();
+        let (data_tx, _data) = stream::bounded_channel();
+        let (msg_tx, mut msgs) = mpsc::unbounded_channel();
+        let mut app = App::new(HOST.into(), ctl, "s".into(), (connection, view), (80, 24), data_tx, msg_tx);
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(rendered_status(&app).contains(NOTICE), "{}", rendered_status(&app));
+        app.refresh_view(connection);
+        app.on_msg(msgs.recv().await.unwrap());
+
+        let lost = events.recv().await.unwrap();
+        assert!(matches!(lost, control::Event::Lost(_)));
+        assert!(app.on_control(lost).is_none());
+        let back = events.recv().await.unwrap();
+        assert!(matches!(back, control::Event::Back { connection: 2, resumed: true }));
+        assert!(app.on_control(back).is_none());
+        app.on_msg(msgs.recv().await.unwrap());
+        assert_eq!(app.attachment.revision(), 6);
+        app.render_to(&mut Vec::new()).unwrap();
+        assert!(!rendered_status(&app).contains(NOTICE));
     }
 
     #[tokio::test]

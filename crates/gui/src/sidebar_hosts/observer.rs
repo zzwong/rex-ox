@@ -809,10 +809,11 @@ async fn observe_target(
         () = subscription.reserve(&HANDSHAKES) => {}
     }
     subscription.attempted_at = Some(recovery_hint::generation());
+    let budget = rex_core::server::with_bare_host_probe_time(target, CONNECT_WITHIN);
     let (ctl, mut events) = tokio::select! {
         biased;
         () = &mut revoked => return Err(ProbeError::Unavailable),
-        result = time::timeout(CONNECT_WITHIN, Control::connect_observer(target, "rex-gui-sidebar")) =>
+        result = time::timeout(budget, Control::connect_observer(target, "rex-gui-sidebar")) =>
             result.map_err(|_| ProbeError::TimedOut)?.map_err(|e| classify_probe_error(&e))?,
     };
     let control = ReadControl(ctl);

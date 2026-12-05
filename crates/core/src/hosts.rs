@@ -548,7 +548,7 @@ fn map_rpc_error(code: &str, message: &str) -> HostsError {
 fn map_one_shot_error(err: OneShotError) -> HostsError {
     match err {
         OneShotError::Rpc { code, message } => map_rpc_error(&code, &message),
-        OneShotError::Probe(probe) => HostsError::Connect(probe),
+        OneShotError::Probe(probe) | OneShotError::BareHost { reason: probe, .. } => HostsError::Connect(probe),
         OneShotError::Unanswered(probe) => HostsError::Unanswered(probe),
     }
 }

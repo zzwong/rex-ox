@@ -11,6 +11,7 @@ pub struct Report {
     pub connection: Option<rex_core::control::ConnectionInfo>,
     pub server: Option<rex_core::session::ServerVersion>,
     transport: Option<Transport>,
+    pub(crate) resolved_transport: Option<Transport>,
     address_refused: bool,
     pub connected: bool,
     pub os: String,
@@ -51,6 +52,7 @@ pub fn from_parts(
         connection: None,
         server: None,
         transport: server::transport(endpoint),
+        resolved_transport: server::resolved_transport(endpoint),
         address_refused: server::address_refusal(endpoint).is_some(),
         connected,
         os: pretty_name(os_release),
@@ -122,6 +124,14 @@ impl Report {
     }
 
     pub fn version_info(&self) -> String {
+        let mut summary = self.version_lines();
+        if self.resolved_transport.is_some() {
+            let _ = write!(summary, "\nEndpoint: {}", self.endpoint_label());
+        }
+        summary
+    }
+
+    fn version_lines(&self) -> String {
         let server = match &self.server {
             Some(s) => format!(
                 "Rex {} (API r{}, {}, {})",
@@ -146,17 +156,20 @@ impl Report {
         summary
     }
 
-    pub fn debug_info(&self) -> String {
-        let endpoint = match self.transport {
+    fn endpoint_label(&self) -> &'static str {
+        match self.resolved_transport.or(self.transport) {
             Some(Transport::Unix) => "This Computer (Unix socket)",
             Some(Transport::Https) => "Remote host (HTTPS)",
             Some(Transport::Http) => "Remote host (HTTP)",
             Some(Transport::Ssh) => "Remote host (SSH)",
             None if self.address_refused => "Invalid address",
             None => "unknown",
-        };
+        }
+    }
+
+    pub fn debug_info(&self) -> String {
         let lines = [
-            format!("Endpoint: {endpoint}"),
+            format!("Endpoint: {}", self.endpoint_label()),
             format!("Connected: {}", if self.connected { "yes" } else { "no" }),
             format!("OS: {}", self.os),
             format!("Kernel: {}", self.kernel),
@@ -164,7 +177,7 @@ impl Report {
             format!("Desktop: {}", self.desktop),
             format!("Window decorations: {}", self.decorations),
         ];
-        let mut report = format!("{}\n{}", self.version_info(), lines.join("\n"));
+        let mut report = format!("{}\n{}", self.version_lines(), lines.join("\n"));
         if let Some(gpu) = &self.gpu {
             let (device, driver, info) = (gpu.device.trim(), gpu.driver.trim(), gpu.driver_info.trim());
             if !device.is_empty() {
@@ -278,6 +291,18 @@ mod tests {
             max_message_bytes: 65_536,
         });
         assert!(r.version_info().ends_with("Negotiated API r24 (server range not reported)"));
+    }
+
+    #[test]
+    fn bare_http_choice_is_reported_without_the_host_in_diagnostics_and_version_info() {
+        use rex_core::server::test_support::bare_host_choice;
+        let host = "diagnostics.example.test";
+        let _choice = bare_host_choice(host, Transport::Http, 7297);
+        let report = from_parts(|_| None, None, None, host, true, false);
+        for text in [report.debug_info(), report.version_info()] {
+            assert_eq!(text.matches("Endpoint: Remote host (HTTP)").count(), 1, "{text}");
+            assert!(!text.contains(host), "{text}");
+        }
     }
 
     /// The toast's second line names both versions as they are, or says

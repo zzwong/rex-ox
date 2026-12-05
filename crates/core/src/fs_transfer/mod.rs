@@ -467,7 +467,7 @@ pub async fn upload_with_commit(
     let reply = block.call("com.superlogical.fs.upload_begin", args).await?;
     let ticket = ticket(&reply, "upload_begin")?;
     let path = reply["path"].as_str().unwrap_or_default().to_owned();
-    let conn = DataConn::open_limited(t.server, &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
+    let conn = DataConn::open_limited_at(t.ctl.data_endpoint(t.server), &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
     send_archive(conn, plan, commit, &mut progress).await?;
     // Report the acknowledged write without waiting on an unrelated close
     // reply. Drop queues the close on this connection before we return.
@@ -680,7 +680,7 @@ pub async fn download_with_commit(
         ))
         .into());
     }
-    let conn = DataConn::open_limited(t.server, &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
+    let conn = DataConn::open_limited_at(t.ctl.data_endpoint(t.server), &ticket, BYTES_SUBPROTOCOL, MESSAGE).await?;
     let (staging, counts, skipped_links) = receive_archive(conn, staging, declared, &commit, &mut progress).await?;
     progress(Progress { phase: Phase::Finishing, done: counts.size, total: counts.size });
     let bundle = bundle.to_owned();

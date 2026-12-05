@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::{
     control::Control,
     data::{BYTES_SUBPROTOCOL, DataConn, ssh_data_endpoint},
+    server::Endpoint,
     server::Ws,
 };
 
@@ -165,8 +166,9 @@ pub fn send_on_connection(
             tickets.push(upload_ticket(ctl.call_on_connection(generation, UPLOAD_BEGIN, payload).await?)?);
         }
         ensure!(ctl.is_up() && ctl.connection() == generation, "the Rex connection changed");
+        let endpoint = ctl.data_endpoint(&endpoint);
         try_join_all(
-            files.iter().zip(tickets).map(|(file, ticket)| stream_file(&endpoint, file, ticket, WRITE_TIMEOUT)),
+            files.iter().zip(tickets).map(|(file, ticket)| stream_file(endpoint, file, ticket, WRITE_TIMEOUT)),
         )
         .await?;
         Ok(())
@@ -194,11 +196,12 @@ pub fn send_bytes_on_connection<'a, S: AsRef<str> + Send, B: AsRef<[u8]> + Send>
         let reply = ctl.request_on_connection(generation, UPLOAD_BEGIN, reservation_payload(session, block, args));
         Ok::<_, anyhow::Error>((forward, reply))
     })();
+    let ctl = ctl.clone();
     async move {
         let (forward, reply) = reservation?;
         let ticket = upload_ticket(reply.await?)?;
-        let conn = DataConn::open_as(forward.as_deref().unwrap_or_else(|| server.as_ref()), &ticket, BYTES_SUBPROTOCOL)
-            .await?;
+        let endpoint = ctl.data_endpoint(forward.as_deref().unwrap_or_else(|| server.as_ref()));
+        let conn = DataConn::open_at(endpoint, &ticket, BYTES_SUBPROTOCOL).await?;
         stream(conn, name, size, bytes.as_ref(), WRITE_TIMEOUT).await
     }
 }
@@ -211,8 +214,8 @@ fn upload_ticket(reply: Value) -> Result<String> {
     reply["ticket"].as_str().map(str::to_owned).ok_or_else(|| anyhow!("upload_begin returned no ticket"))
 }
 
-async fn stream_file(server: &str, file: &Outgoing, ticket: String, write_timeout: Duration) -> Result<()> {
-    let conn = DataConn::open_as(server, &ticket, BYTES_SUBPROTOCOL).await?;
+async fn stream_file(endpoint: Endpoint<'_>, file: &Outgoing, ticket: String, write_timeout: Duration) -> Result<()> {
+    let conn = DataConn::open_at(endpoint, &ticket, BYTES_SUBPROTOCOL).await?;
     let reader = tokio::fs::File::open(&file.path).await.with_context(|| format!("{} can't be read", file.name))?;
     stream(conn, &file.name, file.size, reader, write_timeout).await
 }
@@ -688,7 +691,7 @@ mod tests {
             let server = format!("http://{}", listener.local_addr().unwrap());
             let dir = Scratch::new();
             let files = outgoing(&[dir.file(NAME, &vec![0; 16 * 1024 * 1024])]).unwrap();
-            let sending = stream_file(&server, &files[0], TICKET.into(), Duration::from_millis(100));
+            let sending = stream_file(Endpoint::new(&server), &files[0], TICKET.into(), Duration::from_millis(100));
             let peer = async {
                 let _stalled = data_peer(&listener).await;
                 // Keep the TCP connection open without reading any more bytes.

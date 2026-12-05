@@ -1,9 +1,15 @@
 //! Window-side delivery, activation and toast presentation.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
-use gpui_kit::{App, Context, SharedString, Window};
-use rex_core::session;
+use gpui_kit::{App, Context, Global, SharedString, Window};
+use rex_core::{
+    server::{self, BareHostFallback},
+    session,
+};
 use serde_json::Value;
 
 use super::{NotificationRaise, Workspace, script_questions, workspace_windows};
@@ -26,6 +32,11 @@ pub struct Toast {
     /// Another session the toast is about; clicking it switches there.
     pub session: Option<String>,
 }
+
+#[derive(Default)]
+struct PlainHttpNotices(HashSet<String>);
+
+impl Global for PlainHttpNotices {}
 
 impl Toast {
     pub(super) fn message(text: impl Into<SharedString>, danger: bool) -> Self {
@@ -288,6 +299,23 @@ impl Workspace {
         });
     }
 
+    pub(super) fn show_bare_http_notice(&mut self, fallback: Option<BareHostFallback>, cx: &mut Context<Self>) {
+        let address = self.endpoint();
+        let Some(BareHostFallback::Http { loopback }) = fallback else { return };
+        if !cx.default_global::<PlainHttpNotices>().0.insert(server::canonical_address(address)) {
+            return;
+        }
+        let name = self.startup_host_name();
+        let message = if loopback {
+            format!("Connected to {name} over plain HTTP on port 7297. Rex does not encrypt this connection.")
+        } else {
+            format!(
+                "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
+            )
+        };
+        self.toast = Some(Toast { wrap: true, ..Toast::message(message, false) });
+    }
+
     pub fn toast(&mut self, text: impl Into<SharedString>, danger: bool) {
         self.toast = Some(Toast::message(text, danger));
     }
@@ -313,5 +341,70 @@ impl Workspace {
     /// A toast that confirms a copy and names what it copied.
     pub fn copied_toast(&mut self, text: impl Into<SharedString>, detail: impl Into<SharedString>) {
         self.toast = Some(Toast { detail: Some(detail.into()), copied: true, ..Toast::message(text, false) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rex_core::server::{
+        Transport,
+        test_support::{bare_host_choice, bare_host_http_choice},
+    };
+
+    #[test]
+    fn bare_http_toast_uses_the_saved_name_and_fires_once_per_host_across_windows() {
+        const FIRST: &str = "toast-first.example.test";
+        const SECOND: &str = "toast-second.example.test";
+        const HTTPS: &str = "toast-https.example.test";
+        let _first = bare_host_choice(FIRST, Transport::Http, 7297);
+        let _second = bare_host_http_choice(SECOND, "100.64.0.1:7297".parse().unwrap());
+        let _secure = bare_host_choice(HTTPS, Transport::Https, 7297);
+        super::super::tests::with_test_workspace(
+            module_path!(),
+            "bare_http_toast_uses_the_saved_name_and_fires_once_per_host_across_windows",
+            |window, cx| {
+                let rt = window
+                .update(cx, |ws, _, cx| {
+                    ws.settings.remote_hosts = vec![crate::settings::RemoteHost {
+                        id: "fixture".into(),
+                        name: "Fixture label".into(),
+                        address: FIRST.into(),
+                        icon: Default::default(),
+                        paused: false,
+                        home_key: None,
+                        allow_script_questions: false,
+                        script_questions_identity: None,
+                    }];
+                    ws.control_state.point_test_endpoint(HTTPS.into());
+                    ws.show_bare_http_notice(server::resolved_fallback(HTTPS), cx);
+                    assert!(ws.toast.is_none());
+                    ws.control_state.point_test_endpoint(FIRST.into());
+                    ws.show_bare_http_notice(server::resolved_fallback(FIRST), cx);
+                    let toast = ws.toast.take().unwrap();
+                    assert!(toast.wrap);
+                    assert_eq!(
+                        toast.text.as_ref(),
+                        "Connected to Fixture label over plain HTTP on port 7297. Rex does not encrypt this connection."
+                    );
+                    ws.rt.clone()
+                })
+                .unwrap();
+                super::super::tests::open_test_workspace(&rt, cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.control_state.point_test_endpoint("TOAST-FIRST.EXAMPLE.TEST/".into());
+                        ws.show_bare_http_notice(server::resolved_fallback(ws.endpoint()), cx);
+                        assert!(ws.toast.is_none());
+                        ws.control_state.point_test_endpoint(SECOND.into());
+                        ws.show_bare_http_notice(server::resolved_fallback(SECOND), cx);
+                        let name = ws.startup_host_name();
+                        assert_eq!(ws.toast.take().unwrap().text.as_ref(), format!(
+                            "Connected to {name} over plain HTTP on port 7297. Your tailnet encrypts this connection. Rex does not."
+                        ));
+                        assert_eq!(cx.default_global::<PlainHttpNotices>().0.len(), 2);
+                    })
+                    .unwrap();
+            },
+        );
     }
 }

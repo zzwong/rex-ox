@@ -1,5 +1,9 @@
 use gpui_kit::{App, Context, Window, WindowHandle};
-use rex_core::hosts::{HOST_LIST_CHANGED, HostEditPreflight, HostPutResponse, HostsError, ServerHost};
+use rex_core::{
+    control::{self, ProbeError},
+    hosts::{HOST_LIST_CHANGED, HostEditPreflight, HostPutResponse, HostsError, ServerHost},
+    server,
+};
 
 #[cfg(test)]
 use super::host_discovery;
@@ -18,6 +22,7 @@ pub enum HostTest {
     Running {
         listeners: Vec<rex_core::session::ServerListener>,
         https: Option<String>,
+        connected_at: Option<String>,
     },
     Failed(String),
     /// An SSH host whose key isn't trusted yet, which the form can review.
@@ -114,7 +119,7 @@ fn publish_confirmed_edit(
             return Ok(());
         }
         row.name = host.label.clone();
-        row.address = address;
+        row.address = address.clone();
         row.icon = icon;
         Ok(())
     })
@@ -125,6 +130,7 @@ fn publish_confirmed_edit(
         host_add::refresh_host_list(cx);
         return Ok(());
     }
+    forget_edited_host(&edit.original.address, &address);
     if let Some(home) = &mut home {
         home.meta.insert(
             host.id.clone(),
@@ -197,6 +203,33 @@ fn same_host_details(a: &RemoteHost, b: &RemoteHost) -> bool {
 }
 
 const LOCAL_EDIT_CONFLICT: &str = "That host changed in another window. Reopen Edit to see its current settings.";
+
+fn forget_edited_host(previous: &str, saved: &str) {
+    server::forget_bare_host(previous);
+    if previous != saved {
+        server::forget_bare_host(saved);
+    }
+}
+
+fn host_test_failure_message(e: &anyhow::Error) -> String {
+    control::handshake_failure_detail(e).unwrap_or_else(|| {
+        if let Some(ssh) = e.downcast_ref::<rex_core::ssh::SshError>() {
+            return ssh.to_string();
+        }
+        match control::classify_probe_error(e) {
+            ProbeError::InvalidCertificate(problem) => problem.detail().into(),
+            ProbeError::AuthRequired => "The server denied access. Check your access and test again.".into(),
+            ProbeError::TimedOut => "The server took too long to answer. Check the address and test again.".into(),
+            kind @ (ProbeError::ConnectionRefused
+            | ProbeError::Unreachable
+            | ProbeError::ConnectionLost
+            | ProbeError::Tls) => {
+                format!("{}. Check the address and test again.", kind.label())
+            }
+            _ => "Could not connect to Rex. Check the address and test again.".into(),
+        }
+    })
+}
 
 impl SettingsWindow {
     pub(crate) fn is_editing_host(&self) -> bool {
@@ -451,6 +484,7 @@ impl SettingsWindow {
     }
 
     fn save_host_locally(&mut self, id: &str, name: String, address: String, cx: &mut Context<Self>) {
+        let previous = self.data.remote_hosts.iter().find(|host| host.id == id).map(|host| host.address.clone());
         if !self.data.edit_remote_host_locally(id, name, address, self.host_icon) {
             self.host_error = Some("This host is no longer in the list.".to_owned());
             cx.notify();
@@ -472,6 +506,9 @@ impl SettingsWindow {
         self.host_edit_guard = None;
         self.host_saving = false;
         self.host_error = None;
+        if let Some((previous, saved)) = previous.as_deref().zip(saved) {
+            forget_edited_host(previous, &saved.address);
+        }
         self.refresh_single_host_status(id, cx);
         self.toast("Saved host", cx);
     }
@@ -776,6 +813,7 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
+        server::forget_bare_host(&address);
         self.host_test = HostTest::Testing;
         // The status may become stale while its connection is still unwinding.
         self.host_test_busy = true;
@@ -793,14 +831,17 @@ impl SettingsWindow {
                     "rex-gui-host-test",
                     async |ctl| {
                         let v = rex_core::session::server_version(ctl).await?;
+                        let connected_at = ctl.resolved_address().map(|address| server::canonical_address(&address));
                         if read_status {
                             let status = rex_core::session::server_status(ctl).await?;
                             Ok(HostTest::Running {
                                 listeners: status.listeners,
                                 https: status.tailscale.and_then(|ts| ts.https).and_then(|https| https.url),
+                                connected_at,
                             })
                         } else {
-                            Ok(HostTest::Ok(format!("Connected to Rex {}", v.rex_version)))
+                            let at = connected_at.map_or_else(String::new, |addr| format!(" at {addr}"));
+                            Ok(HostTest::Ok(format!("Connected to Rex {}{at}", v.rex_version)))
                         }
                     },
                 )),
@@ -811,7 +852,7 @@ impl SettingsWindow {
                     c.downcast_ref::<rex_core::ssh::SshError>()
                         .is_some_and(|s| s.problem == rex_core::ssh::SshProblem::UnknownHostKey)
                 });
-                (format!("{e:#}"), untrusted)
+                (host_test_failure_message(&e), untrusted)
             });
             let _ = tx.send(res);
         });
@@ -836,7 +877,7 @@ impl SettingsWindow {
                     Err((_, true)) => HostTest::UntrustedKey(
                         "Couldn't verify. This host's key isn't trusted yet. Review it before connecting.".to_owned(),
                     ),
-                    Err((e, false)) => HostTest::Failed(format!("Couldn't verify: {e}")),
+                    Err((message, false)) => HostTest::Failed(message),
                 };
             });
         })
@@ -856,6 +897,47 @@ mod host_edit_tests {
     use serde_json::json;
 
     #[test]
+    fn host_test_keeps_safe_websocket_refusal_detail() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let reject = async {
+                use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+                #[allow(clippy::result_large_err)]
+                let fail = |_: &Request, _: Response| {
+                    Err(Response::builder().status(404).body(Some("private-fixture-body".to_owned())).unwrap())
+                };
+                let stream = listener.accept().await.unwrap().0;
+                assert!(tokio_tungstenite::accept_hdr_async(stream, fail).await.is_err());
+            };
+            let (connected, ()) = tokio::join!(rex_core::control::Control::connect(&endpoint), reject);
+            let detail = super::host_test_failure_message(&connected.err().unwrap());
+            assert_eq!(detail, "The server refused the WebSocket handshake (HTTP 404).");
+        });
+    }
+
+    #[test]
+    fn local_save_clears_bare_host_choice() {
+        use rex_core::server::{self, Transport, test_support::bare_host_choice};
+        with_saved_remote(module_path!(), "local_save_clears_bare_host_choice", |settings, cx| {
+            settings
+                .update(cx, |sw, _, cx| {
+                    let address = sw.data.remote_hosts[0].address.clone();
+                    let _choice = bare_host_choice(&address, Transport::Http, 7297);
+                    sw.save_host_locally("remote", "Renamed fixture".into(), address.clone(), cx);
+                    assert_eq!(sw.data.remote_hosts[0].name, "Renamed fixture");
+                    assert_eq!(server::resolved_transport(&address), None);
+                    let _changed_choice = bare_host_choice(&address, Transport::Http, 7297);
+                    sw.save_host_locally("remote", "Renamed fixture".into(), "changed.example.test".into(), cx);
+                    assert_eq!(sw.data.remote_hosts[0].address, "changed.example.test");
+                    assert_eq!(server::resolved_transport(&address), None);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
     fn confirmed_edits_reach_the_workspace_after_the_sheet_or_window_is_replaced() {
         const ORIGIN: &str = "home.example.test";
         const ADDRESS: &str = "remote.example.test";
@@ -871,6 +953,8 @@ mod host_edit_tests {
             module_path!(),
             "confirmed_edits_reach_the_workspace_after_the_sheet_or_window_is_replaced",
             move |settings, cx| {
+                use rex_core::server::{self, Transport, test_support::bare_host_choice};
+                let _choice = bare_host_choice(ADDRESS, Transport::Http, 7297);
                 let original = Settings::update_remote_hosts(&Settings::settings_path().unwrap(), |rows| {
                     rows[0].home_key = Some(ORIGIN.into());
                     rows[0].paused = true;
@@ -905,6 +989,7 @@ mod host_edit_tests {
                     reply("Saved"),
                     cx,
                 );
+                assert_eq!(server::resolved_transport(ADDRESS), None);
                 let (second_edit, second_form) = settings
                     .update(cx, |sw, window, cx| {
                         assert!(sw.is_editing_host());

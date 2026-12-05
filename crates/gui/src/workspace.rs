@@ -1615,6 +1615,8 @@ impl Workspace {
         self.attention.attached();
         self.pump_events(events, cx);
         let installed = self.apply_view(view);
+        let fallback = self.installed_control().and_then(Control::resolved_fallback);
+        self.show_bare_http_notice(fallback, cx);
         if let Some(w) = self
             .displayed
             .snapshot()

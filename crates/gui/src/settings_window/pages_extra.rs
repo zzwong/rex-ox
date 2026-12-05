@@ -33,6 +33,20 @@ use crate::{
     workspace::write_explicit_clipboard,
 };
 
+fn host_caption<T: ParentElement>(element: T, _idx: usize, _fallback: bool, text: SharedString) -> T {
+    #[cfg(test)]
+    let element = {
+        use gpui_kit::base::ElementExt as _;
+        let text = text.clone();
+        element.on_prepaint(move |bounds, _, cx| {
+            if let Some(captions) = cx.try_global::<host_caption_tests::PaintedCaptions>() {
+                captions.record(_idx, _fallback, &text, bounds);
+            }
+        })
+    };
+    element.child(text)
+}
+
 /// A key as a key-cap: the shape the Mac page draws a recorded key in.
 fn key_chip(label: &str, theme: &Theme) -> Div {
     div()
@@ -1778,6 +1792,10 @@ impl SettingsWindow {
             _ => None,
         };
         let (badge_label, badge_tone) = status.badge();
+        let resolved = model::host_resolution_caption(&host.address);
+        let address_caption =
+            refusal.map_or_else(|| model::host_row_caption(&host.address), |why| why.message().into());
+        let failure = status.failure_detail().map(str::to_owned);
         let origin_badge = match self.host_origin(host) {
             model::HostOrigin::InitLua => Some("init.lua"),
             model::HostOrigin::Shared => Some("Home"),
@@ -1922,7 +1940,7 @@ impl SettingsWindow {
                     // Cut at the end: an address leads with its host, and
                     // what trails it, a tailnet's suffix or a socket's path,
                     // tells hosts apart least.
-                    .child(
+                    .child(host_caption(
                         div()
                             .id(SharedString::from(format!("rh-address-{idx}")))
                             .truncate()
@@ -1931,12 +1949,19 @@ impl SettingsWindow {
                             // A tooltip over an open menu would hide its rows.
                             .when(self.host_menu.is_none() && refusal.is_none(), |d| {
                                 d.tooltip(kit::text_tooltip(host.address.clone().into(), theme))
-                            })
-                            .child(
-                                refusal
-                                    .map_or_else(|| model::host_row_caption(&host.address), |why| why.message().into()),
-                            ),
-                    )
+                            }),
+                        idx,
+                        false,
+                        address_caption.into(),
+                    ))
+                    .children(resolved.map(|caption| {
+                        host_caption(
+                            div().text_size(px(12.0)).text_color(color(theme.muted)),
+                            idx,
+                            true,
+                            caption.into(),
+                        )
+                    }))
                     .child(
                         div()
                             .mt(px(4.0))
@@ -1955,6 +1980,9 @@ impl SettingsWindow {
                             )
                             .children(inline),
                     )
+                    .children(failure.map(|message| {
+                        div().mt(px(4.0)).text_size(px(12.0)).text_color(color(theme.muted)).child(message)
+                    }))
                     .when(refusal.is_none(), |row| {
                         row.child(div().mt(px(4.0)).child(self.render_script_questions_toggle(
                             format!("rh-script-questions-{idx}").into(),
@@ -2128,7 +2156,10 @@ impl SettingsWindow {
         let edit_conflict = self.host_edit_conflict();
         let status = match (&self.host_error, &self.host_test) {
             (Some(error), _) => Some((error.clone(), color(theme.danger))),
-            (None, HostTest::Idle | HostTest::Running { .. }) => None,
+            (None, HostTest::Idle) => None,
+            (None, HostTest::Running { connected_at, .. }) => {
+                connected_at.as_ref().map(|addr| (format!("Connected at {addr}"), color(theme.muted)))
+            }
             (None, HostTest::Testing) => Some(("Testing…".to_owned(), color(theme.muted))),
             (None, HostTest::Ok(text)) => Some((text.clone(), color(theme.muted))),
             (None, HostTest::Failed(text)) if matches!(&self.key_review, KeyReview::Failed(error) if error == text) => {
@@ -2141,7 +2172,7 @@ impl SettingsWindow {
             (None, HostTest::UntrustedKey(_)) => None,
         };
         let verified = match (&self.host_error, &self.host_test) {
-            (None, HostTest::Running { listeners, https }) => {
+            (None, HostTest::Running { listeners, https, .. }) => {
                 Some(super::host_discovery::render_verified_host(listeners, https.as_deref(), theme))
             }
             _ => None,
@@ -2184,7 +2215,14 @@ impl SettingsWindow {
                     .overflow_y_scroll()
                     .track_scroll(&self.host_discovery.fields_scroll)
             })
-            .child(labeled_field("Address", "host-address-box", 240.0, &self.host_address_input, theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(labeled_field("Address", "host-address-box", 240.0, &self.host_address_input, theme))
+                    .child(hint(model::BARE_HOST_HELP)),
+            )
             .child(crate::bounds::watching(
                 labeled_field("Name", "host-name-box", 240.0, &self.host_name_input, theme),
                 "host-name-box",
@@ -2925,6 +2963,9 @@ fn labeled_field(
         .child(div().text_size(px(12.5)).text_color(color(theme.text)).child(label))
         .child(text_field_box(id, label, width, input, theme))
 }
+
+#[cfg(test)]
+mod host_caption_tests;
 
 #[cfg(test)]
 mod shortcut_note_tests {

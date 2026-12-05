@@ -638,6 +638,9 @@ pub(super) mod tests {
     ) {
         with_test_workspace_then(module_path!(), name, true, move |ws, cx| {
             crate::tailnet::TEST_LIST.set(Some(fixture()));
+            let choice = (address == "127.0.0.1").then(|| {
+                rex_core::server::test_support::bare_host_choice(address, rex_core::server::Transport::Http, 7297)
+            });
             let (endpoint, finish_peer) = test_peer();
             cx.set_global(HostTestFixture { address, endpoint });
             std::thread::sleep(connect_delay);
@@ -670,6 +673,7 @@ pub(super) mod tests {
             move |cx| {
                 settings_window(cx).update(cx, check).unwrap();
                 assert_eq!(finish_peer(), ["server.version", "server.status"]);
+                drop(choice);
             }
         });
     }
@@ -700,6 +704,20 @@ pub(super) mod tests {
             |sw, _, _| {
                 let HostTest::Running { listeners, .. } = &sw.host_test else { panic!("expected Running Rex") };
                 assert_eq!(listeners[0].addresses, ["127.0.0.1:1234"]);
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn testing_a_bare_host_clears_its_choice() {
+        with_tested_peer(
+            "testing_a_bare_host_clears_its_choice",
+            "127.0.0.1",
+            false,
+            std::time::Duration::ZERO,
+            |sw, _, _| {
+                assert!(matches!(sw.host_test, HostTest::Running { .. }));
+                assert_eq!(rex_core::server::resolved_transport("127.0.0.1"), None);
             },
         );
     }

@@ -1,4 +1,4 @@
-use std::{process::Output, time::Duration};
+use std::{fs, path::PathBuf, process::Output, time::Duration};
 
 use futures_util::StreamExt;
 use rex_core::control::test_support::SHORT_REPLY_DEADLINE_ENDPOINT;
@@ -15,6 +15,28 @@ fn cli(endpoint: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rex-tui"));
     cmd.args(["-S", endpoint]).env_remove("REX_OX_API_REVISION").kill_on_drop(true);
     cmd
+}
+
+struct BareHostTestBinary(PathBuf);
+
+impl BareHostTestBinary {
+    fn pin() -> Self {
+        let binary = PathBuf::from(env!("CARGO_BIN_EXE_rex-tui"));
+        let pinned = binary.with_file_name(format!("rex-tui-bare-host-fixture-{}", std::process::id()));
+        fs::hard_link(binary, &pinned).unwrap();
+        let fixture = Self(pinned);
+        // A concurrent stock build can replace Cargo's binary without the
+        // port guard. Verify the inode we will execute, not the mutable path.
+        let marker = rex_core::server::test_support::BARE_HOST_TEST_PORTS.as_bytes();
+        assert!(fs::read(&fixture.0).unwrap().windows(marker.len()).any(|window| window == marker));
+        fixture
+    }
+}
+
+impl Drop for BareHostTestBinary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn short_deadline_cli(endpoint: &str) -> Command {
@@ -85,6 +107,38 @@ fn assert_failure(output: &Output, code: i32, message: &str) {
     assert_eq!(output.status.code(), Some(code), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains(message), "{output:?}");
+}
+
+#[tokio::test]
+async fn bare_host_connection_failure_is_printed_verbatim_for_ls_and_attach() {
+    use rex_core::server::test_support::BARE_HOST_TEST_PORTS;
+    use tokio::net::TcpSocket;
+
+    // Reserve three closed ports until both child processes exit, without
+    // giving either child a way to dial the machine's default ports.
+    let closed = std::array::from_fn::<_, 3, _>(|_| {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        socket
+    });
+    let [first, second, http] = closed.each_ref().map(|socket| socket.local_addr().unwrap().port());
+    let fixture = BareHostTestBinary::pin();
+    for args in [vec!["ls"], vec!["attach", "work"]] {
+        let mut command = Command::new(&fixture.0);
+        command
+            .args(["-S", "127.0.0.1"])
+            .args(args)
+            .env(BARE_HOST_TEST_PORTS, format!("{first},{second},{http}"))
+            .env_remove("REX_OX_API_REVISION")
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.unwrap().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(
+            output.stderr,
+            b"127.0.0.1 did not answer over HTTPS on port 443 or 7297, or over HTTP on port 7297.\n"
+        );
+    }
 }
 
 #[tokio::test]

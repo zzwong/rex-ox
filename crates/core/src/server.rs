@@ -2,7 +2,14 @@
 //!
 //! A local server listens on a Unix socket. A remote one is reached over
 //! HTTPS, such as the address built-in Tailscale gives it,
-//! `https://rex.example.test`, or over SSH (see [`crate::ssh`]).
+//! `https://rex.example.test`, or over SSH (see [`crate::ssh`]). A host
+//! without a scheme or port tries HTTPS on 443, then HTTPS on 7297, then
+//! plain HTTP on 7297. Plain HTTP requires both socket addresses to be
+//! loopback or both to be in Tailscale ranges, excluding 4via6. The range
+//! check does not verify the route. Rex does not encrypt plain HTTP.
+//! Reconnects and data streams keep the chosen scheme and port. HTTPS
+//! resolves the name again; plain HTTP keeps the original socket address.
+//! New connections reuse the remembered choice until it is forgotten.
 
 use std::{net::Ipv6Addr, os::fd::AsRawFd, path::PathBuf, time::Duration};
 
@@ -16,7 +23,10 @@ use tokio_tungstenite::{
     tungstenite::{self, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig},
 };
 
+mod bare_host;
 mod terminal_read;
+
+pub(crate) use bare_host::probe_error as bare_host_probe_error;
 
 /// Covers the TCP connect, the TLS handshake and the HTTP upgrade, so an
 /// unreachable host fails instead of hanging the client.
@@ -138,7 +148,7 @@ pub(crate) fn refuse_query_or_fragment(address: &str) -> Result<()> {
 
 impl Target {
     /// Accepts the forms `rex -S` does for an address: a socket path,
-    /// `unix://PATH`, a URL, or a bare `HOST[:PORT]`, which means HTTPS.
+    /// `unix://PATH`, a URL, or `HOST[:PORT]`, whose default scheme is HTTPS.
     pub(crate) fn parse(s: &str) -> Result<Self> {
         if let Some(path) = s.strip_prefix("unix://") {
             return Ok(Self::Unix(path.to_owned()));
@@ -221,6 +231,43 @@ pub fn transport(address: &str) -> Option<Transport> {
     }
 }
 
+/// Where a bare host last completed a WebSocket upgrade in this process.
+pub fn resolved_address(address: &str) -> Option<String> {
+    bare_host::address(address)
+}
+
+/// The chosen transport for a bare host, if it has completed an upgrade.
+pub fn resolved_transport(address: &str) -> Option<Transport> {
+    bare_host::transport(address)
+}
+
+/// Leave room for a first bare-host search when timing an optional read or observer.
+pub fn with_bare_host_probe_time(address: &str, budget: Duration) -> Duration {
+    if bare_host::unresolved(address) { budget.saturating_add(CONNECT_TIMEOUT) } else { budget }
+}
+
+/// The non-default transport a bare host selected on port 7297.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BareHostFallback {
+    Https,
+    Http { loopback: bool },
+}
+
+/// `None` for HTTPS on port 443, explicit addresses, or hosts not yet resolved.
+pub fn resolved_fallback(address: &str) -> Option<BareHostFallback> {
+    bare_host::fallback(address)
+}
+
+/// Forget the candidate for new connections. Existing attachments keep their peer.
+pub fn forget_bare_host(address: &str) {
+    bare_host::forget(address);
+}
+
+/// A user-facing description of a failed bare-host search or HTTP policy check.
+pub fn bare_host_failure(err: &anyhow::Error) -> Option<String> {
+    bare_host::failure_message(err)
+}
+
 /// The host in a remote Rex address, without its scheme, user, port or socket path.
 /// This compares machine names without treating different endpoints as the same server.
 pub fn host_part(address: &str) -> Option<String> {
@@ -253,13 +300,16 @@ pub fn permission_endpoint(raw: &str) -> Option<String> {
     }
 }
 
+fn host_with_brackets(host: &str) -> String {
+    if host.contains(':') { format!("[{host}]") } else { host.to_owned() }
+}
+
 fn canonical_target(target: Target) -> String {
     match target {
         Target::Unix(path) => path,
         Target::Net { tls, host, port } => {
             let scheme = if tls { "https" } else { "http" };
-            let host = host.to_ascii_lowercase();
-            let host = if host.contains(':') { format!("[{host}]") } else { host };
+            let host = host_with_brackets(&host.to_ascii_lowercase());
             if port == if tls { 443 } else { 80 } {
                 format!("{scheme}://{host}")
             } else {
@@ -340,6 +390,7 @@ pub struct LocalSocket {
 
 #[derive(Default)]
 pub(crate) struct WsPeer {
+    pub bare_choice: Option<BareChoice>,
     pub ssh_forward: Option<PathBuf>,
     pub local_pid: Option<u32>,
     pub local_socket: Option<LocalSocket>,
@@ -363,53 +414,77 @@ fn local_socket_identity(stream: &UnixStream) -> Option<LocalSocket> {
 }
 
 pub async fn open_ws(server: &str, path: &str, subprotocol: &str) -> Result<Ws> {
-    Ok(open_ws_with_peer(server, path, subprotocol).await?.0)
+    Ok(Endpoint::new(server).open(path, subprotocol).await?.0)
 }
 
 /// Like `open_ws`, refusing any frame or message from the server longer
 /// than `max_message` before it is buffered.
 pub async fn open_ws_limited(server: &str, path: &str, subprotocol: &str, max_message: usize) -> Result<Ws> {
-    let config = WebSocketConfig::default().max_message_size(Some(max_message)).max_frame_size(Some(max_message));
-    Ok(open_ws_configured(server, path, subprotocol, Some(config), false).await?.0)
+    Endpoint::new(server).open_limited(path, subprotocol, max_message).await
 }
 
-pub(crate) async fn open_terminal_ws(server: &str) -> Result<Ws> {
-    // Use a small codec reservation because the transport reads ahead during bursts.
-    let config = WebSocketConfig::default().read_buffer_size(4096);
-    Ok(open_ws_configured(server, "/api/data", crate::data::TERMINAL_SUBPROTOCOL, Some(config), true).await?.0)
+/// Keep the saved address for TLS and the HTTP Host header, even when a
+/// ticket or reconnect token requires dialing the original socket peer.
+#[derive(Clone, Copy)]
+pub(crate) struct Endpoint<'a> {
+    pub address: &'a str,
+    pub bare_choice: Option<BareChoice>,
 }
 
-pub(crate) async fn open_ws_with_peer(server: &str, path: &str, subprotocol: &str) -> Result<(Ws, WsPeer)> {
-    open_ws_configured(server, path, subprotocol, None, false).await
+pub(crate) use bare_host::Choice as BareChoice;
+
+impl<'a> Endpoint<'a> {
+    pub fn new(address: &'a str) -> Self {
+        Self { address, bare_choice: None }
+    }
+
+    pub async fn open(self, path: &str, subprotocol: &str) -> Result<(Ws, WsPeer)> {
+        open_ws_configured(self, path, subprotocol, None, false).await
+    }
+
+    pub async fn open_limited(self, path: &str, subprotocol: &str, max_message: usize) -> Result<Ws> {
+        let config = WebSocketConfig::default().max_message_size(Some(max_message)).max_frame_size(Some(max_message));
+        Ok(open_ws_configured(self, path, subprotocol, Some(config), false).await?.0)
+    }
+
+    pub async fn open_terminal(self) -> Result<Ws> {
+        // Use a small codec reservation because the transport reads ahead during bursts.
+        let config = WebSocketConfig::default().read_buffer_size(4096);
+        Ok(open_ws_configured(self, "/api/data", crate::data::TERMINAL_SUBPROTOCOL, Some(config), true).await?.0)
+    }
 }
 
 async fn open_ws_configured(
-    server: &str,
+    endpoint: Endpoint<'_>,
     path: &str,
     subprotocol: &str,
     config: Option<WebSocketConfig>,
     terminal_read_ahead: bool,
 ) -> Result<(Ws, WsPeer)> {
-    let server = server.trim();
+    let server = endpoint.address.trim();
     let target = Target::parse(server)?;
+    let options = WireOptions { path, subprotocol, config, terminal_read_ahead };
+    if let Some(host) = bare_host::host(server, &target) {
+        let (ws, choice) = bare_host::open(host, &target, &options, endpoint.bare_choice).await?;
+        return Ok((ws, WsPeer { bare_choice: Some(choice), ..WsPeer::default() }));
+    }
     // Logging in over SSH and setting up its forward come first.
     let limit =
         if matches!(target, Target::Ssh(_)) { CONNECT_TIMEOUT + crate::ssh::SETUP_TIMEOUT } else { CONNECT_TIMEOUT };
-    tokio::time::timeout(limit, connect(&target, server, path, subprotocol, config, terminal_read_ahead))
-        .await
-        .map_err(|_| {
-            anyhow!(ConnectTimeout { message: format!("{}: no answer within {}s", target.label(), limit.as_secs()) })
-        })?
+    tokio::time::timeout(limit, connect(&target, server, &options)).await.map_err(|_| {
+        anyhow!(ConnectTimeout { message: format!("{}: no answer within {}s", target.label(), limit.as_secs()) })
+    })?
 }
 
-async fn connect(
-    target: &Target,
-    server: &str,
-    path: &str,
-    subprotocol: &str,
+struct WireOptions<'a> {
+    path: &'a str,
+    subprotocol: &'a str,
     config: Option<WebSocketConfig>,
     terminal_read_ahead: bool,
-) -> Result<(Ws, WsPeer)> {
+}
+
+async fn connect(target: &Target, server: &str, options: &WireOptions<'_>) -> Result<(Ws, WsPeer)> {
+    let path = options.path;
     let mut peer = WsPeer::default();
     let (io, url): (Box<dyn Io>, String) = match target {
         Target::Ssh(t) => {
@@ -430,20 +505,36 @@ async fn connect(
             (Box::new(s), format!("ws://localhost{path}"))
         }
         Target::Net { tls, host, port } => {
-            let s = TcpStream::connect((host.as_str(), *port))
-                .await
-                .with_context(|| format!("connect {}", target.label()))?;
-            // Keystrokes go out one small message at a time.
-            s.set_nodelay(true)?;
-            let host = if host.contains(':') { format!("[{host}]") } else { host.clone() };
-            (Box::new(s), format!("{}://{host}:{port}{path}", if *tls { "wss" } else { "ws" }))
+            let s = dial_tcp(host, *tls, *port).await.with_context(|| format!("connect {}", target.label()))?;
+            (Box::new(s), network_url(*tls, host, *port, path))
         }
     };
+    Ok((upgrade(target, &target.label(), io, url, options).await?, peer))
+}
+
+async fn dial_tcp(host: &str, _tls: bool, port: u16) -> std::io::Result<TcpStream> {
+    #[cfg(any(test, feature = "test-support"))]
+    let port = test_ports::dial_port(host, _tls, port)?;
+    connect_tcp_stream((host, port)).await
+}
+
+async fn connect_tcp_stream(address: impl tokio::net::ToSocketAddrs) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(address).await?;
+    // Keystrokes go out one small message at a time.
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+fn network_url(tls: bool, host: &str, port: u16, path: &str) -> String {
+    format!("{}://{}:{port}{path}", if tls { "wss" } else { "ws" }, host_with_brackets(host))
+}
+
+async fn upgrade(target: &Target, label: &str, io: Box<dyn Io>, url: String, options: &WireOptions<'_>) -> Result<Ws> {
     let mut req = url.into_client_request()?;
-    req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(subprotocol)?);
-    let io = if terminal_read_ahead { Box::new(terminal_read::TerminalRead::new(io)) } else { io };
-    match client_async_tls_with_config(req, io, config, None).await {
-        Ok((ws, _)) => Ok((ws, peer)),
+    req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(options.subprotocol)?);
+    let io = if options.terminal_read_ahead { Box::new(terminal_read::TerminalRead::new(io)) } else { io };
+    match client_async_tls_with_config(req, io, options.config, None).await {
+        Ok((ws, _)) => Ok(ws),
         Err(tungstenite::Error::Http(resp)) => {
             let status = resp.status().as_u16();
             let body = resp.body().as_deref().map(String::from_utf8_lossy).unwrap_or_default();
@@ -453,13 +544,19 @@ async fn connect(
                 .unwrap_or_else(|| body.trim().to_owned());
             Err(anyhow!(HttpRefusal {
                 status,
-                message: format!("{} refused the connection ({}): {reason}", target.label(), resp.status()),
+                message: format!("{label} refused the connection ({}): {reason}", resp.status()),
             }))
         }
         Err(e) if let Target::Ssh(t) = target => Err(crate::ssh::no_server(t, anyhow!(e))),
-        Err(e) => Err(anyhow!(e).context(format!("connect {}", target.label()))),
+        Err(e) => Err(anyhow!(e).context(format!("connect {label}"))),
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_ports;
+
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {

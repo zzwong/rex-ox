@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use gpui_kit::{App, Context};
+use rex_core::control::{OneShotError, ProbeError};
 
 use super::{Modal, SettingsWindow, model, publish_home_list_read, publish_host_settings};
 use crate::{
@@ -71,20 +72,26 @@ impl SettingsWindow {
         }
 
         // Reading these roots while rendering tracks their notifications.
-        let attached = workspace_windows(cx)
+        let (attached, detail) = workspace_windows(cx)
             .iter()
             .filter_map(|handle| handle.read(cx).ok())
             .filter(|ws| rex_core::server::same_server(ws.endpoint(), &host.address))
             .map(|ws| {
                 let current = ws.installed_control().is_some_and(|ctl| ws.current_control(ctl.connection()));
-                AttachedStatus::from_link(ws.status(), current)
+                let detail = match ws.status() {
+                    Link::StartupFailed(failure) => failure.bare_host_detail(),
+                    _ => None,
+                };
+                (AttachedStatus::from_link(ws.status(), current), detail)
             })
-            .max()?;
+            .max_by_key(|(status, detail)| (*status, detail.is_some()))?;
         Some(match attached {
             AttachedStatus::Connected => RemoteHostStatus::Connected,
             AttachedStatus::Reconnecting => RemoteHostStatus::Reconnecting,
             AttachedStatus::Connecting => RemoteHostStatus::Connecting,
-            AttachedStatus::Offline => RemoteHostStatus::Unavailable,
+            AttachedStatus::Offline => detail.map_or(RemoteHostStatus::Unavailable, |message| {
+                RemoteHostStatus::BareHostOffline { message: message.to_owned(), can_retry: false }
+            }),
             AttachedStatus::Disconnected => RemoteHostStatus::Disconnected,
             AttachedStatus::Paused => RemoteHostStatus::Paused,
         })
@@ -121,11 +128,11 @@ impl SettingsWindow {
         rt: Option<tokio::runtime::Handle>,
         address: String,
         label: Option<String>,
-    ) -> futures::channel::oneshot::Receiver<Result<usize, rex_core::control::ProbeError>> {
+    ) -> futures::channel::oneshot::Receiver<Result<usize, OneShotError>> {
         let (tx, rx) = futures::channel::oneshot::channel();
         if let Some(rt) = rt {
             rt.spawn(async move {
-                let res = rex_core::session::probe_sessions(
+                let res = rex_core::session::probe_sessions_detailed(
                     &address,
                     "rex-gui",
                     label.as_deref(),
@@ -140,7 +147,7 @@ impl SettingsWindow {
         std::thread::spawn(move || {
             let res = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt.block_on(async move {
-                    let out = rex_core::session::probe_sessions(
+                    let out = rex_core::session::probe_sessions_detailed(
                         &address,
                         "rex-gui",
                         label.as_deref(),
@@ -153,7 +160,7 @@ impl SettingsWindow {
                     }
                     out
                 }),
-                Err(_) => Err(rex_core::control::ProbeError::Unavailable),
+                Err(_) => Err(OneShotError::Probe(ProbeError::Unavailable)),
             };
             let _ = tx.send(res);
         });
@@ -363,7 +370,7 @@ impl SettingsWindow {
         let rt = workspace_windows(cx).into_iter().next().and_then(|w| w.read(cx).ok()).map(|ws| ws.rt.clone());
         let rx = Self::spawn_probe_host(rt, address.clone(), label);
         cx.spawn(async move |this, cx| {
-            let res = rx.await.unwrap_or(Err(rex_core::control::ProbeError::Unavailable));
+            let res = rx.await.unwrap_or(Err(OneShotError::Probe(ProbeError::Unavailable)));
             let _ = this.update(cx, |sw, cx| {
                 let Some(current) = sw.data.remote_hosts.iter().find(|h| h.id == id).cloned() else {
                     if address.starts_with("ssh://") {
@@ -381,7 +388,10 @@ impl SettingsWindow {
                 sw.host_probe_ids.remove(&id);
                 let status = match res {
                     Ok(sessions) => model::RemoteHostStatus::Ready { sessions },
-                    Err(err) => model::RemoteHostStatus::Offline(err.label().to_owned()),
+                    Err(OneShotError::BareHost { message, .. }) => {
+                        model::RemoteHostStatus::BareHostOffline { message, can_retry: true }
+                    }
+                    Err(err) => model::RemoteHostStatus::Offline(err.into_probe_error().label().to_owned()),
                 };
                 sw.host_statuses.insert(id, status);
                 cx.notify();

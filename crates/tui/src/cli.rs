@@ -116,20 +116,23 @@ pub async fn run(args: &[String]) -> ExitCode {
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) if json_output => {
-            eprintln!("Error: {error}");
-            ExitCode::FAILURE
-        }
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            if let Some(message) = server::bare_host_failure(&error) {
+                eprintln!("{message}");
+            } else if json_output {
+                eprintln!("Error: {error}");
+            } else {
+                eprintln!("Error: {error:?}");
+            }
             ExitCode::FAILURE
         }
     }
 }
 
 async fn list_json(endpoint: &str) -> Result<()> {
-    let (ctl, _events) =
-        Control::connect_as(endpoint, "rex-tui").await.map_err(|_| anyhow!("Could not connect to Rex"))?;
+    let (ctl, _events) = Control::connect_as(endpoint, "rex-tui").await.map_err(|err| {
+        if server::bare_host_failure(&err).is_some() { err } else { anyhow!("Could not connect to Rex") }
+    })?;
     let sessions = session::checked_list_sessions_on_connection(&ctl, ctl.connection())
         .await
         .map_err(|_| anyhow!("Could not list sessions"))?;
