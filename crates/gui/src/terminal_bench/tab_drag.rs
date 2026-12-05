@@ -2,9 +2,18 @@
 
 use std::{cell::RefCell, io::Write};
 
-use gpui_kit::{MouseButton, Pixels, Point, Window};
+use gpui_kit::{
+    Context, DispatchPhase, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Window, canvas, prelude::*, px,
+};
 use serde_json::json;
 
+use crate::{
+    drag_resize::{FloatHeaderRelease, float_header_release},
+    workspace::{Drag, Workspace},
+};
+
+const FLOAT_HEADER: &str = "press-float-header";
 const LIMIT: u32 = 4096;
 
 #[derive(Clone, Copy)]
@@ -17,6 +26,7 @@ struct Sample {
     scale: f32,
     outside: bool,
     button: Option<MouseButton>,
+    float_release: Option<&'static str>,
 }
 
 impl Sample {
@@ -31,6 +41,7 @@ impl Sample {
             scale: window.scale_factor(),
             outside: !crate::chrome::visible_frame(window).contains(&position),
             button,
+            float_release: None,
         }
     }
 }
@@ -39,6 +50,7 @@ struct Press {
     source: u64,
     last: Sample,
     down: bool,
+    float_header: bool,
 }
 
 #[derive(Default)]
@@ -74,13 +86,53 @@ impl Trace {
             "scale": sample.scale,
             "outside": sample.outside,
             "button": sample.button.map(|button| format!("{button:?}")),
+            "float_release": sample.float_release,
         });
         // A closed evidence stream must not interfere with input dispatch.
         let _ = writeln!(std::io::stderr().lock(), "tab-drag {entry}");
     }
 }
 
-pub(crate) fn new_left_down() {
+pub(crate) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let workspace = cx.entity().downgrade();
+    // Observe input before a stage capture can consume a release. Cancelled
+    // gestures still need a raw sample if the platform sends a later release.
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(|ev: &MouseDownEvent, phase, _, _| {
+                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                    new_left_down();
+                }
+            });
+            window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture {
+                    motion(window, ev.position, ev.pressed_button);
+                }
+            });
+            let workspace = workspace.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                    release(window, ev.position, || {
+                        workspace.upgrade().and_then(|ws| decide(ws.read(cx), window, ev.position))
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size(px(0.0))
+}
+
+fn decide(workspace: &Workspace, window: &Window, position: Point<Pixels>) -> Option<FloatHeaderRelease> {
+    let Some(Drag::Float { capture, .. }) = &workspace.drag else { return None };
+    if !workspace.geometry_capture_is_current(capture) {
+        return None;
+    }
+    float_header_release(capture.gesture(), position, crate::chrome::visible_frame(window))
+}
+
+fn new_left_down() {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace
             && let Some(press) = trace.press.take().filter(|p| p.down)
@@ -95,13 +147,18 @@ pub(crate) fn press(window: &Window, position: Point<Pixels>, lane: &'static str
         let trace = trace.as_mut()?;
         let sample = Sample::new(window, position, Some(MouseButton::Left));
         trace.gesture += 1;
-        trace.press = Some(Press { source: sample.surface, last: sample, down: true });
+        trace.press =
+            Some(Press { source: sample.surface, last: sample, down: true, float_header: lane == FLOAT_HEADER });
         trace.emit(lane, sample);
         Some(trace.gesture)
     })
 }
 
-pub(crate) fn motion(window: &Window, position: Point<Pixels>, button: Option<MouseButton>) {
+pub(crate) fn press_float_header(window: &Window, position: Point<Pixels>) {
+    press(window, position, FLOAT_HEADER);
+}
+
+fn motion(window: &Window, position: Point<Pixels>, button: Option<MouseButton>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         let Some(press) = trace.press.as_mut().filter(|press| press.down) else { return };
@@ -113,15 +170,22 @@ pub(crate) fn motion(window: &Window, position: Point<Pixels>, button: Option<Mo
     });
 }
 
-pub(crate) fn release(window: &Window, position: Point<Pixels>) {
+fn release(window: &Window, position: Point<Pixels>, decide: impl FnOnce() -> Option<FloatHeaderRelease>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         let Some(press) = trace.press.as_mut() else { return };
-        let sample = Sample::new(window, position, Some(MouseButton::Left));
-        press.down = false;
+        let mut sample = Sample::new(window, position, Some(MouseButton::Left));
         if sample.surface == press.source {
+            if press.float_header && press.down {
+                sample.float_release = Some(match decide() {
+                    Some(FloatHeaderRelease::Inside) => "inside",
+                    Some(FloatHeaderRelease::Outside) => "outside",
+                    None => "ignored",
+                });
+            }
             press.last = sample;
         }
+        press.down = false;
         trace.emit("release", sample);
     });
 }

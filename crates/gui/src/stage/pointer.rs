@@ -760,6 +760,10 @@ impl Workspace {
                     let block = block.or_else(|| f.blocks.first().cloned());
                     let animation_target = (!resize_enabled).then_some(f.bounds);
                     let start = float_drag_start(f.wire_bounds, f_b, capture.area, animation_target);
+                    #[cfg(feature = "terminal-bench")]
+                    if action == FloatDrag::Move && on_header.is_some() {
+                        crate::terminal_bench::tab_drag::press_float_header(window, ev.position);
+                    }
                     self.drag = Some(Drag::Float { start, action, capture });
                     if let Some(b) = block {
                         self.focus_pane(&b, cx);

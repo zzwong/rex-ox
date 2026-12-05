@@ -26,6 +26,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
 | `tab_drag_out.py` | window-local tab drag events and request comparison on X11 and Wayland |
+| `float_drag_out.py` | window-local float-header drag events, server bounds and PTY input on X11 and Wayland |
 | `presenter_window.py` | presenter window lifetime and one-window resource comparison on X11 and native Wayland |
 | `down`, `check` | stop everything; list anything still running |
 
@@ -1106,6 +1107,27 @@ one late release; none of the four on X11 delivered a source release.
 Neither sequence moved a tab. Bare Xvfb has no window manager, so the
 managed-window runs are Wayland only. These display labs don't qualify
 physical devices or other compositors.
+
+## Trace float-header drags past the window edge
+
+Use the same `terminal-bench` build and private lab setup as for tab drags:
+
+```sh
+tools/lab/float_drag_out.py float-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24
+```
+
+Repeat on native Wayland with `--backend gnome`, and on both backends with
+stable 1.0.1 at `--revision 30` without the cap. `--window-state maximized`
+is GNOME-only. `--clip` is X11-only and requires `--shots` and the `return`
+case (included by default). Use `--split` for a split float or repeat
+`--case` to select individual gestures.
+
+This driver checks the release event's own window-local position, not the
+last motion. A second client reads the layer bounds, and the driver counts
+layer resizes and checks the PTY's grid and input. An outside release still
+moves the card as before; it does not open a window. The Escape control
+reports a failure if the capture stays live or Escape reaches the PTY.
 
 ## Check Compose after closing a tab menu
 

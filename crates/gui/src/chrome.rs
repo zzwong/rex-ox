@@ -17,6 +17,8 @@ pub use badges::{activity_badge, pie_svg, progress_pie};
 pub(crate) use badges::{tab_shortcut_badge, tab_title_width};
 use connection_stage::HostAway;
 pub use find_bar::{FIND_BAR_H, FIND_INSET};
+#[cfg(test)]
+pub(crate) use frame::inset_frame;
 pub(crate) use frame::visible_frame;
 pub(crate) use frame::{ButtonGroup, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
@@ -350,7 +352,10 @@ impl Render for Workspace {
             .bg(alpha(interface.chrome, opacity))
             .text_color(color(interface.text))
             .font_family(".SystemUIFont")
-            .text_size(px(13.0))
+            .text_size(px(13.0));
+        #[cfg(feature = "terminal-bench")]
+        let root = root.child(crate::terminal_bench::tab_drag::input(cx));
+        let root = root
             .child(title_strip::window_drag_input(cx))
             .child(self.pane_drop_geometry_start())
             .map(|d| if below { d.child(body).child(bar) } else { d.child(bar).child(body) });

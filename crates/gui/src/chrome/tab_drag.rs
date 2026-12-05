@@ -726,16 +726,10 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
                         ws.tab_reorder.forget_drag();
                         ws.tab_reorder.suppress_click = false;
                     });
-                    #[cfg(feature = "terminal-bench")]
-                    trace::new_left_down();
                 }
             });
             let moved = this.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                #[cfg(feature = "terminal-bench")]
-                if phase == DispatchPhase::Capture {
-                    trace::motion(window, ev.position, ev.pressed_button);
-                }
                 if phase == DispatchPhase::Capture
                     && let Some(ws) = moved.upgrade()
                     && ws.read(cx).tab_reorder.drag.is_some()
@@ -755,11 +749,6 @@ pub(super) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
             });
             let released = this.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                // The release can arrive even after Escape or deactivation cleared the reorder.
-                #[cfg(feature = "terminal-bench")]
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    trace::release(window, ev.position);
-                }
                 if phase == DispatchPhase::Capture
                     && ev.button == MouseButton::Left
                     && let Some(ws) = released.upgrade()

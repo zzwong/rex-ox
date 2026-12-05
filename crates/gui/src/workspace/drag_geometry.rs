@@ -21,6 +21,13 @@ pub(crate) struct GeometryCapture {
     pub other_button_released: bool,
 }
 
+#[cfg(feature = "terminal-bench")]
+impl GeometryCapture {
+    pub(crate) fn gesture(&self) -> &Gesture {
+        &self.gesture
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) struct StageFrame(Bounds<Pixels>, Size<Pixels>, f32);
 

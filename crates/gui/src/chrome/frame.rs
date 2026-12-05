@@ -200,7 +200,7 @@ pub(crate) fn visible_frame(window: &Window) -> Bounds<Pixels> {
     inset_frame(window.viewport_size(), client_frame_insets(window.window_decorations()))
 }
 
-pub(super) fn inset_frame(vp: Size<Pixels>, insets: Edges<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn inset_frame(vp: Size<Pixels>, insets: Edges<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: point(insets.left, insets.top),
         size: size(

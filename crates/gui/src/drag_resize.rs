@@ -38,6 +38,31 @@ impl PartialEq for Gesture {
 
 impl Eq for Gesture {}
 
+#[cfg(any(test, feature = "terminal-bench"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FloatHeaderRelease {
+    Inside,
+    Outside,
+}
+
+#[cfg(any(test, feature = "terminal-bench"))]
+pub(crate) fn float_header_release(
+    gesture: &Gesture,
+    position: Point<Pixels>,
+    visible_frame: Bounds<Pixels>,
+) -> Option<FloatHeaderRelease> {
+    // The tab drag's containment test alone can treat unusable geometry as outside.
+    // Reject it here so it cannot qualify for drag-out.
+    if gesture.is_cancelled()
+        || visible_frame.is_empty()
+        || !position.x.as_f32().is_finite()
+        || !position.y.as_f32().is_finite()
+    {
+        return None;
+    }
+    Some(if visible_frame.contains(&position) { FloatHeaderRelease::Inside } else { FloatHeaderRelease::Outside })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Layer(String),
@@ -276,6 +301,65 @@ mod tests {
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn float_header_release_uses_all_four_window_edges() {
+        let gesture = Gesture::new();
+        let frame = rect(0.0, 0.0, 800.0, 600.0);
+        let release = |x, y| float_header_release(&gesture, point(px(x), px(y)), frame);
+        assert_eq!(release(400.0, 300.0), Some(FloatHeaderRelease::Inside));
+        for (x, y) in [(-2.0, 300.0), (802.0, 300.0), (400.0, -2.0), (400.0, 602.0)] {
+            assert_eq!(release(x, y), Some(FloatHeaderRelease::Outside), "{x}, {y}");
+        }
+    }
+
+    #[test]
+    fn float_header_release_uses_the_visible_frame_with_or_without_a_shadow() {
+        use crate::chrome::{client_frame_insets, inset_frame};
+        use gpui_kit::{Decorations, Tiling};
+
+        let gesture = Gesture::new();
+        for (decorations, has_shadow) in
+            [(Decorations::Server, false), (Decorations::Client { tiling: Tiling::default() }, true)]
+        {
+            let viewport = size(px(800.0), px(600.0));
+            let frame = inset_frame(viewport, client_frame_insets(decorations));
+            let center = frame.center();
+            let classify = |x, y| float_header_release(&gesture, point(x, y), frame);
+            for (x, y) in [
+                (frame.right() + px(2.0), center.y),
+                (frame.left() - px(2.0), center.y),
+                (center.x, frame.top() - px(2.0)),
+            ] {
+                assert_eq!(classify(x, y), Some(FloatHeaderRelease::Outside));
+            }
+            for (x, y) in [(viewport.width - px(2.0), center.y), (px(2.0), center.y), (center.x, px(2.0))] {
+                assert_eq!(
+                    classify(x, y),
+                    Some(if has_shadow { FloatHeaderRelease::Outside } else { FloatHeaderRelease::Inside })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn float_header_release_after_cancellation_is_ignored() {
+        // A late release must be ignored regardless of what caused cancellation:
+        // Escape, loss of activation, or an invalidated capture.
+        let gesture = Gesture::new();
+        gesture.cancel();
+        let frame = rect(0.0, 0.0, 800.0, 600.0);
+        assert_eq!(float_header_release(&gesture, point(px(802.0), px(300.0)), frame), None);
+    }
+
+    #[test]
+    fn float_header_release_without_a_usable_position_is_ignored() {
+        let gesture = Gesture::new();
+        let frame = rect(0.0, 0.0, 800.0, 600.0);
+        for position in [point(px(f32::NAN), px(300.0)), point(px(400.0), px(f32::INFINITY))] {
+            assert_eq!(float_header_release(&gesture, position, frame), None);
+        }
     }
 
     fn assert_bounds(sample: Option<Geometry>, expected: [f64; 4], handle: Handle) {
