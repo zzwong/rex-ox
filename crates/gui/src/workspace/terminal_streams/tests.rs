@@ -1,5 +1,9 @@
 use std::time::Duration;
 
+use rex_core::{
+    data::{BLOCK_CLOSED, TERMINAL_SUBPROTOCOL},
+    stream::{DataMsg, StreamPhase},
+};
 use serde_json::json;
 use tokio::{sync::mpsc, time::timeout};
 
@@ -8,10 +12,26 @@ use crate::workspace::{
     RecoveredDisplay, ShownLease,
     creation_tests::{answer, request},
     tests::{
-        accept_test_terminal_generation, bootstrap_test_display, install_test_terminal_peer,
-        install_test_terminal_peer_with_short_reply_deadline, with_test_workspace,
+        TestPeer, accept_test_terminal_generation, bootstrap_test_display, focused_pane_view,
+        install_test_terminal_peer, install_test_terminal_peer_with_short_reply_deadline, with_test_workspace,
     },
 };
+
+async fn expect_data_ticket(peer: &mut TestPeer, block: &str) {
+    let ticket = timeout(Duration::from_secs(3), request(peer)).await.unwrap();
+    assert_eq!(ticket["method"], "data.connect");
+    assert_eq!(
+        ticket["payload"],
+        json!({
+            "session_id": "fixture", "block_id": block,
+            "data_ref_id": "terminal", "subprotocol": TERMINAL_SUBPROTOCOL,
+        })
+    );
+}
+
+fn receipt_phases(text: &str) -> Vec<&str> {
+    text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1).collect()
+}
 
 #[::core::prelude::v1::test]
 fn stream_close_preserves_only_the_recorded_snapshot_error() {
@@ -116,8 +136,6 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
 
 #[::core::prelude::v1::test]
 fn repair_retires_receipt_probe() {
-    use rex_core::stream::StreamPhase;
-
     with_test_workspace(module_path!(), "repair_retires_receipt_probe", |workspace, cx| {
         workspace
             .update(cx, |ws, _, cx| {
@@ -132,11 +150,8 @@ fn repair_retires_receipt_probe() {
                 let live = ws.streams["b1"].receipt.observer();
                 old(StreamPhase::Resumed);
                 live(StreamPhase::SnapshotOpened);
-                let phases = |text: String| {
-                    text.lines().skip(2).map(|line| line.split_once(' ').unwrap().1.to_owned()).collect::<Vec<_>>()
-                };
                 assert_eq!(
-                    phases(ws.copy_receipt().unwrap()),
+                    receipt_phases(&ws.copy_receipt().unwrap()),
                     ["connected C1", "S1 data transport silent", "S2 snapshot stream opened"]
                 );
                 ws.clear_receipt();
@@ -144,7 +159,104 @@ fn repair_retires_receipt_probe() {
                 ws.start_receipt(destination, cx).unwrap();
                 old(StreamPhase::Resumed);
                 live(StreamPhase::WaitingForControl);
-                assert_eq!(phases(ws.copy_receipt().unwrap()), ["connected C1", "S1 waiting for control"]);
+                assert_eq!(receipt_phases(&ws.copy_receipt().unwrap()), ["connected C1", "S1 waiting for control"]);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn stale_repair_keeps_the_replacement_stream_and_receipt() {
+    let name = "stale_repair_keeps_the_replacement_stream_and_receipt";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, cx| {
+                let (rt, mut peer) = install_test_terminal_peer(ws);
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                ws.msg_tx = tx;
+                ws.ensure_stream("b1");
+                assert_eq!(ws.streams.len(), 1);
+                let old_handle = ws.streams["b1"].cancel.clone();
+                let old_observer = ws.streams["b1"].receipt.observer();
+                let destination = ws.receipt_destination(workspace.window_id(), cx.entity_id());
+                ws.start_receipt(destination, cx).unwrap();
+                old_observer(StreamPhase::TransportSilent);
+
+                // Hold the ticket replies so transport retries cannot obscure the repair's requests.
+                rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                ws.on_data(DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() });
+                let repair = rt.block_on(async {
+                    let short = Duration::from_secs(3);
+                    let read = timeout(short, request(&mut peer)).await.unwrap();
+                    assert_eq!(read["method"], "session.view");
+                    assert_eq!(read["payload"], json!({"session_id": "fixture"}));
+                    let view = focused_pane_view("com.superlogical.terminal.shell");
+                    answer(&mut peer, &read, json!({"payload": view})).await;
+                    timeout(short, rx.recv()).await.unwrap().unwrap()
+                });
+                assert!(matches!(&repair, Msg::RepairClosedStream { block, stream }
+                    if block == "b1" && stream.same_channel(&old_handle)));
+                ws.on_msg(repair, cx);
+                rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                assert_eq!(ws.streams.len(), 1);
+                let replacement = ws.streams["b1"].cancel.clone();
+                assert!(!replacement.same_channel(&old_handle));
+                let replacement_observer = ws.streams["b1"].receipt.observer();
+                old_observer(StreamPhase::Resumed);
+                replacement_observer(StreamPhase::SnapshotOpened);
+                let receipt = ws.copy_receipt().unwrap();
+                assert_eq!(
+                    receipt_phases(&receipt),
+                    ["connected C1", "S1 data transport silent", "S2 snapshot stream opened"]
+                );
+
+                ws.on_msg(Msg::RepairClosedStream { block: "b1".into(), stream: old_handle }, cx);
+                assert_eq!(ws.streams.len(), 1);
+                assert!(ws.streams["b1"].cancel.same_channel(&replacement));
+                assert!(
+                    rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
+                    "stale repair must not request another ticket or view"
+                );
+                assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+                old_observer(StreamPhase::Ended);
+                assert_eq!(ws.copy_receipt().unwrap(), receipt);
+                replacement_observer(StreamPhase::Resumed);
+                assert_eq!(
+                    receipt_phases(&ws.copy_receipt().unwrap()),
+                    ["connected C1", "S1 data transport silent", "S2 snapshot stream opened", "S2 resumed"]
+                );
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn late_open_and_close_are_ignored_for_a_retired_block() {
+    let name = "late_open_and_close_are_ignored_for_a_retired_block";
+    with_test_workspace(module_path!(), name, |workspace, cx| {
+        workspace
+            .update(cx, |ws, _, _| {
+                let (rt, mut peer) = install_test_terminal_peer(ws);
+                ws.ensure_stream("b1");
+                rt.block_on(expect_data_ticket(&mut peer, "b1"));
+                ws.terms.insert("b1".into(), crate::term::Term::new(Pane::new(1).unwrap()));
+
+                ws.on_view(json!({"session_id": "fixture", "revision": 1, "windows": []}));
+                assert!(ws.snapshot().block("b1").is_none());
+                assert!(ws.streams.is_empty());
+                assert!(ws.terms.is_empty());
+                assert!(ws.close_connection().is_some());
+
+                ws.on_data(DataMsg::Open { block: "b1".into(), nonce: 2 });
+                assert!(ws.terms.is_empty());
+                ws.on_data(DataMsg::Closed { block: "b1".into(), why: BLOCK_CLOSED.into() });
+                assert!(ws.terms.is_empty());
+                assert!(ws.term_errors.is_empty());
+                assert!(ws.streams.is_empty());
+                assert!(
+                    rt.block_on(async { timeout(Duration::from_millis(50), request(&mut peer)).await }).is_err(),
+                    "retired data must not request a ticket or a repair view"
+                );
             })
             .unwrap();
     });
