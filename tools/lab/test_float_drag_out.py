@@ -48,6 +48,16 @@ class FloatReleaseTests(unittest.TestCase):
         ignored = {**self.release, "float_release": "ignored"}
         self.assertEqual(self.outcome(self.away, esc, ignored), "escape-outside")
 
+    def test_escape_return_requires_held_motion_inside_after_escape(self):
+        esc = event("escape", self.away["position"], outside=True)
+        motion = event("motion", [180, 220])
+        release = event("release", motion["position"], decision="ignored")
+        target = (225, 275)
+        self.assertEqual(self.outcome(self.away, esc, motion, release, target=target), "escape-returned")
+        self.assertEqual(self.outcome(self.away, motion, esc, release, target=target), "ignored-release")
+        unpressed = {**motion, "button": None}
+        self.assertEqual(self.outcome(self.away, esc, unpressed, release, target=target), "ignored-release")
+
     def test_ignored_release_without_escape_does_not_qualify(self):
         lost = event("activation-loss", self.away["position"], outside=True)
         self.assertEqual(self.outcome(self.away, lost, {**self.release, "float_release": "ignored"}), "ignored-release")

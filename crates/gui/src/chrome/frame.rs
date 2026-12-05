@@ -15,7 +15,7 @@ pub(super) fn window_drag(bar: Stateful<Div>, cx: &mut Context<Workspace>) -> St
             MouseButton::Left,
             cx.listener(|ws, _: &MouseDownEvent, window, _| {
                 // A press on a chip or tab is theirs.
-                if ws.tiled_pointer_captured() || ws.toolbar.claim.is_some() {
+                if ws.pane_drag_captures_pointer() || ws.toolbar.claim.is_some() {
                     return;
                 }
                 if ws.double_click("titlebar") {

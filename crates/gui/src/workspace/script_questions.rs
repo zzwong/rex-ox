@@ -268,7 +268,7 @@ impl Workspace {
     }
 
     fn question_overlays(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.tiled_pointer_captured()
+        self.pane_drag_captures_pointer()
             || self.overlay_has_keys(window, cx)
             || (self.activity_sidebar && self.activity_focus.is_focused(window))
             || self.question_modal(window)
@@ -470,7 +470,7 @@ impl Workspace {
 
     pub(crate) fn show_waiting_question(&self) -> bool {
         // Neither the chip nor the toolbar it holds open may move a drop target during capture.
-        !self.tiled_pointer_captured() && self.has_waiting_question()
+        !self.pane_drag_captures_pointer() && self.has_waiting_question()
     }
 
     pub(crate) fn waiting_question_label(&self) -> Option<String> {

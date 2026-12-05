@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui_kit::{Decorations, ExternalPaths, FileDropEvent, Modifiers};
+use gpui_kit::{Decorations, ExternalPaths, FileDropEvent, Keystroke, Modifiers};
 
 use super::*;
 use crate::{
@@ -11,7 +11,11 @@ use crate::{
     settings::{HeaderMode, LinkHandling, MinimizedFloatCorner, TerminalAnchoring, ToolbarLayout},
     workspace::{
         Drag,
-        tests::{replace_test_terminal_stream, with_test_workspace_using},
+        terminal_streams::RESIZE_SETTLE,
+        tests::{
+            install_test_mirror, replace_test_terminal_stream, script_question_keys::dispatch_key,
+            with_test_workspace_using,
+        },
     },
 };
 
@@ -414,7 +418,9 @@ fn moving_a_partially_clipped_float_keeps_its_visible_width() {
         assert_eq!(pane.right(), area.right());
         let grab = pane.origin + point(px(40.0), px(12.0));
         let at = grab - point(px(40.0), px(0.0));
-        input(workspace, cx, [down(grab), motion(at, Some(MouseButton::Left)), up(at)]);
+        input(workspace, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
+        assert!(rx.try_recv().is_err(), "held header drag sent bounds");
+        input(workspace, cx, [up(at)]);
         let Ordered::DragResize(sample) = rx.try_recv().unwrap() else { panic!("expected move") };
         let Geometry::BoundsFractions([x, y, w, h]) = sample.geometry else { panic!("expected bounds") };
         let expected_x = f64::from((pane.left() - px(40.0) - area.left()) / area.size.width);
@@ -422,6 +428,152 @@ fn moving_a_partially_clipped_float_keeps_its_visible_width() {
         assert!((w - expected_w).abs() < 1e-6, "visible width changed: {expected_w} -> {w}");
         assert!((x - expected_x).abs() < 1e-6, "move lost the pointer: {expected_x} -> {x}");
         assert_eq!([y, h], [original[1], original[3]]);
+        assert!(rx.try_recv().is_err());
+    });
+}
+
+#[test]
+fn escape_restores_the_float_header_without_sending_input_or_geometry() {
+    with_divider_using(
+        module_path!(),
+        "escape_restores_the_float_header_without_sending_input_or_geometry",
+        |workspace, cx, rt, mut peer, mut rx| {
+            workspace
+                .update(cx, |ws, window, cx| {
+                    // Supply the mirror without opening a stream and its background activity reads.
+                    for block in ["front-top", "shelved-pane"] {
+                        ws.terminals.install_test_follower(block);
+                    }
+                    set_floats(ws);
+                    let mut term = ghostty_vt::Terminal::new(ghostty_vt::terminal::Options {
+                        cols: 80,
+                        rows: 24,
+                        max_scrollback: 0,
+                    })
+                    .unwrap();
+                    term.vt_write(b"float fixture");
+                    install_test_mirror(ws, "front-top", rex_core::pane::Pane::for_terminal(term).unwrap());
+                    // Make the initial draw size the new mirror regardless of how fast setup ran.
+                    ws.clock = Instant::now() - RESIZE_SETTLE;
+                    let ctl = ws.installed_control().unwrap().clone();
+                    ws.input = Some(rex_core::input::TerminalInput::new(ctl, ws.rt.clone(), |err| panic!("{err}")));
+                    ws.surface.focus.focus(window, cx);
+                })
+                .unwrap();
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            let initial = ws.painted_bounds("front-top").unwrap();
+            let (cols, rows) = ws.terms["front-top"].requested.expect("initial draw sized the mirror");
+            rt.block_on(async {
+                let take = request(
+                    &mut peer,
+                    "session.own_block",
+                    json!({"session_id":SESSION, "block_ids":["front-top"], "mode":"take"}),
+                )
+                .await;
+                let resize = request_method(&mut peer, "block.method").await;
+                assert_eq!(resize["payload"]["method"], "resize");
+                assert_eq!(resize["payload"]["block_id"], "front-top");
+                assert_eq!(resize["payload"]["args"]["columns"], cols);
+                assert_eq!(resize["payload"]["args"]["rows"], rows);
+                reply(&mut peer, take, json!({})).await;
+            });
+
+            let grab = initial.origin + point(px(40.0), px(12.0));
+            let outside = point(px(4000.0), grab.y);
+            input(workspace, cx, [down(grab), motion(outside, Some(MouseButton::Left))]);
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            assert_ne!(ws.painted_bounds("front-top"), Some(initial));
+            assert!(!ws.settling.contains_key("front-top"), "held header drag scheduled a PTY resize");
+            let queued_while_held = rx.try_recv().ok();
+
+            dispatch_key(workspace, cx, Keystroke::parse("escape").unwrap());
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            assert!(ws.surface.drag.is_none(), "Escape left the drag captured");
+            assert_eq!(ws.painted_bounds("front-top"), Some(initial));
+            assert!(!ws.settling.contains_key("front-top"), "Escape scheduled a PTY resize");
+            assert!(queued_while_held.is_none(), "held header drag sent bounds");
+            let later = outside + point(px(0.0), px(40.0));
+            input(workspace, cx, [motion(later, Some(MouseButton::Left)), up(later)]);
+            draw(workspace, cx);
+            let ws = workspace.read(cx).unwrap();
+            assert_eq!(ws.painted_bounds("front-top"), Some(initial));
+            assert!(rx.try_recv().is_err(), "late release sent bounds");
+            assert!(!ws.settling.contains_key("front-top"), "cancelled header drag scheduled a PTY resize");
+            assert!(ws.test_writes.take().is_empty());
+
+            // No gesture input, resize or ownership request should precede the next normal key.
+            dispatch_key(workspace, cx, Keystroke::parse("f8").unwrap());
+            let key = rt.block_on(request_method(&mut peer, "client.key"));
+            assert_eq!(key["payload"]["key"]["key"], "f8");
+        },
+    );
+}
+
+#[test]
+fn escape_consumes_float_drag_motion_until_release_or_an_unpressed_move() {
+    with_floats("escape_consumes_float_drag_motion_until_release_or_an_unpressed_move", |workspace, cx, mut rx| {
+        workspace
+            .update(cx, |ws, window, cx| {
+                set_terminal(ws, "front-top", b"\x1b[?1003h\x1b[?1006h");
+                ws.surface.focus.focus(window, cx);
+            })
+            .unwrap();
+        draw(workspace, cx);
+        let pane = workspace.read(cx).unwrap().painted_bounds("front-top").unwrap();
+        let grab = pane.origin + point(px(40.0), px(12.0));
+        let body = pane.center();
+        let next = body + point(px(25.0), px(0.0));
+        let later = next + point(px(25.0), px(0.0));
+
+        for (missed_release, ambiguous_button) in [(false, false), (true, false), (false, true)] {
+            input(workspace, cx, [down(grab), motion(grab + point(px(40.0), px(20.0)), Some(MouseButton::Left))]);
+            if ambiguous_button {
+                let PlatformInput::MouseUp(mut right) = up(grab) else { unreachable!() };
+                right.button = MouseButton::Right;
+                input(workspace, cx, [PlatformInput::MouseUp(right)]);
+            }
+            dispatch_key(workspace, cx, Keystroke::parse("escape").unwrap());
+            draw(workspace, cx);
+            assert!(workspace.read(cx).unwrap().surface.drag.is_none());
+            let pressed = (!ambiguous_button).then_some(MouseButton::Left);
+            input(workspace, cx, [motion(body, pressed)]);
+            assert!(workspace.read(cx).unwrap().test_writes.take().is_empty(), "held motion leaked after Escape");
+
+            if !missed_release {
+                input(workspace, cx, [up(body)]);
+            }
+            input(workspace, cx, [motion(next, None)]);
+            if missed_release {
+                let ws = workspace.read(cx).unwrap();
+                assert!(!ws.pane_drag_captures_pointer() && ws.surface.left_drag_release.is_some());
+                input(workspace, cx, [up(next)]);
+            }
+            input(workspace, cx, [motion(later, None)]);
+            let ws = workspace.read(cx).unwrap();
+            assert!(ws.surface.left_drag_release.is_none());
+            let reports = ws.test_writes.take();
+            assert_eq!(reports.len(), 2, "ordinary motion must resume and late releases must not report");
+            assert!(reports.iter().all(|(block, bytes)| block == "front-top" && bytes.starts_with(b"\x1b[<35;")));
+            assert!(rx.try_recv().is_err(), "the cancelled gesture must not resize");
+        }
+    });
+}
+
+#[test]
+fn releasing_a_float_header_at_its_grab_does_not_send_bounds() {
+    with_floats("releasing_a_float_header_at_its_grab_does_not_send_bounds", |workspace, cx, mut rx| {
+        let initial = workspace.read(cx).unwrap().painted_bounds("front-top").unwrap();
+        let grab = initial.origin + point(px(40.0), px(12.0));
+        let away = grab + point(px(40.0), px(20.0));
+        input(workspace, cx, [down(grab), motion(away, Some(MouseButton::Left))]);
+        draw(workspace, cx);
+        assert_ne!(workspace.read(cx).unwrap().painted_bounds("front-top"), Some(initial));
+        input(workspace, cx, [up(grab)]);
+        draw(workspace, cx);
+        assert_eq!(workspace.read(cx).unwrap().painted_bounds("front-top"), Some(initial));
         assert!(rx.try_recv().is_err());
     });
 }

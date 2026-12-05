@@ -203,7 +203,7 @@ pub fn place_window_with_previews(
     gap: f32,
     previews: &HashMap<Target, Preview>,
 ) -> Placement {
-    place_stage_tab(Window::of(window), area, gap, previews, &HashSet::new())
+    place_stage_tab(Window::of(window), area, gap, previews, &HashSet::new(), None)
 }
 
 pub(crate) fn place_stage_tab(
@@ -212,6 +212,7 @@ pub(crate) fn place_stage_tab(
     gap: f32,
     previews: &HashMap<Target, Preview>,
     lent: &HashSet<&str>,
+    held_float: Option<(&str, [f64; 4])>,
 ) -> Placement {
     // Zooming a lent block over its tab retires its loan.
     if let Some(z) = view.fullscreen_zoomed_block_id() {
@@ -219,7 +220,7 @@ pub(crate) fn place_stage_tab(
         p.panes.push((z.to_owned(), area));
         return p;
     }
-    place_layers(view.raw(), area, gap, view.tiled_zoomed_block_id(), previews, lent)
+    place_layers(view.raw(), area, gap, view.tiled_zoomed_block_id(), previews, lent, held_float)
 }
 
 pub(crate) fn place_stage_layer(layer: &str, node: &Value, area: Bounds<Pixels>, gap: f32) -> Placement {
@@ -230,7 +231,7 @@ pub(crate) fn place_stage_layer(layer: &str, node: &Value, area: Bounds<Pixels>,
 
 /// Places every non-minimized layer in `window`, ignoring any active zoom.
 pub fn place_window_unzoomed(window: &Value, area: Bounds<Pixels>, gap: f32) -> Placement {
-    place_layers(window, area, gap, None, &HashMap::new(), &HashSet::new())
+    place_layers(window, area, gap, None, &HashMap::new(), &HashSet::new(), None)
 }
 
 fn place_layers(
@@ -240,6 +241,7 @@ fn place_layers(
     tiled_zoom: Option<&str>,
     previews: &HashMap<Target, Preview>,
     lent: &HashSet<&str>,
+    held_float: Option<(&str, [f64; 4])>,
 ) -> Placement {
     let mut p = Placement::default();
     let Some(layers) = window["layers"].as_array() else { return p };
@@ -258,7 +260,11 @@ fn place_layers(
         }
         // Anything that isn't tiled floats, per the API's guidance for kinds
         // a client doesn't know.
-        let wire_bounds = match previews.get(&Target::Layer(id.to_owned())).map(|p| p.geometry) {
+        let preview = held_float
+            .filter(|(layer, _)| *layer == id)
+            .map(|(_, bounds)| Geometry::BoundsFractions(bounds))
+            .or_else(|| previews.get(&Target::Layer(id.to_owned())).map(|p| p.geometry));
+        let wire_bounds = match preview {
             Some(Geometry::BoundsFractions(bounds)) => bounds,
             _ => {
                 let Some(bounds) = layer["bounds"].as_array() else { continue };

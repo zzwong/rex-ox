@@ -328,7 +328,9 @@ impl Workspace {
                 if phase == DispatchPhase::Capture {
                     let _ = this.update(cx, |ws, cx| {
                         ws.sidebar_swipe.reset();
-                        if (ev.button != MouseButton::Left && ws.tiled_pointer_captured()) || ws.press_held_report(ev) {
+                        if (ev.button != MouseButton::Left && ws.pane_drag_captures_pointer())
+                            || ws.press_held_report(ev)
+                        {
                             cx.stop_propagation();
                         }
                     });
@@ -348,10 +350,10 @@ impl Workspace {
                     } else {
                         ws.lent_shelf_hover(None, cx);
                         ws.surface.hover_focus.left();
-                        let tiled_changed = ws.tiled_pointer_left();
+                        let drag_changed = ws.leave_cancelled_pane_drag() | ws.tiled_pointer_left();
                         ws.hover_link(None, false, cx);
                         ws.toolbar_pointer(None, window, cx);
-                        if ws.header_pointer(None, cx) || tiled_changed {
+                        if ws.header_pointer(None, cx) || drag_changed {
                             cx.notify();
                         }
                     }
@@ -378,7 +380,9 @@ impl Workspace {
                         {
                             ws.sidebar_swipe.reset();
                         }
-                        if ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx) {
+                        if ws.move_cancelled_pane_drag(ev.pressed_button, cx)
+                            || ws.move_tiled_drag(ev.position, ev.pressed_button, window, cx)
+                        {
                             cx.stop_propagation();
                             cx.notify();
                             return;
@@ -408,7 +412,9 @@ impl Workspace {
                 if phase == DispatchPhase::Capture {
                     let _ = this.update(cx, |ws, cx| {
                         let stage_hovered = stage.is_hovered(window);
-                        if ws.release_tiled_drag(ev, stage_hovered, window, cx) {
+                        if ws.release_cancelled_pane_drag(ev.button)
+                            || ws.release_tiled_drag(ev, stage_hovered, window, cx)
+                        {
                             if ev.button == MouseButton::Left {
                                 let insets = crate::chrome::client_frame_insets(window.window_decorations());
                                 let frame = Bounds {
@@ -463,7 +469,7 @@ impl Workspace {
             let finger = ev.source == ScrollSource::Pointer && gpui_linux::current_scroll_is_finger();
             if phase == DispatchPhase::Capture {
                 let _ = this.update(cx, |ws, cx| {
-                    if ws.tiled_pointer_captured() {
+                    if ws.pane_drag_captures_pointer() {
                         ws.sidebar_swipe.reset();
                         cx.stop_propagation();
                     } else if let Some(Drag::Report { block, held, .. }) = &ws.surface.drag {
@@ -763,11 +769,13 @@ impl Workspace {
                     let block = block.or_else(|| f.blocks.first().cloned());
                     let animation_target = (!resize_enabled).then_some(f.bounds);
                     let start = float_drag_start(f.wire_bounds, f_b, capture.area, animation_target);
+                    let header =
+                        (action == FloatDrag::Move && on_header.is_some()).then(float_resize::HeaderDrag::default);
                     #[cfg(feature = "terminal-bench")]
-                    if action == FloatDrag::Move && on_header.is_some() {
+                    if header.is_some() {
                         crate::terminal_bench::tab_drag::press_float_header(window, ev.position);
                     }
-                    self.surface.drag = Some(Drag::Float { start, action, capture });
+                    self.surface.drag = Some(Drag::Float { start, action, capture, header });
                     if let Some(b) = block {
                         self.focus_pane(&b, cx);
                     }
@@ -1005,7 +1013,8 @@ impl Workspace {
         }
         let sampled = self.has_geometry_sample(&capture);
         let geometry = match &self.surface.drag {
-            Some(Drag::Float { start, action, .. }) => {
+            Some(Drag::Float { start, action, header, .. }) => {
+                let sampled = header.as_ref().map_or(sampled, |header| !released && header.preview.is_some());
                 float_geometry(*start, capture.area, capture.grab, at, *action, sampled)
             }
             Some(Drag::Divider { divider, gap, minimum, .. }) => {
@@ -1023,6 +1032,21 @@ impl Workspace {
             }
             _ => unreachable!("only geometry drags have this capture"),
         };
+        if let Some(Drag::Float { header: Some(header), .. }) = &mut self.surface.drag {
+            if !released {
+                if let Some(crate::drag_resize::Geometry::BoundsFractions(bounds)) = geometry
+                    && header.preview.replace(bounds) != Some(bounds)
+                {
+                    cx.notify();
+                }
+                return;
+            }
+            if geometry.is_none() {
+                self.cancel_geometry_capture();
+                cx.notify();
+                return;
+            }
+        }
         if released {
             self.surface.drag = None;
         }

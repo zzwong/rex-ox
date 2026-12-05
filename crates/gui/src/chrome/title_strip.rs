@@ -131,7 +131,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let [left, right] = self.toolbar.window_buttons;
         let bar = div().id("titlebar").h(px(bar_h)).flex_shrink_0();
-        let bar = if self.tiled_pointer_captured() { bar } else { window_drag(bar, cx) };
+        let bar = if self.pane_drag_captures_pointer() { bar } else { window_drag(bar, cx) };
         // Folded away, the row is only the strip that drags the window; the
         // toolbar itself slides over the panes.
         let layout = self.settings.toolbar_layout;
@@ -316,7 +316,7 @@ impl Workspace {
     }
 
     pub(super) fn pane_drag_strip(&self, start: f32, end: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        (!self.tiled_pointer_captured()).then(|| {
+        (!self.pane_drag_captures_pointer()).then(|| {
             let strip = div()
                 .id("pane-drag-strip")
                 .absolute()

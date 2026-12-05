@@ -1,12 +1,11 @@
 //! Pointer capture and the drop preview for a tiled pane. The server owns the layout.
 
 use gpui_kit::{
-    AnyElement, BorderStyle, Bounds, ContentMask, Context, DispatchPhase, IntoElement, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, SharedString, Size, Styled, Window, canvas, div,
-    prelude::FluentBuilder, px, quad,
+    AnyElement, BorderStyle, Bounds, ContentMask, Context, IntoElement, MouseButton, MouseUpEvent, ParentElement,
+    Pixels, Point, SharedString, Size, Styled, Window, canvas, div, prelude::FluentBuilder, px, quad,
 };
 
-use super::{Drag, Workspace};
+use super::{Drag, Workspace, pane_gestures::ReleaseSuppression};
 use crate::{
     history::Location,
     stage::{RADIUS, float_drawn_bounds},
@@ -37,13 +36,6 @@ pub struct Capture {
     pointer: Option<Point<Pixels>>,
     started: bool,
     other_button_released: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReleaseSuppression {
-    Held,
-    UnknownButton,
-    Released,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,37 +292,17 @@ impl Workspace {
     pub(crate) fn cancel_tiled_drag(&mut self) -> bool {
         let Some(Drag::Tiled(capture)) = &self.surface.drag else { return false };
         capture.hover.stop();
-        self.surface.tiled_release_pending = Some(if capture.other_button_released {
-            ReleaseSuppression::UnknownButton
-        } else {
-            ReleaseSuppression::Held
-        });
+        self.suppress_left_drag_release(capture.other_button_released);
         self.surface.drag = None;
         true
     }
 
-    pub(crate) fn tiled_pointer_captured(&self) -> bool {
-        matches!(self.surface.drag, Some(Drag::Tiled(_)))
-            || matches!(
-                self.surface.tiled_release_pending,
-                Some(ReleaseSuppression::Held | ReleaseSuppression::UnknownButton)
-            )
-    }
-
     pub(crate) fn divider_hover_blocked_for_drop(&mut self, at: Point<Pixels>, tiled: bool) -> bool {
         let tiled_blocked = self.surface.tiled_drop_presentation.tiled_divider_hover_blocked(at);
-        self.tiled_pointer_captured() || (tiled && tiled_blocked)
-    }
-
-    fn swallow_tiled_release(&mut self, button: MouseButton) -> bool {
-        button == MouseButton::Left && self.surface.tiled_release_pending.take().is_some()
+        self.pane_drag_captures_pointer() || (tiled && tiled_blocked)
     }
 
     pub(crate) fn tiled_pointer_left(&mut self) -> bool {
-        if self.surface.tiled_release_pending == Some(ReleaseSuppression::UnknownButton) {
-            self.surface.tiled_release_pending = Some(ReleaseSuppression::Released);
-            return true;
-        }
         let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { return false };
         capture.hover.point_at(None, std::time::Instant::now());
         capture.pointer.take().is_some()
@@ -343,27 +315,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else {
-            if let Some(pending) = &mut self.surface.tiled_release_pending {
-                let next = match (*pending, pressed) {
-                    (ReleaseSuppression::Held, None) => ReleaseSuppression::Released,
-                    (ReleaseSuppression::UnknownButton, Some(MouseButton::Left)) => ReleaseSuppression::Held,
-                    (pending, _) => pending,
-                };
-                if *pending != next && next == ReleaseSuppression::Released {
-                    cx.notify();
-                }
-                *pending = next;
-                return next != ReleaseSuppression::Released;
-            }
-            return false;
-        };
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { return false };
         if pressed == Some(MouseButton::Left) {
             capture.other_button_released = false;
         }
         if pressed.is_none() && !capture.other_button_released {
             self.cancel_tiled_drag();
-            self.surface.tiled_release_pending = Some(ReleaseSuppression::Released);
+            self.surface.left_drag_release = Some(ReleaseSuppression::Released);
             cx.notify();
             return false;
         }
@@ -380,15 +338,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.swallow_tiled_release(ev.button) {
-            return true;
-        }
-        if let Some(pending) = &mut self.surface.tiled_release_pending
-            && *pending != ReleaseSuppression::Released
-        {
-            *pending = ReleaseSuppression::UnknownButton;
-            return true;
-        }
         let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { return false };
         if ev.button != MouseButton::Left {
             // Wayland can clear the only pressed-button slot on another button's release.
@@ -548,41 +497,6 @@ pub(crate) fn hover_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
         |_, _, _| (),
         move |_, _, window, cx| {
             let _ = this.update(cx, |ws, cx| ws.update_tiled_hover(window, cx));
-        },
-    )
-    .absolute()
-    .size(px(0.0))
-}
-
-/// The stage can disappear if the session changes or its last pane closes. Keep
-/// swallowing the captured release at the window until a new press supersedes it.
-pub(crate) fn cancelled_release_input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
-    let this = cx.entity().downgrade();
-    canvas(
-        |_, _, _| (),
-        move |_, _, window, _| {
-            let pressed = this.clone();
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = pressed.update(cx, |ws, cx| {
-                        ws.cancel_tiled_drag();
-                        if ws.surface.tiled_release_pending.take().is_some() {
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-            let released = this.clone();
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                    let _ = released.update(cx, |ws, cx| {
-                        if ws.swallow_tiled_release(ev.button) {
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    });
-                }
-            });
         },
     )
     .absolute()

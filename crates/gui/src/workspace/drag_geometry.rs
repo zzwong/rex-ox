@@ -107,13 +107,26 @@ impl Workspace {
         &self.surface.drag_previews.targets
     }
 
+    pub(crate) fn held_float_move(&self) -> Option<(&str, [f64; 4])> {
+        let Drag::Float { header: Some(header), capture, .. } = self.surface.drag.as_ref()? else { return None };
+        let Target::Layer(layer) = &capture.target else { return None };
+        Some((layer, header.preview?))
+    }
+
+    pub(crate) fn held_float_affects_pane(&self, placement: &Placement, block: &str) -> bool {
+        self.held_float_move()
+            .is_some_and(|(layer, _)| placement.float_of(block).is_some_and(|card| card.layer == layer))
+    }
+
     pub(crate) fn geometry_affects_pane(&self, placement: &Placement, block: &str) -> bool {
-        self.surface
-            .drag_previews
-            .targets
-            .keys()
-            .chain(&self.surface.drag_previews.snap_once)
-            .any(|target| placement.target_affects_pane(target, block))
+        self.held_float_affects_pane(placement, block)
+            || self
+                .surface
+                .drag_previews
+                .targets
+                .keys()
+                .chain(&self.surface.drag_previews.snap_once)
+                .any(|target| placement.target_affects_pane(target, block))
     }
 
     pub(crate) fn finish_geometry_layout(&mut self) {
@@ -175,6 +188,12 @@ impl Workspace {
         changed
     }
 
+    pub(super) fn escape_float_header_drag(&mut self) -> bool {
+        let Some(Drag::Float { header: Some(_), capture, .. }) = &self.surface.drag else { return false };
+        self.suppress_left_drag_release(capture.other_button_released);
+        self.cancel_geometry_capture()
+    }
+
     pub(crate) fn cancel_geometry_capture(&mut self) -> bool {
         let Some(capture) = self.surface.drag.as_ref().and_then(Drag::geometry_capture) else { return false };
         if let Some(tx) = &self.ordered_tx {
@@ -184,6 +203,9 @@ impl Workspace {
         }
         if self.has_geometry_sample(capture) {
             self.surface.drag_previews.targets.remove(&capture.target);
+        }
+        if self.held_float_move().is_some() {
+            self.surface.drag_previews.snap_once.insert(capture.target.clone());
         }
         self.surface.drag = None;
         true

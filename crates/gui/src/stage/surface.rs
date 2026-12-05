@@ -7,7 +7,9 @@ use crate::{
     split::Placement,
 };
 
-use super::{Drag, EmptyPreedit, TypedBy, drag_geometry, mouse_reports, terminal_keys, tiled_drag, window_resize};
+use super::{
+    Drag, EmptyPreedit, TypedBy, drag_geometry, mouse_reports, pane_gestures, terminal_keys, tiled_drag, window_resize,
+};
 
 /// Stage state for one window. The workspace owns the session and its terminal streams.
 pub struct Surface {
@@ -91,7 +93,7 @@ pub struct Surface {
     /// The sidebar row last clicked, and when.
     pub last_click: Option<(String, Instant)>,
     pub(super) mouse_reports: mouse_reports::MouseReports,
-    pub(super) tiled_release_pending: Option<tiled_drag::ReleaseSuppression>,
+    pub(super) left_drag_release: Option<pane_gestures::ReleaseSuppression>,
     pub(super) tiled_focus_gate: Option<tiled_drag::hover::Gate>,
 
     // Keyboard
@@ -128,7 +130,7 @@ impl Surface {
             dim: HashMap::new(),
             ring: Default::default(),
             drag: None,
-            tiled_release_pending: None,
+            left_drag_release: None,
             tiled_focus_gate: None,
             tiled_drop_presentation: tiled_drag::Presentation::default(),
             drag_previews: Default::default(),

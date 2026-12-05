@@ -132,7 +132,7 @@ class Fixture:
         return int(self.slot) * 10_000_000 + self.sequence
 
     def sample(self, deadline, check_interrupt, *, action=None):
-        if action not in (None, "paint", "background"):
+        if action not in (None, "paint", "background", "mouse-on", "mouse-off"):
             raise ValueError("unknown PTY sample action")
         check_interrupt()
         if time.monotonic() >= deadline:
@@ -162,7 +162,9 @@ class Fixture:
                 header = [self.epoch, self.slot, self.sequence + 1]
                 paint = request == [*header, "paint"]
                 background = request == [*header, "background"]
-                fresh = request == header or paint or background
+                mouse_on = request == [*header, "mouse-on"]
+                mouse_off = request == [*header, "mouse-off"]
+                fresh = request == header or paint or background or mouse_on or mouse_off
                 ready, _, _ = select.select([0], [], [], 0 if fresh else POLL)
                 if ready:
                     # Do not acknowledge while bytes already queued at the PTY are unread.
@@ -191,6 +193,10 @@ class Fixture:
                     self.sequence += 1
                     if paint:
                         os.write(1, grid_marker(grid.columns, grid.lines, self.paint_token))
+                    if mouse_on:
+                        os.write(1, b"\x1b[?1003h\x1b[?1006h")
+                    if mouse_off:
+                        os.write(1, b"\x1b[?1003l\x1b[?1006l")
                     color = [terminal_background()] if background else []
                     publish(self.ack, [*header, grid.columns, grid.lines, *counts, *color, *([order] if ordered else [])])
         finally:

@@ -93,7 +93,7 @@ use notifications::activate_notification_window;
 mod open_target;
 mod ordered_queue;
 mod pane_focus;
-mod pane_gestures;
+pub(crate) mod pane_gestures;
 pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;

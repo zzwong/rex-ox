@@ -1119,15 +1119,22 @@ tools/lab/float_drag_out.py float-x24 --bin target/debug/rex-gui \
 
 Repeat on native Wayland with `--backend gnome`, and on both backends with
 stable 1.0.1 at `--revision 30` without the cap. `--window-state maximized`
-is GNOME-only. `--clip` is X11-only and requires `--shots` and the `return`
-case (included by default). Use `--split` for a split float or repeat
+is GNOME-only. `--clip` is X11-only and records the passing `return` and
+`escape` cases in `--shots`. Use `--split` for a split float or repeat
 `--case` to select individual gestures.
 
 This driver checks the release event's own window-local position, not the
 last motion. A second client reads the layer bounds, and the driver counts
-layer resizes and checks the PTY's grid and input. An outside release still
-moves the card as before; it does not open a window. The Escape control
-reports a failure if the capture stays live or Escape reaches the PTY.
+layer resizes and checks every fixture PTY's grid and input. A header drag
+moves the card locally while held and commits one bounds update on release.
+An outside release still moves the card; it does not open a window. Escape
+must restore the original card position before the button is released. The
+later motion and release must not move the card, write bounds, or send any
+bytes to the PTYs. In `escape-over-tile`, the pointer returns over a tiled
+pane with all-motion mouse reporting enabled before the button is released.
+The driver checks that every PTY receives zero bytes through the release,
+then moves the pointer again and checks that only the tiled pane receives a
+report.
 
 ## Check Compose after closing a tab menu
 

@@ -1208,7 +1208,7 @@ impl Workspace {
             .children(link.map(|l| div().flex_shrink_0().max_w(px(link_w - 6.0)).mr(px(6.0)).child(l)))
             .child(self.toolbar_actions(theme, false, false, cx))
             .children(right.render(theme, window))
-            .when(fade > 0.0 && (self.tiled_pointer_captured() || self.new_tab_drop_pending()), |d| {
+            .when(fade > 0.0 && (self.pane_drag_captures_pointer() || self.new_tab_drop_pending()), |d| {
                 d.child(pane_drop::preview(theme.accent, cx))
             })
     }
@@ -1628,7 +1628,7 @@ impl Workspace {
             .when(!p.renaming, |d| toolbar_focus_style(d.tab_index(0), theme))
             .map(|d| crate::bounds::watching(d, close_id))
             .when(!lifted && row_fade > 0.0, |d| {
-                self.toolbar.pane_drop.watch_close(d, id.clone(), self.tiled_pointer_captured())
+                self.toolbar.pane_drop.watch_close(d, id.clone(), self.pane_drag_captures_pointer())
             });
         let close_button = if menu_open {
             close_button

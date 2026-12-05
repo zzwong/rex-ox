@@ -354,12 +354,8 @@ impl Workspace {
         self.cancel_tiled_drag();
     }
 
-    pub(crate) fn escape_tiled_drag(&mut self) -> bool {
-        let Some(Drag::Tiled(capture)) = &self.surface.drag else {
-            // A navigation can retire the drag while the button is still down.
-            // Escape must neither restore it nor send a key to the new pane.
-            return self.tiled_pointer_captured() && !self.tiled_drag_obscured();
-        };
+    pub(in crate::workspace) fn escape_tiled_drag(&mut self) -> bool {
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return false };
         // Freeze the submission before deciding if an undo is necessary.
         capture.hover.stop();
         let view = self.snapshot();

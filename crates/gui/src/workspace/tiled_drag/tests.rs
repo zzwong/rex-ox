@@ -378,7 +378,7 @@ fn switched_tabs_offer_tile_targets_only_after_paint_and_navigation_cancels_the_
                     ))
                 );
                 state.choose_switch_target();
-                assert!(state.escape_tiled_drag());
+                assert!(state.escape_pane_drag());
             })
             .unwrap();
             input(ws, cx, [up(target.center())]);
@@ -479,7 +479,7 @@ fn a_question_during_a_tiled_drag_waits_through_the_swap_until_the_chip_is_click
             let Ok(Ordered::PaneDrop(job)) = rx.try_recv() else { panic!("expected one ordered pane drop") };
             assert_eq!(job.test_split(), None, "the middle of the tile must queue a swap");
             assert!(rx.try_recv().is_err());
-            assert!(!ws.read(cx).unwrap().tiled_pointer_captured());
+            assert!(!ws.read(cx).unwrap().pane_drag_captures_pointer());
             assert_question_waiting(ws, cx);
 
             let right = ws.read(cx).unwrap().toolbar.window_buttons[1].width();
@@ -647,7 +647,7 @@ fn a_question_while_the_handle_is_armed_waits_through_click_to_focus() {
         input(ws, cx, [up(press + at(3., 0.))]);
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
-        assert!(!state.tiled_pointer_captured());
+        assert!(!state.pane_drag_captures_pointer());
         assert_eq!(state.chosen_pane(), Some("source"));
         assert!(rx.try_recv().is_err());
         assert_question_waiting(ws, cx);
@@ -702,7 +702,7 @@ fn a_question_arriving_after_escape_waits_while_left_is_still_held() {
         let mid = target.center();
         input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
         dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
-        assert!(ws.read(cx).unwrap().tiled_pointer_captured());
+        assert!(ws.read(cx).unwrap().pane_drag_captures_pointer());
         ask(ws, cx, "after-escape", None);
         draw(ws, cx);
         assert_question_waiting(ws, cx);
@@ -718,7 +718,7 @@ fn a_question_arriving_after_escape_waits_while_left_is_still_held() {
 #[test]
 fn a_question_auto_opens_without_tiled_capture() {
     with_drag_stage("a_question_auto_opens_without_tiled_capture", |ws, cx, rx, _, _| {
-        assert!(!ws.read(cx).unwrap().tiled_pointer_captured());
+        assert!(!ws.read(cx).unwrap().pane_drag_captures_pointer());
         ask(ws, cx, "idle", None);
         draw(ws, cx);
         assert_open_question(ws, cx, "idle");
@@ -742,7 +742,7 @@ fn expired_and_withdrawn_questions_do_not_open_after_tiled_release() {
         input(ws, cx, [up(press)]);
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
-        assert!(!state.tiled_pointer_captured());
+        assert!(!state.pane_drag_captures_pointer());
         assert!(!state.has_waiting_question());
         assert!(!state.has_script_question_card());
         assert!(rx.try_recv().is_err());
@@ -848,10 +848,10 @@ fn divider_hover_is_blocked_during_capture_and_at_the_release_point() {
 
 fn assert_consume_cancelled(ws: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>) {
     let state = ws.read(cx).unwrap();
-    assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_some());
+    assert!(state.surface.drag.is_none() && state.surface.left_drag_release.is_some());
     input(ws, cx, [up(at)]);
     let state = ws.read(cx).unwrap();
-    assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_none());
+    assert!(state.surface.drag.is_none() && state.surface.left_drag_release.is_none());
 }
 
 #[test]
@@ -1031,7 +1031,7 @@ fn an_ambiguous_wayland_button_stays_captured_after_escape() {
         let next = mid + at(10., 0.);
         input(ws, cx, [motion(next, None)]);
         let state = ws.read(cx).unwrap();
-        assert!(state.surface.tiled_release_pending == Some(ReleaseSuppression::UnknownButton));
+        assert!(state.surface.left_drag_release == Some(ReleaseSuppression::UnknownButton));
         assert_ne!(state.surface.pointer, Some(next));
         assert_consume_cancelled(ws, cx, mid);
         assert!(rx.try_recv().is_err());
@@ -1068,10 +1068,10 @@ fn middle_button_cannot_start_a_terminal_gesture_while_cancelled_left_is_held() 
             input(ws, cx, [down(press), motion(body, Some(MouseButton::Left))]);
             assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
             dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
-            assert!(ws.read(cx).unwrap().surface.tiled_release_pending.is_some());
+            assert!(ws.read(cx).unwrap().surface.left_drag_release.is_some());
             input(ws, cx, middle().into_iter().chain([up(body)]));
             let state = ws.read(cx).unwrap();
-            assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_none());
+            assert!(state.surface.drag.is_none() && state.surface.left_drag_release.is_none());
             assert!(state.test_writes.take().is_empty());
             assert!(rx.try_recv().is_err());
 

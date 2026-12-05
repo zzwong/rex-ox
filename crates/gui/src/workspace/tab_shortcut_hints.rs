@@ -42,7 +42,7 @@ impl Workspace {
             )
             || window.has_pending_keystrokes()
             || self.tab_reorder.carrying()
-            || self.tiled_pointer_captured()
+            || self.pane_drag_captures_pointer()
         {
             return Hints::new();
         }

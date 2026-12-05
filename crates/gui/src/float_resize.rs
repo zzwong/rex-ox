@@ -7,6 +7,12 @@ use crate::{
     split::{Float, Placement},
 };
 
+#[derive(Default)]
+pub struct HeaderDrag {
+    // A held header moves locally so Escape never has to undo a server write.
+    pub(crate) preview: Option<[f64; 4]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatDrag {
     Move,

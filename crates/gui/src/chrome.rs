@@ -318,7 +318,7 @@ impl Render for Workspace {
                 if ev.keystroke.key == "escape" {
                     crate::terminal_bench::tab_drag::while_held(window, "escape");
                 }
-                if ev.keystroke.key == "escape" && ws.escape_tiled_drag() {
+                if ev.keystroke.key == "escape" && ws.escape_pane_drag() {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -445,7 +445,7 @@ impl Render for Workspace {
                 .hover_tip
                 .as_ref()
                 .is_some_and(|shown| matches!(shown.hover.body, crate::tooltip::Body::Activity(_)));
-        let popup_open = self.tiled_pointer_captured()
+        let popup_open = self.pane_drag_captures_pointer()
             || resume_open
             || consent_open
             || self.surface.menu.is_some()
@@ -458,8 +458,8 @@ impl Render for Workspace {
             .children(tooltip)
             .child(tab_drag::input(cx))
             .children(self.tiled_drag_ghost(&interface, frame_origin, viewport))
-            .when(self.tiled_pointer_captured(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
-            .child(crate::workspace::tiled_drag::cancelled_release_input(cx));
+            .when(self.pane_drag_captures_pointer(), |root| root.child(crate::workspace::tiled_drag::hover_input(cx)))
+            .child(crate::workspace::pane_gestures::cancelled_release_input(cx));
         self.tab_reorder.end_frame(now);
         if animating {
             window.request_animation_frame();

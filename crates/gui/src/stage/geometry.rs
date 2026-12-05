@@ -642,19 +642,19 @@ impl Workspace {
         let gap = self.gap();
         let no_previews = HashMap::new();
         // Geometry requests still target the server's active tab. Don't use its previews on a different tab.
-        let previews = tab_stage
+        let (previews, held_float) = tab_stage
             .filter(|tab| tab.id() == self.snapshot().active_window_id())
-            .map_or(&no_previews, |_| self.geometry_previews());
+            .map_or((&no_previews, None), |_| (self.geometry_previews(), self.held_float_move()));
         let placement = if self.is_layer_stage() {
             self.stage_layer().map(|(id, layout)| place_stage_layer(id, layout, area, gap))
         } else {
-            tab_stage.map(|w| place_stage_tab(w, area, gap, previews, &lent))
+            tab_stage.map(|w| place_stage_tab(w, area, gap, previews, &lent, held_float))
         }
         .unwrap_or_default();
         // Keep drawing pending drags, but don't fast-track their unconfirmed geometry to the PTY.
         let confirmed = tab_stage
-            .filter(|_| discrete_resize && !previews.is_empty())
-            .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent));
+            .filter(|_| discrete_resize && (!previews.is_empty() || held_float.is_some()))
+            .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent, None));
         let zoom = tab_stage.and_then(|w| w.fullscreen_zoomed_block_id().or(w.tiled_zoomed_block_id()));
         let zoom_changed = zoom != self.surface.stage_zoom.as_deref();
         let feel = match zoom {
@@ -806,7 +806,8 @@ impl Workspace {
                     images_next = Some(images_next.map_or(next, |n| n.min(next)));
                 }
             }
-            if !sized_from_confirmed.contains(block.as_str()) {
+            // A locally moved card can differ in size if it started clipped.
+            if !sized_from_confirmed.contains(block.as_str()) && !self.held_float_affects_pane(&placement, block) {
                 let (cols, rows) = grid_for(&placement, block, *rect);
                 self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
             }
