@@ -274,6 +274,7 @@ impl Render for Workspace {
             .h_full()
             .pt(px(title_inset))
             .child(stage)
+            .on_file_drop_lifecycle(cx.listener(Self::file_drop_lifecycle))
             .when(presented.is_none(), |d| {
                 d.children(pane_strip.and_then(|height| self.pane_drag_strip(strip_start, height, cx)))
                     .on_drop(cx.listener(Self::drop_on_stage))

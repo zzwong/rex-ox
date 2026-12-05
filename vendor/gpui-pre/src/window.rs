@@ -13,7 +13,7 @@ use crate::{
     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
+    EntityId, EventEmitter, FileDropEvent, FileDropId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
     Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
@@ -1280,6 +1280,8 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    released_file_drop: Option<FileDropId>,
+    submitting_file_drop: Option<FileDropId>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2474,6 +2476,8 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
+            released_file_drop: None,
+            submitting_file_drop: None,
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -6115,6 +6119,11 @@ impl Window {
             .unwrap_or_else(|| action.name().to_string())
     }
 
+    /// Identifies the native release only during dispatch of its file drop.
+    pub fn submitting_file_drop(&self) -> Option<FileDropId> {
+        self.submitting_file_drop
+    }
+
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -6150,6 +6159,12 @@ impl Window {
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
 
+        let submitting = if matches!(&event, PlatformInput::FileDrop(FileDropEvent::Submit { .. })) {
+            self.released_file_drop.take()
+        } else {
+            None
+        };
+        let previous_submission = mem::replace(&mut self.submitting_file_drop, submitting);
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
@@ -6193,6 +6208,16 @@ impl Window {
             // Translate dragging and dropping of external files from the operating system
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
+                FileDropEvent::Released { id, .. } => {
+                    self.released_file_drop = Some(id);
+                    PlatformInput::FileDrop(file_drop)
+                }
+                FileDropEvent::ReleaseFinished { id } => {
+                    if self.released_file_drop == Some(id) {
+                        self.released_file_drop = None;
+                    }
+                    PlatformInput::FileDrop(file_drop)
+                }
                 FileDropEvent::Entered { position, paths } => {
                     self.mouse_position = position;
                     let source_window = self.handle.window_id();
@@ -6230,6 +6255,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Exited => {
+                    self.released_file_drop = None;
                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {
                         cx.active_drag.take();
                     }
@@ -6287,6 +6313,7 @@ impl Window {
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
         // is the last chance for drag listeners to see the pointer leave and reset their state.
         self.promote_external_drag_to_platform(&event, cx);
+        self.submitting_file_drop = previous_submission;
 
         let caused_invalidation = self.invalidator.update_count() > update_count_before;
         if caused_invalidation {

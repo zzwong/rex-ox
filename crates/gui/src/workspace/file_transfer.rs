@@ -42,7 +42,7 @@ mod runner;
 
 use card::{DownloadAction, FADE};
 pub(crate) use eligibility::Unavailable;
-use eligibility::drop_availability;
+use eligibility::folder_drop_availability;
 #[allow(unused_imports, reason = "preserve the file_transfer capability API")]
 pub(crate) use eligibility::{Facts, availability};
 pub(crate) use offers::{Choice, HostChange, Page};
@@ -595,23 +595,20 @@ impl Workspace {
         self.begin_transfer(direction, self.target_block(), None, window, cx);
     }
 
-    pub(crate) fn drop_upload(
+    pub(super) fn drop_to_pane_folder(
         &mut self,
-        block: Option<String>,
-        paths: &[PathBuf],
+        block: String,
+        paths: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
-            return;
-        }
-        let terminal = block.as_deref().is_some_and(|b| self.terminal_presence(self.shown_id(), b) == Some(true));
-        if let Err(why) = drop_availability(self.transfer_facts(terminal)) {
+        let terminal = self.has_terminal(self.shown_id(), &block);
+        if let Err(why) = folder_drop_availability(self.transfer_facts(terminal)) {
             self.toast(why.message(), false);
             cx.notify();
             return;
         }
-        self.begin_transfer(Direction::Upload, block, Some(paths.into()), window, cx);
+        self.begin_transfer(Direction::Upload, Some(block), Some(paths.into()), window, cx);
     }
 
     fn begin_transfer(

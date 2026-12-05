@@ -41,8 +41,8 @@ fn a_transfer_needs_r23_the_fs_block_and_an_attached_terminal() {
 fn a_local_pane_offers_explicit_transfers_but_refuses_desktop_drops() {
     let local = Facts { remote: false, ..READY };
     assert_eq!(availability(local), Ok(()));
-    assert_eq!(drop_availability(local), Err(Unavailable::LocalPane));
+    assert_eq!(folder_drop_availability(local), Err(Unavailable::LocalPane));
     assert_eq!(Unavailable::LocalPane.message(), "Needs a remote terminal pane");
-    assert_eq!(drop_availability(READY), Ok(()));
-    assert_eq!(drop_availability(Facts { revision: Some(20), ..READY }), Err(Unavailable::RequiresRevision));
+    assert_eq!(folder_drop_availability(READY), Ok(()));
+    assert_eq!(folder_drop_availability(Facts { revision: Some(20), ..READY }), Err(Unavailable::RequiresRevision));
 }

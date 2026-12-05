@@ -1,0 +1,184 @@
+diff --git a/vendor/gpui-pre/src/elements/div.rs b/vendor/gpui-pre/src/elements/div.rs
+index 754a9754..3cc6e2a6 100644
+--- a/vendor/gpui-pre/src/elements/div.rs
++++ b/vendor/gpui-pre/src/elements/div.rs
+@@ -1,3 +1,4 @@
++// Modified by the rex-ox project; see patches/README.md.
+ //! Div is the central, reusable element that most GPUI trees will be built from.
+ //! It functions as a container for other elements, and provides a number of
+ //! useful features for laying out and styling its children as well as binding
+@@ -350,6 +351,25 @@ impl Interactivity {
+             }));
+     }
+ 
++    /// Observe native file releases over this element and window-wide cleanup events.
++    pub fn on_file_drop_lifecycle(
++        &mut self,
++        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
++    ) {
++        self.file_drop_exit_listeners
++            .push(Box::new(move |event, phase, hitbox, window, cx| {
++                if phase == DispatchPhase::Capture
++                    && match event {
++                        FileDropEvent::Released { position, .. } => hitbox.is_hovered_at(*position, window),
++                        FileDropEvent::Exited | FileDropEvent::ReleaseFinished { .. } => true,
++                        _ => false,
++                    }
++                {
++                    (listener)(event, window, cx);
++                }
++            }));
++    }
++
+     /// Bind the given callback to the mouse drag event of the given type. Note that this
+     /// will be called for all move events, inside or outside of this element, as long as the
+     /// drag was started with this element under the mouse. Useful for implementing draggable
+@@ -1062,6 +1082,15 @@ pub trait InteractiveElement: Sized {
+         self
+     }
+ 
++    /// Observe native file releases over this element and window-wide cleanup events.
++    fn on_file_drop_lifecycle(
++        mut self,
++        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
++    ) -> Self {
++        self.interactivity().on_file_drop_lifecycle(listener);
++        self
++    }
++
+     /// Bind the given callback to the mouse drag event of the given type. Note that this
+     /// will be called for all move events, inside or outside of this element, as long as the
+     /// drag was started with this element under the mouse. Useful for implementing draggable
+diff --git a/vendor/gpui-pre/src/interactive.rs b/vendor/gpui-pre/src/interactive.rs
+index cfb1410c..dea1b812 100644
+--- a/vendor/gpui-pre/src/interactive.rs
++++ b/vendor/gpui-pre/src/interactive.rs
+@@ -1,3 +1,4 @@
++// Modified by the rex-ox project; see patches/README.md.
+ use crate::{
+     BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
+     Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+@@ -753,9 +754,34 @@ impl Render for ExternalPaths {
+     }
+ }
+ 
++/// Identifies one native file drop from release through delivery or cancellation.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct FileDropId(u64);
++
++impl FileDropId {
++    /// Allocate the identity at native release.
++    pub fn allocate() -> Self {
++        use std::sync::atomic::{AtomicU64, Ordering};
++        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
++        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
++    }
++}
++
+ /// A file drop event from the platform, generated when files are dragged and dropped onto the window.
+ #[derive(Debug, Clone)]
+ pub enum FileDropEvent {
++    /// The user released the drag. The file list may not have arrived yet.
++    Released {
++        /// The identity of this release.
++        id: FileDropId,
++        /// The release position relative to the window.
++        position: Point<Pixels>,
++    },
++    /// The release has been submitted or cancelled and can no longer deliver paths.
++    ReleaseFinished {
++        /// The identity of the finished release.
++        id: FileDropId,
++    },
+     /// The files have entered the window.
+     Entered {
+         /// The position of the mouse relative to the window.
+diff --git a/vendor/gpui-pre/src/window.rs b/vendor/gpui-pre/src/window.rs
+index 4496de83..067fb8ed 100644
+--- a/vendor/gpui-pre/src/window.rs
++++ b/vendor/gpui-pre/src/window.rs
+@@ -13,7 +13,7 @@ use crate::{
+     AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
+     Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
+     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
+-    EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
++    EntityId, EventEmitter, FileDropEvent, FileDropId, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
+     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
+     Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
+     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, PaintedPath, Path,
+@@ -1280,6 +1280,8 @@ pub struct Window {
+     focus_lost_path: SmallVec<[FocusId; 8]>,
+     default_prevented: bool,
+     mouse_position: Point<Pixels>,
++    released_file_drop: Option<FileDropId>,
++    submitting_file_drop: Option<FileDropId>,
+     mouse_hit_test: HitTest,
+     modifiers: Modifiers,
+     capslock: Capslock,
+@@ -2474,6 +2476,8 @@ impl Window {
+             focus_lost_path: SmallVec::new(),
+             default_prevented: true,
+             mouse_position,
++            released_file_drop: None,
++            submitting_file_drop: None,
+             mouse_hit_test: HitTest::default(),
+             modifiers,
+             capslock,
+@@ -6115,6 +6119,11 @@ impl Window {
+             .unwrap_or_else(|| action.name().to_string())
+     }
+ 
++    /// Identifies the native release only during dispatch of its file drop.
++    pub fn submitting_file_drop(&self) -> Option<FileDropId> {
++        self.submitting_file_drop
++    }
++
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+@@ -6150,6 +6159,12 @@ impl Window {
+         // Handlers may set this to true by calling `prevent_default`.
+         self.default_prevented = false;
+ 
++        let submitting = if matches!(&event, PlatformInput::FileDrop(FileDropEvent::Submit { .. })) {
++            self.released_file_drop.take()
++        } else {
++            None
++        };
++        let previous_submission = mem::replace(&mut self.submitting_file_drop, submitting);
+         let event = match event {
+             // Track the mouse position with our own state, since accessing the platform
+             // API for the mouse position can only occur on the main thread.
+@@ -6193,6 +6208,16 @@ impl Window {
+             // Translate dragging and dropping of external files from the operating system
+             // to internal drag and drop events.
+             PlatformInput::FileDrop(file_drop) => match file_drop {
++                FileDropEvent::Released { id, .. } => {
++                    self.released_file_drop = Some(id);
++                    PlatformInput::FileDrop(file_drop)
++                }
++                FileDropEvent::ReleaseFinished { id } => {
++                    if self.released_file_drop == Some(id) {
++                        self.released_file_drop = None;
++                    }
++                    PlatformInput::FileDrop(file_drop)
++                }
+                 FileDropEvent::Entered { position, paths } => {
+                     self.mouse_position = position;
+                     let source_window = self.handle.window_id();
+@@ -6230,6 +6255,7 @@ impl Window {
+                     })
+                 }
+                 FileDropEvent::Exited => {
++                    self.released_file_drop = None;
+                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {
+                         cx.active_drag.take();
+                     }
+@@ -6287,6 +6313,7 @@ impl Window {
+         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
+         // is the last chance for drag listeners to see the pointer leave and reset their state.
+         self.promote_external_drag_to_platform(&event, cx);
++        self.submitting_file_drop = previous_submission;
+ 
+         let caused_invalidation = self.invalidator.update_count() > update_count_before;
+         if caused_invalidation {

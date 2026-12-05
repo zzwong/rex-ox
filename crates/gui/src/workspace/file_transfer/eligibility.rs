@@ -69,7 +69,7 @@ pub(crate) fn availability(f: Facts) -> Result<(), Unavailable> {
     Ok(())
 }
 
-pub(super) fn drop_availability(f: Facts) -> Result<(), Unavailable> {
+pub(super) fn folder_drop_availability(f: Facts) -> Result<(), Unavailable> {
     availability(f)?;
     if !f.remote {
         return Err(Unavailable::LocalPane);

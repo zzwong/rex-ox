@@ -107,7 +107,7 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+    FileDragPaths, FileDropEvent, FileDropId, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
@@ -434,6 +434,7 @@ struct DragOffer<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
     window: Window,
     position: Point<Pixels>,
     phase: DragPhase,
+    release: Option<FileDropId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -468,6 +469,7 @@ where
             window,
             position,
             phase: DragPhase::Reading,
+            release: None,
         });
         self.uri_read_generation
     }
@@ -475,8 +477,12 @@ where
     fn cancel(&mut self) -> Option<(Window, PlatformInput)> {
         let drag = self.current.take()?;
         drag.data_offer.destroy();
-        (drag.phase == DragPhase::Ready)
-            .then_some((drag.window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
+        let event = match drag.phase {
+            DragPhase::Ready => FileDropEvent::Exited,
+            DragPhase::Dropped => FileDropEvent::ReleaseFinished { id: drag.release? },
+            DragPhase::Reading => return None,
+        };
+        Some((drag.window, PlatformInput::FileDrop(event)))
     }
 
     fn handle_leave(&mut self) -> Option<(Window, PlatformInput)> {
@@ -490,6 +496,17 @@ where
 
     fn is_dropped(&self) -> bool {
         self.current.as_ref().is_some_and(|drag| drag.phase == DragPhase::Dropped)
+    }
+
+    fn release(&mut self) -> Option<(Window, PlatformInput)> {
+        let drag = self.current.as_mut()?;
+        if drag.release.is_some() {
+            return None;
+        }
+        let id = FileDropId::allocate();
+        drag.release = Some(id);
+        let event = FileDropEvent::Released { id, position: drag.position };
+        Some((drag.window.clone(), PlatformInput::FileDrop(event)))
     }
 
     fn handle_drop(&mut self) -> Option<DragOffer<DataOffer, Window>> {
@@ -510,8 +527,7 @@ where
             return None;
         }
         let Some(paths) = paths else {
-            self.cancel();
-            return None;
+            return self.cancel();
         };
 
         let drag = self.current.as_mut()?;
@@ -533,6 +549,9 @@ impl DragOffer {
         }));
         self.data_offer.finish();
         self.data_offer.destroy();
+        if let Some(id) = self.release {
+            self.window.handle_input(PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id }));
+        }
     }
 }
 
@@ -3041,8 +3060,12 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                 }
             }
             wl_data_device::Event::Drop => {
+                let release = state.drag.release();
                 let ready_drop = state.drag.handle_drop();
                 drop(state);
+                if let Some((window, input)) = release {
+                    window.handle_input(input);
+                }
                 if let Some(ready_drop) = ready_drop {
                     ready_drop.submit();
                 }
@@ -3303,6 +3326,12 @@ mod tests {
         let position = Point::new(px(20.), px(100.));
         let generation = drag.begin_uri_read(data_offer.clone(), "window", position);
 
+        let Some(("window", PlatformInput::FileDrop(FileDropEvent::Released { id, position: at }))) = drag.release()
+        else {
+            panic!("native release must precede URI delivery");
+        };
+        assert_eq!(at, position);
+        assert!(drag.release().is_none());
         assert!(drag.handle_drop().is_none());
         assert!(drag.handle_leave().is_none());
         assert!(drag.is_dropped());
@@ -3314,18 +3343,24 @@ mod tests {
         let ready = drag.handle_drop().unwrap();
         assert_eq!(ready.window, "window");
         assert_eq!(ready.position, position);
+        assert_eq!(ready.release, Some(id));
         assert!(Rc::ptr_eq(&ready.data_offer.0, &data_offer.0));
         assert!(drag.current.is_none());
     }
 
     #[test]
-    fn failed_read_destroys_released_offer_without_input() {
+    fn failed_read_ends_the_release_without_submitting() {
         let mut drag = drag_state();
         let data_offer = FakeDataOffer::default();
         let generation = drag.begin_uri_read(data_offer.clone(), "window", Point::default());
-
+        let Some(("window", PlatformInput::FileDrop(FileDropEvent::Released { id, .. }))) = drag.release() else {
+            panic!("native release must precede URI delivery");
+        };
         assert!(drag.handle_drop().is_none());
-        assert!(drag.complete_uri_read(generation, None).is_none());
+        assert!(matches!(
+            drag.complete_uri_read(generation, None),
+            Some(("window", PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id: ended }))) if ended == id
+        ));
         assert!(data_offer.0.get());
         assert!(drag.current.is_none());
     }

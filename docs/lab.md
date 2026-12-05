@@ -15,6 +15,7 @@ NAME picks a lab, and several can run side by side.
 | `tui` | rex-tui under a pseudo-terminal, with a transcript |
 | `smoke` | a click-through of rex-gui, one PASS or FAIL per step |
 | `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in rex-gui |
+| `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
@@ -1958,6 +1959,41 @@ Pass `--out NEW-DIR` to save the JSON lines and a raw synthetic PTY stream
 for each trial. The sample byte offsets point into that stream. Use the same
 build profile, host profile, reader rate, link delay, and pane count when
 comparing runs.
+
+## Check Insert File by desktop drop
+
+Use a fresh lab name, GJS with the GTK 4 introspection bindings, and a
+separate fixture executable. On X11, also install a C compiler and the Xlib
+headers for the source that delays the file list. The driver opens two
+private servers. Rex sees one as This Computer and the other as a saved
+remote host on a Unix socket. The remote server does not need SSH or
+another machine.
+
+```sh
+python3 -I -B tools/lab/file_drop.py drop-x30 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --revision 30 --backend x11 \
+    --evidence /path/to/existing/evidence-directory --record
+```
+
+Repeat with `--backend gnome` (without `--record`) and with preview.25 at
+`--revision 24`. `--revision` checks the workspace connection; it doesn't
+change the client's offer. To check the floor, use snapshot.2683 with
+`--revision 20 --api-revision 20`.
+
+The GTK source offers the file list through the display backend. Native
+pointer movement crosses the focused pane and releases over the other pane.
+Raw PTY readers check that only the release pane gets the escaped paths,
+with one trailing space and no Enter. The driver reads the uploaded files
+back from the selected server, checks their bytes, and checks that a mixed
+file and folder drop asks before copying. It also holds the file list until
+after release, once on the same host and once across a host switch. Neither
+case has a drag-over event the app can use to confirm the target. Both must
+show a toast without reserving an upload or typing in either server's panes.
+On r20 the folder drop still requires a newer server. To compare an older
+binary, `--baseline` expects file drops to open the copying confirmation
+remotely and to do nothing apart from a toast on This Computer. Both servers
+and the display stop at teardown; review captured images and clips before
+sharing.
 
 ## Qualify transfer limits and interruptions
 

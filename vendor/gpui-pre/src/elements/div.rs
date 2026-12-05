@@ -1,3 +1,4 @@
+// Modified by the rex-ox project; see patches/README.md.
 //! Div is the central, reusable element that most GPUI trees will be built from.
 //! It functions as a container for other elements, and provides a number of
 //! useful features for laying out and styling its children as well as binding
@@ -344,6 +345,25 @@ impl Interactivity {
                 if phase == DispatchPhase::Bubble
                     && matches!(event, FileDropEvent::Exited)
                     && hitbox.id.is_hovered_ignoring_last_input(window)
+                {
+                    (listener)(event, window, cx);
+                }
+            }));
+    }
+
+    /// Observe native file releases over this element and window-wide cleanup events.
+    pub fn on_file_drop_lifecycle(
+        &mut self,
+        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.file_drop_exit_listeners
+            .push(Box::new(move |event, phase, hitbox, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && match event {
+                        FileDropEvent::Released { position, .. } => hitbox.is_hovered_at(*position, window),
+                        FileDropEvent::Exited | FileDropEvent::ReleaseFinished { .. } => true,
+                        _ => false,
+                    }
                 {
                     (listener)(event, window, cx);
                 }
@@ -1059,6 +1079,15 @@ pub trait InteractiveElement: Sized {
         listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.interactivity().on_file_drop_exit(listener);
+        self
+    }
+
+    /// Observe native file releases over this element and window-wide cleanup events.
+    fn on_file_drop_lifecycle(
+        mut self,
+        listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().on_file_drop_lifecycle(listener);
         self
     }
 

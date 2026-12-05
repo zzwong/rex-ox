@@ -26,6 +26,8 @@ use crate::{
 };
 
 const UPLOAD_BEGIN: &str = "com.superlogical.terminal.upload_begin";
+/// First revision that supports terminal uploads.
+pub const MIN_REVISION: u64 = 11;
 /// The largest binary message a data stream takes.
 const CHUNK: usize = 64 * 1024;
 /// Wait for progress on each payload write, not for the whole file to arrive.

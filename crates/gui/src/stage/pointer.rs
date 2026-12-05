@@ -665,31 +665,22 @@ impl Workspace {
         tab.blocks().any(|b| b.id() == Some(block)).then_some((block, tab))
     }
 
-    pub(crate) fn drop_on_stage(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.stage_input_in(window) {
-            return;
+    pub(crate) fn drop_pane_at(&self, point: Point<Pixels>, window: &Window) -> Option<String> {
+        if !self.stage_input_in(window)
+            || self.surface.float_shelf.occludes_point(point)
+            || self.divider_at(point).is_some()
+        {
+            return None;
         }
-        let point = window.mouse_position();
-        if self.surface.float_shelf.occludes_point(point) {
-            return;
-        }
-        let block = if let Some((f, _)) =
+        let block = if let Some((front, _)) =
             float_resize::topmost_at(&self.surface.placement, &self.surface.painted, point, &self.surface.float_shelf)
         {
             // A gap in the front card covers the pane behind it, even where a resize handle overlaps.
-            let Some((block, _)) =
-                self.surface.painted.iter().rev().find(|(b, r)| f.blocks.contains(b) && r.contains(&point))
-            else {
-                return;
-            };
-            Some(block.clone())
+            self.surface.painted.iter().rev().find(|(b, r)| front.blocks.contains(b) && r.contains(&point))?.0.clone()
         } else {
-            if self.divider_at(point).is_some() {
-                return;
-            }
-            self.pane_at(point)
+            self.pane_at(point)?
         };
-        self.drop_upload(block, paths.paths(), window, cx);
+        self.is_terminal_block(&block).then_some(block)
     }
 
     fn cancel_resize_preview(&mut self, block: &str, cx: &mut Context<Self>) {

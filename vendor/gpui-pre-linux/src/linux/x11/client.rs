@@ -65,7 +65,7 @@ use crate::linux::{
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 
 use gpui::{
-    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
+    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FileDropId, FrameRequestSource,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
     RequestFrameOptions, ScrollDelta, TouchPhase, WindowParams,
@@ -171,6 +171,15 @@ pub struct Xdnd {
     retrieved: bool,
     position: Option<Point<Pixels>>,
     drop_timeout: Option<RegistrationToken>,
+    release: Option<FileDropId>,
+}
+
+impl Xdnd {
+    fn finish_release(&self, window: &X11WindowStatePtr) {
+        if let Some(id) = self.release {
+            window.handle_input(PlatformInput::FileDrop(FileDropEvent::ReleaseFinished { id }));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1144,10 +1153,11 @@ impl X11Client {
                         ..Xdnd::default()
                     };
                     drop(state);
-                    if previous.retrieved
-                        && let Some(window) = self.get_window(previous.target_window)
-                    {
-                        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
+                    if let Some(window) = self.get_window(previous.target_window) {
+                        if previous.retrieved {
+                            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
+                        }
+                        previous.finish_release(&window);
                     }
                 } else if state.xdnd_state.other_window != atom
                     || state.xdnd_state.target_window != event.window
@@ -1206,7 +1216,12 @@ impl X11Client {
                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
                     }
                 } else if event.type_ == state.atoms.XdndDrop {
-                    let drag = &state.xdnd_state;
+                    let drag = &mut state.xdnd_state;
+                    let release = drag.position.filter(|_| drag.offers_paths).map(|position| {
+                        let id = FileDropId::allocate();
+                        drag.release = Some(id);
+                        PlatformInput::FileDrop(FileDropEvent::Released { id, position })
+                    });
                     if drag.offers_paths
                         && drag.position.is_some()
                         && drag.requested_at.is_some()
@@ -1221,12 +1236,21 @@ impl X11Client {
                                     let mut state = client.borrow_mut();
                                     let drag = std::mem::take(&mut state.xdnd_state);
                                     state.send_xdnd_finished(&drag, false);
+                                    let window = state.windows.get(&drag.target_window).map(|w| w.window.clone());
+                                    drop(state);
+                                    if let Some(window) = window {
+                                        drag.finish_release(&window);
+                                    }
                                 }
                                 TimeoutAction::Drop
                             })
                             .log_err()
                         {
                             state.xdnd_state.drop_timeout = Some(token);
+                            drop(state);
+                            if let Some(release) = release {
+                                window.handle_input(release);
+                            }
                             return Some(());
                         }
                     }
@@ -1234,11 +1258,15 @@ impl X11Client {
                     let position = drag.position.filter(|_| drag.retrieved);
                     state.send_xdnd_finished(&drag, position.is_some());
                     drop(state);
+                    if let Some(release) = release {
+                        window.handle_input(release);
+                    }
                     if let Some(position) = position {
                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                     } else if drag.retrieved {
                         window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
                     }
+                    drag.finish_release(&window);
                 }
             }
             Event::SelectionNotify(event) => {
@@ -1260,7 +1288,9 @@ impl X11Client {
                     .flatten();
                 let Some(paths) = paths else {
                     if state.xdnd_state.drop_timeout.is_some() {
-                        state.cancel_xdnd();
+                        let drag = state.cancel_xdnd();
+                        drop(state);
+                        drag.finish_release(&window);
                     } else {
                         state.xdnd_state.offers_paths = false;
                     }
@@ -1282,6 +1312,7 @@ impl X11Client {
                 if let Some(drag) = released {
                     window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                     self.0.borrow().send_xdnd_finished(&drag, true);
+                    drag.finish_release(&window);
                 }
             }
             Event::ConfigureNotify(event) => {

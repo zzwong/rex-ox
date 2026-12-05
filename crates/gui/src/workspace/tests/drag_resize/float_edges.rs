@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui_kit::{Decorations, ExternalPaths, FileDropEvent, Keystroke, Modifiers};
+use gpui_kit::{Decorations, Keystroke, Modifiers};
 
 use super::*;
 use crate::{
@@ -751,18 +751,8 @@ fn a_restoring_float_blocks_release_of_a_pressed_terminal_link() {
     );
 }
 
-fn drop_file(workspace: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>) {
-    input(
-        workspace,
-        cx,
-        [
-            PlatformInput::FileDrop(FileDropEvent::Entered {
-                position: at,
-                paths: ExternalPaths(["drop-test.txt".into()].into_iter().collect()),
-            }),
-            PlatformInput::FileDrop(FileDropEvent::Submit { position: at }),
-        ],
-    );
+fn drop_pane(workspace: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>) -> Option<String> {
+    workspace.update(cx, |ws, window, _| ws.drop_pane_at(at, window)).unwrap()
 }
 
 #[test]
@@ -778,10 +768,20 @@ fn a_split_float_gap_blocks_an_external_file_drop_even_at_its_resize_edge() {
         assert_eq!(ws.pane_under(at), Some("back-pane"));
         assert_eq!(ws.pane_under(pane), Some("front-top"));
 
-        drop_file(workspace, cx, at);
-        assert!(workspace.read(cx).unwrap().toast.is_none(), "drop reached the pane behind the gap");
-        drop_file(workspace, cx, pane);
-        assert!(workspace.read(cx).unwrap().toast.is_some(), "the resize edge still accepts a drop over a pane");
+        assert!(drop_pane(workspace, cx, at).is_none(), "drop reached the pane behind the gap");
+        assert_eq!(drop_pane(workspace, cx, pane).as_deref(), Some("front-top"), "a float resize edge accepts a drop");
+    });
+}
+
+#[test]
+fn a_floating_divider_blocks_a_drop_inside_the_adjacent_pane() {
+    with_floats("a_floating_divider_blocks_a_drop_inside_the_adjacent_pane", |workspace, cx, _| {
+        let pane = workspace.read(cx).unwrap().painted_bounds("front-top").unwrap();
+        let at = point(pane.center().x, pane.bottom() - px(1.0));
+        input(workspace, cx, [down(at)]);
+        assert!(matches!(workspace.read(cx).unwrap().surface.drag, Some(Drag::Divider { .. })));
+        input(workspace, cx, [up(at)]);
+        assert!(drop_pane(workspace, cx, at).is_none(), "drop reached the pane inside the divider hit area");
     });
 }
 
@@ -789,14 +789,8 @@ fn a_split_float_gap_blocks_an_external_file_drop_even_at_its_resize_edge() {
 fn a_restoring_float_blocks_an_external_file_drop() {
     with_floats("a_restoring_float_blocks_an_external_file_drop", |workspace, cx, _| {
         let at = workspace.read(cx).unwrap().painted_bounds("front-top").unwrap().center();
-        drop_file(workspace, cx, at);
-        assert!(workspace.read(cx).unwrap().toast.is_some(), "the fixture rejects an uncovered upload");
-        workspace
-            .update(cx, |ws, _, _| {
-                ws.toast = None;
-                restore_shelf(ws, [0.35, 0.14, 0.48, 0.65]);
-            })
-            .unwrap();
+        assert_eq!(drop_pane(workspace, cx, at).as_deref(), Some("front-top"), "the uncovered pane accepts a drop");
+        workspace.update(cx, |ws, _, _| restore_shelf(ws, [0.35, 0.14, 0.48, 0.65])).unwrap();
         draw(workspace, cx);
         workspace
             .update(cx, |ws, _, _| {
@@ -805,8 +799,7 @@ fn a_restoring_float_blocks_an_external_file_drop() {
                 assert_eq!(ws.pane_under(at), Some("front-top"));
             })
             .unwrap();
-        drop_file(workspace, cx, at);
-        assert!(workspace.read(cx).unwrap().toast.is_none(), "drop reached the pane behind the silhouette");
+        assert!(drop_pane(workspace, cx, at).is_none(), "drop reached the pane behind the silhouette");
     });
 }
 
@@ -914,7 +907,11 @@ fn a_shelf_chip_over_a_resize_band_keeps_the_press() {
                 let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
                 let x = (chip.x - ws.surface.stage_area.left() - px(2.0)) / ws.surface.stage_area.size.width;
-                view["windows"][0]["layers"][1]["bounds"] = json!([x, 0.25, 0.5, 0.75]);
+                let front = &mut view["windows"][0]["layers"][1];
+                front["bounds"] = json!([x, 0.25, 0.5, 0.75]);
+                front["blocks"].as_array_mut().unwrap().push(json!({
+                    "block_id":"front-bottom", "flavor":"com.superlogical.terminal.shell",
+                }));
                 ws.on_view(view);
             })
             .unwrap();
@@ -923,6 +920,13 @@ fn a_shelf_chip_over_a_resize_band_keeps_the_press() {
         let chip = ws.surface.float_shelf.slots()[0].bounds.center();
         assert_eq!(float_resize::handle_at(ws.surface.placement.floats[1].bounds, chip), Some(Handle::Left));
         assert!(!ws.surface.placement.floats.iter().any(|f| f.layer == "shelved"));
+        assert_eq!(ws.pane_under(chip), Some("front-bottom"));
+        assert!(ws.has_terminal(ws.shown_id(), "front-bottom"));
+        let outside = ws.surface.stage_area.origin + point(px(10.), px(60.));
+        assert!(ws.surface.stage_area.contains(&outside) && ws.pane_under(outside).is_none());
+        for at in [chip, outside] {
+            assert!(drop_pane(workspace, cx, at).is_none());
+        }
         input(workspace, cx, [down(chip)]);
         assert!(matches!(&workspace.read(cx).unwrap().surface.drag,
             Some(Drag::MinimizedFloat(press)) if press.target == float_shelf::Target::Layer("shelved".into())));

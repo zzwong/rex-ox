@@ -725,6 +725,17 @@ If you switch panes, tabs, sessions or hosts, or Rex disconnects before
 the upload starts, the selection is no longer sent. If Rex doesn't confirm
 a started upload, check the pane before inserting again.
 
+On X11 and Wayland, you can also drop up to 16 files onto a local or remote
+terminal pane. Rex types their escaped paths and a trailing space into the
+pane under the pointer, without asking or pressing Enter. Rex sends nothing
+if it can't confirm that the last pane you dragged over is still the target
+at release. If the file list arrives too late to identify that pane, try
+again and pause briefly over the pane before releasing.
+
+A drop that includes a folder asks to copy the whole selection with **Upload
+to Pane Folder…** instead. This works on remote panes. For a pane on This
+Computer, open **Upload to Pane Folder…** from the palette or pane menu.
+
 ## Program Resume
 
 On servers that negotiate API r24 or later, open **Show Program Resume**
@@ -969,8 +980,8 @@ You can paste PNG, JPEG, WebP and GIF images up to 16 MiB. When a browser
 copies both a supported image and its URL, Paste into Pane takes the image.
 On Wayland it checks for PNG, JPEG, WebP and GIF in that order before plain
 text. If the image can't be read, it doesn't paste the URL instead. This
-preference doesn't affect text fields. To send a copied file, use Insert
-File or drop it onto a remote pane; pasting doesn't upload copied files.
+preference doesn't affect text fields. To send a file, use Insert File or
+drop it onto a terminal pane; pasting doesn't upload copied files.
 
 Upload to Pane Folder… and Download from Pane…, in the palette and in a
 terminal pane's menu, copy files and folders between this computer and the
@@ -979,13 +990,7 @@ pane. They need an API r23 or newer connection to a server that offers Rex's
 file block; otherwise the rows are greyed and say why.
 
 An upload asks whether to choose files or folders, since the desktop's
-chooser offers one kind at a time, then for the items. You can also drop
-files and folders from the desktop onto a remote pane on X11 or Wayland. A
-drop can include both kinds and asks for the same upload confirmation, for
-the pane under the pointer. A drop alone never uploads or types anything. If
-you release the drag before the file list arrives, which can happen within
-one round trip of entering the window, the drop can still prompt at the
-release position. The transfer times out if the list doesn't arrive.
+chooser offers one kind at a time, then for the items.
 
 A download lists the pane's directory: Enter ticks a file or folder, the
 right arrow opens a folder. Ctrl+Enter asks to download ticked items (or the

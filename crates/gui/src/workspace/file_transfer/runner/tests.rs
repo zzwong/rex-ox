@@ -542,7 +542,7 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
                     assert_eq!(ws.transfer_unavailable(Some("b1")), None);
                     assert_eq!(ws.transfer_unavailable(Some("b2")), Some(Unavailable::NoPane));
                     assert_eq!(ws.transfer_unavailable(None), Some(Unavailable::NoPane));
-                    assert_eq!(drop_availability(ws.transfer_facts(true)), Err(Unavailable::LocalPane));
+                    assert_eq!(folder_drop_availability(ws.transfer_facts(true)), Err(Unavailable::LocalPane));
 
                     // Only an answer on the accepted connection says whether the fs block exists.
                     let epoch = ws.accepted_epoch();
@@ -572,8 +572,8 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
                     let facts = ws.transfer_facts(true);
                     assert_eq!((facts.attached, facts.terminal, facts.remote), (true, true, true));
                     assert_eq!(ws.transfer_unavailable(Some("b1")), None);
-                    assert_eq!(drop_availability(ws.transfer_facts(true)), Ok(()));
-                    assert_eq!(drop_availability(ws.transfer_facts(false)), Err(Unavailable::NoPane));
+                    assert_eq!(folder_drop_availability(ws.transfer_facts(true)), Ok(()));
+                    assert_eq!(folder_drop_availability(ws.transfer_facts(false)), Err(Unavailable::NoPane));
                 })
                 .unwrap();
             ctl.close();

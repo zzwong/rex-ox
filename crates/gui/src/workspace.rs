@@ -434,6 +434,8 @@ pub struct Workspace {
     pub(crate) file_transfer: file_transfer::Transfers,
     image_paste: image_paste::UploadSlot,
     file_choice: Option<std::rc::Rc<insert_file::FileChoice>>,
+    released_drop: Option<insert_file::ReleasedDrop>,
+    inspecting_drops: Vec<std::rc::Weak<insert_file::FileTarget>>,
     pub(crate) attachments: Option<Attachments>,
     clipboard_binding: Option<clipboard::Binding>,
     sidebar_control_since: Option<Instant>,
@@ -1187,6 +1189,8 @@ impl Workspace {
             file_transfer: Default::default(),
             image_paste: Default::default(),
             file_choice: None,
+            released_drop: None,
+            inspecting_drops: Vec::new(),
             attachments: None,
             clipboard_binding: None,
             sidebar_control_since: None,
@@ -2029,6 +2033,7 @@ impl Workspace {
                             let diagnostics_destination_epoch = ws.diagnostics_destination_epoch + 1;
                             let image_paste = ws.image_paste.clone();
                             let file_choice = ws.file_choice.take();
+                            let released_drop = ws.take_retired_file_drop();
                             let question_notices = std::mem::take(&mut ws.question_notices);
                             ws.connection_receipt.clear();
                             ws.retire_presenters(cx);
@@ -2047,6 +2052,7 @@ impl Workspace {
                                 );
                                 ws.image_paste = image_paste;
                                 ws.file_choice = file_choice;
+                                ws.released_drop = released_drop;
                                 ws.question_notices = question_notices;
                                 let source = cx.entity();
                                 if let Some(handle) = settings
@@ -2250,7 +2256,7 @@ impl Workspace {
                     self.cancel_navigation_step();
                     self.clear_geometry_drags();
                     self.retain_key_releases(None);
-                    self.retire_file_choice_if_moved();
+                    self.retire_file_targets_if_moved();
                     self.retire_resume_if_moved();
                 } else {
                     self.ending.remove(id);
@@ -2301,7 +2307,7 @@ impl Workspace {
             Some("block_closed") => {
                 if let Some(b) = ev["payload"]["block_id"].as_str() {
                     self.terminals.control_closed(b);
-                    self.retire_file_choice_if_moved();
+                    self.retire_file_targets_if_moved();
                     self.retire_resume_if_moved();
                     self.terminals.forget_closed_mirror(b);
                     self.activity.forget(b);
@@ -2621,7 +2627,7 @@ impl Workspace {
         self.reconcile_main_focus();
         self.reconcile_main_tab_creation();
         self.note_pending_resume_view();
-        self.retire_file_choice_if_moved();
+        self.retire_file_targets_if_moved();
         self.for_each_surface(Self::reconcile_surface_view);
         self.retire_resume_if_moved();
         let shown = self.displayed.shown_id().to_owned();
@@ -2793,11 +2799,15 @@ impl Workspace {
                     ws.take_transfer_notice(cx),
                     std::mem::take(&mut ws.question_notices),
                     ws.file_choice.take(),
+                    ws.take_retired_file_drop(),
                     ws.switches.take_startup_exact(None),
                     ws.surface.float_shelf.take_presentation(),
                 ))
             });
-            let Some((transfer_notice, question_notices, file_choice, choice, presentation)) = handoff else { return };
+            let Some((transfer_notice, question_notices, file_choice, released_drop, choice, presentation)) = handoff
+            else {
+                return;
+            };
             window.replace_root(cx, move |window, cx| {
                 let first_run = Self::walkthrough_on_open(&opening);
                 let mut ws = Self::build_base(rt, local_server, server, Default::default(), first_run, cli, window, cx);
@@ -2809,6 +2819,7 @@ impl Workspace {
                 }
                 ws.image_paste = image_paste;
                 ws.file_choice = file_choice;
+                ws.released_drop = released_drop;
                 ws.question_notices = question_notices;
                 ws.diagnostics_destination_epoch = diagnostics_destination_epoch;
                 ws.surface.float_shelf = presentation;

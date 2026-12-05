@@ -212,7 +212,7 @@ impl Workspace {
         let Some(attachments) = self.attachments.clone() else { return };
         let Some(seq) = self.switches.begin_session(self.navigation) else { return };
         let (connection, tx) = (self.accepted_epoch(), self.msg_tx.clone());
-        self.retire_file_choice_if_moved();
+        self.retire_file_targets_if_moved();
         self.switches.tab = None;
         let sessions_epoch = self.sessions.epoch();
         let control_id = self.incarnation();

@@ -72,13 +72,18 @@ Its unit tests cover both tree items and buttons with all three property values.
 3. `gpui-pre-0.3.14-source-notices.patch` adds modification notices and
    licence texts, and removes the Cargo targets and README entries for the
    omitted examples.
-4. `gpui-pre-0.3.14-original-text-example.patch` adds a modification notice
+4. `gpui-pre-0.3.14-file-drop-release.patch` exposes native file drop release
+   and cleanup to element listeners without translating them to mouse motion.
+   It exposes the release identity during the existing drop callback and adds
+   modification notices to `src/interactive.rs` and `src/elements/div.rs`.
+   Remove it with the matching Linux patch.
+5. `gpui-pre-0.3.14-original-text-example.patch` adds a modification notice
    and a replacement wrapping sample. Replay removes the old literal from
    the checksum-verified crate before applying the patch so the patch does
    not redistribute the borrowed prose. The new English prose is original
    rex-ox work under MIT; the surrounding example remains under Apache-2.0.
    The sample still exercises a long word, Chinese and Japanese text, and a
-   plain-text URL. Apply after GPUI core entries 1–3, at the end of `series`.
+   plain-text URL. Apply after GPUI core entries 1–4, at the end of `series`.
 
 ## Linux platform
 
@@ -131,6 +136,7 @@ standalone `Cargo.lock`. The patch series is:
 34. `gpui-pre-linux-0.3.14-portal-layout-owner.patch`: subscribe before reading each settings portal owner's button layout and discard obsolete replies and signals. Keep the last layout while the portal has no owner. Report no preference when a new owner has no layout. Apply after Linux entries 1–33. Run `tools/lab/titlebar_followups.py --case restart` on X11 and Wayland. Remove this patch when the locked GPUI follows portal ownership and passes the same checks.
 
 35. `gpui-pre-linux-0.3.14-x11-compose-held-key.patch`: remember when the focus rejects Compose on the initial press, even if its keysym does not start a sequence. A modifier change can give the same held key a Compose keysym. Apply after Linux entries 1–34. Remove when the locked GPUI passes the X11 `tools/lab/tab_menu_compose.py` check.
+36. `gpui-pre-linux-0.3.14-file-drop-release.patch`: report the release position and identity before a delayed URI list arrives on X11 and Wayland. Keep the existing enter, motion, submit and exit events in order. Apply after Linux entries 1–35 and the matching GPUI core patch. Run `cargo test --locked -p gpui-pre-linux --lib`, `cargo test --locked -p rex-gui --bin rex-gui insert_file::`, and `tools/lab/file_drop.py` on X11 and native GNOME Wayland. Remove when GPUI exposes equivalent release and cancellation boundaries and passes those checks.
 
 ## Renderer
 

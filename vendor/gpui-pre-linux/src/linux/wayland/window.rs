@@ -1643,7 +1643,10 @@ impl WaylandWindowStatePtr {
     }
 
     fn dispatch_input(&self, input: PlatformInput, finger: bool) {
-        if self.is_blocked() {
+        // A modal may open after release, but it must not suppress transfer cleanup.
+        if self.is_blocked()
+            && !matches!(&input, PlatformInput::FileDrop(gpui::FileDropEvent::ReleaseFinished { .. }))
+        {
             return;
         }
         let callback = self.callbacks.borrow_mut().input.take();

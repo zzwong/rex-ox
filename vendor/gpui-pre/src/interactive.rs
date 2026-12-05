@@ -1,3 +1,4 @@
+// Modified by the rex-ox project; see patches/README.md.
 use crate::{
     BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
     Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
@@ -753,9 +754,34 @@ impl Render for ExternalPaths {
     }
 }
 
+/// Identifies one native file drop from release through delivery or cancellation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileDropId(u64);
+
+impl FileDropId {
+    /// Allocate the identity at native release.
+    pub fn allocate() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A file drop event from the platform, generated when files are dragged and dropped onto the window.
 #[derive(Debug, Clone)]
 pub enum FileDropEvent {
+    /// The user released the drag. The file list may not have arrived yet.
+    Released {
+        /// The identity of this release.
+        id: FileDropId,
+        /// The release position relative to the window.
+        position: Point<Pixels>,
+    },
+    /// The release has been submitted or cancelled and can no longer deliver paths.
+    ReleaseFinished {
+        /// The identity of the finished release.
+        id: FileDropId,
+    },
     /// The files have entered the window.
     Entered {
         /// The position of the mouse relative to the window.

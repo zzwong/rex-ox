@@ -11,6 +11,7 @@ REQUESTS = frozenset({
     "session.create", "session.new_window", "session.new_block", "session.new_tiled_block",
     "session.focus_block", "session.focus_window", "session.own_block", "session.disown_block", "block.close",
     "com.superlogical.fs.download_begin", "com.superlogical.fs.upload_begin",
+    "com.superlogical.terminal.upload_begin",
 })
 BLOCK_METHODS = frozenset({
     "write", "resize", "snapshot", "title", "process", "set_theme", "program_status", "program_status_records",
