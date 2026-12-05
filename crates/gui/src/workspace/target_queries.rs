@@ -66,6 +66,10 @@ impl Workspace {
         self.displayed.snapshot()
     }
 
+    pub(super) fn navigation_generation(&self) -> u64 {
+        self.navigation
+    }
+
     /// The admission floor can reset while the last snapshot remains on screen.
     pub(crate) fn view_floor(&self) -> u64 {
         self.displayed.view_floor()
@@ -73,6 +77,10 @@ impl Workspace {
 
     pub(crate) fn announced_after(&self, session: &str, revision: u64) -> bool {
         self.displayed.announcements().newer_than(session, revision)
+    }
+
+    pub(super) fn pane_is_closed(&self, id: &str) -> bool {
+        self.closed.contains(id)
     }
 
     pub(crate) fn was_destroyed(&self) -> bool {

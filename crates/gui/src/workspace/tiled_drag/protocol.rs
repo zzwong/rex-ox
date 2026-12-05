@@ -22,6 +22,7 @@ use cross_tab::{CrossFirst, CrossPlan, FocusUnconfirmed, Placement};
 
 const VIEW: &str = "session.view";
 const MOVE: &str = "session.move_block";
+const FLOAT: &str = "session.float_block";
 const SWAP: &str = "session.swap_blocks";
 const NEW_SPLIT: &str = NewSplit::METHOD;
 const NEW_WINDOW: &str = NewWindow::METHOD;
@@ -46,11 +47,11 @@ pub(crate) struct MethodCache {
 
 impl MethodCache {
     #[cfg(test)]
-    pub(super) fn test_methods(control_id: u64, connection: u64) -> Self {
+    pub(in crate::workspace) fn test_methods(control_id: u64, connection: u64) -> Self {
         Self {
             control_id,
             connection,
-            methods: [VIEW, MOVE, SWAP, FOCUS, FOCUS_WINDOW].map(str::to_owned).into(),
+            methods: [VIEW, MOVE, FLOAT, SWAP, FOCUS, FOCUS_WINDOW].map(str::to_owned).into(),
             shell: false,
         }
     }
@@ -401,6 +402,12 @@ impl Workspace {
 
     pub(in crate::workspace) fn pane_drop_capabilities(&self) -> Capabilities {
         self.pane_drop_method_cache().map_or_else(Capabilities::default, MethodCache::capabilities)
+    }
+
+    pub(in crate::workspace) fn float_tab_supported(&self, select: bool) -> bool {
+        self.pane_drop_method_cache().is_some_and(|cache| {
+            [VIEW, MOVE, FLOAT].into_iter().all(|method| cache.has(method)) && (!select || cache.has(FOCUS_WINDOW))
+        })
     }
 
     pub(in crate::workspace) fn cross_tab_tile_drop_supported(&self) -> bool {

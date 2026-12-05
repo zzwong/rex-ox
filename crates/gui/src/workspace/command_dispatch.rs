@@ -822,7 +822,7 @@ impl Workspace {
                 }
                 self.submit_focus(
                     "session.float_block",
-                    json!({"session_id": s, "block_id": block, "bounds": [0.15, 0.12, 0.7, 0.72]}),
+                    json!({"session_id": s, "block_id": block, "bounds": super::float_tab::FLOAT_BOUNDS}),
                 );
                 return;
             }

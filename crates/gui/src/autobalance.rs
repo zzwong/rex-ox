@@ -207,10 +207,16 @@ impl Workspace {
         let resizes = balance.observe_where(
             self.shown_id(),
             self.snapshot().raw(),
-            |window| self.settings.autobalance_splits && !self.pane_drop_blocks_balance(window),
+            |window| {
+                self.settings.autobalance_splits
+                    && !self.pane_drop_blocks_balance(window)
+                    && !self.float_tab_blocks_balance(window)
+            },
             held,
         );
         self.autobalance = balance;
+        // Let Float Tab retire its hold only after this view's layout was tracked.
+        self.observe_float_tab_view();
         for (direction, before, after, ratio) in resizes {
             self.call_ordered(
                 "session.resize_pane",

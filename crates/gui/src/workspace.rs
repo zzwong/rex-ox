@@ -65,6 +65,7 @@ pub(crate) use directory::PathBrowserConnection;
 mod drag_geometry;
 pub(crate) use drag_geometry::GeometryCapture;
 pub(crate) mod file_transfer;
+mod float_tab;
 mod home_hosts;
 mod host_connection;
 #[allow(unused_imports, reason = "Preserve the workspace path for the host switch error formatter.")]
@@ -166,6 +167,7 @@ pub enum Msg {
         result: anyhow::Result<Value>,
     },
     PaneDrop(tiled_drag::protocol::Update),
+    FloatTab(float_tab::Update),
     TiledHover(tiled_drag::hover::Focus, anyhow::Result<bool>),
     RecoveredView {
         control_id: u64,
@@ -412,6 +414,7 @@ pub struct Workspace {
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
+    float_tab: float_tab::State,
     diagnostics_destination_epoch: u64,
     connection_receipt: WorkspaceReceipt,
     control_state: ControlState,
@@ -1217,6 +1220,7 @@ impl Workspace {
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),
+            float_tab: Default::default(),
             diagnostics_destination_epoch: 0,
             connection_receipt: Default::default(),
             control_state: ControlState::opening(server),
@@ -1707,6 +1711,7 @@ impl Workspace {
                 }
             }
             Msg::PaneDrop(update) => self.on_pane_drop_update(update),
+            Msg::FloatTab(update) => self.on_float_tab_update(update, cx),
             Msg::TiledHover(request, result) => self.on_tiled_hover(request, result),
             Msg::RecoveredView { control_id, connection, session, lease, restoring, view, attach_outcome } => {
                 let observed = control_id == self.incarnation()

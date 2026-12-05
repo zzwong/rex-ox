@@ -343,6 +343,10 @@ impl Workspace {
         })
     }
 
+    pub(in crate::workspace) fn shown_pane_drop_pending(&self) -> bool {
+        self.shown_pane_drops().next().is_some()
+    }
+
     pub(crate) fn pane_drop_blocks_balance(&self, window: &str) -> bool {
         let view = self.snapshot();
         self.shown_pane_drops()

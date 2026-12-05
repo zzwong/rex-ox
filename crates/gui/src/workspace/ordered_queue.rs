@@ -26,6 +26,7 @@ pub(super) enum Ordered {
     RemoteCall(u64, String, Value),
     DragResize(DragUpdate),
     PaneDrop(tiled_drag::protocol::PaneDrop),
+    FloatTab(super::float_tab::Job),
     TiledHover(tiled_drag::hover::Focus),
     SetTheme {
         connection: u64,
@@ -109,6 +110,7 @@ const MAX_PANE_WRITE_BYTES: usize = 1 << 20;
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Ordered>,
+    pane_drop_active: bool,
     pane_write_bytes: usize,
     pane_write_overflow: bool,
     serial: u64,
@@ -233,6 +235,11 @@ impl OrderedTx {
         let _ = self.wake.try_send(());
     }
 
+    pub(super) fn pane_drop_pending(&self) -> bool {
+        let queue = self.queue.lock().unwrap();
+        queue.pane_drop_active || queue.jobs.iter().any(|job| matches!(job, Ordered::PaneDrop(_)))
+    }
+
     pub(super) fn serial(&self) -> u64 {
         self.queue.lock().unwrap().serial
     }
@@ -274,6 +281,10 @@ impl OrderedRx {
                             }
                             submit_drag(update)
                         }),
+                        Ordered::PaneDrop(_) => {
+                            queue.pane_drop_active = true;
+                            None
+                        }
                         _ => None,
                     };
                     (job, answer)
@@ -467,6 +478,11 @@ pub(super) async fn run_ordered(
             }
             Ordered::PaneDrop(job) => {
                 job.run(&worker, &replies, control_id).await;
+                rx.queue.lock().unwrap().pane_drop_active = false;
+                continue;
+            }
+            Ordered::FloatTab(job) => {
+                job.run(&replies).await;
                 continue;
             }
             Ordered::TiledHover(job) => {

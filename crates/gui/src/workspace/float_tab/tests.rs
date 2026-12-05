@@ -1,0 +1,840 @@
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use gpui_kit::{App, WindowHandle, point, px};
+use rex_core::control::Control;
+use tokio::{net::TcpListener, runtime::Runtime, sync::watch, task::JoinHandle, time};
+use tokio_tungstenite::tungstenite::Message;
+
+use super::*;
+use crate::workspace::{
+    Attachments, Drag, UndoOutcome, ordered_queue,
+    tests::{
+        TestPeer, accept_test_peer, bootstrap_test_control, bootstrap_test_display, connect_test_peer,
+        drag_resize::{reply, request},
+        mark_test_attached, show_test_snapshot, with_test_workspace,
+    },
+    tiled_drag::{
+        Target, Zone,
+        protocol::{CrossView, MethodCache, Update as DropUpdate},
+    },
+};
+
+const SESSION: &str = "fixture";
+
+fn leaf(id: &str) -> Value {
+    json!({"block_id":id})
+}
+
+fn block(id: &str) -> Value {
+    json!({"block_id":id,"flavor":session::SHELL_FLAVOR})
+}
+
+fn split(before: Value, after: Value, ratio: f64) -> Value {
+    json!({"split":{"direction":"horizontal","before":before,"after":after,"ratio":ratio}})
+}
+
+fn tiled(panes: &[&str], layout: Value) -> Value {
+    json!({"layer_id":"tiles","kind":"tiled","blocks":panes.iter().map(|id| block(id)).collect::<Vec<_>>(),"layout":layout})
+}
+
+fn floating(id: &str, state: &str) -> Value {
+    json!({"layer_id":"float","kind":"floating","state":state,"blocks":[block(id)],"layout":leaf(id),
+        "bounds":[0.15,0.12,0.7,0.72]})
+}
+
+fn start_view(active: &str) -> Value {
+    json!({"session_id":SESSION,"revision":10,"active_window_id":active,"windows":[
+        {"window_id":"source","focused_block_id":"pane","layers":[tiled(&["pane"], leaf("pane"))]},
+        {"window_id":"dest","focused_block_id":"anchor","layers":[
+            tiled(&["keeper","anchor"], split(leaf("keeper"),leaf("anchor"),0.6))]},
+        {"window_id":"spare","focused_block_id":"elsewhere","layers":[tiled(&["elsewhere"], leaf("elsewhere"))]}
+    ]})
+}
+
+fn tab<'v>(raw: &'v mut Value, id: &str) -> &'v mut Value {
+    raw["windows"].as_array_mut().unwrap().iter_mut().find(|w| w["window_id"] == id).unwrap()
+}
+
+fn placed_view(revision: u64, floated: bool) -> Value {
+    let mut raw = start_view("dest");
+    raw["revision"] = revision.into();
+    raw["windows"].as_array_mut().unwrap().remove(0);
+    let dest = tab(&mut raw, "dest");
+    dest["focused_block_id"] = "pane".into();
+    if floated {
+        dest["layers"].as_array_mut().unwrap().push(floating("pane", "normal"));
+    } else {
+        dest["layers"][0] =
+            tiled(&["keeper", "anchor", "pane"], split(leaf("keeper"), split(leaf("anchor"), leaf("pane"), 0.5), 0.6));
+    }
+    raw
+}
+
+#[test]
+fn destination_prefers_the_shown_tab_then_local_history_then_neighbours() {
+    let history = |session, tab| Location::new(session, tab, "history-pane");
+    for (active, source, recent, only, want) in [
+        ("dest", "source", vec![history(SESSION, "spare")], false, Some("dest")),
+        ("dest", "dest", vec![history(SESSION, "spare"), history(SESSION, "source")], false, Some("spare")),
+        (
+            "dest",
+            "dest",
+            vec![
+                history("other-session", "source"),
+                history(SESSION, "closed"),
+                history(SESSION, "dest"),
+                history(SESSION, "spare"),
+            ],
+            false,
+            Some("spare"),
+        ),
+        ("dest", "dest", vec![], false, Some("source")),
+        ("source", "source", vec![], false, Some("dest")),
+        ("spare", "spare", vec![], false, Some("dest")),
+        ("source", "source", vec![history(SESSION, "dest")], true, None),
+    ] {
+        let mut raw = start_view(active);
+        if only {
+            raw["windows"].as_array_mut().unwrap().truncate(1);
+        }
+        assert_eq!(destination(SessionView::of(&raw), source, recent.iter()), want);
+    }
+}
+
+#[test]
+fn eligibility_counts_all_source_layers_and_chooses_a_tiled_anchor() {
+    type Alter = fn(&mut Value);
+    let cases: [(Alter, &str); 8] = [
+        (
+            |v| tab(v, "source")["layers"][0] = tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5)),
+            "single-pane",
+        ),
+        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "minimized")), "single-pane"),
+        (|v| tab(v, "source")["layers"].as_array_mut().unwrap().push(floating("extra", "normal")), "single-pane"),
+        (|v| tab(v, "source")["layers"] = json!([floating("pane", "normal")]), "tiled terminal"),
+        (|v| tab(v, "source")["tiled_zoomed_block_id"] = "pane".into(), "Unzoom"),
+        (|v| tab(v, "dest")["zoomed_block_id"] = "anchor".into(), "Unzoom"),
+        (|v| tab(v, "dest")["layers"][0] = floating("anchor", "normal"), "no tiled pane"),
+        (|v| tab(v, "source")["layers"][0]["blocks"][0]["flavor"] = "fixture.placeholder".into(), "tiled terminal"),
+    ];
+    for (alter, want) in cases {
+        let mut raw = start_view("dest");
+        alter(&mut raw);
+        assert!(Targets::eligible(SessionView::of(&raw), "source", "dest").unwrap_err().contains(want));
+    }
+    let mut raw = start_view("dest");
+    assert_eq!(Targets::eligible(SessionView::of(&raw), "source", "dest").unwrap().anchor, "anchor");
+    let dest = tab(&mut raw, "dest");
+    dest["layers"].as_array_mut().unwrap().push(floating("extra", "normal"));
+    dest["focused_block_id"] = "extra".into();
+    assert_eq!(Targets::eligible(SessionView::of(&raw), "source", "dest").unwrap().anchor, "keeper");
+}
+
+struct Fixture {
+    runtime: Runtime,
+    listener: TcpListener,
+    ctl: Control,
+    events: mpsc::UnboundedReceiver<control::Event>,
+    updates: mpsc::UnboundedSender<Msg>,
+    peer: Option<TestPeer>,
+    ws: WindowHandle<Workspace>,
+    messages: mpsc::UnboundedReceiver<Msg>,
+    worker: JoinHandle<()>,
+}
+
+async fn bounded<T>(future: impl Future<Output = T>) -> T {
+    time::timeout(Duration::from_secs(5), future).await.expect("fixture did not settle")
+}
+
+impl Fixture {
+    fn new(ws: WindowHandle<Workspace>, app: &mut App, active: &str) -> Self {
+        Self::with_control(ws, app, active, |ctl| ctl)
+    }
+
+    fn with_control(
+        ws: WindowHandle<Workspace>,
+        app: &mut App,
+        active: &str,
+        prepare: impl FnOnce(Control) -> Control,
+    ) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (listener, ctl, events, peer) = runtime.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (ctl, events, peer) = connect_test_peer(&listener).await;
+            (listener, ctl, events, peer)
+        });
+        let ctl = prepare(ctl);
+        let connection = ctl.connection();
+        let (queue, jobs) = ordered_queue::channel();
+        let (tx, messages) = mpsc::unbounded_channel();
+        let incarnation = ws
+            .update(app, |ws, _, _| {
+                ws.rt = runtime.handle().clone();
+                bootstrap_test_control(ws, ctl.clone(), connection);
+                bootstrap_test_display(ws, SESSION, connection);
+                assert!(!ws.was_destroyed());
+                ws.displayed.reset_fresh_client_admission();
+                mark_test_attached(ws);
+                ws.switches = Default::default();
+                ws.tab_transfers = Default::default();
+                ws.tab_reorder = Default::default();
+                ws.closed.clear();
+                ws.history = Default::default();
+                ws.history.note(Some(Location::new(SESSION, "dest", "anchor")));
+                ws.history.note(Some(Location::new(SESSION, active, if active == "dest" { "anchor" } else { "pane" })));
+                show_test_snapshot(ws, start_view(active));
+                ws.pane_drop_methods = Some(MethodCache::test_methods(ws.incarnation(), connection));
+                ws.ordered_tx = Some(queue);
+                ws.settings.autobalance_splits = true;
+                ws.autobalance = Default::default();
+                for pane in ["pane", "anchor", "keeper", "elsewhere", "extra", "previously-closed"] {
+                    ws.streams.insert(pane.into(), watch::channel(()).0.into());
+                }
+                ws.autobalance_view();
+                ws.incarnation()
+            })
+            .unwrap();
+        let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
+        let worker = runtime.spawn(ordered_queue::run_ordered(jobs, ctl.clone(), attachments, tx.clone(), incarnation));
+        Self { runtime, listener, ctl, events, updates: tx, peer: Some(peer), ws, messages, worker }
+    }
+
+    fn start(&self, app: &mut App) {
+        self.ws
+            .update(app, |ws, _, cx| {
+                assert_eq!(ws.can_float_tab("source"), Ok(()));
+                ws.float_tab("source", cx);
+                assert_eq!(ws.can_float_tab("source"), Err("Another tab is already being floated."));
+            })
+            .unwrap();
+    }
+
+    fn next(&mut self) -> Msg {
+        self.runtime.block_on(bounded(self.messages.recv())).expect("worker stopped without a result")
+    }
+
+    fn apply(&self, app: &mut App, msg: Msg) {
+        self.ws.update(app, |ws, _, cx| ws.on_msg(msg, cx)).unwrap();
+    }
+
+    fn event(&mut self, app: &mut App, seq: u64, event: Value) {
+        let envelope = json!({"type":"event", "seq":seq, "payload":{
+            "type":"session_event", "payload":{"session_id":SESSION, "event":event}
+        }});
+        self.runtime.block_on(async {
+            self.peer.as_mut().unwrap().send(Message::text(envelope.to_string())).await.unwrap();
+            let event = bounded(self.events.recv()).await.unwrap();
+            assert!(matches!(event, control::Event::Server { seq: n, .. } if n == seq));
+            self.ws
+                .update(app, |ws, window, cx| {
+                    ws.msg_tx = self.updates.clone();
+                    ws.on_event(event, window, cx);
+                })
+                .unwrap();
+        });
+    }
+
+    fn view_announcement(&mut self, app: &mut App, revision: u64) -> Value {
+        self.event(app, revision, json!({"type":"session_view_changed", "payload":{"revision":revision}}));
+        self.request("session.view", json!({"session_id":SESSION}))
+    }
+
+    fn peer_view(&mut self, app: &mut App, view: Value) {
+        let id = self.view_announcement(app, view["revision"].as_u64().unwrap());
+        self.reply(id, view);
+        let msg = self.next();
+        assert!(matches!(msg, Msg::View { .. }));
+        self.apply(app, msg);
+    }
+
+    fn submit(&mut self, app: &mut App, step: usize) {
+        let msg = self.next();
+        assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Submit { step: n, .. }, .. }) if n == step));
+        self.apply(app, msg);
+    }
+
+    fn request(&mut self, method: &str, payload: Value) -> Value {
+        self.runtime.block_on(request(self.peer.as_mut().unwrap(), method, payload))
+    }
+
+    fn reply(&mut self, id: Value, payload: Value) {
+        self.runtime.block_on(reply(self.peer.as_mut().unwrap(), id, payload));
+    }
+
+    fn refuse(&mut self, id: Value) {
+        let error = json!({"type":"response","id":id,"error":{"code":"refused","message":"fixture refusal"}});
+        self.runtime.block_on(self.peer.as_mut().unwrap().send(Message::text(error.to_string()))).unwrap();
+    }
+
+    fn rpc(&mut self, step: usize, shown: bool) -> Value {
+        let index = step + usize::from(!shown);
+        let (method, payload) = match index {
+            0 => ("session.focus_window", json!({"session_id":SESSION,"window_id":"dest"})),
+            2 => (
+                "session.move_block",
+                json!({"session_id":SESSION,"block_id":"pane","anchor_block_id":"anchor",
+                "direction":"horizontal","side":"after","ratio":0.5}),
+            ),
+            4 => ("session.float_block", json!({"session_id":SESSION,"block_id":"pane","bounds":[0.15,0.12,0.7,0.72]})),
+            _ => ("session.view", json!({"session_id":SESSION})),
+        };
+        self.request(method, payload)
+    }
+
+    fn finish(&mut self, app: &mut App) -> Result<(), Stop> {
+        let msg = self.next();
+        let Msg::FloatTab(Update { plan, phase: Phase::Finished(result) }) = msg else {
+            panic!("the stopped job attempted another step");
+        };
+        self.apply(app, Msg::FloatTab(Update { plan, phase: Phase::Finished(result) }));
+        result
+    }
+
+    fn quiet(&mut self) {
+        self.runtime.block_on(async {
+            if let Some(peer) = &mut self.peer {
+                let unexpected = time::timeout(Duration::from_millis(25), async {
+                    loop {
+                        match peer.next().await {
+                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => (),
+                            frame => break frame,
+                        }
+                    }
+                })
+                .await;
+                assert!(unexpected.is_err(), "extra wire message: {unexpected:?}");
+            }
+            assert!(self.messages.try_recv().is_err(), "extra worker message");
+        });
+    }
+
+    fn close(self, app: &mut App) {
+        self.ws.update(app, |ws, _, _| ws.ordered_tx = None).unwrap();
+        self.runtime.block_on(bounded(self.worker)).unwrap();
+        self.ctl.close();
+    }
+}
+
+fn successful_reply(index: usize, shown: bool) -> Value {
+    let base = if shown { 11 } else { 10 };
+    match index + usize::from(!shown) {
+        0 => json!({"revision":base}),
+        1 => {
+            let mut view = start_view("dest");
+            view["revision"] = base.into();
+            json!({"view":view})
+        }
+        2 => json!({"revision":base + 1}),
+        3 => placed_view(base + 1, false),
+        4 => json!({"revision":base + 2}),
+        5 => placed_view(base + 2, true),
+        _ => unreachable!(),
+    }
+}
+
+fn successful_step(f: &mut Fixture, app: &mut App, step: usize, shown: bool) {
+    f.submit(app, step);
+    let id = f.rpc(step, shown);
+    f.reply(id, successful_reply(step, shown));
+    if (step + usize::from(!shown)) % 2 == 1 {
+        let msg = f.next();
+        assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Read { step: n, .. }, .. }) if n == step));
+        f.apply(app, msg);
+    }
+}
+
+#[test]
+fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
+    with_test_workspace(
+        module_path!(),
+        "both_routes_apply_rex_views_and_never_resize_the_intermediate_tile",
+        |ws, app| {
+            for shown in [false, true] {
+                let mut f = Fixture::new(ws, app, if shown { "source" } else { "dest" });
+                f.start(app);
+                for step in 0..5 + usize::from(shown) {
+                    successful_step(&mut f, app, step, shown);
+                    if step + usize::from(!shown) == 3 {
+                        ws.update(app, |ws, _, _| {
+                            assert!(ws.snapshot().window("source").is_none());
+                            assert_eq!(ws.snapshot().active_window_id(), Some("dest"));
+                            assert_eq!(
+                                ws.snapshot().window("dest").unwrap().tiled_layer().unwrap()["blocks"]
+                                    .as_array()
+                                    .unwrap()
+                                    .len(),
+                                3
+                            );
+                        })
+                        .unwrap();
+                    }
+                }
+                f.finish(app).unwrap();
+                ws.update(app, |ws, _, _| {
+                    assert_eq!(ws.snapshot().raw(), &placed_view(12 + u64::from(shown), true));
+                    assert!(!ws.float_tab_blocks_balance("dest"));
+                    assert_eq!(ws.history.recent().next().unwrap().tab, "dest");
+                })
+                .unwrap();
+                f.quiet();
+                f.close(app);
+            }
+        },
+    );
+}
+
+#[test]
+fn every_wire_boundary_stops_on_error_deadline_disconnect_or_invalid_reply() {
+    with_test_workspace(
+        module_path!(),
+        "every_wire_boundary_stops_on_error_deadline_disconnect_or_invalid_reply",
+        |ws, app| {
+            for stage in 0..6 {
+                for failure in [Failure::Refused, Failure::Deadline, Failure::Lost, Failure::Stale, Failure::Unreadable]
+                {
+                    let mut f = Fixture::with_control(ws, app, "source", |ctl| {
+                        if failure == Failure::Deadline { ctl.with_short_reply_deadline() } else { ctl }
+                    });
+                    f.start(app);
+                    for step in 0..stage {
+                        successful_step(&mut f, app, step, true);
+                    }
+                    f.submit(app, stage);
+                    let id = f.rpc(stage, true);
+                    match failure {
+                        Failure::Refused => f.refuse(id.clone()),
+                        Failure::Deadline => {} // Keep the peer on this request until its waiter expires.
+                        Failure::Lost => {
+                            drop(f.peer.take());
+                            let event = f.runtime.block_on(bounded(f.events.recv())).unwrap();
+                            assert!(matches!(event, control::Event::Lost(_)));
+                            ws.update(app, |ws, window, cx| ws.on_event(event, window, cx)).unwrap();
+                        }
+                        Failure::Stale => {
+                            let mut stale = successful_reply(stage, true);
+                            if stage == 1 {
+                                stale["view"]["revision"] = 9.into();
+                            } else {
+                                stale["revision"] = 9.into();
+                            }
+                            f.reply(id.clone(), stale);
+                            if stage % 2 == 1 {
+                                let msg = f.next();
+                                assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Read { .. }, .. })));
+                                f.apply(app, msg);
+                            }
+                        }
+                        Failure::Unreadable => {
+                            f.reply(id.clone(), json!({"revision":"not a revision"}));
+                            if stage % 2 == 1 {
+                                let msg = f.next();
+                                assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Read { .. }, .. })));
+                                f.apply(app, msg);
+                            }
+                        }
+                        Failure::Conflict | Failure::NotSent => unreachable!(),
+                    }
+                    let stop = f.finish(app).unwrap_err();
+                    assert_eq!(stop.failure, failure, "stage {stage}");
+                    let summary = match stage {
+                        0 | 1 => "The tab hasn't moved",
+                        2 if failure == Failure::Refused => "The tab hasn't moved",
+                        2 => "Moving the pane wasn't confirmed",
+                        4 if failure == Failure::Refused => "Pane moved but couldn't be floated",
+                        3 | 4 => "Pane moved; floating it wasn't confirmed",
+                        5 => "the final layout wasn't confirmed",
+                        _ => unreachable!(),
+                    };
+                    assert!(stop.notice().contains(summary), "{stop:?}");
+                    ws.update(app, |ws, _, _| {
+                        assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), stop.notice());
+                    })
+                    .unwrap();
+                    if failure == Failure::Deadline {
+                        f.reply(id, successful_reply(stage, true));
+                        if stage == 2 {
+                            // An ordinary event can still show the late move, without resizing the tile.
+                            ws.update(app, |ws, _, _| ws.on_view(placed_view(12, false))).unwrap();
+                        }
+                    }
+                    f.quiet();
+                    f.close(app);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn observed_peer_conflicts_between_each_read_and_write_stop_the_job() {
+    with_test_workspace(
+        module_path!(),
+        "observed_peer_conflicts_between_each_read_and_write_stop_the_job",
+        |ws, app| {
+            for boundary in [2, 4] {
+                for change in [
+                    "add",
+                    "anchor",
+                    "pane",
+                    "close-anchor",
+                    "close-pane",
+                    "focus",
+                    "active",
+                    "announced",
+                    "changed-back",
+                    "navigation",
+                ] {
+                    let mut f = Fixture::new(ws, app, "source");
+                    f.start(app);
+                    for step in 0..boundary {
+                        successful_step(&mut f, app, step, true);
+                    }
+                    let msg = f.next();
+                    let moved = boundary == 4;
+                    let clean = if moved { placed_view(12, false) } else { successful_reply(1, true)["view"].clone() };
+                    let mut changed = clean.clone();
+                    let revision = clean["revision"].as_u64().unwrap() + 1;
+                    changed["revision"] = revision.into();
+                    match change {
+                        "add" => {
+                            // The new pane's follower is independent of the job's requests.
+                            ws.update(app, |ws, _, _| {
+                                ws.streams.insert("extra".into(), watch::channel(()).0.into());
+                            })
+                            .unwrap();
+                            if moved {
+                                // The emptied source tab no longer exists; add a pane to the receiving tile.
+                                let tiles = &mut tab(&mut changed, "dest")["layers"][0];
+                                *tiles = tiled(
+                                    &["keeper", "anchor", "pane", "extra"],
+                                    split(tiles["layout"].clone(), leaf("extra"), 0.5),
+                                );
+                            } else {
+                                tab(&mut changed, "source")["layers"][0] =
+                                    tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5));
+                            }
+                        }
+                        "anchor" => {
+                            let dest = tab(&mut changed, "dest");
+                            dest["layers"][0] = if moved {
+                                tiled(&["keeper", "pane"], split(leaf("keeper"), leaf("pane"), 0.6))
+                            } else {
+                                tiled(&["keeper"], leaf("keeper"))
+                            };
+                            dest["focused_block_id"] = if moved { "pane" } else { "keeper" }.into();
+                            tab(&mut changed, "spare")["layers"][0] =
+                                tiled(&["elsewhere", "anchor"], split(leaf("elsewhere"), leaf("anchor"), 0.5));
+                        }
+                        "pane" => {
+                            if moved {
+                                let dest = tab(&mut changed, "dest");
+                                dest["layers"][0] = start_view("dest")["windows"][1]["layers"][0].clone();
+                                dest["focused_block_id"] = "anchor".into();
+                            } else {
+                                changed["windows"].as_array_mut().unwrap().remove(0);
+                            }
+                            tab(&mut changed, "spare")["layers"][0] =
+                                tiled(&["elsewhere", "pane"], split(leaf("elsewhere"), leaf("pane"), 0.5));
+                        }
+                        "close-anchor" | "close-pane" => {
+                            let block = if change == "close-anchor" { "anchor" } else { "pane" };
+                            f.event(app, revision, json!({"type":"block_closed", "payload":{"block_id":block}}));
+                        }
+                        "navigation" => {
+                            ws.update(app, |ws, _, _| ws.selecting_focus()).unwrap();
+                        }
+                        "focus" | "changed-back" => tab(&mut changed, "dest")["focused_block_id"] = "keeper".into(),
+                        "active" => changed["active_window_id"] = "spare".into(),
+                        "announced" => {}
+                        _ => unreachable!("{change}"),
+                    }
+                    let outstanding = if change == "announced" {
+                        Some(f.view_announcement(app, revision))
+                    } else {
+                        if !matches!(change, "close-anchor" | "close-pane" | "navigation") {
+                            f.peer_view(app, changed.clone());
+                            if change == "changed-back" {
+                                let mut back = clean;
+                                back["revision"] = (revision + 1).into();
+                                f.peer_view(app, back);
+                            }
+                        }
+                        None
+                    };
+                    f.apply(app, msg);
+                    let stop = f.finish(app).unwrap_err();
+                    assert_eq!(stop.failure, Failure::Conflict, "{change} before step {boundary}");
+                    let notice = if moved {
+                        "The tabs or focus changed. Pane moved; floating it wasn't confirmed. Check the destination tab."
+                    } else {
+                        "The tabs or focus changed. The tab hasn't moved."
+                    };
+                    assert_eq!(stop.notice(), notice, "{change} before step {boundary}");
+                    ws.update(app, |ws, _, _| assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), notice)).unwrap();
+                    if let Some(id) = outstanding {
+                        f.reply(id, changed);
+                        let msg = f.next();
+                        assert!(matches!(msg, Msg::View { .. }));
+                        f.apply(app, msg);
+                    }
+                    f.quiet();
+                    f.close(app);
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn() {
+    with_test_workspace(
+        module_path!(),
+        "a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn",
+        |ws, app| {
+            for change in ["switch", "transfer", "reorder", "navigation", "direct", "floor", "destroyed"] {
+                let mut f = Fixture::new(ws, app, "source");
+                f.start(app);
+                let msg = f.next();
+                assert!(matches!(msg, Msg::FloatTab(Update { phase: Phase::Submit { step: 0, .. }, .. })));
+                ws.update(app, |ws, _, _| match change {
+                    "switch" => ws.switches.attempt = Some(1),
+                    "transfer" => ws.tab_transfers.start_new_window(crate::workspace::transfer_tab::Stamp {
+                        incarnation: ws.incarnation(),
+                        connection: ws.accepted_epoch(),
+                    }),
+                    "reorder" => {
+                        ws.tab_reorder.submit(
+                            SESSION.into(),
+                            crate::workspace::TabMove { tab: "spare".into(), before: Some("dest".into()) },
+                        );
+                    }
+                    "navigation" => ws.reset_navigation(),
+                    "direct" => ws.displayed.confirm_direct(ws.last_direct_epoch() + 1),
+                    "floor" => ws.displayed.reset_fresh_client_admission(),
+                    "destroyed" => assert!(ws.displayed.mark_destroyed(SESSION)),
+                    _ => unreachable!(),
+                })
+                .unwrap();
+                f.apply(app, msg);
+                assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict, "{change}");
+                f.quiet();
+                f.close(app);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_handoff() {
+    with_test_workspace(
+        module_path!(),
+        "a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_handoff",
+        |ws, app| {
+            for cross_tab in [false, true] {
+                let mut f = Fixture::new(ws, app, "dest");
+                f.start(app);
+                let float_submit = f.next();
+                ws.update(app, |ws, window, _| {
+                    ws.stage_window = Some("dest".into());
+                    ws.note_stage_frame(window);
+                    let at = point(px(1.), px(1.));
+                    assert!(ws.arm_tiled_drag("keeper".into(), at));
+                    let Some(Drag::Tiled(capture)) = ws.drag.take() else { panic!("expected tiled capture") };
+                    let target = if cross_tab {
+                        Target::Tab { window: "spare".into() }
+                    } else {
+                        Target::Tile { window: "dest".into(), block: "anchor".into(), zone: Zone::Middle }
+                    };
+                    ws.enqueue_pane_drop(&capture, target, at);
+                    assert!(ws.ordered_tx.as_ref().unwrap().pane_drop_pending(), "queued");
+                    assert_eq!(ws.shown_pane_drop_pending(), cross_tab);
+                })
+                .unwrap();
+                f.apply(app, float_submit);
+                assert_eq!(f.finish(app).unwrap_err().failure, Failure::Conflict);
+
+                // This read belongs to the drop. Float Tab must not send anything.
+                let id = f.request("session.view", json!({"session_id":SESSION}));
+                let assert_blocked = |ws: &Workspace, in_queue| {
+                    assert_eq!(ws.ordered_tx.as_ref().unwrap().pane_drop_pending(), in_queue);
+                    assert_eq!(ws.can_float_tab("source"), Err("Wait for the current tab or pane change to finish."));
+                };
+                ws.update(app, |ws, _, _| assert_blocked(ws, true)).unwrap();
+                if cross_tab {
+                    f.reply(id, start_view("dest"));
+                    let ready = f.next();
+                    assert!(matches!(ready, Msg::PaneDrop(DropUpdate::Ready { .. })));
+                    // Decline authorization without a write, but hold the cross-tab UI completion.
+                    drop(ready);
+                    let finished = f.next();
+                    assert!(matches!(
+                        finished,
+                        Msg::PaneDrop(DropUpdate::CrossFinished { view: CrossView::Skipped, .. })
+                    ));
+                    ws.update(app, |ws, _, _| {
+                        assert!(ws.shown_pane_drop_pending());
+                        assert!(!ws.focus_order.pending(ws.accepted_epoch()));
+                        assert_blocked(ws, false);
+                    })
+                    .unwrap();
+                    f.apply(app, finished);
+                } else {
+                    f.refuse(id);
+                    assert!(matches!(f.next(), Msg::PaneDrop(DropUpdate::Failed { .. })));
+                }
+                ws.update(app, |ws, _, _| assert_eq!(ws.can_float_tab("source"), Ok(()))).unwrap();
+                f.quiet();
+                f.close(app);
+            }
+        },
+    );
+}
+
+#[test]
+fn stale_replies_after_reconnect_or_replacement_cannot_post_or_write() {
+    with_test_workspace(
+        module_path!(),
+        "stale_replies_after_reconnect_or_replacement_cannot_post_or_write",
+        |ws, app| {
+            for reconnect in [true, false] {
+                let mut f = Fixture::new(ws, app, "dest");
+                f.start(app);
+                successful_step(&mut f, app, 0, false);
+                f.submit(app, 1);
+                let move_id = f.rpc(1, false);
+                f.reply(move_id.clone(), json!({"revision":11}));
+                f.submit(app, 2);
+                let read_id = f.rpc(2, false);
+                f.reply(read_id, placed_view(11, false));
+                let held = f.next();
+                assert!(matches!(held, Msg::FloatTab(Update { phase: Phase::Read { .. }, .. })));
+                let original = f.ctl.connection();
+                let replacement = if reconnect {
+                    drop(f.peer.take());
+                    f.peer = Some(f.runtime.block_on(async {
+                        let peer = accept_test_peer(&f.listener, true).await;
+                        bounded(f.ctl.wait_up()).await;
+                        peer
+                    }));
+                    assert_ne!(original, f.ctl.connection());
+                    // The previous socket's apparent success cannot authorize on the new one.
+                    f.reply(move_id, json!({"revision":11}));
+                    f.ctl.clone()
+                } else {
+                    let (ctl, _events, peer) = f.runtime.block_on(connect_test_peer(&f.listener));
+                    assert_eq!(original, ctl.connection());
+                    let old = f.peer.replace(peer);
+                    f.runtime.block_on(async {
+                        let mut old = old.unwrap();
+                        assert!(time::timeout(Duration::from_millis(25), old.next()).await.is_err());
+                    });
+                    ctl
+                };
+                ws.update(app, |ws, _, _| {
+                    if reconnect {
+                        crate::workspace::tests::accept_test_terminal_generation(ws, true);
+                    } else {
+                        bootstrap_test_control(ws, replacement.clone(), original);
+                    }
+                    ws.toast("Current workspace", false);
+                })
+                .unwrap();
+                f.apply(app, held);
+                assert!(f.finish(app).is_err());
+                ws.update(app, |ws, _, _| {
+                    assert_eq!(ws.snapshot().raw(), &start_view("dest"));
+                    assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Current workspace");
+                })
+                .unwrap();
+                f.quiet();
+                replacement.close();
+                f.close(app);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_request_rejected_before_submission_does_not_claim_an_unreadable_reply() {
+    with_test_workspace(
+        module_path!(),
+        "a_request_rejected_before_submission_does_not_claim_an_unreadable_reply",
+        |ws, app| {
+            let mut f = Fixture::new(ws, app, "dest");
+            let error =
+                f.runtime.block_on(f.ctl.request_on_connection(f.ctl.connection() + 1, MOVE, json!({}))).unwrap_err();
+            let failure = Failure::rpc(&error);
+            assert_eq!(failure, Failure::NotSent);
+            assert_eq!(
+                Stop { confirmed: None, pending: Some(Write::Move), failure }.notice(),
+                "The connection to Rex changed before the request was sent. The tab hasn't moved."
+            );
+            f.quiet();
+            f.close(app);
+        },
+    );
+}
+
+#[test]
+fn split_and_unadvertised_tabs_send_nothing() {
+    with_test_workspace(module_path!(), "split_and_unadvertised_tabs_send_nothing", |ws, app| {
+        let mut f = Fixture::new(ws, app, "dest");
+        ws.update(app, |ws, _, cx| {
+            let mut raw = start_view("dest");
+            tab(&mut raw, "source")["layers"][0] = tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5));
+            show_test_snapshot(ws, raw);
+            assert!(ws.can_float_tab("source").unwrap_err().contains("single-pane"));
+            ws.float_tab("source", cx);
+            show_test_snapshot(ws, start_view("dest"));
+            ws.pane_drop_methods = None;
+            assert!(ws.can_float_tab("source").unwrap_err().contains("advertised"));
+            ws.float_tab("source", cx);
+        })
+        .unwrap();
+        f.quiet();
+        f.close(app);
+    });
+}
+
+#[test]
+fn undo_close_after_floating_still_restores_the_earlier_close() {
+    with_test_workspace(module_path!(), "undo_close_after_floating_still_restores_the_earlier_close", |ws, app| {
+        let mut f = Fixture::new(ws, app, "dest");
+        ws.update(app, |ws, _, _| {
+            ws.queue_undoable_close(
+                ws.accepted_epoch(),
+                "block.close",
+                json!({"session_id":SESSION,"block_id":"previously-closed"}),
+            );
+        })
+        .unwrap();
+        let mut before_close = start_view("dest");
+        before_close["revision"] = 9.into();
+        tab(&mut before_close, "spare")["layers"][0] =
+            tiled(&["elsewhere", "previously-closed"], split(leaf("elsewhere"), leaf("previously-closed"), 0.5));
+        let id = f.request("session.attach", json!({"session_id":SESSION}));
+        f.reply(id, json!({"view":before_close}));
+        let closed = json!({"session_id":SESSION,"block_id":"previously-closed","undoable":true});
+        let id = f.request("block.close", closed.clone());
+        f.reply(id, json!({"revision":10}));
+        f.start(app);
+        for step in 0..5 {
+            successful_step(&mut f, app, step, false);
+        }
+        f.finish(app).unwrap();
+        ws.update(app, |ws, _, cx| ws.undo_close(cx)).unwrap();
+        let undo = f.request("client.undo_close", json!({}));
+        let restored = json!({"session_id":closed["session_id"],"window_id":"spare","block_id":closed["block_id"]});
+        assert_eq!(
+            session::close::restored(Ok(restored.clone())).unwrap().unwrap().block,
+            Some("previously-closed".into())
+        );
+        f.reply(undo, restored);
+        assert!(
+            matches!(f.next(), Msg::UndoFinished { outcome: UndoOutcome::Restored(session), .. } if session == SESSION)
+        );
+        f.quiet();
+        f.close(app);
+    });
+}
