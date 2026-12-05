@@ -527,6 +527,9 @@ impl Pending {
                     Refusal::new(code, why.message())
                 })?;
             }
+            Plan::Command { command: Command::FloatTab(None), .. } => {
+                ws.can_float_tab(None).map_err(refused)?;
+            }
             Plan::Command { command: Command::UndoClose, .. } if ws.close_connection().is_none() => {
                 return Err(refused(crate::commands::UNDO_CLOSE_DISCONNECTED));
             }

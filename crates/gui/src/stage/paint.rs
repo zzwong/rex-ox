@@ -660,6 +660,9 @@ impl Workspace {
         // Floating cards stay solid at any window opacity: a see-through
         // card would show its own lift shadow and the panes beneath it.
         let opacity = 1.0;
+        if crate::bounds::enabled() {
+            crate::bounds::painted("float-stage", self.stage_area, window);
+        }
         for f in self.placement.floats.clone() {
             if self.float_shelf.hides_float(&f.layer) {
                 continue;
@@ -667,6 +670,7 @@ impl Workspace {
             let f_b = float_drawn_bounds(&f, drawn, shift);
             self.float_shelf.note_painted_float(&f.layer, f_b);
             if crate::bounds::enabled() && !self.float_shelf.animating(&f.layer) {
+                crate::bounds::painted(format!("float-card:{}", f.layer), f_b, window);
                 crate::bounds::painted(format!("float-header:{}", f.layer), header::bar(f_b), window);
                 if self.float_resize_enabled(&f) {
                     for (handle, region) in float_resize::regions(f_b) {

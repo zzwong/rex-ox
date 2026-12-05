@@ -203,9 +203,9 @@ impl Fixture {
     fn start(&self, app: &mut App) {
         self.ws
             .update(app, |ws, _, cx| {
-                assert_eq!(ws.can_float_tab("source"), Ok(()));
-                ws.float_tab("source", cx);
-                assert_eq!(ws.can_float_tab("source"), Err("Another tab is already being floated."));
+                assert_eq!(ws.can_float_tab(Some("source")), Ok(()));
+                ws.float_tab(Some("source"), cx);
+                assert_eq!(ws.can_float_tab(Some("source")), Err("Another tab is already being floated."));
             })
             .unwrap();
     }
@@ -352,7 +352,23 @@ fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
         |ws, app| {
             for shown in [false, true] {
                 let mut f = Fixture::new(ws, app, if shown { "source" } else { "dest" });
-                f.start(app);
+                ws.update(app, |ws, window, cx| {
+                    if shown {
+                        ws.pick_float_tab_from_palette(window, cx);
+                    } else {
+                        ws.open_tab_menu(
+                            "source",
+                            crate::tab_menu::Place::Toolbar,
+                            point(px(50.), px(55.)),
+                            window,
+                            cx,
+                        );
+                        ws.run_tab_item(crate::tab_menu::Item::Float, window, cx);
+                    }
+                    ws.command(super::super::Command::FloatTab(None), cx);
+                    assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Another tab is already being floated.");
+                })
+                .unwrap();
                 for step in 0..5 + usize::from(shown) {
                     successful_step(&mut f, app, step, shown);
                     if step + usize::from(!shown) == 3 {
@@ -382,6 +398,25 @@ fn both_routes_apply_rex_views_and_never_resize_the_intermediate_tile() {
             }
         },
     );
+}
+
+#[test]
+fn disabled_float_rows_do_not_send_requests() {
+    with_test_workspace(module_path!(), "disabled_float_rows_do_not_send_requests", |ws, app| {
+        let mut f = Fixture::new(ws, app, "dest");
+        ws.update(app, |ws, window, cx| {
+            assert!(ws.can_float_tab(None).unwrap_err().contains("single-pane"));
+            ws.open_tab_menu("dest", crate::tab_menu::Place::Toolbar, point(px(50.), px(55.)), window, cx);
+            ws.run_tab_item(crate::tab_menu::Item::Float, window, cx);
+            assert!(ws.tab_menu_has_keys(), "the disabled menu row did not run");
+            ws.close_tab_menu(cx);
+            ws.pick_float_tab_from_palette(window, cx);
+            assert!(ws.palette.is_some(), "the disabled palette row did not run");
+        })
+        .unwrap();
+        f.quiet();
+        f.close(app);
+    });
 }
 
 #[test]
@@ -441,7 +476,8 @@ fn every_wire_boundary_stops_on_error_deadline_disconnect_or_invalid_reply() {
                         0 | 1 => "The tab hasn't moved",
                         2 if failure == Failure::Refused => "The tab hasn't moved",
                         2 => "Moving the pane wasn't confirmed",
-                        4 if failure == Failure::Refused => "Pane moved but couldn't be floated",
+                        4 if failure == Failure::Refused => "Rex refused to float the pane",
+                        4 if matches!(failure, Failure::Deadline | Failure::Lost) => "The outcome is unknown",
                         3 | 4 => "Pane moved; floating it wasn't confirmed",
                         5 => "the final layout wasn't confirmed",
                         _ => unreachable!(),
@@ -658,7 +694,10 @@ fn a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_hando
                 let id = f.request("session.view", json!({"session_id":SESSION}));
                 let assert_blocked = |ws: &Workspace, in_queue| {
                     assert_eq!(ws.ordered_tx.as_ref().unwrap().pane_drop_pending(), in_queue);
-                    assert_eq!(ws.can_float_tab("source"), Err("Wait for the current tab or pane change to finish."));
+                    assert_eq!(
+                        ws.can_float_tab(Some("source")),
+                        Err("Wait for the current tab or pane change to finish.")
+                    );
                 };
                 ws.update(app, |ws, _, _| assert_blocked(ws, true)).unwrap();
                 if cross_tab {
@@ -683,7 +722,7 @@ fn a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_hando
                     f.refuse(id);
                     assert!(matches!(f.next(), Msg::PaneDrop(DropUpdate::Failed { .. })));
                 }
-                ws.update(app, |ws, _, _| assert_eq!(ws.can_float_tab("source"), Ok(()))).unwrap();
+                ws.update(app, |ws, _, _| assert_eq!(ws.can_float_tab(Some("source")), Ok(()))).unwrap();
                 f.quiet();
                 f.close(app);
             }
@@ -784,12 +823,12 @@ fn split_and_unadvertised_tabs_send_nothing() {
             let mut raw = start_view("dest");
             tab(&mut raw, "source")["layers"][0] = tiled(&["pane", "extra"], split(leaf("pane"), leaf("extra"), 0.5));
             show_test_snapshot(ws, raw);
-            assert!(ws.can_float_tab("source").unwrap_err().contains("single-pane"));
-            ws.float_tab("source", cx);
+            assert!(ws.can_float_tab(Some("source")).unwrap_err().contains("single-pane"));
+            ws.float_tab(Some("source"), cx);
             show_test_snapshot(ws, start_view("dest"));
             ws.pane_drop_methods = None;
-            assert!(ws.can_float_tab("source").unwrap_err().contains("advertised"));
-            ws.float_tab("source", cx);
+            assert!(ws.can_float_tab(Some("source")).unwrap_err().contains("doesn't support"));
+            ws.float_tab(Some("source"), cx);
         })
         .unwrap();
         f.quiet();

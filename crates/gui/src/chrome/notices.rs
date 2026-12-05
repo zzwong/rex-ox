@@ -168,6 +168,7 @@ impl Workspace {
                             )
                         })
                         .id("toast")
+                        .map(|d| crate::bounds::watching(d, "toast"))
                         .when_some(question_grant, |d, grant| {
                             crate::bounds::watching(
                                 d.cursor_pointer()

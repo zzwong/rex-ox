@@ -26,7 +26,9 @@ The control file, which `lab.py NAME relay …` writes, holds:
   reply_gate  null, or {"epoch": E, "conn": C, "selector": M, "action": A}:
             capture the next matching response on control connection C
             and hold it until "release": true is set for E, or cut the
-            connection if A is "cut". An optional "nth" skips earlier
+            connection if A is "cut". For session.float_block only,
+            "refuse-float" sends invalid bounds and forwards Rex's reply.
+            An optional "nth" skips earlier
             matches on C. Use increasing positive integers for E.
             Clearing or expiring a captured hold closes that connection.
             The close-tab/inventory and close-tab/final-view selectors
@@ -156,7 +158,8 @@ class ReplyGates:
         release = config.get("release", False)
         if (any(type(n) is not int or n < 1 for n in (epoch, conn, nth))
                 or not isinstance(selector, str) or selector not in GATE_SELECTORS
-                or action not in ("hold", "cut") or type(release) is not bool):
+                or action not in ("hold", "cut", "refuse-float") or type(release) is not bool
+                or (action == "refuse-float" and selector != "session.float_block")):
             return
         session = None
         if selector in CLOSE_SELECTORS:
@@ -291,6 +294,20 @@ def message(frame: bytes) -> dict | None:
         return decoded if isinstance(decoded, dict) else None
     except ValueError:
         return None
+
+
+def invalid_float_frame(msg: dict) -> bytes:
+    """Send the same masked request with bounds Rex must refuse."""
+    payload = json.dumps({**msg, "payload": {**msg["payload"], "bounds": [0.8, 0.8, 0.5, 0.5]}}).encode()
+    n = len(payload)
+    if n < 126:
+        length = bytes([0x80 | n])
+    elif n <= 65535:
+        length = b"\xfe" + struct.pack(">H", n)
+    else:
+        length = b"\xff" + struct.pack(">Q", n)
+    mask = os.urandom(4)
+    return b"\x81" + length + mask + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
 
 
 def note_request(name: str, msg: dict | None, held: dict[str, int]):
@@ -446,7 +463,11 @@ async def pump(name: str, reader, writer, kind: str, born: int, upward: bool, he
                     note_request(name, msg, held)
                     drop_id = match_drop_reply(msg)
                     if gate := gate_on():
+                        armed = gate.phase == "armed"
                         gate.request(msg)
+                        if (armed and gate.phase == "matched" and gate.action == "refuse-float"
+                                and isinstance(msg.get("payload"), dict)):
+                            unit = invalid_float_frame(msg)
                 elif lost and response_id(msg) in lost:
                     ended = True
                     log(f"{name} drop-reply cut")
@@ -455,10 +476,14 @@ async def pump(name: str, reader, writer, kind: str, born: int, upward: bool, he
                     if gate.action == "cut":
                         gate.mark("cut")
                         raise DropReply
-                    delivery = asyncio.create_task(gate.deliver(unit, writer))
-                    deliveries.add(delivery)
-                    delivery.add_done_callback(deliveries.discard)
-                    continue
+                    if gate.action == "refuse-float":
+                        code = (msg.get("error") or {}).get("code")
+                        gate.mark("refused" if code == "bad_request" else "not-refused")
+                    else:
+                        delivery = asyncio.create_task(gate.deliver(unit, writer))
+                        deliveries.add(delivery)
+                        delivery.add_done_callback(deliveries.discard)
+                        continue
                 elif held and (ms := held_delay(msg, held)) is not None:
                     log(f"{name} captured the held reply")
                     asyncio.create_task(late(unit, ms))

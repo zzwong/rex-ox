@@ -26,6 +26,14 @@ fn command_option_exports_selection_and_availability_without_changing_row_id() {
 }
 
 #[::core::prelude::v1::test]
+fn float_tab_reason_has_a_line_below_its_title() {
+    let item = Item::new("Float Tab", Action::Run(Command::FloatTab(None)));
+    let reason = "Only single-pane tabs can be floated. The tab hasn't moved.";
+    assert_eq!(reason_line(&item, Some(reason)), Some(reason));
+    assert!(row_height(&item, Some(reason)) > row_height(&item, None));
+}
+
+#[::core::prelude::v1::test]
 fn transfer_checks_are_independent_of_the_highlight() {
     let mut item = Item::new("notes.txt", Action::Dir(Step::Pick { path: "/fixture/notes.txt".into(), dir: false }));
     for checked in [false, true] {

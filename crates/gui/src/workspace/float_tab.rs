@@ -72,7 +72,7 @@ impl Targets {
                     layers.len() == 1 && layers[0]["kind"] == "tiled" && layers[0]["layout"]["block_id"] == *id
                 })
             })
-            .ok_or("The source must contain just one tiled terminal and no floating or minimized layers.")?;
+            .ok_or("Float a tab with one tiled terminal and no other panes.")?;
         let anchor = session::tab_anchor(target.raw()).ok_or("The destination tab has no tiled pane.")?;
         Ok(Self { source: source.to_owned(), pane: pane.to_owned(), destination: destination.to_owned(), anchor })
     }
@@ -420,12 +420,18 @@ impl Stop {
                 "Couldn't select the destination. The tab hasn't moved."
             }
             (_, Some(Write::Select), _) | (Some(Write::Select), None, _) => {
-                "Selecting the destination wasn't confirmed in the view. The tab hasn't moved."
+                "Couldn't confirm the switch to the destination tab. The tab hasn't moved."
             }
             (_, Some(Write::Move), Failure::Refused | Failure::NotSent) => "The tab hasn't moved.",
             (_, Some(Write::Move), _) => "Moving the pane wasn't confirmed. Check both tabs.",
-            (Some(Write::Move), Some(Write::Float), Failure::Refused | Failure::NotSent) => {
-                "Pane moved but couldn't be floated. Check the destination tab."
+            (Some(Write::Move), Some(Write::Float), Failure::Refused) => {
+                return "Rex refused to float the pane. Check the destination tab.".into();
+            }
+            (Some(Write::Move), Some(Write::Float), Failure::NotSent) => {
+                "The pane moved but wasn't floated. Check the destination tab."
+            }
+            (_, Some(Write::Float), Failure::Deadline | Failure::Lost) => {
+                "The outcome is unknown. Check the destination tab."
             }
             (Some(Write::Move), _, _) | (_, Some(Write::Float), _) => {
                 "Pane moved; floating it wasn't confirmed. Check the destination tab."
@@ -517,7 +523,7 @@ impl Workspace {
             || self.focus_order.pending(self.accepted_epoch())
     }
 
-    fn plan_float_tab(&self, source: &str) -> Result<Plan, &'static str> {
+    fn plan_float_tab(&self, source: Option<&str>) -> Result<Plan, &'static str> {
         let connection = self.accepted_epoch();
         if self.float_tab.running.is_some() {
             return Err("Another tab is already being floated.");
@@ -536,17 +542,17 @@ impl Workspace {
         if view.session_id() != Some(self.shown_id()) || view.raw()["revision"].as_u64() != Some(self.view_floor()) {
             return Err("The shown tabs aren't up to date.");
         }
+        let source = source.or_else(|| view.active_window_id()).ok_or("There is no tab to float.")?;
         if view.window(source).is_none() {
-            return Err("The source tab is no longer available.");
+            return Err("This tab is no longer available.");
         }
-        let destination =
-            destination(view, source, self.history.recent()).ok_or("There is no other tab to float into.")?;
+        let destination = destination(view, source, self.history.recent()).ok_or("This is the session's only tab.")?;
         let targets = Targets::eligible(view, source, destination)?;
         if targets.pane_closed(self) {
             return Err("One of the panes is closing.");
         }
         if !self.float_tab_supported(view.active_window_id() == Some(source)) {
-            return Err("This connection hasn't advertised the methods needed to float a tab.");
+            return Err("This Rex server doesn't support floating this tab.");
         }
         let ticket = Ticket {
             endpoint: self.endpoint().to_owned(),
@@ -563,14 +569,11 @@ impl Workspace {
             .ok_or("The tab layout couldn't be read.")
     }
 
-    // A command can ask for the same refusal text before offering its row.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the action is not registered yet"))]
-    pub(crate) fn can_float_tab(&self, source: &str) -> Result<(), &'static str> {
+    pub(crate) fn can_float_tab(&self, source: Option<&str>) -> Result<(), &'static str> {
         self.plan_float_tab(source).map(|_| ())
     }
 
-    #[cfg_attr(not(test), allow(dead_code, reason = "the action is not registered yet"))]
-    pub(crate) fn float_tab(&mut self, source: &str, cx: &mut Context<Self>) {
+    pub(super) fn float_tab(&mut self, source: Option<&str>, cx: &mut Context<Self>) {
         let plan = match self.plan_float_tab(source) {
             Ok(plan) => Arc::new(plan),
             Err(reason) => {
@@ -583,7 +586,7 @@ impl Workspace {
         if self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::FloatTab(Job(plan.clone()))).is_ok()) {
             self.float_tab.running = Some(Running { plan, expected, before_write: None, conflict: false });
         } else {
-            self.toast("The ordered connection is no longer available. The tab hasn't moved.", true);
+            self.toast("The connection to Rex changed. The tab hasn't moved.", true);
         }
         cx.notify();
     }

@@ -268,6 +268,34 @@ Do not rely on a resize request alone to nominate a successor. These are
 wire observations, not qualification of desktop focus, window gestures,
 frontend key delivery or reconnect behavior.
 
+### Float Tab in rex-gui
+
+The [Float Tab GUI check](lab.md#check-float-tab-in-rex-gui) used native
+pointer and keyboard input on X11 and GNOME Wayland. The GUI and an
+independent reader negotiated r24 on preview.25 and r30 on stable 1.0.1.
+The GUI selected its revision without a cap on both builds.
+
+| Check | preview.25 r24, X11 / Wayland | 1.0.1 r30, X11 / Wayland |
+| --- | --- | --- |
+| Background tab menu, with the move reply held and Autobalance Splits on | Tile first, then float; no automatic split resize | Same |
+| Shown tab from the palette and a shortcut | Lands on the last visited tab and floats the same pane | Same |
+| Rex refuses the float | Pane stays tiled; the window reports the refusal | Same |
+| Float reply held past the deadline | Pane is already floating; the window reports an unknown outcome | Same |
+| Split tab and only tab | Menu and palette explain why Float Tab is disabled | Same |
+| Minimize, restore, move, resize, dock, and Undo Close | Pass | Pass |
+
+The remaining tabs kept their order when the source left the strip. The
+reader measured the float at `[0.15, 0.12, 0.7, 0.72]` of the destination's
+pane area. The GUI's painted bounds matched within two pixels. The original PTY painted a fresh
+marker and reached the grid requested by the GUI, which owned the pane.
+No session, client, direct attachment, or data stream was added. The
+refusal and missed reply each sent one move and one float, with no retry or
+reversal. Releasing the late reply did not change the layout.
+
+The palette and shortcut also passed on both backends with snapshot.2683
+at r20 and r25, and snapshot.2742 at r27. These runs used headless displays,
+not physical hardware, and did not exercise concurrent layout edits.
+
 ### Two GUI workspaces
 
 With two local rex-gui processes, switching to a session took ownership of

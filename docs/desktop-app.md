@@ -665,14 +665,29 @@ for a question that takes several, where Enter ticks a row. Without
 pick's row of typed text keeps Use. The terminal
 client has its own [script question controls and permissions](terminal-client.md#script-questions).
 
-### Float Pane and sidebar tab order
+### Float Pane, Float Tab and sidebar tab order
 
-Float Pane, in the palette or after the leader as `f`, lifts the focused
+**Float Pane**, in the palette or after the leader as `f`, lifts the focused
 pane into a card over the layout. Drag the header or hold Alt and drag
 inside the card to move it. Drag any edge or corner to resize it without
-moving the opposite side. Tabs in the sidebar can be dragged into a new
-order; a line shows where one will land, and the space that opens under the
-last tab takes it to the end.
+moving the opposite side.
+
+Right-click a tab and choose **Float Tab** to move its terminal into a
+floating card over the shown tab. The palette's **Float Tab** acts on
+the shown tab. It shows the last tab you visited in that session first, or
+uses a neighboring tab if there is no visit history. You can assign a key to
+**Float Tab** in Shortcuts, or bind `client.tab.float` in Rex.
+
+The action needs another tab and a source tab with just one tiled terminal.
+The row explains why it is disabled. The original program stays running,
+and the empty tab leaves the tab strip. Nothing is added to Undo Close.
+Another client can briefly see the pane tiled before it floats. If Rex
+refuses the float, look for the pane as a tile in the destination tab. If
+Rex doesn't answer, check that tab: the pane may already be floating. The
+window shows what Rex reports without retrying or undoing the move.
+
+Tabs in the sidebar can be dragged into a new order; a line shows where one
+will land, and the space that opens under the last tab takes it to the end.
 
 ## Integrated Path Browser
 

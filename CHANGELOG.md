@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Use Float Tab from the tab menu or palette to move a single-pane tab into a floating pane without restarting its program.
 - New windows, splits, and floats in rex-tui start in the focused shell's working directory when Rex can report it.
 - Rex shows desktop notifications in Flatpak without extra permissions. Click an alert to go to its pane while Rex is running (#1222).
 - Document what to keep private in public contributions and how to share synthetic lab screenshots and clips (#1272).

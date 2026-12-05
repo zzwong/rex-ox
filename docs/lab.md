@@ -20,6 +20,7 @@ NAME picks a lab, and several can run side by side.
 | `ownership_probe.py` | headless check of shared PTY size, focus and Undo Close with two control clients |
 | `ownership_close.py` | headless reproduction of the last-tab close interleavings with two control clients |
 | `float_tab_probe.py` | headless check of what a second client sees while a tab's panes move into a float |
+| `float_tab_gui.py` | Float Tab from the menu, palette and a shortcut, with an independent reader and reply faults |
 | `addressed_key_probe.py` | headless check of keys sent to panes that don't have session focus |
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
 | `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
@@ -923,6 +924,42 @@ On r20, r24 and r30, each source and fault produced the same layouts:
 
 The probe has one writer and does not test a peer that changes the layout
 between the calls. The reader is a wire client, not rex-gui.
+
+### Check Float Tab in rex-gui
+
+Build rex-gui with `--features terminal-bench`. Use a short, private `TMPDIR`
+under `/var/tmp`, a dedicated server fixture, and a fresh name for each
+case. `--revision` checks both handshakes. The GUI negotiates by default;
+add `--pin` when testing a lower revision on a newer server.
+
+```sh
+tools/lab/float_tab_gui.py float-menu-x24 --case menu --backend x11 \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --bin target/debug/rex-gui
+```
+
+Run `menu`, `palette`, `key`, `refuse`, `lost`, and `only` on X11 and native
+GNOME Wayland (`--backend gnome`), at r24 and at stable 1.0.1's default r30.
+Pass `--shots DIR` to keep images in an existing directory outside the lab.
+The X11 `palette` case also accepts `--clip`; the `menu`, `palette` and
+`only` cases accept `--before` with a build that lacks Float Tab.
+
+The menu check opens a background tab's menu and holds the move reply until
+the reader and window show the intermediate tile. It runs with Autobalance
+Splits on and checks minimize, restore, move, resize, and dock. The palette
+and shortcut checks visit a non-adjacent destination before the source to
+check the visit history. The palette check closes a pane beforehand and
+confirms Undo Close brings it back afterward. The disabled checks click
+both rows without changing the layout, for a split tab and a sole tab.
+
+The refusal check changes one float request to use invalid bounds and
+forwards Rex's refusal. The lost-reply check holds Rex's reply past the
+client deadline while view events pass through, then releases it. Both
+check that there was just one move and one float. The reader checks tab
+order, focus, pane inventory, clients, attachments, and ownership. The
+window's painted float is measured against the bounds Rex reported, and
+the pane supplies a fresh marker and the grid measured inside its PTY.
+The relay counts all terminal stream opens, including a replacement of an
+old stream. The lab tears down and checks that no processes remain.
 
 ## Fonts
 

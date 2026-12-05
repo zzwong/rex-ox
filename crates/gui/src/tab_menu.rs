@@ -16,7 +16,7 @@ use crate::{
 };
 
 const WIDTH: f32 = 252.0;
-/// The width a menu takes when its move-to-window row shows why it can't run.
+/// The minimum width when a move or float row explains why it can't run.
 const REASON_WIDTH: f32 = 400.0;
 const ROW_H: f32 = 24.0;
 const PAD: f32 = 5.0;
@@ -78,6 +78,7 @@ pub struct TabMenu {
     /// The card's width, measured when the menu opens rather than on every
     /// frame.
     width: Option<f32>,
+    float_reason: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,7 @@ pub enum Item {
     MoveLeft,
     MoveRight,
     MoveToNewWindow,
+    Float,
     MoveIntoCurrent,
     Mute,
     Unread,
@@ -196,7 +198,7 @@ impl OtherTarget {
 /// whether each item can run. The mark row reads Mark as Read on a tab that
 /// carries a done or unread mark, and only a tab other than the one in front
 /// has panes to move into it.
-fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_window: bool) -> Items {
+fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_window: bool, can_float: bool) -> Items {
     let mut list = vec![
         Some((Item::Rename, true)),
         None,
@@ -206,6 +208,7 @@ fn items(index: usize, count: usize, marked: bool, into_current: bool, to_new_wi
         Some((Item::MoveLeft, index > 0)),
         Some((Item::MoveRight, index + 1 < count)),
         Some((Item::MoveToNewWindow, to_new_window)),
+        Some((Item::Float, can_float)),
     ];
     if into_current {
         list.push(Some((Item::MoveIntoCurrent, true)));
@@ -220,8 +223,16 @@ struct MenuRows {
 }
 
 enum Labels {
-    Tab { other: bool, others: usize, muted: bool, unavailable: Option<TabMoveUnavailable> },
-    Session { ask: bool },
+    Tab {
+        other: bool,
+        others: usize,
+        muted: bool,
+        unavailable: Option<TabMoveUnavailable>,
+        float_reason: Option<&'static str>,
+    },
+    Session {
+        ask: bool,
+    },
 }
 
 /// What a row reads, what it is called and what it draws at the left:
@@ -242,6 +253,7 @@ fn tab_row(place: Place, item: Item, muted: bool, confirm: bool, others: usize) 
         Item::MoveLeft => (up.to_owned(), IconName::SquareArrowUp),
         Item::MoveRight => (down.to_owned(), IconName::SquareArrowDown),
         Item::MoveToNewWindow => ("Move Tab to New Window".to_owned(), IconName::ExternalLink),
+        Item::Float => ("Float Tab".to_owned(), IconName::Layers2),
         Item::MoveIntoCurrent => ("Move into Current Tab".to_owned(), IconName::SquareSplitHorizontal),
         Item::Mute if muted => ("Unmute Tab".to_owned(), IconName::Bell),
         Item::Mute => ("Mute Tab".to_owned(), IconName::VolumeOff),
@@ -294,6 +306,7 @@ fn tab_hint(own_session: bool, item: Item, keys: &crate::keybind::Keymap) -> Opt
         // A key can't name the tab these act on.
         Item::Go
         | Item::MoveToNewWindow
+        | Item::Float
         | Item::MoveIntoCurrent
         | Item::NewTab
         | Item::RenameSession
@@ -497,6 +510,7 @@ impl Workspace {
             selected: None,
             prior_focus,
             width: None,
+            float_reason: None,
         });
         if self.was_destroyed() {
             self.retire_tab_menu();
@@ -574,7 +588,7 @@ impl Workspace {
         }
     }
 
-    fn run_tab_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_tab_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab_menu_has_keys() {
             return;
         }
@@ -609,7 +623,7 @@ impl Workspace {
                 self.close_activity(window, cx);
             }
             self.close_tab_menu_restoring_focus(cx);
-            if item == Item::MoveToNewWindow {
+            if matches!(item, Item::MoveToNewWindow | Item::Float) {
                 return;
             }
             if item == Item::Close {
@@ -646,6 +660,7 @@ impl Workspace {
                     self.move_tab_to_new_window(id, gpui_linux::x11_user_event_time(), cx);
                 }
             }
+            Item::Float => self.command(Command::FloatTab(Some(id)), cx),
             Item::MoveIntoCurrent => self.command(Command::MoveIntoCurrentTab(id), cx),
             Item::CloseOthers => {
                 let Some(connection) = self.close_connection() else { return };
@@ -800,18 +815,19 @@ impl Workspace {
             let others = tabs.len().saturating_sub(1);
             return tabs.iter().any(|t| t.id == id).then(|| MenuRows {
                 items: other_items(marked),
-                labels: Labels::Tab { other, others, muted, unavailable: None },
+                labels: Labels::Tab { other, others, muted, unavailable: None, float_reason: None },
             });
         }
         let view = self.snapshot();
         let ids: Vec<_> = view.windows().filter_map(|w| w.id()).collect();
         let index = ids.iter().position(|&w| w == id)?;
         let unavailable = self.tab_for_new_window(Some(id)).err();
+        let float_reason = self.can_float_tab(Some(id)).err();
         // A tab can only hand its panes to a different tab in front.
         let into_current = view.active_window().and_then(|w| w.id()).is_some_and(|w| w != id);
         Some(MenuRows {
-            items: items(index, ids.len(), marked, into_current, unavailable.is_none()),
-            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable },
+            items: items(index, ids.len(), marked, into_current, unavailable.is_none(), float_reason.is_none()),
+            labels: Labels::Tab { other, others: ids.len() - 1, muted, unavailable, float_reason },
         })
     }
 
@@ -859,7 +875,13 @@ impl Workspace {
         let m = self.tab_menu.as_mut()?;
         m.selected = m.selected.filter(|&item| enabled(&items, item));
         let confirmation = match labels {
-            Labels::Tab { .. } => Item::CloseOthers,
+            Labels::Tab { float_reason, .. } => {
+                if m.float_reason != float_reason {
+                    m.float_reason = float_reason;
+                    m.width = None;
+                }
+                Item::CloseOthers
+            }
             Labels::Session { ask } => {
                 m.confirming &= ask;
                 Item::CloseSession
@@ -867,15 +889,14 @@ impl Workspace {
         };
         let (place, confirming, keys) = (m.place, m.confirming, &self.keys);
         let row = |item: Item| match labels {
-            Labels::Tab { other, others, muted, unavailable } => {
+            Labels::Tab { other, others, muted, unavailable, float_reason } => {
                 let mut text = tab_row(place, item, muted, confirming, others);
-                text.hint = if item == Item::MoveToNewWindow
-                    && let Some(why) = unavailable
-                {
-                    Some(why.message().to_owned())
-                } else {
-                    tab_hint(!other, item, keys)
+                let reason = match item {
+                    Item::MoveToNewWindow => unavailable.map(TabMoveUnavailable::message),
+                    Item::Float => float_reason,
+                    _ => None,
                 };
+                text.hint = reason.map(str::to_owned).or_else(|| tab_hint(!other, item, keys));
                 text
             }
             Labels::Session { .. } => session_row(item, confirming),
@@ -913,7 +934,8 @@ fn menu_width(
     mut shape: impl FnMut(&str, f32) -> f32,
 ) -> f32 {
     let widest = rows.iter().map(|row| row_width(row, &mut shape)).fold(0.0, f32::max);
-    let wanted = (widest + SLACK).max(WIDTH).max(if has_reason { REASON_WIDTH } else { 0.0 });
+    // The reason and title are shaped separately; keep room for both to round up.
+    let wanted = if has_reason { (widest + SLACK + 10.0).max(REASON_WIDTH) } else { (widest + SLACK).max(WIDTH) };
     wanted.min((viewport.width.as_f32() - 2.0 * EDGE).max(0.0))
 }
 
@@ -967,7 +989,7 @@ fn menu_card(
     let width = match *width {
         Some(width) => width,
         None => {
-            let has_reason = list.contains(&Some((Item::MoveToNewWindow, false)));
+            let has_reason = [Item::MoveToNewWindow, Item::Float].into_iter().any(|i| list.contains(&Some((i, false))));
             let rows: Vec<RowText> = list.iter().flatten().map(|(item, _)| text(*item)).collect();
             let measured = menu_width(&rows, has_reason, viewport, |text, size| {
                 crate::toolbar::text_width(window, text, size, FontWeight::NORMAL)
@@ -1015,6 +1037,7 @@ fn menu_card(
                     .text_color(if enabled { alpha(theme.muted, 0.9) } else { color(theme.muted) })
                     .child(h)
             }));
+        let row = if item == Item::Float { crate::bounds::watching(row, "tab-menu-float") } else { row };
         if !enabled {
             return row.into_any_element();
         }
@@ -1075,7 +1098,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn tab_menu_arrows_skip_separators_and_disabled_rows() {
-        let list = items(0, 1, false, false, false);
+        let list = items(0, 1, false, false, false, false);
         assert_eq!(step(&list, None, true), Some(Item::Rename));
         assert_eq!(step(&list, None, false), Some(Item::Close));
         assert_eq!(step(&list, Some(Item::Rename), true), Some(Item::Mute));
@@ -1295,13 +1318,14 @@ mod tests {
 
     /// A tab other than the one in front carries the Mac's rows in its
     /// order: the name, then muting and marking, then moving, then closing.
-    const ANOTHER_TAB: [Item; 9] = [
+    const ANOTHER_TAB: [Item; 10] = [
         Item::Rename,
         Item::Mute,
         Item::Unread,
         Item::MoveLeft,
         Item::MoveRight,
         Item::MoveToNewWindow,
+        Item::Float,
         Item::MoveIntoCurrent,
         Item::CloseOthers,
         Item::Close,
@@ -1313,13 +1337,14 @@ mod tests {
 
     /// The tab in front has nothing to move into itself, so it has no such
     /// row, as on the Mac.
-    const CURRENT_TAB: [Item; 8] = [
+    const CURRENT_TAB: [Item; 9] = [
         Item::Rename,
         Item::Mute,
         Item::Unread,
         Item::MoveLeft,
         Item::MoveRight,
         Item::MoveToNewWindow,
+        Item::Float,
         Item::CloseOthers,
         Item::Close,
     ];
@@ -1331,9 +1356,13 @@ mod tests {
             (0, 1, false, CURRENT_TAB.as_slice()),
             (0, 3, true, ANOTHER_TAB.as_slice()),
         ] {
-            assert_eq!(order(items(index, count, false, into_current, count > 1)), expected, "{index} of {count}");
+            assert_eq!(
+                order(items(index, count, false, into_current, count > 1, count > 1)),
+                expected,
+                "{index} of {count}"
+            );
         }
-        let separators = items(1, 3, false, true, true).into_iter().filter(Option::is_none).count();
+        let separators = items(1, 3, false, true, true, true).into_iter().filter(Option::is_none).count();
         assert_eq!(separators, 3, "one between each group");
     }
 
@@ -1400,7 +1429,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn moves_are_offered_only_where_the_tab_can_go() {
-        let enabled = |i, n| -> Vec<(Item, bool)> { items(i, n, false, true, n > 1).into_iter().flatten().collect() };
+        let enabled =
+            |i, n| -> Vec<(Item, bool)> { items(i, n, false, true, n > 1, n > 1).into_iter().flatten().collect() };
         assert_eq!(
             enabled(0, 1),
             [
@@ -1410,6 +1440,7 @@ mod tests {
                 (Item::MoveLeft, false),
                 (Item::MoveRight, false),
                 (Item::MoveToNewWindow, false),
+                (Item::Float, false),
                 (Item::MoveIntoCurrent, true),
                 (Item::CloseOthers, false),
                 (Item::Close, true),
@@ -1419,7 +1450,8 @@ mod tests {
         assert!(middle.contains(&(Item::MoveLeft, true)) && middle.contains(&(Item::MoveRight, true)));
         assert!(middle.contains(&(Item::MoveToNewWindow, true)));
         assert!(enabled(2, 3).contains(&(Item::MoveRight, false)));
-        assert!(items(0, 3, false, true, false).contains(&Some((Item::MoveToNewWindow, false))));
+        assert!(items(0, 3, false, true, false, true).contains(&Some((Item::MoveToNewWindow, false))));
+        assert!(items(0, 3, false, true, true, false).contains(&Some((Item::Float, false))));
     }
 
     /// The third row reads Mark as Read on a tab with a done or unread mark,
@@ -1427,7 +1459,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn the_mark_row_reads_mark_as_read_on_a_marked_tab() {
         let item = |marked| {
-            items(0, 1, marked, false, false)
+            items(0, 1, marked, false, false, false)
                 .into_iter()
                 .flatten()
                 .find(|(i, _)| matches!(i, Item::Unread | Item::Read))

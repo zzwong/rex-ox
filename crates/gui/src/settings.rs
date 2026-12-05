@@ -1183,6 +1183,7 @@ const SPECS: &[Spec] = &[
             ("client.tab.move.backward", &[]),
             ("client.tab.move.forward", &[]),
             ("client.tab.move_to_new_window", &[]),
+            ("client.tab.float", &[]),
             ("client.tab.mute", &[]),
             ("tab.unread", &["Ctrl+Alt+Shift+U"]),
             ("client.tab.move_into_current", &[]),

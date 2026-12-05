@@ -94,7 +94,7 @@ fn the_four_status_root_rows_open_status_options_and_show_the_current_master() {
 
 #[::core::prelude::v1::test]
 fn status_options_keep_their_child_controls_when_the_master_is_off() {
-    let availability = CommandAvailability { connected: true, tab_move: None, restart: None, transfer: None };
+    let availability = CommandAvailability { connected: true, ..Default::default() };
     let titles =
         ["Enable status", "Show activity in tabs", "Show system notifications", "Badge Dock icon", "Play sound"];
     for kind in ActivityKind::ALL {

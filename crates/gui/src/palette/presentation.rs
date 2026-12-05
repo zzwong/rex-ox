@@ -844,7 +844,12 @@ fn row(
 /// its own under the title.
 pub(super) fn reason_line<'a>(item: &Item, unavailable: Option<&'a str>) -> Option<&'a str> {
     unavailable.filter(|_| {
-        matches!(item.action, Action::Run(Command::RestartServer | Command::UploadToPane | Command::DownloadFromPane))
+        matches!(
+            item.action,
+            Action::Run(
+                Command::FloatTab(None) | Command::RestartServer | Command::UploadToPane | Command::DownloadFromPane
+            )
+        )
     })
 }
 

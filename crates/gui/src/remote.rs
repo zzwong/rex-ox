@@ -946,6 +946,18 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn float_tab_only_acts_on_the_shown_sessions_active_tab() {
+        let action = "client.tab.float";
+        assert_eq!(ClientActions::new().entry(action).unwrap().scope, Scope::Session);
+        assert_eq!(foreign(action, "s1", "b9"), run(Command::FloatTab(None), None));
+        assert_eq!(foreign(action, "s2", "b9"), refusal(Code::Refused, "This window doesn't show session \"s2\"."));
+        assert_eq!(
+            shown_and_check(json!({"action": action, "args": {"window_id": "w2"}})),
+            refusal(Code::Refused, "client.tab.float takes no arguments.")
+        );
+    }
+
+    #[::core::prelude::v1::test]
     fn a_pane_action_runs_on_the_pane_it_names() {
         let (s, b) = FOREIGN;
         assert_eq!(foreign("pane.close", "s1", "b2"), run(Command::ClosePane, Some("b2")));

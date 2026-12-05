@@ -104,7 +104,7 @@ class Actor:
         wait_for(self.sock, TIMEOUT, "the actor's relay")
         self.generation = 0
 
-    def start(self, peer, session, *, startup_command=None):
+    def start(self, peer, session, *, startup_command=None, settings_override=None, motion="off", pin=True):
         self.generation += 1
         root = self.profile / f"launch-{self.generation}"
         root.mkdir()
@@ -117,8 +117,10 @@ class Actor:
                     "theme_dark": "Kiln", "theme_light": "Paper"}
         if startup_command is not None:
             settings["startup_command"] = startup_command
+        settings.update(settings_override or {})
         self.child, self.window = gui_start(self.lab, self.args.bin, session, False, json.dumps(settings),
-                                             False, "off", bounds=self.bounds.path, api_revision=self.args.revision,
+                                             False, motion, bounds=self.bounds.path,
+                                             api_revision=self.args.revision if pin else None,
                                              terminal_trace=self.paint.path, gui_path=tailscale_fixture(self.lab.dir),
                                              actor=self.alias)
 

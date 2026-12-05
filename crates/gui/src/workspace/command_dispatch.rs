@@ -127,6 +127,7 @@ pub enum Command {
     MoveTab(bool),
     /// Transfer the current tab to a session in a new workspace window.
     MoveTabToNewWindow,
+    FloatTab(Option<String>),
     CloseOtherTabs,
     /// Mute or unmute a tab: the one named, or the one in front.
     ToggleMuteTab(Option<String>),
@@ -550,6 +551,7 @@ impl Workspace {
             Command::MoveTabToNewWindow => {
                 return self.move_active_tab_to_new_window(gpui_linux::x11_user_event_time(), cx);
             }
+            Command::FloatTab(tab) => return self.float_tab(tab.as_deref(), cx),
             Command::Onboarding => {
                 self.start_onboarding();
                 return;

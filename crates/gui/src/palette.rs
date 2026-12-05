@@ -533,6 +533,7 @@ impl Palette {
 struct CommandAvailability {
     connected: bool,
     tab_move: Option<TabMoveUnavailable>,
+    tab_float: Option<&'static str>,
     restart: Option<crate::server_restart::Unavailable>,
     transfer: Option<crate::workspace::file_transfer::Unavailable>,
 }
@@ -542,6 +543,7 @@ impl CommandAvailability {
         match action {
             Action::Run(Command::UndoClose) => (!self.connected).then_some(UNDO_CLOSE_DISCONNECTED),
             Action::Run(Command::MoveTabToNewWindow) => self.tab_move.map(TabMoveUnavailable::message),
+            Action::Run(Command::FloatTab(None)) => self.tab_float,
             Action::Run(Command::RestartServer) => self.restart.map(crate::server_restart::Unavailable::message),
             Action::Run(Command::UploadToPane | Command::DownloadFromPane) => {
                 self.transfer.map(crate::workspace::file_transfer::Unavailable::message)
@@ -897,6 +899,7 @@ impl Workspace {
         CommandAvailability {
             connected: self.close_connection().is_some(),
             tab_move: self.tab_for_new_window(None).err(),
+            tab_float: self.can_float_tab(None).err(),
             restart: self.server_restart_target().err(),
             transfer: self.transfer_unavailable(self.target_block().as_deref()),
         }
@@ -959,6 +962,23 @@ impl Workspace {
             }
             action => PendingAction::Run(action.for_dispatch()),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pick_float_tab_from_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Exercise the row without the unrelated refreshes on opening the palette.
+        let mode = Mode::Commands;
+        let (items, typed_only, placeholder) = self.page(&mode, None).unwrap();
+        let viewport = crate::chrome::frame_viewport(window);
+        let mut p = Palette::new(mode, items, typed_only, placeholder, viewport, window, cx);
+        p.input.update(cx, |input, cx| input.set_value("Float Tab", window, cx));
+        p.refilter(cx);
+        let item = p.item_at(0).unwrap();
+        assert_eq!(item.action, Action::Run(Command::FloatTab(None)));
+        let row = RenderedRow::new(&p, p.input.read(cx).value(), 0, item);
+        self.palette = Some(p);
+        self.accept_rendered_palette_row(&row, window, cx);
+        self.run_pending(window, cx);
     }
 
     fn accept_rendered_palette_row(&mut self, row: &RenderedRow, window: &mut Window, cx: &mut Context<Self>) {

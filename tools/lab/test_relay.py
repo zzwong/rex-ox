@@ -337,6 +337,32 @@ class DropReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private-", public)
         self.assertNotIn("secret", public)
 
+    async def test_float_refusal_only_rewrites_one_request_and_forwards_rexs_reply(self):
+        client_r, client_w, server_r, server_w = await self.pair()
+        other_r, other_w, other_peer_r, other_peer_w = await self.pair()
+        method = "session.float_block"
+        await self.gate({"epoch": 1, "conn": 1, "selector": method, "action": "refuse-float"})
+        request = {"type": "request", "method": method, "id": ID,
+                   "payload": {"block_id": "pane", "session_id": "session", "bounds": [0.15, 0.12, 0.7, 0.72]}}
+        unit = frame(True, **request)
+        refusal = frame(type="response", id=ID, error={"code": "bad_request"})
+        await self.forward(other_w, other_peer_r, unit)
+        await self.forward(other_peer_w, other_r, REPLY)
+        client_w.write(unit)
+        await client_w.drain()
+        reader = relay.Frames(False)
+        async with asyncio.timeout(2):
+            while not (frames := reader.feed(await server_r.read(65536))):
+                pass
+        (rewritten,) = frames
+        self.assertTrue(rewritten[1] & 0x80)
+        self.assertEqual(relay.message(rewritten), {
+            **request, "payload": {**request["payload"], "bounds": [0.8, 0.8, 0.5, 0.5]}})
+        await self.forward(server_w, client_r, refusal)
+        await self.phase(1, "refused")
+        await self.forward(client_w, server_r, unit)
+        await self.forward(server_w, client_r, REPLY)
+
     async def test_clear_cancels_and_only_a_fresh_epoch_rearms(self):
         c1 = await self.pair()
         c2 = await self.pair()

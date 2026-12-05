@@ -367,6 +367,11 @@ fn registry() -> Vec<Entry> {
             .named("client.tab.move_to_new_window")
             .with_search_metadata("Tab", "move tab new window tear off detach separate pop out own")
             .shortcut("client.tab.move_to_new_window"),
+        row("Float Tab", Command::FloatTab(None))
+            .session()
+            .named("client.tab.float")
+            .with_search_metadata("Tab", "float tab floating pane overlay")
+            .shortcut("client.tab.float"),
         row("Show Previous Tab", Command::PrevTab)
             .session()
             .named("client.tab.previous")
@@ -2095,6 +2100,7 @@ mod tests {
             "Go to Anything…",
             "New Window",
             "Move Tab to New Window",
+            "Float Tab",
             "Show Previous Tab",
             "Show Next Tab",
             "Move Tab Backward",
