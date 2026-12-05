@@ -637,14 +637,15 @@ fn a_late_resolver_reply_never_opens_the_named_session() {
             let mut peer = accept_test_peer(&listener, false).await;
             bootstrap_reply(&mut peer, json!([{"session_id":ID, "label":"work"}])).await;
             let req = resolver_request(&mut peer, ID).await;
-            tokio::time::timeout(Duration::from_secs(20), expired.notified()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), expired.notified()).await.unwrap();
             let late = json!({"type":"response", "id":req["id"], "seq":0, "payload":resolution(ID)});
             let _ = peer.send(Message::text(late.to_string())).await;
             assert_no_session_request(&mut peer).await;
         };
         let client = async {
             let mut attach_outcome = None;
-            let Err(failure) = attempt(&endpoint, None, named("work"), None, &mut attach_outcome).await else {
+            let attempt = attempt(&endpoint, None, named("work"), None, &mut attach_outcome);
+            let Err(failure) = control::test_support::with_short_reply_deadlines(attempt).await else {
                 panic!("opened")
             };
             assert_eq!(attach_outcome, None);
@@ -721,8 +722,12 @@ fn unanswered_named_attach_is_retried_once_on_a_fresh_client() {
             respond(&mut first, req, resolution(ID)).await;
             let req = request(&mut first, "session.attach").await;
             assert_eq!(req["payload"]["session_id"], ID);
+            // Keep the production deadline, but move the clock only after the attach is on the wire.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(15)).await;
+            tokio::time::resume();
             // The first attach gets no reply. Any further request on this socket fails the test.
-            tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::time::timeout(Duration::from_secs(3), async {
                 let next = first.next().await;
                 assert!(matches!(next, None | Some(Ok(Message::Close(_)))), "unexpected request: {next:?}");
             })
@@ -753,7 +758,7 @@ fn unanswered_named_attach_is_retried_once_on_a_fresh_client() {
             assert_eq!(attach_outcome, Some(AttachOutcome::Deadline));
             assert_eq!(failure.retry, RetryTarget::NamedSession(ID.into()));
             let ui = failure.presentation("Lab", &endpoint, false);
-            assert!(ui.detail.contains("did not reply within"));
+            assert!(ui.detail.contains("did not reply within 15s"));
             assert!(ui.actions.contains(&Action::Retry));
             let (attached, _) =
                 attempt(&endpoint, None, Progress::new(failure.retry), None, &mut attach_outcome).await.unwrap();

@@ -152,10 +152,44 @@ fn workspace_case(
         mpsc::UnboundedReceiver<Msg>,
     ) + 'static,
 ) {
+    workspace_case_with(name, |ctl| ctl, run);
+}
+
+fn short_deadline_workspace_case(
+    name: &str,
+    run: impl FnOnce(
+        &mut Workspace,
+        &mut Window,
+        &mut Context<Workspace>,
+        &tokio::runtime::Runtime,
+        TcpListener,
+        TestPeer,
+        mpsc::UnboundedReceiver<control::Event>,
+        mpsc::UnboundedReceiver<Msg>,
+    ) + 'static,
+) {
+    workspace_case_with(name, Control::with_short_reply_deadline, run);
+}
+
+fn workspace_case_with(
+    name: &str,
+    prepare: impl FnOnce(Control) -> Control + 'static,
+    run: impl FnOnce(
+        &mut Workspace,
+        &mut Window,
+        &mut Context<Workspace>,
+        &tokio::runtime::Runtime,
+        TcpListener,
+        TestPeer,
+        mpsc::UnboundedReceiver<control::Event>,
+        mpsc::UnboundedReceiver<Msg>,
+    ) + 'static,
+) {
     with_test_workspace(module_path!(), name, move |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
         let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
+        let ctl = prepare(ctl);
         window
             .update(app, |ws, window, cx| {
                 install_creation_peer(ws, &rt, &listener, &ctl);
@@ -298,7 +332,7 @@ fn restored_inventory(session: &str) -> Value {
 
 #[::core::prelude::v1::test]
 fn resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach() {
-    workspace_case(
+    short_deadline_workspace_case(
         "resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach",
         |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
             refuse_attach_after_undo(ws, window, cx, rt, &mut peer, &mut rx);
@@ -308,7 +342,7 @@ fn resumed_undo_checks_direct_attachment_after_an_unanswered_recovery_attach() {
             ws.on_event(back, window, cx);
             let session = ws.shown_id().to_owned();
             let timed_out = rt.block_on(async {
-                timeout(Duration::from_secs(20), async {
+                timeout(SHORT, async {
                     loop {
                         tokio::select! {
                             msg = rx.recv() => {
@@ -832,7 +866,7 @@ fn forward_port_does_not_send_old_session_inventory_to_a_fresh_client() {
 
 #[::core::prelude::v1::test]
 fn an_unanswered_replacement_is_not_created_again_on_an_empty_reconnect() {
-    workspace_case(
+    short_deadline_workspace_case(
         "an_unanswered_replacement_is_not_created_again_on_an_empty_reconnect",
         |ws, window, cx, rt, listener, mut peer, mut events, mut rx| {
             let session = ws.shown_id().to_owned();
@@ -869,7 +903,7 @@ fn an_unanswered_replacement_is_not_created_again_on_an_empty_reconnect() {
                 assert_eq!(create["method"], "session.create");
                 creates += 1;
                 // Keep the old socket open until the deadline, with no create reply.
-                timeout(Duration::from_secs(18), rx.recv()).await.unwrap().unwrap()
+                timeout(SHORT, rx.recv()).await.unwrap().unwrap()
             });
             assert!(
                 matches!(&unconfirmed, Msg::SessionCreateUnconfirmed { text, .. } if text.starts_with("Rex did not confirm the new session."))

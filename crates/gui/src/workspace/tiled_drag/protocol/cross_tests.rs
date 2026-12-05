@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use futures::SinkExt;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -268,6 +266,7 @@ async fn fixes_focus_once_only_when_needed_and_a_float_keeps_the_source_tab_aliv
 #[tokio::test]
 async fn a_lost_final_focus_read_does_not_report_a_failed_drop() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
+    let ctl = ctl.with_short_reply_deadline();
     let (tx, mut results, worker) = start(&ctl, ID);
     tx.send(Ordered::PaneDrop(job(&ctl, "tab", tab_route()))).unwrap();
     drop(tx);
@@ -277,7 +276,7 @@ async fn a_lost_final_focus_read_does_not_report_a_failed_drop() {
     read(&mut peer, landed(raw, "destination", "destination", "source")).await;
     answered(&mut peer, FOCUS, json!({"session_id": SESSION, "block_id": "target"}), json!({})).await;
     request(&mut peer, VIEW, json!({"session_id": SESSION})).await;
-    let result = tokio::time::timeout(Duration::from_secs(20), results.recv()).await.unwrap();
+    let result = bounded(results.recv()).await;
     assert!(matches!(&result, Some(Msg::PaneDrop(Update::CrossFinished { view: CrossView::NeedsRecovery, .. }))));
     let Some(Msg::PaneDrop(Update::CrossFinished { error, .. })) = result else { unreachable!() };
     assert_eq!(error.as_deref(), Some("The pane moved, but Rex did not confirm the final focus."));
@@ -347,6 +346,7 @@ async fn failed_creation_or_missing_holder_never_moves_or_closes_a_guessed_id() 
 #[tokio::test]
 async fn an_unanswered_move_closes_only_the_holder_without_retrying_or_focusing() {
     let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
+    let ctl = ctl.with_short_reply_deadline();
     let (tx, mut results, worker) = start(&ctl, ID);
     tx.send(Ordered::PaneDrop(job(&ctl, "tab", Route::NewTab))).unwrap();
     tx.send(Ordered::Call("session.list".into(), json!({}))).unwrap();
@@ -361,14 +361,7 @@ async fn an_unanswered_move_closes_only_the_holder_without_retrying_or_focusing(
     )
     .await;
     let late = request(&mut peer, MOVE, moved_to("holder", "horizontal", "after")).await;
-    let close = tokio::time::timeout(Duration::from_secs(20), async {
-        // The request helper polls the wire for at most five seconds. Wait for
-        // the request deadline before checking the next mutation.
-        tokio::time::sleep(Duration::from_secs(14)).await;
-        request(&mut peer, CLOSE, holder_close()).await
-    })
-    .await
-    .unwrap();
+    let close = request(&mut peer, CLOSE, holder_close()).await;
     reply(&mut peer, late, json!({})).await;
     reply(&mut peer, close, json!({})).await;
     read(&mut peer, raw.clone()).await;

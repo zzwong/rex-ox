@@ -59,7 +59,9 @@ base64.workspace = true
 gpui-pre = { version = "=0.3.14", default-features = false, features = ["test-support"] }
 libc = "0.2.191"
 png = "0.18"
+rex-core = { workspace = true, features = ["test-support"] }
 rustls = { version = "0.23", default-features = false }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.30.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

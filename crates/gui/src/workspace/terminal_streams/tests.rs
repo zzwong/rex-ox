@@ -6,7 +6,10 @@ use tokio::{sync::mpsc, time::timeout};
 use super::{HashMap, Msg, Pane, record_stream_close};
 use crate::workspace::{
     creation_tests::{answer, request},
-    tests::{accept_test_terminal_generation, bootstrap_test_display, install_test_terminal_peer, with_test_workspace},
+    tests::{
+        accept_test_terminal_generation, bootstrap_test_display, install_test_terminal_peer,
+        install_test_terminal_peer_with_short_reply_deadline, with_test_workspace,
+    },
 };
 
 #[::core::prelude::v1::test]
@@ -35,7 +38,7 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
     let name = "sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take";
     with_test_workspace(module_path!(), name, |workspace, cx| {
         workspace.update(cx, |ws, _, cx| {
-            let (rt, mut peer) = install_test_terminal_peer(ws);
+            let (rt, mut peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
             let (tx, mut rx) = mpsc::unbounded_channel();
             ws.msg_tx = tx;
             let mut view = json!({"session_id": "fixture", "revision": 1, "active_window_id": "one", "windows": []});
@@ -88,9 +91,9 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
                 }
             }
 
-            // Leave the second take unanswered until the real control deadline.
+            // Leave the second take unanswered so the workspace has to read the view.
             let reconciled = rt.block_on(async {
-                let read = timeout(Duration::from_secs(20), request(&mut peer)).await.unwrap();
+                let read = timeout(short, request(&mut peer)).await.unwrap();
                 assert_eq!(read["method"], "session.view");
                 assert_eq!(read["payload"], json!({"session_id": "fixture"}));
                 view["revision"] = json!(4);

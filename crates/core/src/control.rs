@@ -559,7 +559,19 @@ pub struct Control {
     pub(crate) answer_within: Duration,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
+
 impl Control {
+    /// Shorten ordinary reply waits on this handle and any clones made from it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_short_reply_deadline(mut self) -> Self {
+        self.answer_within = test_support::SHORT_REPLY_DEADLINE;
+        self
+    }
+
     pub async fn connect(server: &str) -> Result<(Self, mpsc::UnboundedReceiver<Event>)> {
         // One-off clients have no view to invalidate when resume records change.
         Self::connect_with_role(server, "rex-tui", None, Role::App, false).await
@@ -691,6 +703,8 @@ impl Control {
             client_id,
             answer_within: ANSWER_WITHIN,
         };
+        #[cfg(any(test, feature = "test-support"))]
+        let ctl = if test_support::shortens_reply_deadline(server) { ctl.with_short_reply_deadline() } else { ctl };
         Ok((ctl, ev_rx))
     }
 

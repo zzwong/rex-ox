@@ -72,6 +72,7 @@ async fn last_tab_close(change: BetweenReads) {
 async fn last_close(close_target: CloseTarget, change: BetweenReads) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+    let ctl = if matches!(change, BetweenReads::UnansweredInventory) { ctl.with_short_reply_deadline() } else { ctl };
     let connection = ctl.connection();
     let attachments = Attachments::new(ctl.clone(), connection, SESSION.into());
     let (replies, mut results) = mpsc::unbounded_channel();
@@ -129,7 +130,7 @@ async fn last_close(close_target: CloseTarget, change: BetweenReads) {
             "session.list_blocks" => {
                 assert_eq!(call["payload"], target);
                 if matches!(change, BetweenReads::UnansweredInventory) {
-                    wait = Duration::from_secs(20);
+                    wait = Duration::from_secs(3);
                     continue;
                 }
                 json!({"blocks":blocks})

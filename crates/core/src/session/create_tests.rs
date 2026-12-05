@@ -407,6 +407,10 @@ async fn unanswered_session_create_returns_on_time(probe: bool) {
         }
         let create = next_request(&mut ws).await;
         assert_eq!(create["method"], "session.create");
+        if probe {
+            // Use the production deadline without waiting for it in wall time.
+            tokio::time::pause();
+        }
         let read = next_request(&mut ws).await;
         assert_eq!(read["method"], "session.list", "no retry or cleanup is allowed");
         read_seen.send(()).unwrap();
@@ -414,9 +418,14 @@ async fn unanswered_session_create_returns_on_time(probe: bool) {
         until_closed(ws).await;
     })
     .await;
-    let ctl = if probe { None } else { Some(connect_for_creation_tests(&endpoint, 27).await) };
+    let (ctl, deadline) = if probe {
+        (None, Duration::from_secs(15))
+    } else {
+        let (ctl, events) = connect_for_creation_tests(&endpoint, 27).await;
+        (Some((ctl.with_short_reply_deadline(), events)), control::test_support::SHORT_REPLY_DEADLINE)
+    };
     let started = tokio::time::Instant::now();
-    let error = timeout(Duration::from_secs(20), async {
+    let error = timeout(deadline + Duration::from_secs(3), async {
         match &ctl {
             Some((ctl, _events)) => super::pick_session(ctl, None).await.unwrap_err(),
             None => crate::probe::run(&endpoint).await.unwrap_err(),
@@ -425,9 +434,12 @@ async fn unanswered_session_create_returns_on_time(probe: bool) {
     .await
     .unwrap();
     let elapsed = started.elapsed();
-    eprintln!("create failure after {elapsed:.3?}");
+    if probe {
+        tokio::time::resume();
+    }
     assert!(is_create_unconfirmed(&error));
-    assert!(elapsed >= Duration::from_secs(15) && elapsed < Duration::from_secs(17), "{elapsed:?}");
+    assert_eq!(error.downcast_ref::<control::Unanswered>().unwrap().waited, deadline);
+    assert!(elapsed >= deadline && elapsed < deadline + Duration::from_secs(2), "{elapsed:?}");
     timeout(Duration::from_secs(3), reconciliation).await.unwrap().unwrap();
     if let Some((ctl, _events)) = ctl {
         ctl.close();

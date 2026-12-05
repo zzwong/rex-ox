@@ -413,6 +413,7 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
     with_test_workspace(module_path!(), "picker_switch_resets_tab_motion_only_after_attach", |handle, app| {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, mut peer) = rt.block_on(test_control_peer());
+        let ctl = ctl.with_short_reply_deadline();
         let mut rx = handle.update(app, |ws, _, _| fixture(ws, &rt, &ctl)).unwrap();
         initial_source_frame(handle, app, Style::Natural);
 
@@ -455,7 +456,7 @@ fn picker_switch_resets_tab_motion_only_after_attach() {
                     }
                     _ => respond(&mut peer, id, json!({"payload": {"view": destination()}})).await,
                 }
-                tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.unwrap().unwrap()
+                tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap()
             });
             if target == "destination" {
                 assert!(matches!(msg, Msg::Switched { .. }));

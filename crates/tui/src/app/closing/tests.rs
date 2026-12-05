@@ -73,7 +73,15 @@ async fn timeout_checks_the_view_without_repeating_the_close() {
         app.on_view(1, pane_view(5));
         command(&mut app, 'x');
         assert_eq!(peer.next().await["method"], "block.close");
-        app.on_msg(msgs.recv().await.unwrap());
+        // Keep the production deadline without spending 15 seconds of wall time.
+        tokio::time::pause();
+        let finished = msgs.recv().await.unwrap();
+        tokio::time::resume();
+        let AppMsg::CloseFinished { reply: Err(ref error), .. } = finished else {
+            panic!("expected an unanswered close");
+        };
+        assert_eq!(error.downcast_ref::<control::Unanswered>().unwrap().waited, Duration::from_secs(15));
+        app.on_msg(finished);
         assert_eq!(app.status.as_deref(), Some(CLOSE_UNCONFIRMED));
         let read = peer.next().await;
         assert_eq!(read["method"], "session.view");

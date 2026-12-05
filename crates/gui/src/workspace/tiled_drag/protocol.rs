@@ -833,6 +833,7 @@ mod tests {
     async fn refused_or_unanswered_drops_report_without_retry_or_blocking_the_queue() {
         for unanswered in [false, true] {
             let (ctl, _events, mut peer) = bounded(test_control_peer()).await;
+            let ctl = if unanswered { ctl.with_short_reply_deadline() } else { ctl };
             let (tx, mut results, worker) = start(&ctl, ID);
             let job = drop_job(ctl.connection(), Zone::Middle);
             tx.send(Ordered::PaneDrop(job)).unwrap();
@@ -852,7 +853,7 @@ mod tests {
                     json!({"type": "response", "id": id, "error": {"code": "refused", "message": "swap refused"}});
                 bounded(peer.send(Message::text(error.to_string()))).await.unwrap();
             }
-            let result = tokio::time::timeout(Duration::from_secs(20), results.recv()).await.unwrap();
+            let result = bounded(results.recv()).await;
             let Some(Msg::PaneDrop(Update::Failed { control_id, connection, session, rejected_source, message })) =
                 result
             else {

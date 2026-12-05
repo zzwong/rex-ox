@@ -20,4 +20,6 @@ url = "2"
 
 [dev-dependencies]
 futures-util = "0.3.34"
+rex-core = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.30.0"

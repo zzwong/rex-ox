@@ -407,6 +407,7 @@ async fn failed_resize_cancels_pending_and_late_samples_but_not_a_fresh_gesture(
 #[tokio::test]
 async fn unanswered_resize_is_not_retried_and_its_pending_release_is_not_dispatched() {
     let (ctl, _events, mut peer) = test_control_peer().await;
+    let ctl = ctl.with_short_reply_deadline();
     let generation = ctl.connection();
     let (tx, mut results, worker) = start(&ctl, Attachments::new(ctl.clone(), generation, SESSION.into()));
     let gesture = Gesture::new();
@@ -417,7 +418,7 @@ async fn unanswered_resize_is_not_retried_and_its_pending_release_is_not_dispatc
     tx.send(Ordered::DragResize(final_update.clone())).unwrap();
     tx.send(ordinary("session.view", json!({"session_id":SESSION}))).unwrap();
 
-    let message = tokio::time::timeout(Duration::from_secs(20), results.recv()).await.unwrap().unwrap();
+    let message = bounded(results.recv()).await.unwrap();
     let Msg::DragResizeResult { control_id, update, result, unanswered_notice } = message else {
         panic!("expected a timeout result");
     };

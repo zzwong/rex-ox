@@ -1400,6 +1400,9 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
         let mut peer = Peer::new();
         let (report, mut reports) = mpsc::unbounded_channel();
         let repeat_after_focus = !unanswered && focused_after == B;
+        if unanswered {
+            peer.ctl = peer.ctl.with_short_reply_deadline();
+        }
         let physical = PhysicalKey { code: 41, pair_release: true };
         app.update(|cx| {
             let len = if unanswered { 2_097_152 } else { 1_048_576 };
@@ -1459,8 +1462,7 @@ fn failed_later_text_chunk_discards_queued_input(test: &'static str, unanswered:
         if !unanswered {
             peer.reply(&second, json!({"error": {"code": "fixture_refusal", "message": "fixture"}}));
         }
-        let wait = if unanswered { Duration::from_secs(17) } else { WAIT };
-        let msg = peer.rt.block_on(async { tokio::time::timeout(wait, reports.recv()).await.unwrap().unwrap() });
+        let msg = peer.rt.block_on(async { tokio::time::timeout(WAIT, reports.recv()).await.unwrap().unwrap() });
         assert!(msg.contains("terminal input was dropped"), "{msg}");
         assert_eq!(msg.contains("the last of it may still arrive"), unanswered, "{msg}");
         let view = peer.request("session.view");

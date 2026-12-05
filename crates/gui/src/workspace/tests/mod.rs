@@ -299,13 +299,29 @@ pub(crate) fn install_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime:
     (rt, peer)
 }
 
+pub(crate) fn install_test_terminal_peer_with_short_reply_deadline(
+    ws: &mut Workspace,
+) -> (tokio::runtime::Runtime, TestPeer) {
+    let (rt, _, peer) = install_test_terminal_peer_using(ws, Control::with_short_reply_deadline, |err| panic!("{err}"));
+    (rt, peer)
+}
+
 pub(crate) fn install_test_terminal_peer_with_report(
     ws: &mut Workspace,
+    report: impl Fn(String) + Send + Sync + 'static,
+) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
+    install_test_terminal_peer_using(ws, |ctl| ctl, report)
+}
+
+fn install_test_terminal_peer_using(
+    ws: &mut Workspace,
+    prepare: impl FnOnce(Control) -> Control,
     report: impl Fn(String) + Send + Sync + 'static,
 ) -> (tokio::runtime::Runtime, tokio::net::TcpListener, TestPeer) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
     let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
+    let ctl = prepare(ctl);
     point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
     install_test_terminal_control(ws, ctl, rt.handle().clone(), report);
     (rt, listener, peer)

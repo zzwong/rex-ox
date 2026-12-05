@@ -6185,6 +6185,7 @@ mod tests {
         let (listener, endpoint) = Peer::listen().await;
         let (connected, mut peer) = tokio::join!(Control::connect(&endpoint), Peer::accept(&listener, 27, false));
         let (ctl, _events) = connected.unwrap();
+        let ctl = ctl.with_short_reply_deadline();
         let (data_tx, _data_rx) = stream::bounded_channel();
         let (msg_tx, mut msgs) = mpsc::unbounded_channel();
         let view = json!({"label":"main", "active_window_id":"a", "windows":[
@@ -6200,8 +6201,8 @@ mod tests {
         }
         let request = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
         assert_eq!(request["method"], method);
-        // Keep the socket open and withhold the reply so the production deadline fires.
-        let notice = tokio::time::timeout(Duration::from_secs(20), msgs.recv()).await.unwrap().unwrap();
+        // Keep the socket open so the reply wait expires without disconnecting.
+        let notice = tokio::time::timeout(Duration::from_secs(4), msgs.recv()).await.unwrap().unwrap();
         app.on_msg(notice);
         let mut frame = Frame::new(80, 1);
         app.draw_status(&mut frame, 0);

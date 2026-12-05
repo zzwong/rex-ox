@@ -1,6 +1,7 @@
 use std::{process::Output, time::Duration};
 
 use futures_util::StreamExt;
+use rex_core::control::test_support::SHORT_REPLY_DEADLINE_ENDPOINT;
 use serde_json::json;
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::Message;
@@ -16,9 +17,15 @@ fn cli(endpoint: &str) -> Command {
     cmd
 }
 
+fn short_deadline_cli(endpoint: &str) -> Command {
+    let mut cmd = cli(endpoint);
+    cmd.env(SHORT_REPLY_DEADLINE_ENDPOINT, endpoint);
+    cmd
+}
+
 async fn check_launch(args: &[&str]) {
     let (listener, endpoint) = Peer::listen().await;
-    let mut cmd = cli(&endpoint);
+    let mut cmd = short_deadline_cli(&endpoint);
     cmd.args(args);
     let (exit, _peer) = tokio::join!(cmd.output(), async {
         let mut peer = Peer::accept(&listener, 27, false).await;
@@ -39,7 +46,7 @@ async fn check_launch(args: &[&str]) {
 
 #[tokio::test]
 async fn an_exiting_client_dispatches_its_create_reconciliation() {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(check_launch(&[]), check_launch(&["probe"]), check_launch(&["create", "work"]));
     })
     .await
@@ -47,15 +54,20 @@ async fn an_exiting_client_dispatches_its_create_reconciliation() {
 }
 
 async fn exchange(args: &[&str], revision: u64, serve: impl AsyncFnOnce(&mut Peer)) -> Output {
-    exchange_within(args, revision, Duration::from_secs(5), serve).await
+    exchange_using(args, revision, cli, serve).await
 }
 
-async fn exchange_within(args: &[&str], revision: u64, within: Duration, serve: impl AsyncFnOnce(&mut Peer)) -> Output {
+async fn exchange_using(
+    args: &[&str],
+    revision: u64,
+    build_command: impl FnOnce(&str) -> Command,
+    serve: impl AsyncFnOnce(&mut Peer),
+) -> Output {
     let (listener, endpoint) = Peer::listen().await;
-    let mut command = cli(&endpoint);
+    let mut command = build_command(&endpoint);
     // Exercise CLI diagnostics even when anyhow backtraces are enabled.
     command.env("RUST_LIB_BACKTRACE", "1");
-    let (output, ()) = tokio::time::timeout(within, async {
+    let (output, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(command.args(args).output(), async {
             let mut peer = Peer::accept(&listener, revision, false).await;
             serve(&mut peer).await;
@@ -226,7 +238,7 @@ async fn plain_listing_falls_back_when_the_passive_subscription_is_unavailable()
 
 #[tokio::test]
 async fn plain_listing_does_not_replace_an_unanswered_subscription() {
-    let output = exchange_within(&["ls"], 30, Duration::from_secs(20), async |peer| {
+    let output = exchange_using(&["ls"], 30, short_deadline_cli, async |peer| {
         assert_eq!(peer.next().await["method"], "session.attach_all");
     })
     .await;

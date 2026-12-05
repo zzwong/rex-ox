@@ -483,7 +483,7 @@ fn a_picker_queued_before_dismissal_cannot_run_as_a_cycle() {
 fn session_rename_offers_an_explicit_generated_name_reset() {
     use crate::workspace::{
         Msg,
-        tests::{install_test_terminal_peer, with_test_workspace},
+        tests::{install_test_terminal_peer_with_short_reply_deadline, with_test_workspace},
     };
     use std::time::Duration;
 
@@ -493,7 +493,7 @@ fn session_rename_offers_an_explicit_generated_name_reset() {
                 let session = Target::Session("other".into());
                 ws.open_palette(Mode::Rename(session.clone()), window, cx);
                 assert!(ws.palette.as_ref().unwrap().items.is_empty(), "no reset without a qualified connection");
-                let (rt, peer) = install_test_terminal_peer(ws);
+                let (rt, peer) = install_test_terminal_peer_with_short_reply_deadline(ws);
                 ws.on_view(json!({"label": "Current session"}));
                 ws.sessions
                     .entries
@@ -532,7 +532,7 @@ fn session_rename_offers_an_explicit_generated_name_reset() {
             .unwrap();
         rt.block_on(async {
             // Keep the connection live, but never answer the reset.
-            let notice = tokio::time::timeout(Duration::from_secs(20), notices.recv()).await.unwrap();
+            let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await.unwrap();
             assert!(matches!(notice, Some(Msg::Status(message)) if message.contains("didn’t confirm")));
             assert!(tokio::time::timeout(Duration::from_millis(100), rename_request(&mut peer)).await.is_err());
         });
