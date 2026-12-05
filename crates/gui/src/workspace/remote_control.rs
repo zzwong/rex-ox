@@ -245,10 +245,10 @@ impl Workspace {
                 self.send_remote_key(key, block.as_deref(), cx);
             }
             Plan::Command { command, block } => {
-                let prior_target = block.map(|block| self.target.replace(block));
+                let prior_target = block.map(|block| self.surface.target.replace(block));
                 self.command_in_with_intent(command, SwitchIntent::Automatic, window, cx);
                 if let Some(prior_target) = prior_target {
-                    self.target = prior_target;
+                    self.surface.target = prior_target;
                 }
             }
             Plan::Mode { action, args } => {
@@ -312,7 +312,7 @@ impl Workspace {
             Ok(prepared) => prepared,
             Err(why) => return call.reply(Err(&why)),
         };
-        let Some(handle) = self.window_handle.downcast::<Workspace>() else {
+        let Some(handle) = self.surface.window_handle.downcast::<Workspace>() else {
             return call.reply(Err(&Refusal::new(Code::Internal, GONE)));
         };
         let pending =

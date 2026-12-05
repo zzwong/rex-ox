@@ -89,7 +89,7 @@ impl Workspace {
         if matches!(msg, DataMsg::Open { .. } | DataMsg::Closed { .. }) {
             let block = block_of(&msg);
             self.reset_pane_scroll(block);
-            self.painted_grids.remove(block);
+            self.surface.painted_grids.remove(block);
             self.retire_pane_gestures(|b| b == block);
         }
         match msg {
@@ -102,10 +102,10 @@ impl Workspace {
                     // A new stream is the same terminal; its size still holds.
                     term.requested = requested;
                     self.load_activity(&block);
-                    if let Some(f) = self.find.as_mut().filter(|f| f.block == block) {
+                    if let Some(f) = self.surface.find.as_mut().filter(|f| f.block == block) {
                         f.forget_terminal();
                     }
-                    if let Some(c) = self.copy.as_mut().filter(|c| c.block == block) {
+                    if let Some(c) = self.surface.copy.as_mut().filter(|c| c.block == block) {
                         c.forget_terminal();
                     }
                     self.terms.insert(block, term);
@@ -116,7 +116,7 @@ impl Workspace {
             },
             DataMsg::Chunk { block, bytes } => {
                 let pending_swipe = self.sidebar_swipe.pending_on(&block);
-                let route = (pending_swipe || self.scroll_rows.contains_key(&block))
+                let route = (pending_swipe || self.surface.scroll_rows.contains_key(&block))
                     .then(|| self.scroll_route_for(&block))
                     .flatten();
                 if let Some(t) = self.terms.get_mut(&block) {
@@ -134,7 +134,7 @@ impl Workspace {
                 }
                 self.check_mouse_report_mode(&block);
                 if route.is_some() && route != self.scroll_route_for(&block) {
-                    self.scroll_rows.remove(&block);
+                    self.surface.scroll_rows.remove(&block);
                     if pending_swipe {
                         self.sidebar_swipe.reset();
                     }
@@ -198,7 +198,7 @@ impl Workspace {
 
     pub fn can_resize_immediately(&self, block: &str) -> bool {
         self.clock.elapsed() >= RESIZE_SETTLE
-            && self.drag.is_none()
+            && self.surface.drag.is_none()
             && !self.font_moving
             && self.terms.get(block).is_some_and(|t| t.requested.is_none())
     }

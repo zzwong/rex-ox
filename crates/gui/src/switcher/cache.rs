@@ -326,7 +326,7 @@ impl Workspace {
         let tx = self.msg_tx.clone();
         let client_label = self.settings.client_label.clone();
         let canon = canonical.clone();
-        let askpass_context = format!("{}:{req_id}", self.window_handle.window_id().as_u64());
+        let askpass_context = format!("{}:{req_id}", self.surface.window_handle.window_id().as_u64());
         let handle = self.rt.spawn(async move {
             let label = (!client_label.trim().is_empty()).then_some(client_label.trim());
             // Opening the picker is interactive. Its SSH probe must be free to ask

@@ -713,7 +713,7 @@ impl Workspace {
                                             ws.switch_to_tab(sid.clone(), Some(go_wid.clone()));
                                         }
                                         if ws.sidebar_filter_focused(window, cx) {
-                                            ws.focus.focus(window, cx);
+                                            ws.surface.focus.focus(window, cx);
                                         }
                                         cx.notify();
                                     }))
@@ -897,7 +897,7 @@ impl Workspace {
                                     } else {
                                         ws.command(Command::GoToTab(go.clone()), cx);
                                         if ws.sidebar_filter_focused(window, cx) {
-                                            ws.focus.focus(window, cx);
+                                            ws.surface.focus.focus(window, cx);
                                         }
                                     }
                                 }))

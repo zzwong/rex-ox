@@ -272,7 +272,7 @@ impl Find {
 
 impl Workspace {
     pub(crate) fn active_find(&self) -> Option<&Find> {
-        let find = self.find.as_ref()?;
+        let find = self.surface.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
         let focused = self.snapshot().active_window()?.focused_block_id()?;
         (find.block == focused && self.terms.contains(focused)).then_some(find)
@@ -284,7 +284,7 @@ impl Workspace {
     }
 
     pub(crate) fn open_copy_find(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(copy) = self.copy.as_mut() else { return };
+        let Some(copy) = self.surface.copy.as_mut() else { return };
         let Some(t) = self.terms.get(&copy.block).and_then(|t| t.pane.terminal()) else { return };
         copy.clear_count();
         let origin = CopySearch::new(t, copy.at(), back);
@@ -304,10 +304,10 @@ impl Workspace {
         }
         self.cancel_tiled_drag();
         self.reset_scrolling();
-        if let Some(copy) = self.copy.as_mut().filter(|c| c.block == block) {
+        if let Some(copy) = self.surface.copy.as_mut().filter(|c| c.block == block) {
             copy.cancel_jump();
         }
-        let previous = self.find.as_ref().map_or_else(|| self.last_find.clone(), |f| f.needle.clone());
+        let previous = self.surface.find.as_ref().map_or_else(|| self.surface.last_find.clone(), |f| f.needle.clone());
         let input = cx.new(|cx| InputState::new(window, cx).default_value(previous).placeholder("Find"));
         input.update(cx, |i, cx| {
             i.focus(window, cx);
@@ -321,8 +321,8 @@ impl Workspace {
             _ => {}
         });
         let now = Instant::now();
-        let from_copy = self.copy.as_ref().is_some_and(|c| c.block == block);
-        self.find = Some(Find {
+        let from_copy = self.surface.copy.as_ref().is_some_and(|c| c.block == block);
+        self.surface.find = Some(Find {
             block,
             input,
             needle: String::new(),
@@ -347,17 +347,17 @@ impl Workspace {
     }
 
     pub(crate) fn sync_find_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut restore) = self.find.as_mut().and_then(|f| f.float_restore.take()) else { return };
+        let Some(mut restore) = self.surface.find.as_mut().and_then(|f| f.float_restore.take()) else { return };
         match restore.observe(self.shelf_tab(), self.snapshot().active_window().map(|w| w.raw())) {
             RestoreStatus::Focused => {
                 let had_focus =
-                    self.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
+                    self.surface.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
                 if self.dismiss_find(cx) && had_focus {
-                    self.focus.focus(window, cx);
+                    self.surface.focus.focus(window, cx);
                 }
             }
             RestoreStatus::Waiting => {
-                if let Some(find) = &mut self.find {
+                if let Some(find) = &mut self.surface.find {
                     find.float_restore = Some(restore);
                 }
             }
@@ -367,23 +367,23 @@ impl Workspace {
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dismiss_find(cx) {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
     }
 
     /// A copy search must not scroll the pane again after its entry view is restored.
     pub(crate) fn cancel_copy_find(&mut self, block: &str, cx: &mut Context<Self>) {
-        if !self.find.as_ref().is_some_and(|f| f.block == block && f.copy_search.is_some()) {
+        if !self.surface.find.as_ref().is_some_and(|f| f.block == block && f.copy_search.is_some()) {
             return;
         }
-        let f = self.find.take().unwrap();
-        self.last_find = f.needle;
+        let f = self.surface.find.take().unwrap();
+        self.surface.last_find = f.needle;
         let input_focus = f.input.read(cx).focus_handle(cx);
-        let Some(handle) = self.window_handle.downcast::<Workspace>() else { return };
+        let Some(handle) = self.surface.window_handle.downcast::<Workspace>() else { return };
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ws, window, cx| {
-                if ws.find.is_none() && input_focus.is_focused(window) {
-                    ws.focus.focus(window, cx);
+                if ws.surface.find.is_none() && input_focus.is_focused(window) {
+                    ws.surface.focus.focus(window, cx);
                 }
             });
         });
@@ -391,11 +391,11 @@ impl Workspace {
 
     fn dismiss_find(&mut self, cx: &mut Context<Self>) -> bool {
         let hand_back = self.active_find().is_some_and(|f| f.from_copy);
-        let Some(f) = self.find.take() else { return false };
+        let Some(f) = self.surface.find.take() else { return false };
         if hand_back {
             self.find_hand_back(&f, cx);
         }
-        self.last_find = f.needle;
+        self.surface.last_find = f.needle;
         cx.notify();
         true
     }
@@ -403,7 +403,7 @@ impl Workspace {
     /// A search made from copy mode takes copy mode back to the match it is
     /// on, and leaves it searching for what Find looked for.
     fn find_hand_back(&mut self, f: &Find, cx: &mut Context<Self>) {
-        if !self.copy.as_ref().is_some_and(|c| c.block == f.block) {
+        if !self.surface.copy.as_ref().is_some_and(|c| c.block == f.block) {
             return;
         }
         let (needle, hit) = (&f.needle, f.hits.iter().find(|h| h.selected).copied());
@@ -415,7 +415,7 @@ impl Workspace {
         if self.active_find().is_none() {
             return;
         }
-        let f = self.find.as_mut().unwrap();
+        let f = self.surface.find.as_mut().unwrap();
         let needle = f.input.read(cx).value().to_string();
         if f.needle != needle {
             f.feedback.live = None;
@@ -440,7 +440,7 @@ impl Workspace {
         if !self.active_find().is_some_and(Find::can_step) {
             return;
         }
-        let f = self.find.as_mut().unwrap();
+        let f = self.surface.find.as_mut().unwrap();
         let Some(mut term) = self.terms.present(&f.block) else { return };
         f.feedback.after = Some(Instant::now());
         f.feedback_timer = None;
@@ -451,16 +451,16 @@ impl Workspace {
     /// Called each frame before the panes are painted. Returns whether the
     /// selected match changed position.
     pub fn find_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(find) = self.find.as_ref() else { return false };
+        let Some(find) = self.surface.find.as_ref() else { return false };
         if self.active_find().is_none() {
             let had_focus = find.input.read(cx).focus_handle(cx).is_focused(window);
             self.dismiss_find(cx);
             if had_focus {
-                self.focus.focus(window, cx);
+                self.surface.focus.focus(window, cx);
             }
             return false;
         }
-        let f = self.find.as_mut().unwrap();
+        let f = self.surface.find.as_mut().unwrap();
         let before = f.hits.iter().find(|h| h.selected).copied();
         let feedback_before = f.match_feedback();
         let count = if let Some(mut t) = self.terms.present(&f.block) {
@@ -497,7 +497,8 @@ impl Workspace {
             // Pasting goes into the field: it's where the typing is.
             Some(Command::Paste) => {
                 if !ev.is_held
-                    && let (Some(text), Some(f)) = (cx.read_from_clipboard().and_then(|c| c.text()), self.find.as_ref())
+                    && let (Some(text), Some(f)) =
+                        (cx.read_from_clipboard().and_then(|c| c.text()), self.surface.find.as_ref())
                 {
                     let line = text.lines().next().unwrap_or_default().to_owned();
                     f.input.update(cx, |i, cx| i.insert(line, window, cx));
@@ -546,8 +547,8 @@ impl Workspace {
             "down" => self.find_step(FindDirection::Next, cx),
             // A search from copy mode is done when its match is: enter takes
             // it there and gives the keys back, rather than stepping on.
-            "enter" if self.find.as_ref().is_some_and(|f| f.from_copy) => {
-                if let Some(f) = self.find.as_mut().filter(|f| f.waiting_for_copy_match()) {
+            "enter" if self.surface.find.as_ref().is_some_and(|f| f.from_copy) => {
+                if let Some(f) = self.surface.find.as_mut().filter(|f| f.waiting_for_copy_match()) {
                     f.accept_when_ready = true;
                 } else {
                     self.close_find(window, cx);
@@ -588,11 +589,11 @@ mod tests {
                     let registration = test_terminal_registration(ws, "b1");
                     let stamp = ws.terms["b1"].view_stamp().unwrap();
 
-                    ws.last_find = "needle".into();
+                    ws.surface.last_find = "needle".into();
                     ws.open_find(window, cx);
                     ws.find_step(super::FindDirection::Next, cx);
                     ws.find_layout(window, cx);
-                    let f = ws.find.as_ref().unwrap();
+                    let f = ws.surface.find.as_ref().unwrap();
                     assert_eq!((f.total, f.selected), (2, Some(1)));
                     let after_find = ws.terms["b1"].view_stamp().unwrap();
                     assert!(stamp.same_screen_geometry(after_find), "Find keeps the mirror's identity");
@@ -602,7 +603,7 @@ mod tests {
                     ws.command_on("b1", Command::InCopyMode(Act::Select(Shape::Lines), None), window, cx);
                     assert_eq!(ws.terms["b1"].pane.selection_text().as_deref(), Some("needle two marker"));
                     ws.command_on("b1", Command::InCopyMode(Act::Exit, None), window, cx);
-                    assert!(ws.copy.is_none());
+                    assert!(ws.surface.copy.is_none());
 
                     let t = &ws.terms["b1"];
                     assert!(t.pane.ready() && t.pane.selection_text().is_none());
@@ -612,9 +613,9 @@ mod tests {
                     );
                     assert_eq!(test_terminal_registration(ws, "b1"), registration);
                     ws.on_view(focused_pane_view("com.superlogical.terminal.shell"));
-                    ws.last_find = "marker".into();
+                    ws.surface.last_find = "marker".into();
                     ws.open_find(window, cx);
-                    assert_eq!(ws.find.as_ref().unwrap().total, 1, "the mirror still has its last output");
+                    assert_eq!(ws.surface.find.as_ref().unwrap().total, 1, "the mirror still has its last output");
                 })
                 .unwrap();
         });
@@ -666,25 +667,25 @@ mod tests {
                             term.vt_write(text);
                             install_test_mirror(ws, block, Pane::for_terminal(term).unwrap());
                         }
-                        ws.last_find = "needle".into();
+                        ws.surface.last_find = "needle".into();
                         ws.open_find(window, cx);
-                        let find = ws.find.as_ref().unwrap();
+                        let find = ws.surface.find.as_ref().unwrap();
                         assert_eq!((find.total, find.selected), (2, Some(0)));
                         assert!(find.input.read(cx).focus_handle(cx).is_focused(window));
 
                         view["windows"][0]["focused_block_id"] = "b2".into();
                         ws.on_view(view);
                         ws.find_step(super::FindDirection::Next, cx);
-                        assert_eq!(ws.find.as_ref().unwrap().selected, Some(0));
-                        let input = ws.find.as_ref().unwrap().input.clone();
+                        assert_eq!(ws.surface.find.as_ref().unwrap().selected, Some(0));
+                        let input = ws.surface.find.as_ref().unwrap().input.clone();
                         input.update(cx, |i, cx| i.set_value("other query", window, cx));
                         ws.find_restart(cx);
-                        let find = ws.find.as_ref().unwrap();
+                        let find = ws.surface.find.as_ref().unwrap();
                         assert_eq!((find.needle.as_str(), find.total), ("needle", 2));
                         ws.find_layout(window, cx);
-                        assert!(ws.find.is_none());
-                        assert_eq!(ws.last_find, "needle");
-                        assert!(ws.focus.is_focused(window));
+                        assert!(ws.surface.find.is_none());
+                        assert_eq!(ws.surface.last_find, "needle");
+                        assert!(ws.surface.focus.is_focused(window));
                     })
                     .unwrap();
             },
@@ -704,9 +705,9 @@ mod tests {
                         term.vt_write(b"needle needle needle needle");
                         let snapshot = ghostty_vt::snapshot::encode(&term).unwrap();
                         install_test_mirror(ws, "b1", Pane::for_terminal(term).unwrap());
-                        ws.last_find = "needle".into();
+                        ws.surface.last_find = "needle".into();
                         ws.open_find(window, cx);
-                        let f = ws.find.as_ref().unwrap();
+                        let f = ws.surface.find.as_ref().unwrap();
                         assert_eq!((f.total, f.selected), (4, Some(0)));
                         assert_eq!(f.hits.len(), 4);
                         assert!(f.can_step());
@@ -715,7 +716,7 @@ mod tests {
                         let (partial, finish) = snapshot.split_at(snapshot.len() - 1);
                         replace_test_terminal_stream(ws, "b1", partial.to_vec());
                         assert!(!ws.terms["b1"].pane.ready());
-                        let f = ws.find.as_ref().unwrap();
+                        let f = ws.surface.find.as_ref().unwrap();
                         assert_eq!((f.total, f.selected), (0, None));
                         assert!(f.hits.is_empty() && !f.busy && !f.can_step());
                         assert!(f.match_feedback().is_none());
@@ -726,15 +727,15 @@ mod tests {
                         assert!(ws.terms["b1"].pane.ready());
                         ws.find_layout(window, cx);
                         ws.find_step(super::FindDirection::Next, cx);
-                        let f = ws.find.as_ref().unwrap();
+                        let f = ws.surface.find.as_ref().unwrap();
                         assert!(f.needle.is_empty() && !f.has_search() && !f.can_step());
                         assert_eq!((f.total, f.selected), (0, None));
 
                         input.update(cx, |i, cx| i.set_value("needle", window, cx));
                         ws.find_restart(cx);
-                        assert!(ws.find.as_ref().unwrap().can_step());
+                        assert!(ws.surface.find.as_ref().unwrap().can_step());
                         ws.find_step(super::FindDirection::Next, cx);
-                        let f = ws.find.as_ref().unwrap();
+                        let f = ws.surface.find.as_ref().unwrap();
                         assert_eq!((f.total, f.selected), (4, Some(3)));
                     })
                     .unwrap();
@@ -751,11 +752,11 @@ mod tests {
                     let mut t = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 1000 }).unwrap();
                     t.vt_write(b"start\r\nneedle\r\nend\x1b[H");
                     let mut pane = Pane::for_terminal(t).unwrap();
-                    ws.copy = Some(CopyMode::enter("b1", &mut pane).unwrap());
+                    ws.surface.copy = Some(CopyMode::enter("b1", &mut pane).unwrap());
                     install_test_mirror(ws, "b1", pane);
-                    ws.last_find = "needle".into();
+                    ws.surface.last_find = "needle".into();
                     ws.open_copy_find(false, window, cx);
-                    let f = ws.find.as_mut().unwrap();
+                    let f = ws.surface.find.as_mut().unwrap();
                     f.restart(ws.terms["b1"].pane.terminal().unwrap());
                     // A partial search can already have a match count.
                     f.busy = true;
@@ -770,19 +771,19 @@ mod tests {
                         window,
                         cx,
                     );
-                    let f = ws.find.as_ref().unwrap();
+                    let f = ws.surface.find.as_ref().unwrap();
                     assert!(f.accept_when_ready && !f.ready_to_accept());
-                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 0));
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().at(), Pos::new(0, 0));
                     ws.find_layout(window, cx);
-                    let f = ws.find.as_ref().unwrap();
+                    let f = ws.surface.find.as_ref().unwrap();
                     assert!(f.ready_to_accept() && f.can_step());
-                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 0));
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().at(), Pos::new(0, 0));
                 })
                 .unwrap();
             workspace
                 .update(cx, |ws, _, _| {
-                    assert!(ws.find.is_none());
-                    assert_eq!(ws.copy.as_ref().unwrap().at(), Pos::new(0, 1));
+                    assert!(ws.surface.find.is_none());
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().at(), Pos::new(0, 1));
                 })
                 .unwrap();
         });

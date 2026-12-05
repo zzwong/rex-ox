@@ -60,7 +60,7 @@ fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
         draw(cx);
         let text = workspace
             .update(cx, |ws, _, _| {
-                assert!(ws.painted.iter().any(|(block, _)| block == "b1"), "the fixture draws its pane");
+                assert!(ws.surface.painted.iter().any(|(block, _)| block == "b1"), "the fixture draws its pane");
                 let t = &ws.terms["b1"];
                 assert!(stamp.same_screen_geometry(t.view_stamp().unwrap()), "draw keeps the mirror's identity");
                 let text = frame_text(t);
@@ -78,7 +78,7 @@ fn drawing_and_previewing_keep_the_mirror_and_its_follower() {
                 assert_eq!(test_terminal_registration(ws, "b1"), registration);
 
                 let m = test_metrics(8.0, 20.0);
-                ws.metrics = Some(m.clone());
+                ws.surface.metrics = Some(m.clone());
                 let narrower = drag_narrower(ws, &m, Instant::now());
                 assert!(narrower.projected, "the narrower pane draws a preview");
                 let t = &ws.terms["b1"];
@@ -103,24 +103,24 @@ fn a_new_open_still_clears_find_copy_and_painted_pins() {
                 let snapshot = test_terminal_snapshot(20, 3, b"needle needle\r\n$ ");
                 replace_test_terminal_stream(ws, "b1", snapshot.clone());
                 let m = test_metrics(8.0, 20.0);
-                ws.metrics = Some(m.clone());
-                ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
+                ws.surface.metrics = Some(m.clone());
+                ws.surface.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
                 ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
-                assert!(ws.painted_grids.contains_key("b1"));
+                assert!(ws.surface.painted_grids.contains_key("b1"));
 
                 ws.command_on("b1", crate::workspace::Command::CopyMode, window, cx);
                 let pane = &ws.terms["b1"].pane;
-                ws.copy.as_mut().unwrap().search_for("needle", false, pane);
-                assert!(ws.copy.as_ref().unwrap().hits().is_some());
-                ws.last_find = "needle".into();
+                ws.surface.copy.as_mut().unwrap().search_for("needle", false, pane);
+                assert!(ws.surface.copy.as_ref().unwrap().hits().is_some());
+                ws.surface.last_find = "needle".into();
                 ws.open_find(window, cx);
-                assert_eq!(ws.find.as_ref().unwrap().total, 2);
+                assert_eq!(ws.surface.find.as_ref().unwrap().total, 2);
 
                 replace_test_terminal_stream(ws, "b1", snapshot);
-                assert!(!ws.painted_grids.contains_key("b1"), "a new snapshot unpins the painted grid");
-                let f = ws.find.as_ref().unwrap();
+                assert!(!ws.surface.painted_grids.contains_key("b1"), "a new snapshot unpins the painted grid");
+                let f = ws.surface.find.as_ref().unwrap();
                 assert!(f.hits.is_empty() && f.total == 0, "Find lets go of the old grid");
-                assert!(ws.copy.as_ref().unwrap().hits().is_none(), "copy mode lets go of the old grid");
+                assert!(ws.surface.copy.as_ref().unwrap().hits().is_none(), "copy mode lets go of the old grid");
                 assert!(ws.terms["b1"].pane.ready());
             })
             .unwrap();
@@ -260,7 +260,7 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
                     let now = Instant::now();
                     let clip = box_at(0.0, 0.0, 2000.0, 2000.0);
                     for width in [240.0, 224.0] {
-                        ws.painted = blocks
+                        ws.surface.painted = blocks
                             .iter()
                             .enumerate()
                             .map(|(i, block)| (block.clone(), box_at(0.0, i as f32 * 140.0, width, 140.0)))
@@ -275,6 +275,7 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
                     };
                     let old = preview_cols(ws, "b1");
                     let targets: Vec<_> = ws
+                        .surface
                         .painted
                         .iter_mut()
                         .enumerate()
@@ -293,9 +294,9 @@ fn ten_resize_previews_rebuild_within_four_frames_in_priority_order() {
                         assert_eq!(prepared.again, done < blocks.len());
                         for (rank, &i) in priority.iter().enumerate() {
                             let block = &blocks[i];
-                            assert!(ws.painted_grids[block].projected);
+                            assert!(ws.surface.painted_grids[block].projected);
                             assert_eq!(preview_cols(ws, block), if rank < done { targets[i] } else { old });
-                            assert!(ws.painted_grids[block].clip.right() <= ws.painted[i].1.right());
+                            assert!(ws.surface.painted_grids[block].clip.right() <= ws.surface.painted[i].1.right());
                         }
                     }
                 })

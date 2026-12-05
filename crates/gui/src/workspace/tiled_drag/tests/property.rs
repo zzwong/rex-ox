@@ -317,27 +317,27 @@ fn property_tiled_drops() {
                                 seed,
                                 ("capture", &trace, src, dst),
                                 true,
-                                matches!(&ws.drag, Some(Drag::Tiled(c)) if c.started),
+                                matches!(&ws.surface.drag, Some(Drag::Tiled(c)) if c.started),
                             );
                             let release_valid = matches!(mode, ReleaseCheck::Valid | ReleaseCheck::AnchorVanished);
-                            let Some(Drag::Tiled(capture)) = &ws.drag else { unreachable!() };
+                            let Some(Drag::Tiled(capture)) = &ws.surface.drag else { unreachable!() };
                             let target = ws.tiled_target(capture, end, w);
                             check(
                                 SUITE,
                                 seed,
-                                ("before release", &trace, capture.area, ws.stage_area),
+                                ("before release", &trace, capture.area, ws.surface.stage_area),
                                 (true, true),
                                 (w.is_window_active(), ws.tiled_capture_current(capture)),
                             );
                             check(
                                 SUITE,
                                 seed,
-                                ("hit test", &trace, src, dst, end, &target, ws.stage_area),
+                                ("hit test", &trace, src, dst, end, &target, ws.surface.stage_area),
                                 release_valid || matches!(mode, ReleaseCheck::Stale),
                                 target.is_some(),
                             );
                             if matches!(mode, ReleaseCheck::Stale) {
-                                let Some(Drag::Tiled(c)) = &mut ws.drag else { unreachable!() };
+                                let Some(Drag::Tiled(c)) = &mut ws.surface.drag else { unreachable!() };
                                 c.connection -= 1;
                             }
                             // Call the captured release with the stage under the pointer. The
@@ -434,18 +434,18 @@ fn property_tiled_drops() {
                         draw(window, cx);
                         let ws = window.read(cx).unwrap();
                         check(SUITE, seed, &trace, layout(&landed), layout(ws.snapshot().raw()));
-                        let painted: Vec<_> = ws.painted.iter().map(|(id, _)| id.clone()).collect();
+                        let painted: Vec<_> = ws.surface.painted.iter().map(|(id, _)| id.clone()).collect();
                         check(SUITE, seed, &trace, leaves, painted);
                         let mut dividers = Vec::new();
-                        let area = ws.stage_area;
+                        let area = ws.surface.stage_area;
                         tree.dividers(
                             [area.origin.x.as_f32(), area.origin.y.as_f32()],
                             [area.size.width.as_f32(), area.size.height.as_f32()],
                             ws.gap(),
                             &mut dividers,
                         );
-                        check(SUITE, seed, &trace, dividers.len(), ws.placement.dividers.len());
-                        for (model, painted) in dividers.iter().zip(&ws.placement.dividers) {
+                        check(SUITE, seed, &trace, dividers.len(), ws.surface.placement.dividers.len());
+                        for (model, painted) in dividers.iter().zip(&ws.surface.placement.dividers) {
                             let context = (&trace, &model.before, &model.after, model.axis);
                             check(
                                 SUITE,

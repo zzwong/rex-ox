@@ -213,7 +213,7 @@ impl Workspace {
         if self.switcher.is_some() {
             self.switcher_clamp_selection(cx);
         }
-        let Some(handle) = self.window_handle.downcast::<Workspace>() else {
+        let Some(handle) = self.surface.window_handle.downcast::<Workspace>() else {
             cx.notify();
             return;
         };
@@ -433,14 +433,14 @@ impl Workspace {
         // A closing window can stop receiving input before the ordered worker stops.
         self.cancel_geometry_capture();
         self.switches.host = None;
-        prune_ssh_tunnels(&self.rt, Some(self.window_handle.window_id()), [], false, &self.settings, cx);
+        prune_ssh_tunnels(&self.rt, Some(self.surface.window_handle.window_id()), [], false, &self.settings, cx);
     }
 
     pub(crate) fn prune_unused_ssh_tunnels(&self, cx: &App) {
         let own = self.ssh_keep_addresses(&self.settings).into_iter().flatten().map(str::to_owned);
         prune_ssh_tunnels(
             &self.rt,
-            Some(self.window_handle.window_id()),
+            Some(self.surface.window_handle.window_id()),
             own,
             self.settings.toolbar_layout.has_sidebar(),
             &self.settings,

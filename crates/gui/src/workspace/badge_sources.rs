@@ -11,7 +11,7 @@ impl Workspace {
     }
 
     pub(crate) fn badge_sources(&self) -> Vec<HostSource<'_>> {
-        let window = self.window_handle.window_id().as_u64();
+        let window = self.surface.window_handle.window_id().as_u64();
         let mut sources = Vec::new();
         if self.badge_connected() {
             let mut sessions = Vec::new();

@@ -47,12 +47,12 @@ impl Workspace {
             ("Searching for matches".into(), false)
         };
         let input = f.input.entity_id();
-        let mut pane = self.painted_bounds(&f.block).unwrap_or(self.stage_area);
+        let mut pane = self.painted_bounds(&f.block).unwrap_or(self.surface.stage_area);
         let top_inset = self.pane_inset(&f.block, pane);
         pane.origin -= frame_origin;
         let bar_w = find_bar_width(pane, viewport);
         let avoid = f.hits.iter().find(|h| h.selected).and_then(|h| {
-            let m = self.metrics.as_ref()?;
+            let m = self.surface.metrics.as_ref()?;
             let o = crate::stage::text_origin(m, pane, top_inset, self.settings.terminal_anchoring);
             let cols = f32::from(h.to.saturating_sub(h.from) + 1);
             Some(Bounds {

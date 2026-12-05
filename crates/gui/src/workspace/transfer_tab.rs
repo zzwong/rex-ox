@@ -202,7 +202,7 @@ impl Workspace {
             Outcome::Moved { source_revision, destination_revision } if stamp.current(self) => {
                 let revisions = [(source, source_revision), (destination, destination_revision)];
                 self.apply_tab_transfer(&attention, &revisions);
-                let origin = self.window_handle;
+                let origin = self.surface.window_handle;
                 let server = self.endpoint().to_owned();
                 // A peer may already have installed the new view; it won't get
                 // another view event just because the local flag record changed.

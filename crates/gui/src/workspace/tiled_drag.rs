@@ -205,7 +205,7 @@ fn zoomed(window: rex_core::view::Window<'_>) -> bool {
 
 impl Workspace {
     pub(crate) fn tiled_drag_obscured(&self) -> bool {
-        self.drag_obscured_by_overlay() || self.find.is_some() || self.resume_card.is_some()
+        self.drag_obscured_by_overlay() || self.surface.find.is_some() || self.resume_card.is_some()
     }
 
     pub(crate) fn can_drag_tiled(&self, block: &str) -> bool {
@@ -214,14 +214,14 @@ impl Workspace {
             return false;
         }
         let Some(window) = self.snapshot().active_window().filter(|w| !zoomed(*w)) else { return false };
-        if self.stage_window.as_deref() != window.id() || self.placement.float_of(block).is_some() {
+        if self.surface.stage_window.as_deref() != window.id() || self.surface.placement.float_of(block).is_some() {
             return false;
         }
         self.focused_block().as_deref() != Some(block) || window.blocks().count() == 1
     }
 
     pub(crate) fn arm_tiled_drag(&mut self, source: String, at: Point<Pixels>) -> bool {
-        if self.stage_frame.is_none()
+        if self.surface.stage_frame.is_none()
             || !self.can_drag_tiled(&source)
             || self.was_destroyed()
             || self.tiled_drag_obscured()
@@ -231,12 +231,12 @@ impl Workspace {
         }
         let Some(active) = self.snapshot().active_window() else { return false };
         let Some(window) = active.id().map(str::to_owned) else { return false };
-        self.hover_focus.cancel();
-        self.header_press = None;
+        self.surface.hover_focus.cancel();
+        self.surface.header_press = None;
         self.sidebar_top_press = None;
         self.title_press = false;
         let title = self.block_presentation(&source).title.into();
-        self.drag = Some(Drag::Tiled(Box::new(Capture {
+        self.surface.drag = Some(Drag::Tiled(Box::new(Capture {
             connection: self.accepted_epoch(),
             incarnation: self.incarnation(),
             session: self.shown_id().to_owned(),
@@ -246,7 +246,7 @@ impl Workspace {
             source,
             navigation: self.navigation,
             focus_before_drag: self.location(),
-            area: self.stage_area,
+            area: self.surface.stage_area,
             title,
             press: at,
             pointer: Some(at),
@@ -264,71 +264,74 @@ impl Workspace {
             && capture.connection == self.last_direct_epoch()
             && self.current_control(capture.connection)
             && capture.session == self.shown_id()
-            && capture.area == self.stage_area
+            && capture.area == self.surface.stage_area
             && capture.navigation == self.navigation
             && !self.terminals.is_suppressed(&capture.source)
             && self.snapshot().window(&capture.window).is_some_and(|w| !zoomed(w) && tiled_contains(w, &capture.source))
     }
 
     pub(super) fn validate_tiled_drag(&mut self) {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return };
         let valid = self.tiled_capture_current(capture);
-        let Some(Drag::Tiled(mut capture)) = self.drag.take() else { unreachable!() };
+        let Some(Drag::Tiled(mut capture)) = self.surface.drag.take() else { unreachable!() };
         let active = self.snapshot().active_window().filter(|w| !zoomed(*w)).and_then(|w| w.id());
         let keep = active.filter(|_| valid).is_some_and(|id| {
             capture.painted_tab &= id == capture.hover.shown;
             capture.hover.observe(id)
         });
-        self.drag = Some(Drag::Tiled(capture));
+        self.surface.drag = Some(Drag::Tiled(capture));
         if !keep {
             self.cancel_tiled_drag();
         }
     }
 
     pub(crate) fn note_tiled_drag_stage_painted(&mut self) {
-        if let Some(Drag::Tiled(capture)) = &mut self.drag {
-            capture.painted_tab = self.stage_window.as_deref() == Some(&capture.hover.shown);
+        if let Some(Drag::Tiled(capture)) = &mut self.surface.drag {
+            capture.painted_tab = self.surface.stage_window.as_deref() == Some(&capture.hover.shown);
         }
     }
 
     pub(super) fn close_tiled_source(&mut self, block: &str) {
-        if matches!(&self.drag, Some(Drag::Tiled(capture)) if capture.source == block) {
+        if matches!(&self.surface.drag, Some(Drag::Tiled(capture)) if capture.source == block) {
             self.cancel_tiled_drag();
         }
     }
 
     pub(crate) fn cancel_tiled_drag(&mut self) -> bool {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return false };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return false };
         capture.hover.stop();
-        self.tiled_release_pending = Some(if capture.other_button_released {
+        self.surface.tiled_release_pending = Some(if capture.other_button_released {
             ReleaseSuppression::UnknownButton
         } else {
             ReleaseSuppression::Held
         });
-        self.drag = None;
+        self.surface.drag = None;
         true
     }
 
     pub(crate) fn tiled_pointer_captured(&self) -> bool {
-        matches!(self.drag, Some(Drag::Tiled(_)))
-            || matches!(self.tiled_release_pending, Some(ReleaseSuppression::Held | ReleaseSuppression::UnknownButton))
+        matches!(self.surface.drag, Some(Drag::Tiled(_)))
+            || matches!(
+                self.surface.tiled_release_pending,
+                Some(ReleaseSuppression::Held | ReleaseSuppression::UnknownButton)
+            )
     }
 
     pub(crate) fn divider_hover_blocked_for_drop(&mut self, at: Point<Pixels>, tiled: bool) -> bool {
-        let tiled_blocked = self.tiled_drop_presentation.tiled_divider_hover_blocked(at);
+        let tiled_blocked = self.surface.tiled_drop_presentation.tiled_divider_hover_blocked(at);
         self.tiled_pointer_captured() || (tiled && tiled_blocked)
     }
 
     fn swallow_tiled_release(&mut self, button: MouseButton) -> bool {
-        button == MouseButton::Left && self.tiled_release_pending.take().is_some()
+        button == MouseButton::Left && self.surface.tiled_release_pending.take().is_some()
     }
 
     pub(crate) fn tiled_pointer_left(&mut self) -> bool {
-        if self.tiled_release_pending == Some(ReleaseSuppression::UnknownButton) {
-            self.tiled_release_pending = Some(ReleaseSuppression::Released);
+        if self.surface.tiled_release_pending == Some(ReleaseSuppression::UnknownButton) {
+            self.surface.tiled_release_pending = Some(ReleaseSuppression::Released);
             return true;
         }
-        let Some(Drag::Tiled(capture)) = &mut self.drag else { return false };
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { return false };
         capture.hover.point_at(None, std::time::Instant::now());
         capture.pointer.take().is_some()
     }
@@ -340,8 +343,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(Drag::Tiled(capture)) = &mut self.drag else {
-            if let Some(pending) = &mut self.tiled_release_pending {
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else {
+            if let Some(pending) = &mut self.surface.tiled_release_pending {
                 let next = match (*pending, pressed) {
                     (ReleaseSuppression::Held, None) => ReleaseSuppression::Released,
                     (ReleaseSuppression::UnknownButton, Some(MouseButton::Left)) => ReleaseSuppression::Held,
@@ -360,7 +363,7 @@ impl Workspace {
         }
         if pressed.is_none() && !capture.other_button_released {
             self.cancel_tiled_drag();
-            self.tiled_release_pending = Some(ReleaseSuppression::Released);
+            self.surface.tiled_release_pending = Some(ReleaseSuppression::Released);
             cx.notify();
             return false;
         }
@@ -380,33 +383,33 @@ impl Workspace {
         if self.swallow_tiled_release(ev.button) {
             return true;
         }
-        if let Some(pending) = &mut self.tiled_release_pending
+        if let Some(pending) = &mut self.surface.tiled_release_pending
             && *pending != ReleaseSuppression::Released
         {
             *pending = ReleaseSuppression::UnknownButton;
             return true;
         }
-        let Some(Drag::Tiled(capture)) = &mut self.drag else { return false };
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { return false };
         if ev.button != MouseButton::Left {
             // Wayland can clear the only pressed-button slot on another button's release.
             capture.other_button_released = true;
             return true;
         }
-        let Some(Drag::Tiled(capture)) = self.drag.take() else { unreachable!() };
+        let Some(Drag::Tiled(capture)) = self.surface.drag.take() else { unreachable!() };
         capture.hover.stop();
         let at = ev.position;
-        self.tiled_drop_presentation.release_at = Some(at);
+        self.surface.tiled_drop_presentation.release_at = Some(at);
         let valid = window.is_window_active() && self.tiled_capture_current(&capture);
         let on_source = stage_hovered
             && !self.tiled_point_obscured(at, window)
-            && self.painted.iter().any(|(block, r)| block == &capture.source && r.contains(&at));
+            && self.surface.painted.iter().any(|(block, r)| block == &capture.source && r.contains(&at));
         match capture.plan_release(at, valid, on_source, || {
             self.strip_target(&capture, at)
                 .or_else(|| stage_hovered.then(|| self.tiled_target(&capture, at, window).map(|hit| hit.0)).flatten())
         }) {
             Release::Cancel => {}
             Release::Focus => {
-                self.focus.focus(window, cx);
+                self.surface.focus.focus(window, cx);
                 self.close_find(window, cx);
                 self.focus_pane(&capture.source, cx);
             }
@@ -426,7 +429,7 @@ impl Workspace {
     }
 
     pub(crate) fn tiled_drag_strip_preview(&self) -> Option<PaneDropStripHit> {
-        let Some(Drag::Tiled(capture)) = &self.drag else {
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else {
             return self.new_tab_drop_pending().then_some(PaneDropStripHit::NewTab);
         };
         match self.strip_target(capture, capture.active_pointer()?)? {
@@ -440,14 +443,14 @@ impl Workspace {
         let active = capture.hover.shown.as_str();
         if !capture.painted_tab
             || !capture.hover.tile_targets_ready()
-            || self.stage_window.as_deref() != Some(active)
+            || self.surface.stage_window.as_deref() != Some(active)
             || !capture.area.contains(&at)
             || self.tiled_point_obscured(at, window)
         {
             return None;
         }
-        let tiles = self.painted.iter().filter_map(|(b, r)| {
-            (self.placement.float_of(b).is_none() && r.size.width > px(0.0) && r.size.height > px(0.0))
+        let tiles = self.surface.painted.iter().filter_map(|(b, r)| {
+            (self.surface.placement.float_of(b).is_none() && r.size.width > px(0.0) && r.size.height > px(0.0))
                 .then_some((b.as_str(), *r))
         });
         let (block, bounds) = tile_at(tiles, at, px(self.gap()))?;
@@ -467,16 +470,16 @@ impl Workspace {
 
     fn tiled_point_obscured(&self, at: Point<Pixels>, window: &Window) -> bool {
         self.over_folding_toolbar(at, window)
-            || self.float_shelf.covers_point(at)
-            || self.float_shelf.silhouettes().iter().any(|f| f.bounds.contains(&at))
-            || self.placement.floats.iter().any(|f| {
-                !self.float_shelf.hides_float(&f.layer)
-                    && float_drawn_bounds(f, &self.painted, Point::default()).contains(&at)
+            || self.surface.float_shelf.covers_point(at)
+            || self.surface.float_shelf.silhouettes().iter().any(|f| f.bounds.contains(&at))
+            || self.surface.placement.floats.iter().any(|f| {
+                !self.surface.float_shelf.hides_float(&f.layer)
+                    && float_drawn_bounds(f, &self.surface.painted, Point::default()).contains(&at)
             })
     }
 
     pub(crate) fn paint_tiled_drop(&self, stage_hovered: bool, window: &mut Window) {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return };
         if stage_hovered
             && let Some(at) = capture.painted_pointer(window.mouse_position())
             && let Some((Target::Tile { zone, .. }, preview)) = self.tiled_target(capture, at, window)
@@ -502,7 +505,7 @@ impl Workspace {
         frame_origin: Point<Pixels>,
         viewport: Size<Pixels>,
     ) -> Option<AnyElement> {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return None };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return None };
         let (top, inset, from_right, width) = ghost_position(capture.active_pointer()? - frame_origin, viewport);
         Some(
             div()
@@ -563,7 +566,7 @@ pub(crate) fn cancelled_release_input(cx: &Context<Workspace>) -> impl IntoEleme
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
                     let _ = pressed.update(cx, |ws, cx| {
                         ws.cancel_tiled_drag();
-                        if ws.tiled_release_pending.take().is_some() {
+                        if ws.surface.tiled_release_pending.take().is_some() {
                             cx.notify();
                         }
                     });

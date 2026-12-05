@@ -347,7 +347,7 @@ fn a_menu_pastes_an_image_into_a_pane_outside_copy_mode() {
                     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
                     ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
                     ws.command_in(Command::CopyMode, window, cx);
-                    assert_eq!(ws.copy.as_ref().unwrap().block, A);
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().block, A);
                     ws.open_context_menu(
                         vec![crate::contextmenu::Entry::item("Paste", Command::Paste)],
                         Some(B.into()),
@@ -365,7 +365,7 @@ fn a_menu_pastes_an_image_into_a_pane_outside_copy_mode() {
                             cx,
                         ));
                     }
-                    assert_eq!(ws.copy.as_ref().unwrap().block, A);
+                    assert_eq!(ws.surface.copy.as_ref().unwrap().block, A);
                 })
                 .unwrap();
             let upload = peer.upload_begin(B);
@@ -391,9 +391,9 @@ fn copy_mode_and_remote_paste_take_only_text_from_a_mixed_clipboard() {
                     terminal.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nlive");
                     ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
                     ws.command_in(Command::CopyMode, window, cx);
-                    assert!(ws.copy.is_some());
+                    assert!(ws.surface.copy.is_some());
                     ws.command_in(Command::Paste, window, cx);
-                    assert!(ws.copy.is_none());
+                    assert!(ws.surface.copy.is_none());
                 })
                 .unwrap();
             peer.expect_text(A, "copy mode text");
@@ -684,7 +684,7 @@ fn gated_copy_mode_paste(
                             terminal.vt_write(b"\x1b[>11u");
                         }
                         ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
-                        ws.focus.focus(window, cx);
+                        ws.surface.focus.focus(window, cx);
                         ws.command_in(Command::CopyMode, window, cx);
                         for chord in ["k", "0", "v", "l", "l"] {
                             ws.on_key_down(&key(chord, None), window, cx);
@@ -739,7 +739,7 @@ fn gated_copy_mode_paste(
                             cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
                             Some("original clipboard")
                         );
-                        assert!(ws.copy.is_some());
+                        assert!(ws.surface.copy.is_some());
                         assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("sel"));
                     })
                     .unwrap();
@@ -773,7 +773,7 @@ fn gated_copy_mode_paste(
             app.update(|cx| {
                 workspace
                     .update(cx, |ws, _, cx| {
-                        assert!(ws.copy.is_none());
+                        assert!(ws.surface.copy.is_none());
                         if next == "enter" {
                             assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("sel"));
                         }
@@ -816,7 +816,7 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
                     let mut terminal = Terminal::new(Options { cols: 20, rows: 3, max_scrollback: 100 }).unwrap();
                     terminal.vt_write(b"selected\r\nlive");
                     ws.terms.insert(A.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                     ws.command_in(Command::CopyMode, window, cx);
                     for chord in ["k", "0", "v", "l"] {
                         ws.on_key_down(&key(chord), window, cx);
@@ -830,10 +830,10 @@ fn copy_mode_paste_keeps_selection(test: &'static str, failed: bool) {
         app.update(|cx| {
             workspace
                 .update(cx, |ws, window, cx| {
-                    assert!(ws.copy.is_some());
+                    assert!(ws.surface.copy.is_some());
                     assert_eq!(ws.terms[A].pane.selection_text().as_deref(), Some("se"));
                     ws.on_key_down(&key("enter"), window, cx);
-                    assert!(ws.copy.is_none());
+                    assert!(ws.surface.copy.is_none());
                     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("se"));
                 })
                 .unwrap();
@@ -1745,7 +1745,7 @@ fn ordered_focus_paste_enter(
                         let second = layers[0]["blocks"].as_array_mut().unwrap().pop().unwrap();
                         if restore {
                             layers.push(json!({"layer_id": "fixture-float", "kind": "floating", "state": "minimized", "blocks": [second]}));
-                            ws.float_shelf.accept_tab(Some(crate::float_shelf::Tab::new(ws.accepted_epoch(), ws.endpoint(), SESSION, "w1")));
+                            ws.surface.float_shelf.accept_tab(Some(crate::float_shelf::Tab::new(ws.accepted_epoch(), ws.endpoint(), SESSION, "w1")));
                         }
                         crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     }

@@ -30,8 +30,7 @@ use crate::{
     attachments::{Attachments, ShownLease},
     commands::Fold,
     drag_resize::DragUpdate,
-    motion::{BoundsSpring, Feel, Spring, Style},
-    split::Placement,
+    motion::{Feel, Spring, Style},
     term::Mirrors,
     theme::{Theme, alpha, color},
 };
@@ -118,6 +117,10 @@ mod shell_creation;
 pub(crate) use shell_creation::allows_startup_argv;
 mod startup_command;
 mod startup_trim;
+// Keep the private gesture and input types within the workspace module.
+#[path = "stage/surface.rs"]
+mod surface;
+pub use surface::Surface;
 mod switching;
 mod tab_attention;
 pub(crate) use tab_attention::{MarkToggle, mark_toggle};
@@ -453,15 +456,6 @@ pub struct Workspace {
     /// What this window did lately that can empty the shown session.
     pub ends: crate::closing::Ends,
     pub terms: Mirrors,
-    /// The textures of each drawn pane's kitty graphics images. They live in
-    /// the window's atlas, so they are released through the window when a
-    /// pane stops showing them.
-    pub images: HashMap<String, crate::images::Textures>,
-    /// When the redraw that advances image animations is due, while one is
-    /// waiting.
-    pub images_due: Option<Instant>,
-    /// When a resize preview next needs a paint without input.
-    pub resize_preview_due: Option<Instant>,
     /// Bytes `write` was given, for tests of what reaches a program.
     #[cfg(test)]
     pub(crate) test_writes: std::cell::RefCell<Vec<(String, Vec<u8>)>>,
@@ -486,57 +480,20 @@ pub struct Workspace {
     _editor_theme_sub: Subscription,
     _desktop_text_sub: Subscription,
     pub motion: Style,
-    pub focus: FocusHandle,
+    pub surface: crate::stage::Surface,
     pub clock: Instant,
 
-    pub placement: Placement,
-    pub pane_motion: HashMap<String, BoundsSpring>,
-    pub dim: HashMap<String, Spring>,
-    pub ring: crate::pane_decor::FocusRing,
-    pub drag: Option<Drag>,
-    mouse_reports: mouse_reports::MouseReports,
-    tiled_release_pending: Option<tiled_drag::ReleaseSuppression>,
-    tiled_focus_gate: Option<tiled_drag::hover::Gate>,
-    pub(crate) tiled_drop_presentation: tiled_drag::Presentation,
-    drag_previews: drag_geometry::Previews,
-    pub hover_focus: crate::hover_focus::HoverFocus,
     pub autobalance: crate::autobalance::Autobalance,
-    /// The divider last hovered with no drag in progress, so a pointer that
-    /// stays in one place doesn't redraw every frame.
-    pub hovered_divider: Option<(String, String)>,
-    /// The header button under the pointer, by the bar's key, and since when.
-    pub hovered_btn: Option<(String, crate::header::HeaderBtn)>,
-    pub btn_hover_at: Instant,
     /// The toolbar, sidebar or find bar control whose tooltip is due.
     pub hover_tip: Option<crate::tooltip::Shown>,
     /// A tab's card that a press or a key took down, which stays down until
     /// the pointer leaves the tab.
     pub tip_dismissed: Option<String>,
-    /// How far each tiled pane's header bar has come in, 0 to 1.
-    pub header_shown: HashMap<String, Spring>,
-    /// The tiled pane whose top edge the pointer is near.
-    pub header_hover: Option<String>,
-    /// A bar brought up by Reveal Pane Header, and when.
-    pub header_reveal: Option<(String, Instant)>,
-    pub menu: Option<crate::contextmenu::ContextMenu>,
     resume_card: Option<resume_card::Card>,
     pending_resume_focus: Option<resume_card::PendingResumeFocus>,
     resume_request_id: u64,
     /// The filter menu replaced the sidebar's filter button with its field.
     pub host_filter_menu: bool,
-    /// The pane a command from a header button or a context menu acts on,
-    /// over the focused one, while that command runs.
-    target: Option<String>,
-    /// The link under the pointer while ctrl is held.
-    pub hovered_link: Option<crate::links::Hover>,
-    pub link_pointer: Option<Point<Pixels>>,
-    pub link_ctrl: bool,
-    pub(crate) link_hover_key: Option<crate::stage::LinkHoverCell>,
-    /// A link just opened, for the flash on its text.
-    pub opened_link: Option<crate::links::Hover>,
-    /// Where the pointer last was over the stage, so pressing ctrl can light
-    /// the link under a pointer that hasn't moved.
-    pub pointer: Option<Point<Pixels>>,
     pub sidebar_open: bool,
     pub was_narrow: bool,
     pub sidebar_before_narrow: bool,
@@ -560,38 +517,17 @@ pub struct Workspace {
     pub shine: Option<Shine>,
     pub chip: Option<Chip>,
     pub toast: Option<Toast>,
-    pub marked_text: Option<String>,
-    empty_preedit: EmptyPreedit,
     /// Pending resize requests per block, sent once a size holds still.
     pub settling: HashMap<String, ((u16, u16), Instant)>,
     pane_sizing: session::PaneSizing,
     pub link_pulse: Instant,
-    pub metrics: Option<crate::stage::Metrics>,
-    /// Wheel movement not yet a whole row, per pane.
-    pub scroll_rows: HashMap<String, crate::stage::ScrollRows>,
-    pub scroll_geometry: Option<(Pixels, Pixels, f32)>,
-    pub scroll_focus: Option<String>,
-    pub(crate) pinch_zoom: crate::stage::PinchZoom,
     pub(crate) sidebar_swipe: crate::stage::SidebarSwipe,
     pub hovers: HashMap<String, Spring>,
     pub row_springs: HashMap<String, (Instant, Spring)>,
     pub tab_highlight: Option<Spring>,
-    /// The tab the stage last drew, to tell a tab switch from a pane change.
-    pub stage_window: Option<String>,
-    pub(crate) float_shelf: crate::float_shelf::FloatShelf,
-    pub ghosts: Vec<crate::stage::Ghost>,
-    pub tab_shift: Spring,
-    pub tab_fade: Spring,
     pub window_fade: Spring,
-    /// Panes where they were last drawn.
-    pub painted: Vec<(String, Bounds<Pixels>)>,
-    pub painted_grids: HashMap<String, crate::stage::GridView>,
-    pub autoscrolling: bool,
     /// The titlebar was pressed and a drag would move the window.
     pub title_press: bool,
-    /// A press on a pane header's empty space, which a drag turns into a
-    /// window move in the sidebar layouts.
-    pub header_press: Option<Point<Pixels>>,
     /// A press on the empty part of the sidebar's top row, which a drag
     /// turns into a window move there too.
     pub sidebar_top_press: Option<Point<Pixels>>,
@@ -629,7 +565,6 @@ pub struct Workspace {
     attention: crate::attention::Store,
     /// The unread tab that being in front doesn't clear.
     unread_hold: crate::attention::UnreadHold,
-    pub window_active: bool,
     /// Something on screen moves for as long as a state lasts, and redraws
     /// on a slow timer.
     pub ambient: bool,
@@ -648,37 +583,13 @@ pub struct Workspace {
     /// The terminal font size, which eases to a new size.
     pub font_size: Spring,
     pub font_moving: bool,
-    pub find: Option<crate::find::Find>,
-    /// Where the focused pane's cursor was last drawn, and the smear from
-    /// its previous place while it fades.
-    pub cursor_at: Option<(String, (u16, u16), Bounds<Pixels>)>,
-    pub trail: Option<crate::stage::Trail>,
-    pub cursor_blink_at: Instant,
-    pub cursor_blink_gen: u64,
-    pub cursor_blink_armed: Option<u64>,
-    /// Where panes are laid out, inside the stage's margin.
-    pub stage_area: Bounds<Pixels>,
-    stage_frame: Option<drag_geometry::StageFrame>,
-    window_resize_sample: Option<window_resize::WindowSample>,
-    /// The pane the shown tab has zoomed, as last laid out, so a zoom or a
-    /// restore takes its own span.
-    pub stage_zoom: Option<String>,
     stage_scope: Option<presenters::Scope>,
-    pub copy: Option<crate::copymode::CopyMode>,
-    /// The key-down whose input method commit is still pending.
-    typed_by: Option<TypedBy>,
-    held_terminal_keys: terminal_keys::HeldKeys,
-    /// The sidebar row last clicked, and when.
-    pub last_click: Option<(String, Instant)>,
     /// A tab whose close button was clicked once, and when.
     pub armed_close: Option<(String, Instant)>,
     /// Explicit choices, including same-session tabs and cross-host preflights.
     navigation: u64,
-    /// The last thing searched for, offered again when find reopens.
-    pub last_find: String,
     /// The desktop's appearance, which the app follows unless told otherwise.
     pub system_dark: bool,
-    pub find_busy: bool,
     pub toolbar: crate::toolbar::Toolbar,
     pub(crate) tab_reorder: crate::chrome::tab_drag::TabReorder,
     pub switcher: Option<crate::switcher::Switcher>,
@@ -759,7 +670,6 @@ pub struct Workspace {
     /// Commands a script's action asked for. They run at the next frame,
     /// which has the window some of them need.
     pub queued: Vec<Command>,
-    pub window_handle: AnyWindowHandle,
 }
 
 /// Hands the main thread back to the event loop once. A tokio receiver
@@ -1061,14 +971,14 @@ impl Workspace {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_blur(&focus, window, |ws, _, _| {
-            ws.typed_by = None;
-            ws.empty_preedit = EmptyPreedit::Idle;
+            ws.surface.typed_by = None;
+            ws.surface.empty_preedit = EmptyPreedit::Idle;
         })
         .detach();
         let toolbar_focus = cx.focus_handle();
         cx.on_focus_lost(window, |ws, window, cx| {
             if window.focus_lost_restore_target(cx).as_ref() == Some(&ws.toolbar.focus) {
-                ws.focus.focus(window, cx);
+                ws.surface.focus.focus(window, cx);
             }
         })
         .detach();
@@ -1091,24 +1001,24 @@ impl Workspace {
         // Kept current here, not only when drawing: a compositor can hide the
         // window without letting it draw again.
         cx.observe_window_activation(window, |ws, window, cx| {
-            ws.window_active = window.is_window_active();
+            ws.surface.window_active = window.is_window_active();
             ws.badge_front_changed(cx);
             crate::activation::focus_changed(window, cx);
             // With several windows, the one used last is the one to reopen.
-            if ws.window_active {
+            if ws.surface.window_active {
                 window_state::observe(window, cx, true);
                 crate::global_shortcut::focused(window, cx);
                 ws.remember_shown();
             } else {
                 window_state::blur(window, cx);
                 // Ctrl can be released while another window has the keyboard.
-                ws.link_ctrl = false;
+                ws.surface.link_ctrl = false;
                 ws.sidebar_swipe = Default::default();
-                ws.typed_by = None;
-                ws.empty_preedit = EmptyPreedit::Idle;
-                ws.held_terminal_keys.clear();
+                ws.surface.typed_by = None;
+                ws.surface.empty_preedit = EmptyPreedit::Idle;
+                ws.surface.held_terminal_keys.clear();
                 ws.sidebar_resize = None;
-                ws.header_press = None;
+                ws.surface.header_press = None;
                 ws.sidebar_top_press = None;
                 // A platform grab can deliver the release after deactivation.
                 #[cfg(feature = "terminal-bench")]
@@ -1164,7 +1074,7 @@ impl Workspace {
                     if let Some(input) = ws.input.take() {
                         input.close();
                     }
-                    ws.held_terminal_keys.clear();
+                    ws.surface.held_terminal_keys.clear();
                 });
             }
         });
@@ -1253,9 +1163,6 @@ impl Workspace {
             ending: HashSet::new(),
             ends: Default::default(),
             terms: Default::default(),
-            images: HashMap::new(),
-            images_due: None,
-            resize_preview_due: None,
             #[cfg(test)]
             test_writes: Default::default(),
             term_errors: HashMap::new(),
@@ -1275,39 +1182,15 @@ impl Workspace {
             _editor_theme_sub: editor_theme_sub,
             _desktop_text_sub: desktop_text_sub,
             motion,
-            focus,
             clock: Instant::now(),
-            placement: Placement::default(),
-            pane_motion: HashMap::new(),
-            dim: HashMap::new(),
-            ring: Default::default(),
-            drag: None,
-            tiled_release_pending: None,
-            tiled_focus_gate: None,
-            tiled_drop_presentation: tiled_drag::Presentation::default(),
-            drag_previews: Default::default(),
-            hover_focus: Default::default(),
+            surface: crate::stage::Surface::new(focus, window),
             autobalance: Default::default(),
-            hovered_divider: None,
-            hovered_btn: None,
-            btn_hover_at: Instant::now(),
             hover_tip: None,
             tip_dismissed: None,
-            header_shown: HashMap::new(),
-            header_hover: None,
-            header_reveal: None,
-            menu: None,
             resume_card: None,
             pending_resume_focus: None,
             resume_request_id: 0,
             host_filter_menu: false,
-            target: None,
-            hovered_link: None,
-            link_pointer: None,
-            link_ctrl: false,
-            link_hover_key: None,
-            opened_link: None,
-            pointer: None,
             sidebar_open: true,
             was_narrow: false,
             sidebar_before_narrow: true,
@@ -1327,31 +1210,15 @@ impl Workspace {
             shine: None,
             chip: None,
             toast: None,
-            marked_text: None,
-            empty_preedit: EmptyPreedit::Idle,
             settling: HashMap::new(),
             pane_sizing: Default::default(),
             link_pulse: Instant::now(),
-            metrics: None,
-            pinch_zoom: Default::default(),
             sidebar_swipe: Default::default(),
-            scroll_rows: HashMap::new(),
-            scroll_geometry: None,
-            scroll_focus: None,
             hovers: HashMap::new(),
             row_springs: HashMap::new(),
             tab_highlight: None,
-            stage_window: None,
-            float_shelf: Default::default(),
-            ghosts: Vec::new(),
-            tab_shift: Spring::pixels(0.0, Feel::Quick),
-            tab_fade: Spring::new(1.0, Feel::Quick),
             window_fade: Spring::new(0.0, Feel::Quick),
-            painted: Vec::new(),
-            painted_grids: HashMap::new(),
-            autoscrolling: false,
             title_press: false,
-            header_press: None,
             sidebar_top_press: None,
             palette: None,
             palette_closed: None,
@@ -1373,7 +1240,6 @@ impl Workspace {
             session_outcomes: HashMap::new(),
             attention,
             unread_hold: Default::default(),
-            window_active: window.is_window_active(),
             ambient: false,
             stage_ambient: false,
             status_interval: None,
@@ -1392,27 +1258,10 @@ impl Workspace {
             settings_base: settings.clone(),
             settings,
             font_moving: false,
-            find: None,
-            cursor_at: None,
-            trail: None,
-            cursor_blink_at: Instant::now(),
-            cursor_blink_gen: 0,
-            cursor_blink_armed: None,
-            stage_area: Bounds::default(),
-            stage_frame: None,
-            window_resize_sample: None,
-            stage_zoom: None,
             stage_scope: None,
-            copy: None,
-            typed_by: None,
-            held_terminal_keys: terminal_keys::HeldKeys::default(),
-            mouse_reports: Default::default(),
-            last_click: None,
             armed_close: None,
             navigation: 0,
-            last_find: String::new(),
             system_dark: is_dark(window.appearance()),
-            find_busy: false,
             toolbar: crate::toolbar::Toolbar::new(above, toolbar_focus),
             tab_reorder: Default::default(),
             switcher: None,
@@ -1451,7 +1300,6 @@ impl Workspace {
             onboarding_agy: None,
             onboarding_agents_probing: false,
             onboarding_agents_installing: false,
-            window_handle: window.window_handle(),
         }
     }
 
@@ -1545,7 +1393,7 @@ impl Workspace {
     }
 
     fn pump_events(&self, mut events: mpsc::UnboundedReceiver<control::Event>, cx: &mut Context<Self>) {
-        let window = self.window_handle;
+        let window = self.surface.window_handle;
         let origin = cx.entity_id();
         let incarnation = self.incarnation();
         cx.spawn(async move |_, cx| {
@@ -2092,7 +1940,7 @@ impl Workspace {
                 let settings_source = cx.entity_id();
                 let rt = self.rt.clone();
                 let local_server = self.local_server.clone();
-                let win_handle = self.window_handle.downcast::<Workspace>().expect("workspace window");
+                let win_handle = self.surface.window_handle.downcast::<Workspace>().expect("workspace window");
                 let source = cx.entity_id();
                 let mut attached = Some(attached);
                 cx.defer(move |cx| {
@@ -2255,7 +2103,7 @@ impl Workspace {
                 let live = self.installed_control().filter(|ctl| ctl.is_up()).map(Control::connection);
                 self.retain_key_releases(live);
                 self.clear_geometry_drags();
-                self.float_shelf.accept_tab(None);
+                self.surface.float_shelf.accept_tab(None);
                 self.cancel_shelf_press();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
@@ -2276,8 +2124,8 @@ impl Workspace {
                 self.clear_geometry_drags();
                 self.reset_navigation();
                 self.drop_script_questions();
-                self.held_terminal_keys.clear();
-                self.float_shelf.accept_tab(None);
+                self.surface.held_terminal_keys.clear();
+                self.surface.float_shelf.accept_tab(None);
                 self.cancel_shelf_press();
                 self.theme_delivery.suspend();
                 self.suspend_open_forwards();
@@ -2336,7 +2184,7 @@ impl Workspace {
                     self.retire_pane_gestures(|_| true);
                     self.cancel_navigation_step();
                     self.clear_geometry_drags();
-                    self.held_terminal_keys.clear();
+                    self.surface.held_terminal_keys.clear();
                     self.retire_file_choice_if_moved();
                     self.retire_resume_if_moved();
                 } else {
@@ -2527,7 +2375,7 @@ impl Workspace {
         self.local_pane_focus = None;
         self.displayed.on_accepted_back(continuous);
         self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);
-        self.float_shelf.accept_tab(None);
+        self.surface.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.queue_open_forward_cleanup();
         self.tab_reorder.disconnect();
@@ -2694,14 +2542,14 @@ impl Workspace {
             self.displayed.snapshot().raw(),
             Instant::now(),
         );
-        let clear_preedit = (self.typed_by.is_some() || self.empty_preedit != EmptyPreedit::Idle)
+        let clear_preedit = (self.surface.typed_by.is_some() || self.surface.empty_preedit != EmptyPreedit::Idle)
             && session::focused_block(arriving.raw()) != self.focused_block();
         let reset_swipe = arriving.active_window_id() != self.snapshot().active_window_id();
         self.displayed.install(admitted, |shown| {
             self.badge_views.insert(shown.to_owned(), Instant::now());
             if clear_preedit {
-                self.typed_by = None;
-                self.empty_preedit = EmptyPreedit::Idle;
+                self.surface.typed_by = None;
+                self.surface.empty_preedit = EmptyPreedit::Idle;
             }
             if reset_swipe {
                 self.sidebar_swipe.reset();
@@ -2717,13 +2565,13 @@ impl Workspace {
                 self.displayed.shown_id(),
                 window.id()?,
             );
-            self.float_shelf.note_focus(&tab, window.raw());
+            self.surface.float_shelf.note_focus(&tab, window.raw());
             Some(tab)
         });
-        self.float_shelf.accept_tab(tab);
+        self.surface.float_shelf.accept_tab(tab);
         self.validate_tiled_drag();
         self.reconcile_geometry_previews();
-        if matches!(&self.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
+        if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press)) {
             self.cancel_shelf_press();
         }
         self.retire_resume_if_moved();
@@ -2790,7 +2638,7 @@ impl Workspace {
         self.tab_reorder.disconnect();
         self.tab_transfers = Default::default();
         self.clear_geometry_drags();
-        self.float_shelf.accept_tab(None);
+        self.surface.float_shelf.accept_tab(None);
         self.cancel_shelf_press();
         self.sidebar_control_since = None;
         self.clipboard_binding = None;
@@ -2801,7 +2649,7 @@ impl Workspace {
         self.ordered_tx = None;
         self.pane_drop_methods = None;
         self.pane_drop_pending = Default::default();
-        self.tiled_drop_presentation = tiled_drag::Presentation::default();
+        self.surface.tiled_drop_presentation = tiled_drag::Presentation::default();
         self.reset_navigation();
         self.focus_order = FocusOrder::default();
         self.attachments = None;
@@ -2809,7 +2657,7 @@ impl Workspace {
         self.switches.attempt = None;
         self.recover_switch_input(false, cx);
         self.switches.choose();
-        self.held_terminal_keys.clear();
+        self.surface.held_terminal_keys.clear();
         self.retire_pane_gestures(|_| true);
         self.terminals.retire_all();
         self.terms.clear();
@@ -2847,7 +2695,7 @@ impl Workspace {
         let old_root = cx.entity();
         let (rt, local_server, server, cli) =
             (self.rt.clone(), self.local_server.clone(), self.endpoint().to_owned(), self.started_via_cli_server);
-        let presentation = self.float_shelf.take_presentation();
+        let presentation = self.surface.float_shelf.take_presentation();
         let diagnostics_destination_epoch = self.diagnostics_destination_epoch;
         let image_paste = self.image_paste.clone();
         window.defer(cx, move |window, cx| {
@@ -2865,7 +2713,7 @@ impl Workspace {
                 ws.file_choice = file_choice;
                 ws.question_notices = question_notices;
                 ws.diagnostics_destination_epoch = diagnostics_destination_epoch;
-                ws.float_shelf = presentation;
+                ws.surface.float_shelf = presentation;
                 ws.restore_transfer_notice(transfer_notice, cx);
                 ws
             });
@@ -2904,8 +2752,8 @@ impl Workspace {
         self.sidebar_state.clear_refresh_needed(landing.destination());
         self.leave_outcomes();
         self.preview_theme(None, cx);
-        self.find = None;
-        self.copy = None;
+        self.surface.find = None;
+        self.surface.copy = None;
         self.clear_geometry_drags();
         self.switches.finish_attachment();
         if different_session {
@@ -2913,9 +2761,9 @@ impl Workspace {
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
             // Tab order only applies within one session.
-            self.stage_window = None;
-            self.tab_shift.snap(0.0);
-            self.tab_fade.snap(1.0);
+            self.surface.stage_window = None;
+            self.surface.tab_shift.snap(0.0);
+            self.surface.tab_fade.snap(1.0);
         }
         self.sidebar_swipe.reset();
         let shown = self.displayed.show_switch(landing);
@@ -2925,8 +2773,8 @@ impl Workspace {
         }
         self.local_pane_focus = None;
         self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
-        self.held_terminal_keys.clear();
-        self.mouse_reports.forget(|_| true);
+        self.surface.held_terminal_keys.clear();
+        self.surface.mouse_reports.forget(|_| true);
         self.terminals.retire_all();
         self.terms.clear();
         self.term_errors.clear();
@@ -2945,18 +2793,18 @@ impl Workspace {
         self.palette_snapshot = None;
         self.tab_menu.take_if(|menu| menu.session.is_some() || menu.reveal.closing);
         self.leader = None;
-        self.pane_motion.clear();
-        self.tiled_drop_presentation = tiled_drag::Presentation::default();
-        self.dim.clear();
+        self.surface.pane_motion.clear();
+        self.surface.tiled_drop_presentation = tiled_drag::Presentation::default();
+        self.surface.dim.clear();
         self.settling.clear();
-        self.drag = None;
+        self.surface.drag = None;
         self.tab_reorder.cancel();
-        self.hovered_divider = None;
-        self.ring.clear();
+        self.surface.hovered_divider = None;
+        self.surface.ring.clear();
         self.armed_close = None;
-        self.last_click = None;
-        self.typed_by = None;
-        self.empty_preedit = EmptyPreedit::Idle;
+        self.surface.last_click = None;
+        self.surface.typed_by = None;
+        self.surface.empty_preedit = EmptyPreedit::Idle;
         self.displayed.reset_switch_admission();
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();

@@ -174,7 +174,7 @@ fn dispatched_release_over_a_painted_tab_queues_a_cross_tab_drop() {
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
         let pill = (0..800)
-            .map(|x| at(x as f32, state.stage_area.top().as_f32() - 19.0))
+            .map(|x| at(x as f32, state.surface.stage_area.top().as_f32() - 19.0))
             .find(|&at| state.pane_drop_strip_hit(at) == Some(PaneDropStripHit::Tab("other".into())))
             .expect("destination tab is painted");
         input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
@@ -191,7 +191,7 @@ fn dispatched_escape_restores_the_tab_after_a_confirmed_hover_switch() {
     with_drag_stage("dispatched_escape_restores_the_tab_after_a_confirmed_hover_switch", |ws, cx, rx, press, tile| {
         ws.update(cx, |state, window, cx| {
             state.on_view(with_other_tab(state, "w"));
-            state.focus.focus(window, cx);
+            state.surface.focus.focus(window, cx);
         })
         .unwrap();
         input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
@@ -203,7 +203,7 @@ fn dispatched_escape_restores_the_tab_after_a_confirmed_hover_switch() {
         assert!(matches!(rx.try_recv(), Ok(Ordered::TiledHover(focus)) if focus.test_destination() == "other"));
         dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
         assert!(matches!(rx.try_recv(), Ok(Ordered::TiledHover(focus)) if focus.test_destination() == "w"));
-        assert!(ws.read(cx).unwrap().drag.is_none());
+        assert!(ws.read(cx).unwrap().surface.drag.is_none());
         input(ws, cx, [up(tile.center())]);
         assert!(rx.try_recv().is_err());
     });
@@ -329,7 +329,7 @@ fn the_tile_preview_does_not_paint_a_pointer_from_an_earlier_motion() {
     with_drag_stage("the_tile_preview_does_not_paint_a_pointer_from_an_earlier_motion", |ws, cx, _, press, tile| {
         input(ws, cx, [down(press), motion(tile.center(), Some(MouseButton::Left))]);
         let state = ws.read(cx).unwrap();
-        let Some(Drag::Tiled(capture)) = &state.drag else { panic!("no tiled drag") };
+        let Some(Drag::Tiled(capture)) = &state.surface.drag else { panic!("no tiled drag") };
         assert_eq!(capture.painted_pointer(tile.center()), Some(tile.center()));
         assert_eq!(capture.painted_pointer(at(300., 12.)), None);
     });
@@ -342,9 +342,9 @@ fn switched_tabs_offer_tile_targets_only_after_paint_and_navigation_cancels_the_
         |ws, cx, rx, press, target| {
             input(ws, cx, [down(press), motion(target.center(), Some(MouseButton::Left))]);
             ws.update(cx, |state, window, _| {
-                let Some(Drag::Tiled(capture)) = &mut state.drag else { panic!("no tiled drag") };
+                let Some(Drag::Tiled(capture)) = &mut state.surface.drag else { panic!("no tiled drag") };
                 hover::Hover::test_sent(capture, "other");
-                let Some(Drag::Tiled(capture)) = &state.drag else { unreachable!() };
+                let Some(Drag::Tiled(capture)) = &state.surface.drag else { unreachable!() };
                 assert_eq!(capture.hover.shown, "w");
                 assert!(state.tiled_target(capture, target.center(), window).is_none());
             })
@@ -360,7 +360,7 @@ fn switched_tabs_offer_tile_targets_only_after_paint_and_navigation_cancels_the_
                 arriving["revision"] = 2.into();
                 arriving["active_window_id"] = "other".into();
                 state.on_view(arriving);
-                let Some(Drag::Tiled(capture)) = &state.drag else { panic!("switch cancelled the drag") };
+                let Some(Drag::Tiled(capture)) = &state.surface.drag else { panic!("switch cancelled the drag") };
                 assert_eq!(capture.hover.shown, "other");
                 assert!(!capture.painted_tab);
                 assert!(state.tiled_target(capture, target.center(), window).is_none());
@@ -368,7 +368,7 @@ fn switched_tabs_offer_tile_targets_only_after_paint_and_navigation_cancels_the_
             .unwrap();
             draw(ws, cx);
             ws.update(cx, |state, window, _| {
-                let Some(Drag::Tiled(capture)) = &state.drag else { panic!("draw cancelled the drag") };
+                let Some(Drag::Tiled(capture)) = &state.surface.drag else { panic!("draw cancelled the drag") };
                 let bounds = state.painted_bounds("destination").unwrap();
                 assert_eq!(
                     state.tiled_target(capture, bounds.center(), window),
@@ -393,7 +393,7 @@ fn an_overlay_cancels_capture_instead_of_accepting_a_drop_under_it() {
         input(ws, cx, [down(press), motion(target.center(), Some(MouseButton::Left))]);
         ws.update(cx, |state, window, cx| state.open_palette(crate::palette::Mode::Commands, window, cx)).unwrap();
         draw(ws, cx);
-        assert!(ws.read(cx).unwrap().drag.is_none());
+        assert!(ws.read(cx).unwrap().surface.drag.is_none());
         input(ws, cx, [up(target.center())]);
         assert!(rx.try_recv().is_err());
     });
@@ -405,14 +405,14 @@ fn capture_defers_focus_and_mutation_and_rechecks_the_release_point() {
         input(ws, cx, [down(press), motion(press + at(4., 0.), Some(MouseButton::Left))]);
         let focused = || Some("target");
         let state = ws.read(cx).unwrap();
-        assert!(matches!(&state.drag, Some(Drag::Tiled(c)) if c.active_pointer().is_none()));
+        assert!(matches!(&state.surface.drag, Some(Drag::Tiled(c)) if c.active_pointer().is_none()));
         assert_eq!(state.focused_block().as_deref(), focused());
         assert!(rx.try_recv().is_err());
 
         let mid = target.center();
         input(ws, cx, [motion(mid, Some(MouseButton::Left))]);
         let state = ws.read(cx).unwrap();
-        assert!(matches!(&state.drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(mid)));
+        assert!(matches!(&state.surface.drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(mid)));
         assert_eq!(state.focused_block().as_deref(), focused());
         assert!(rx.try_recv().is_err());
         let edge = point(target.left() + px(5.), mid.y);
@@ -424,7 +424,7 @@ fn capture_defers_focus_and_mutation_and_rechecks_the_release_point() {
             "release, not the previous motion, chooses the action"
         );
         let state = ws.read(cx).unwrap();
-        assert!(state.drag.is_none());
+        assert!(state.surface.drag.is_none());
         assert_eq!(state.painted_bounds("target"), Some(target));
         assert_eq!(state.focused_block().as_deref(), focused());
         assert!(rx.try_recv().is_err());
@@ -466,7 +466,9 @@ fn a_question_during_a_tiled_drag_waits_through_the_swap_until_the_chip_is_click
         |ws, cx, rx, press, target| {
             let mid = target.center();
             input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
-            assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(mid)));
+            assert!(
+                matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(mid))
+            );
             ask(ws, cx, "during-drag", None);
             draw(ws, cx);
             assert_question_waiting(ws, cx);
@@ -532,7 +534,9 @@ fn the_closed_sidebar_question_chip_does_not_cover_a_drop_target_during_capture(
                 };
 
                 input(ws, cx, drag_to_chip());
-                assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(chip)));
+                assert!(
+                    matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(chip))
+                );
                 ask(ws, cx, "at-edge", None);
                 draw(ws, cx);
                 assert_question_waiting(ws, cx);
@@ -572,7 +576,7 @@ fn a_question_does_not_shift_the_hovered_tab_under_a_tiled_drag() {
         .unwrap();
         draw(ws, cx);
         // Near the trailing edge of the second tab, where stealing space from the strip changes the hit.
-        let pill = point(px(468.), ws.read(cx).unwrap().stage_area.top() - px(19.));
+        let pill = point(px(468.), ws.read(cx).unwrap().surface.stage_area.top() - px(19.));
         input(
             ws,
             cx,
@@ -608,7 +612,9 @@ fn a_question_does_not_reveal_the_folded_toolbar_over_a_top_edge_drop() {
         let edge = point(target.center().x, target.top() + px(12.));
         for question in [false, true] {
             input(ws, cx, [down(press), motion(edge, Some(MouseButton::Left))]);
-            assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(edge)));
+            assert!(
+                matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.active_pointer() == Some(edge))
+            );
             if question {
                 ask(ws, cx, "edge-drop", None);
             }
@@ -634,7 +640,7 @@ fn a_question_while_the_handle_is_armed_waits_through_click_to_focus() {
     with_drag_stage("a_question_while_the_handle_is_armed_waits_through_click_to_focus", |ws, cx, rx, press, _| {
         input(ws, cx, [down(press)]);
         let state = ws.read(cx).unwrap();
-        assert!(matches!(&state.drag, Some(Drag::Tiled(c)) if !c.started));
+        assert!(matches!(&state.surface.drag, Some(Drag::Tiled(c)) if !c.started));
         assert_eq!(state.chosen_pane(), Some("target"));
         // Release before the next draw so only receipt can mark the question as explicit.
         ask(ws, cx, "armed", None);
@@ -750,7 +756,7 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
         let away = gutter + at(12., 0.);
         ws.update(cx, |ws, _, _| {
             ws.motion = crate::motion::Style::Snappy;
-            let mut presentation = std::mem::take(&mut ws.tiled_drop_presentation);
+            let mut presentation = std::mem::take(&mut ws.surface.tiled_drop_presentation);
             presentation.submitted(
                 "source".into(),
                 "target".into(),
@@ -758,8 +764,8 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
                 ws.snapshot(),
                 Instant::now(),
             );
-            ws.tiled_drop_presentation = presentation;
-            ws.tiled_drop_presentation.release_at = Some(gutter);
+            ws.surface.tiled_drop_presentation = presentation;
+            ws.surface.tiled_drop_presentation.release_at = Some(gutter);
             assert!(ws.divider_hover_blocked_for_drop(gutter, true));
             assert!(!ws.divider_hover_blocked_for_drop(gutter, false));
             assert!(!ws.divider_hover_blocked_for_drop(away, true));
@@ -773,7 +779,7 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
         })
         .unwrap();
         draw(ws, cx);
-        assert!(ws.read(cx).unwrap().tiled_drop_presentation.raised().is_none());
+        assert!(ws.read(cx).unwrap().surface.tiled_drop_presentation.raised().is_none());
         ws.update(cx, |ws, _, _| {
             ws.on_view(json!({"session_id":"s", "revision":3, "active_window_id":"w", "windows":[{
                 "window_id":"w", "focused_block_id":"target", "layers":[{
@@ -787,10 +793,10 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
         draw(ws, cx);
         let covered_divider = ws
             .update(cx, |ws, _, _| {
-                assert!(!ws.pane_motion["source"].settled());
-                assert_eq!(ws.placement.panes.first().unwrap().0, "source");
-                assert_eq!(ws.painted.first().unwrap().0, "source");
-                assert_eq!(ws.tiled_drop_presentation.raised(), Some("source"));
+                assert!(!ws.surface.pane_motion["source"].settled());
+                assert_eq!(ws.surface.placement.panes.first().unwrap().0, "source");
+                assert_eq!(ws.surface.painted.first().unwrap().0, "source");
+                assert_eq!(ws.surface.tiled_drop_presentation.raised(), Some("source"));
                 let source = ws.painted_bounds("source").unwrap();
                 let target = ws.painted_bounds("target").unwrap();
                 let overlap = point(source.left().max(target.left()) + px(1.), source.top() + px(35.));
@@ -798,24 +804,24 @@ fn lift_tracks_source_motion_without_reordering_drop_targets() {
                 assert_eq!(ws.pane_under(overlap), Some("source"));
                 assert_eq!(ws.hovered_pane_header(Some(overlap)), Some("source"));
                 assert_eq!(
-                    tile_at(ws.painted.iter().map(|(b, r)| (b.as_str(), *r)), overlap, px(8.)).unwrap().0,
+                    tile_at(ws.surface.painted.iter().map(|(b, r)| (b.as_str(), *r)), overlap, px(8.)).unwrap().0,
                     "target"
                 );
                 assert!(ws.divider_hover_blocked_for_drop(away, true));
                 assert!(!ws.divider_hover_blocked_for_drop(away, false));
-                let divider = ws.placement.dividers[0].bounds.center();
+                let divider = ws.surface.placement.dividers[0].bounds.center();
                 assert!(source.contains(&divider));
                 divider
             })
             .unwrap();
         input(ws, cx, [down(covered_divider), up(covered_divider)]);
         assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("source"));
-        assert!(!matches!(ws.read(cx).unwrap().drag, Some(Drag::Divider { .. })));
+        assert!(!matches!(ws.read(cx).unwrap().surface.drag, Some(Drag::Divider { .. })));
         ws.update(cx, |ws, _, _| ws.motion = crate::motion::Style::Off).unwrap();
         draw(ws, cx);
         ws.update(cx, |ws, _, _| {
-            assert!(ws.pane_motion["source"].settled());
-            assert_eq!(ws.tiled_drop_presentation.raised(), None);
+            assert!(ws.surface.pane_motion["source"].settled());
+            assert_eq!(ws.surface.tiled_drop_presentation.raised(), None);
             assert!(!ws.divider_hover_blocked_for_drop(away, true));
         })
         .unwrap();
@@ -842,10 +848,10 @@ fn divider_hover_is_blocked_during_capture_and_at_the_release_point() {
 
 fn assert_consume_cancelled(ws: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>) {
     let state = ws.read(cx).unwrap();
-    assert!(state.drag.is_none() && state.tiled_release_pending.is_some());
+    assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_some());
     input(ws, cx, [up(at)]);
     let state = ws.read(cx).unwrap();
-    assert!(state.drag.is_none() && state.tiled_release_pending.is_none());
+    assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_none());
 }
 
 #[test]
@@ -857,7 +863,7 @@ fn escape_resize_and_invalid_destinations_consume_release_without_dropping() {
             let toolbar = point(mid.x, target.top() - px(5.));
             for at in [press, toolbar, point(px(-10.), mid.y)] {
                 input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left)), up(at)]);
-                assert!(ws.read(cx).unwrap().drag.is_none());
+                assert!(ws.read(cx).unwrap().surface.drag.is_none());
                 assert!(rx.try_recv().is_err());
             }
 
@@ -898,12 +904,12 @@ fn releasing_over_the_folded_toolbar_restores_its_hover_without_dropping() {
         assert_eq!(state.toolbar.reveal.target(), 0.0);
         let press = state.painted_bounds("source").unwrap().origin + at(17., crate::header::HEADER / 2.0);
         input(ws, cx, [motion(press, None), down(press), motion(strip, Some(MouseButton::Left))]);
-        assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+        assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
         input(ws, cx, [up(strip)]);
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
         assert_eq!(state.toolbar.reveal.target(), 1.0);
-        assert!(state.drag.is_none());
+        assert!(state.surface.drag.is_none());
         assert!(rx.try_recv().is_err());
     });
 }
@@ -916,7 +922,7 @@ fn a_short_handle_click_focuses_only_on_release() {
         assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("target"));
         input(ws, cx, [up(near)]);
         let state = ws.read(cx).unwrap();
-        assert!(state.drag.is_none());
+        assert!(state.surface.drag.is_none());
         assert_eq!(state.chosen_pane(), Some("source"));
         assert!(rx.try_recv().is_err());
     });
@@ -946,7 +952,7 @@ fn source_close_and_session_switch_cancel_and_keep_the_captured_release() {
             })
             .unwrap();
             input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
-            assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+            assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
             ws.update(cx, |ws, _, cx| {
                 ws.install_switched_view("other".into(), json!({"session_id":"other", "revision":1, "windows":[]}), cx)
                     .unwrap();
@@ -965,13 +971,13 @@ fn deactivation_cancels_the_drag_before_release() {
         let mid = target.center();
         app.update(|cx| {
             input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
-            assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+            assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
             let rt = ws.read(cx).unwrap().rt.clone();
             let other = open_test_workspace(&rt, cx);
             other.update(cx, |_, window, _| window.activate_window()).unwrap();
         });
         app.update(|cx| {
-            assert!(!ws.read(cx).unwrap().window_active);
+            assert!(!ws.read(cx).unwrap().surface.window_active);
             assert_consume_cancelled(ws, cx, mid);
             assert!(rx.try_recv().is_err());
         });
@@ -985,14 +991,17 @@ fn hover_focus_does_not_take_away_the_unfocused_header_handle() {
         None,
         |ws, app, rx, press, target, _| {
             app.update(|cx| input(ws, cx, [motion(target.center(), None), motion(press, None)]));
-            assert!(app.read(|cx| ws.read(cx).unwrap().hover_focus.due().is_none()));
+            assert!(app.read(|cx| ws.read(cx).unwrap().surface.hover_focus.due().is_none()));
             std::thread::sleep(std::time::Duration::from_millis(80));
             app.update(|cx| {
                 assert_eq!(ws.read(cx).unwrap().chosen_pane(), Some("target"));
                 input(ws, cx, [motion(press + at(20., 48.), None)]);
-                assert!(ws.read(cx).unwrap().hover_focus.due().is_some(), "a single move into the body can focus it");
+                assert!(
+                    ws.read(cx).unwrap().surface.hover_focus.due().is_some(),
+                    "a single move into the body can focus it"
+                );
                 input(ws, cx, [motion(press, None), down(press), motion(target.center(), Some(MouseButton::Left))]);
-                assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+                assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
                 assert!(rx.try_recv().is_err());
             });
         },
@@ -1005,7 +1014,7 @@ fn missing_release_restores_hover_but_cannot_drop_on_a_late_release() {
         let mid = target.center();
         let next = mid + at(10., 0.);
         input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left)), motion(next, None)]);
-        assert_eq!(ws.read(cx).unwrap().pointer, Some(next));
+        assert_eq!(ws.read(cx).unwrap().surface.pointer, Some(next));
         assert_consume_cancelled(ws, cx, mid);
         assert!(rx.try_recv().is_err());
     });
@@ -1022,8 +1031,8 @@ fn an_ambiguous_wayland_button_stays_captured_after_escape() {
         let next = mid + at(10., 0.);
         input(ws, cx, [motion(next, None)]);
         let state = ws.read(cx).unwrap();
-        assert!(state.tiled_release_pending == Some(ReleaseSuppression::UnknownButton));
-        assert_ne!(state.pointer, Some(next));
+        assert!(state.surface.tiled_release_pending == Some(ReleaseSuppression::UnknownButton));
+        assert_ne!(state.surface.pointer, Some(next));
         assert_consume_cancelled(ws, cx, mid);
         assert!(rx.try_recv().is_err());
     });
@@ -1057,18 +1066,18 @@ fn middle_button_cannot_start_a_terminal_gesture_while_cancelled_left_is_held() 
             let middle = || [PlatformInput::MouseDown(middle_down.clone()), PlatformInput::MouseUp(middle_up.clone())];
 
             input(ws, cx, [down(press), motion(body, Some(MouseButton::Left))]);
-            assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+            assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
             dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
-            assert!(ws.read(cx).unwrap().tiled_release_pending.is_some());
+            assert!(ws.read(cx).unwrap().surface.tiled_release_pending.is_some());
             input(ws, cx, middle().into_iter().chain([up(body)]));
             let state = ws.read(cx).unwrap();
-            assert!(state.drag.is_none() && state.tiled_release_pending.is_none());
+            assert!(state.surface.drag.is_none() && state.surface.tiled_release_pending.is_none());
             assert!(state.test_writes.take().is_empty());
             assert!(rx.try_recv().is_err());
 
             input(ws, cx, middle());
             let state = ws.read(cx).unwrap();
-            assert!(state.drag.is_none());
+            assert!(state.surface.drag.is_none());
             let reports = state.test_writes.take();
             assert_eq!(reports.len(), 2);
             assert!(reports[0].1.starts_with(b"\x1b[<1;") && reports[0].1.ends_with(b"M"));
@@ -1092,7 +1101,7 @@ fn wheel_does_not_reach_the_terminal_until_tiled_capture_ends() {
             })
         };
         input(ws, cx, [down(press), motion(body, Some(MouseButton::Left))]);
-        assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+        assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
         input(ws, cx, [wheel()]);
         assert!(ws.read(cx).unwrap().test_writes.take().is_empty(), "wheel leaked during the drag");
         dispatch_key(ws, cx, Keystroke::parse("escape").unwrap());
@@ -1204,9 +1213,9 @@ fn a_drawn_float_covers_the_tile_behind_it() {
         let covered = target.center();
         assert!(ws.read(cx).unwrap().painted_bounds("cover").unwrap().contains(&covered));
         input(ws, cx, [down(press), motion(covered, Some(MouseButton::Left))]);
-        assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
+        assert!(matches!(&ws.read(cx).unwrap().surface.drag, Some(Drag::Tiled(c)) if c.started));
         input(ws, cx, [up(covered)]);
-        assert!(ws.read(cx).unwrap().drag.is_none());
+        assert!(ws.read(cx).unwrap().surface.drag.is_none());
         assert!(rx.try_recv().is_err());
     });
 }

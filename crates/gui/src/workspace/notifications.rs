@@ -157,7 +157,7 @@ impl Workspace {
                 block,
                 id,
                 record,
-                self.window_handle.window_id(),
+                self.surface.window_handle.window_id(),
                 cx,
             );
         }
@@ -167,14 +167,16 @@ impl Workspace {
     fn activity_focus(&self, cx: &Context<Self>) -> crate::notify::ActivityFocus {
         use crate::notify::ActivityFocus;
         match cx.active_window() {
-            Some(window) if window.window_id() == self.window_handle.window_id() => ActivityFocus::ReceivingWindow,
+            Some(window) if window.window_id() == self.surface.window_handle.window_id() => {
+                ActivityFocus::ReceivingWindow
+            }
             Some(_) => ActivityFocus::OtherRexWindow,
             None => ActivityFocus::OutsideRex,
         }
     }
 
     fn owns_terminal_desktop(&self, session: &str, cx: &App) -> bool {
-        let source = self.window_handle.window_id();
+        let source = self.surface.window_handle.window_id();
         let workspaces = workspace_windows(cx).into_iter().filter_map(|handle| {
             let id = handle.window_id();
             // The receiver can outlive its window, and cannot be read during its own update.
@@ -235,7 +237,7 @@ impl Workspace {
                 body,
                 urgency: decision.urgency,
                 target: Some(crate::notify::NotificationTarget {
-                    source: self.window_handle.window_id(),
+                    source: self.surface.window_handle.window_id(),
                     host: rex_core::server::canonical_address(self.endpoint()),
                     session: session.to_owned(),
                     block,
@@ -245,7 +247,7 @@ impl Workspace {
     }
 
     pub(super) fn defer_notification_activation(&self, cx: &mut Context<Self>) {
-        let handle = self.window_handle;
+        let handle = self.surface.window_handle;
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| activate_notification_window(window, cx));
         });

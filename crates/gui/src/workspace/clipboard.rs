@@ -164,7 +164,7 @@ impl Workspace {
             .then_some(Presenter::Window(token));
         }
         if !window.is_window_active()
-            || !cx.active_window().is_some_and(|active| active.window_id() == self.window_handle.window_id())
+            || !cx.active_window().is_some_and(|active| active.window_id() == self.surface.window_handle.window_id())
         {
             return None;
         }

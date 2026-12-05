@@ -23,7 +23,7 @@ fn install_input(workspace: WindowHandle<Workspace>, cx: &mut App, ctl: &Control
                 terminal.vt_write(b"\x1b[>11u");
                 ws.terms.insert(block.into(), Term::new(Pane::for_terminal(terminal).unwrap()));
             }
-            ws.focus.focus(window, cx);
+            ws.surface.focus.focus(window, cx);
         })
         .unwrap();
 }

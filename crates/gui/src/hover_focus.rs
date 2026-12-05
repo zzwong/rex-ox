@@ -214,18 +214,18 @@ impl Workspace {
     pub fn hover_gate(&self, button_down: bool, over_panes: bool) -> Gate {
         Gate {
             enabled: self.settings.focus_follows_mouse,
-            button_down: button_down || self.drag.is_some() || self.title_press,
+            button_down: button_down || self.surface.drag.is_some() || self.title_press,
             overlay: self.palette.is_some()
-                || self.menu.is_some()
+                || self.surface.menu.is_some()
                 || self.tab_menu.is_some()
                 || self.switcher.is_some()
                 || self.activity_open()
-                || self.find.is_some()
+                || self.surface.find.is_some()
                 || self.rename.is_some()
-                || self.copy.is_some()
+                || self.surface.copy.is_some()
                 || self.ssh_ask.is_some()
                 || self.pending_terminal_link.is_some(),
-            window_active: self.window_active,
+            window_active: self.surface.window_active,
             over_panes,
         }
     }
@@ -234,30 +234,35 @@ impl Workspace {
     pub fn hover_focus_moved(&mut self, p: Point<Pixels>, button_down: bool, over_panes: bool, cx: &mut Context<Self>) {
         let gate = self.hover_gate(button_down, over_panes);
         let focused = self.focused_block();
-        if self.hover_focus.moved(p, &self.placement.panes, gate, focused.as_deref(), Instant::now())
-            && !self.hover_focus.ticking
+        if self.surface.hover_focus.moved(p, &self.surface.placement.panes, gate, focused.as_deref(), Instant::now())
+            && !self.surface.hover_focus.ticking
         {
-            self.hover_focus.ticking = true;
+            self.surface.hover_focus.ticking = true;
             cx.spawn(async move |this, cx| {
                 loop {
-                    let Ok(Some(due)) = this.update(cx, |ws, _| ws.hover_focus.due()) else { break };
+                    let Ok(Some(due)) = this.update(cx, |ws, _| ws.surface.hover_focus.due()) else { break };
                     cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
                     let more = this.update(cx, |ws, cx| {
-                        let gate = ws.hover_gate(false, ws.pointer.is_some());
+                        let gate = ws.hover_gate(false, ws.surface.pointer.is_some());
                         let focused = ws.focused_block();
-                        let panes = &ws.placement.panes;
-                        if let Some(block) = ws.hover_focus.poll(Instant::now(), panes, gate, focused.as_deref())
-                            && ws.placement.float_of(&block).is_none_or(|f| !ws.float_shelf.animating(&f.layer))
+                        let panes = &ws.surface.placement.panes;
+                        if let Some(block) =
+                            ws.surface.hover_focus.poll(Instant::now(), panes, gate, focused.as_deref())
+                            && ws
+                                .surface
+                                .placement
+                                .float_of(&block)
+                                .is_none_or(|f| !ws.surface.float_shelf.animating(&f.layer))
                         {
                             ws.focus_pane(&block, cx);
                         }
-                        ws.hover_focus.due().is_some()
+                        ws.surface.hover_focus.due().is_some()
                     });
                     if !matches!(more, Ok(true)) {
                         break;
                     }
                 }
-                let _ = this.update(cx, |ws, _| ws.hover_focus.ticking = false);
+                let _ = this.update(cx, |ws, _| ws.surface.hover_focus.ticking = false);
             })
             .detach();
         }

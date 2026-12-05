@@ -420,7 +420,7 @@ impl Workspace {
         let control_id = self.incarnation();
         let rt = self.rt.clone();
         let gate = self.forward_gate.clone();
-        let handle = self.window_handle.downcast::<Workspace>();
+        let handle = self.surface.window_handle.downcast::<Workspace>();
         cx.spawn(async move |this, cx| {
             let (consent, grant) = match approval {
                 Approval::Local => (None, None),

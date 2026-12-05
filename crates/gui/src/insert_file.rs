@@ -75,7 +75,7 @@ impl Workspace {
             return;
         }
         let focused = self.chosen_pane().map(str::to_owned);
-        let target = self.pane_paste_target(self.target.clone().or_else(|| focused.clone()));
+        let target = self.pane_paste_target(self.surface.target.clone().or_else(|| focused.clone()));
         let Some(target) = target.filter(|_| self.file_target_ready()) else {
             self.insert_file_notice("Insert File needs a live terminal pane that isn't switching.", cx);
             return;
@@ -89,7 +89,7 @@ impl Workspace {
             retired: Cell::new(false),
         });
         self.file_choice = Some(choice.clone());
-        let window = self.window_handle.downcast::<Self>().expect("workspace window");
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let rt = self.rt.clone();
         let chosen = prompt(cx);
         cx.spawn(async move |_, cx| {

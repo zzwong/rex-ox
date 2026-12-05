@@ -56,18 +56,18 @@ fn with_floats(name: &str, run: impl FnOnce(WindowHandle<Workspace>, &mut App, O
 }
 
 fn advance_shelf(ws: &mut Workspace, time: Instant) {
-    let f = ws.placement.floats.last().unwrap();
+    let f = ws.surface.placement.floats.last().unwrap();
     assert_eq!(f.layer, "shelved");
     let mut frame = float_shelf::Endpoints::new(
         ws.shelf_tab().unwrap().clone(),
-        ws.stage_area,
+        ws.surface.stage_area,
         ws.settings.minimized_float_corner,
         crate::header::HEADER,
         false,
         &ws.snapshot().raw()["windows"][0],
     );
     frame.bounds("shelved", Some(f.bounds));
-    ws.float_shelf.layout(Some(frame), Vec::new(), Style::Snappy, time);
+    ws.surface.float_shelf.layout(Some(frame), Vec::new(), Style::Snappy, time);
 }
 
 fn restore_shelf(ws: &mut Workspace, bounds: [f64; 4]) {
@@ -87,17 +87,20 @@ fn floating_header_buttons_edges_moves_and_internal_dividers_have_press_priority
         "floating_header_buttons_edges_moves_and_internal_dividers_have_press_priority",
         |workspace, cx, mut rx| {
             let ws = workspace.read(cx).unwrap();
-            let front = ws.placement.floats[1].bounds;
-            let original = ws.placement.floats[1].wire_bounds;
+            let front = ws.surface.placement.floats[1].bounds;
+            let original = ws.surface.placement.floats[1].wire_bounds;
             let top = ws.painted_bounds("front-top").unwrap();
-            let divider = ws.placement.dividers[0].bounds.center();
+            let divider = ws.surface.placement.dividers[0].bounds.center();
             let edge = point(front.left() + px(2.0), divider.y);
             let head = point(front.left() + px(40.0), front.top() + px(12.0));
             let button = point(front.right() - px(15.0), front.top() + px(3.5));
             assert_eq!(float_resize::handle_at(front, button), Some(Handle::Top));
             assert_eq!(ws.button_at(button).unwrap().btn, HeaderBtn::Close);
             input(workspace, cx, [down(button)]);
-            assert!(matches!(workspace.read(cx).unwrap().drag, Some(Drag::HeaderButton { btn: HeaderBtn::Close, .. })));
+            assert!(matches!(
+                workspace.read(cx).unwrap().surface.drag,
+                Some(Drag::HeaderButton { btn: HeaderBtn::Close, .. })
+            ));
             input(workspace, cx, [up(top.center())]);
 
             for (position, alt, expected) in [
@@ -114,15 +117,15 @@ fn floating_header_buttons_edges_moves_and_internal_dividers_have_press_priority
                         ..press
                     })],
                 );
-                assert!(matches!(&workspace.read(cx).unwrap().drag,
+                assert!(matches!(&workspace.read(cx).unwrap().surface.drag,
                 Some(Drag::Float { action, start, .. }) if *action == expected && *start == original));
                 input(workspace, cx, [up(position)]);
-                assert!(workspace.read(cx).unwrap().drag.is_none());
+                assert!(workspace.read(cx).unwrap().surface.drag.is_none());
                 assert!(rx.try_recv().is_err(), "stationary presses don't submit geometry");
             }
 
             input(workspace, cx, [down(divider), motion(edge, Some(MouseButton::Left))]);
-            assert!(matches!(workspace.read(cx).unwrap().drag, Some(Drag::Divider { .. })));
+            assert!(matches!(workspace.read(cx).unwrap().surface.drag, Some(Drag::Divider { .. })));
             input(workspace, cx, [up(edge)]);
             assert!(rx.try_recv().is_err(), "motion along the divider doesn't resize");
         },
@@ -135,15 +138,18 @@ fn the_top_float_owns_selection_and_mouse_reports_even_when_crossing_a_resize_ed
         "the_top_float_owns_selection_and_mouse_reports_even_when_crossing_a_resize_edge",
         |workspace, cx, mut rx| {
             let ws = workspace.read(cx).unwrap();
-            let back = ws.placement.floats[0].bounds;
+            let back = ws.surface.placement.floats[0].bounds;
             let top = ws.painted_bounds("front-top").unwrap();
             let start = point(back.right() - px(2.0), (top.top() + px(55.0)).max(back.top() + px(12.0)));
             let edge = point(top.left() + px(2.0), start.y);
             assert_eq!(float_resize::handle_at(back, start), Some(Handle::Right));
-            assert_eq!(float_resize::handle_at(ws.placement.floats[1].bounds, start), None);
+            assert_eq!(float_resize::handle_at(ws.surface.placement.floats[1].bounds, start), None);
 
             input(workspace, cx, [down(start), motion(edge, Some(MouseButton::Left))]);
-            assert_eq!(workspace.read(cx).unwrap().drag.as_ref().unwrap().selection().unwrap().block, "front-top");
+            assert_eq!(
+                workspace.read(cx).unwrap().surface.drag.as_ref().unwrap().selection().unwrap().block,
+                "front-top"
+            );
             input(workspace, cx, [up(edge)]);
 
             workspace
@@ -155,7 +161,7 @@ fn the_top_float_owns_selection_and_mouse_reports_even_when_crossing_a_resize_ed
             draw(workspace, cx);
             input(workspace, cx, [down(start), motion(edge, Some(MouseButton::Left))]);
             assert!(
-                matches!(&workspace.read(cx).unwrap().drag, Some(Drag::Report { block, .. }) if block == "front-top")
+                matches!(&workspace.read(cx).unwrap().surface.drag, Some(Drag::Report { block, .. }) if block == "front-top")
             );
             input(workspace, cx, [up(edge)]);
             let reports = workspace.read(cx).unwrap().test_writes.take();
@@ -217,7 +223,7 @@ fn a_float_edge_covers_the_hidden_sidebar_toggle() {
                 };
                 let p = tile.origin + point(px(lead + 16.0), px(14.0));
                 assert_eq!(ws.sidebar_toggle_at(p, window).as_deref(), Some("tile"));
-                let area = ws.stage_area;
+                let area = ws.surface.stage_area;
                 let x = (p.x - area.left() - px(2.0)) / area.size.width;
                 let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(4);
@@ -228,11 +234,11 @@ fn a_float_edge_covers_the_hidden_sidebar_toggle() {
             .unwrap();
         draw(workspace, cx);
         let ws = workspace.read(cx).unwrap();
-        assert_eq!(float_resize::handle_at(ws.placement.floats[1].bounds, edge), Some(Handle::Left));
+        assert_eq!(float_resize::handle_at(ws.surface.placement.floats[1].bounds, edge), Some(Handle::Left));
         input(workspace, cx, [down(edge)]);
         let ws = workspace.read(cx).unwrap();
         assert!(!ws.sidebar_open);
-        assert!(matches!(ws.drag, Some(Drag::Float { action: FloatDrag::Resize(Handle::Left), .. })));
+        assert!(matches!(ws.surface.drag, Some(Drag::Float { action: FloatDrag::Resize(Handle::Left), .. })));
         input(workspace, cx, [up(edge)]);
     });
 }
@@ -242,7 +248,7 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
     with_floats("a_restoring_float_blocks_resize_presses_until_its_fade_finishes", |workspace, cx, mut rx| {
         let covered = workspace
             .update(cx, |ws, _, _| {
-                let front = ws.placement.floats[1].bounds;
+                let front = ws.surface.placement.floats[1].bounds;
                 let covered = front.origin + point(px(2.0), px(55.0));
                 let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
@@ -257,13 +263,13 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
         draw(workspace, cx);
         let (endpoints, end, restored_wire_bounds) = workspace
             .update(cx, |ws, _, _| {
-                let placement = ws.placement.floats.last().unwrap();
+                let placement = ws.surface.placement.floats.last().unwrap();
                 assert_eq!(placement.layer, "shelved");
-                assert!(ws.float_shelf.hides_float("shelved"));
+                assert!(ws.surface.float_shelf.hides_float("shelved"));
                 let endpoints = || {
                     let mut frame = float_shelf::Endpoints::new(
                         ws.shelf_tab().unwrap().clone(),
-                        ws.stage_area,
+                        ws.surface.stage_area,
                         ws.settings.minimized_float_corner,
                         crate::header::HEADER,
                         false,
@@ -275,15 +281,15 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
                 let fading = endpoints();
                 let settled = endpoints();
                 let end = Instant::now() + Duration::from_millis(230);
-                ws.float_shelf.layout(Some(fading), Vec::new(), Style::Snappy, end);
-                assert!(ws.float_shelf.animating("shelved"));
-                assert!(!ws.float_shelf.hides_float("shelved"));
-                assert!(ws.float_shelf.silhouettes()[0].bounds.contains(&covered));
+                ws.surface.float_shelf.layout(Some(fading), Vec::new(), Style::Snappy, end);
+                assert!(ws.surface.float_shelf.animating("shelved"));
+                assert!(!ws.surface.float_shelf.hides_float("shelved"));
+                assert!(ws.surface.float_shelf.silhouettes()[0].bounds.contains(&covered));
                 (settled, end, placement.wire_bounds)
             })
             .unwrap();
         input(workspace, cx, [down(covered)]);
-        assert!(workspace.read(cx).unwrap().drag.is_none(), "resize passed through the restoring float");
+        assert!(workspace.read(cx).unwrap().surface.drag.is_none(), "resize passed through the restoring float");
         input(workspace, cx, [up(covered)]);
         for (button, code) in [(MouseButton::Middle, b'1'), (MouseButton::Right, b'2')] {
             let (PlatformInput::MouseDown(press), PlatformInput::MouseUp(release)) = (down(covered), up(covered))
@@ -308,12 +314,17 @@ fn a_restoring_float_blocks_resize_presses_until_its_fade_finishes() {
 
         workspace
             .update(cx, |ws, _, _| {
-                ws.float_shelf.layout(Some(endpoints), Vec::new(), Style::Snappy, end + Duration::from_millis(60));
-                assert!(!ws.float_shelf.animating("shelved"));
+                ws.surface.float_shelf.layout(
+                    Some(endpoints),
+                    Vec::new(),
+                    Style::Snappy,
+                    end + Duration::from_millis(60),
+                );
+                assert!(!ws.surface.float_shelf.animating("shelved"));
             })
             .unwrap();
         input(workspace, cx, [down(covered)]);
-        assert!(matches!(&workspace.read(cx).unwrap().drag,
+        assert!(matches!(&workspace.read(cx).unwrap().surface.drag,
             Some(Drag::Float { action: FloatDrag::Resize(Handle::Left), start, .. })
                 if *start == restored_wire_bounds));
         input(workspace, cx, [up(covered)]);
@@ -339,7 +350,7 @@ fn resizing_a_partially_clipped_float_keeps_its_visible_opposite_edge() {
         let original = [-0.16, 0.14345678912, 0.58, 0.65345678912];
         set_front_bounds(workspace, cx, original);
         let ws = workspace.read(cx).unwrap();
-        let area = ws.stage_area;
+        let area = ws.surface.stage_area;
         let pane = ws.painted_bounds("front-top").unwrap();
         assert_eq!(pane.left(), area.left());
         let right = f64::from((pane.right() - area.left()) / area.size.width);
@@ -375,7 +386,7 @@ fn resizing_a_partially_clipped_float_keeps_the_untouched_axis_at_its_visible_si
             let original = [0.35123456789, -0.18, 0.50123456789, 0.65];
             set_front_bounds(workspace, cx, original);
             let ws = workspace.read(cx).unwrap();
-            let area = ws.stage_area;
+            let area = ws.surface.stage_area;
             let top = ws.painted_bounds("front-top").unwrap();
             let bottom = ws.painted_bounds("front-bottom").unwrap();
             assert_eq!(top.top(), area.top());
@@ -398,7 +409,7 @@ fn moving_a_partially_clipped_float_keeps_its_visible_width() {
         let original = [0.68, 0.14345678912, 0.5, 0.65345678912];
         set_front_bounds(workspace, cx, original);
         let ws = workspace.read(cx).unwrap();
-        let area = ws.stage_area;
+        let area = ws.surface.stage_area;
         let pane = ws.painted_bounds("front-top").unwrap();
         assert_eq!(pane.right(), area.right());
         let grab = pane.origin + point(px(40.0), px(12.0));
@@ -422,7 +433,7 @@ fn resizing_a_float_and_returning_to_the_grab_sends_the_original_wire_bounds() {
         |workspace, cx, mut rx| {
             let original = [0.35123456789, 0.14345678912, 0.50123456789, 0.65345678912];
             set_front_bounds(workspace, cx, original);
-            let front = workspace.read(cx).unwrap().placement.floats[1].bounds;
+            let front = workspace.read(cx).unwrap().surface.placement.floats[1].bounds;
             let grab = front.origin + point(px(2.0), px(55.0));
             input(workspace, cx, [down(grab), motion(grab + point(px(20.0), px(13.0)), Some(MouseButton::Left))]);
             let Ordered::DragResize(sample) = rx.try_recv().unwrap() else { panic!("expected resize") };
@@ -468,12 +479,12 @@ fn a_restoring_float_blocks_an_underlying_header_button_hover_and_release() {
         let hovered = Some((hit.key, hit.btn));
         input(workspace, cx, [motion(at, None), down(at)]);
         let ws = workspace.read(cx).unwrap();
-        assert_eq!(ws.hovered_btn, hovered);
-        assert!(matches!(&ws.drag, Some(Drag::HeaderButton { block, .. }) if block == "tile"));
+        assert_eq!(ws.surface.hovered_btn, hovered);
+        assert!(matches!(&ws.surface.drag, Some(Drag::HeaderButton { block, .. }) if block == "tile"));
 
         workspace
             .update(cx, |ws, _, _| {
-                let right = f64::from((tile.right() - ws.stage_area.left()) / ws.stage_area.size.width);
+                let right = f64::from((tile.right() - ws.surface.stage_area.left()) / ws.surface.stage_area.size.width);
                 restore_shelf(ws, [0.2, 0.0, right - 0.2, 0.55]);
             })
             .unwrap();
@@ -482,30 +493,30 @@ fn a_restoring_float_blocks_an_underlying_header_button_hover_and_release() {
         workspace
             .update(cx, |ws, _, _| {
                 advance_shelf(ws, fade);
-                assert!(!ws.float_shelf.hides_float("shelved"));
-                assert!(ws.float_shelf.morph_covers_point(at));
+                assert!(!ws.surface.float_shelf.hides_float("shelved"));
+                assert!(ws.surface.float_shelf.morph_covers_point(at));
             })
             .unwrap();
 
         draw(workspace, cx);
         let ws = workspace.read(cx).unwrap();
-        assert!(ws.float_shelf.morph_covers_point(at));
-        assert!(ws.hovered_btn.is_none(), "paint highlighted a covered button without pointer motion");
+        assert!(ws.surface.float_shelf.morph_covers_point(at));
+        assert!(ws.surface.hovered_btn.is_none(), "paint highlighted a covered button without pointer motion");
         input(workspace, cx, [up(at)]);
         let ws = workspace.read(cx).unwrap();
-        assert!(ws.drag.is_none());
+        assert!(ws.surface.drag.is_none());
         assert!(rx.try_recv().is_err(), "released a tiled button through the float");
-        assert!(ws.hovered_btn.is_none(), "release restored a covered button's hover");
+        assert!(ws.surface.hovered_btn.is_none(), "release restored a covered button's hover");
         input(workspace, cx, [motion(at, None)]);
-        assert!(workspace.read(cx).unwrap().hovered_btn.is_none(), "motion hovered a covered button");
+        assert!(workspace.read(cx).unwrap().surface.hovered_btn.is_none(), "motion hovered a covered button");
 
         workspace.update(cx, |ws, _, _| advance_shelf(ws, fade + Duration::from_millis(60))).unwrap();
         draw(workspace, cx);
         let ws = workspace.read(cx).unwrap();
-        assert!(!ws.float_shelf.animating("shelved"));
+        assert!(!ws.surface.float_shelf.animating("shelved"));
         let hit = ws.button_at(at).unwrap();
         assert_eq!(hit.block, "shelved-pane");
-        assert_eq!(ws.hovered_btn, Some((hit.key, hit.btn)), "hover must recover without motion");
+        assert_eq!(ws.surface.hovered_btn, Some((hit.key, hit.btn)), "hover must recover without motion");
     });
 }
 
@@ -533,19 +544,22 @@ fn a_restoring_float_blocks_release_of_a_pressed_terminal_link() {
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
             let pane = ws.painted_bounds("front-top").unwrap();
-            let metrics = ws.metrics.as_ref().unwrap();
+            let metrics = ws.surface.metrics.as_ref().unwrap();
             let at = crate::stage::text_origin(metrics, pane, crate::header::HEADER, ws.settings.terminal_anchoring)
                 + point(metrics.cell_w * 3.5, metrics.line_h * 0.5);
             let uncovered_click = at + point(metrics.cell_w * 4.0, px(0.0));
             input(workspace, cx, [motion(at, None)]);
-            assert!(workspace.read(cx).unwrap().hovered_link.is_some());
+            assert!(workspace.read(cx).unwrap().surface.hovered_link.is_some());
             input(workspace, cx, [down(uncovered_click), up(uncovered_click)]);
-            assert!(workspace.read(cx).unwrap().opened_link.is_some(), "the uncovered click should open the link");
+            assert!(
+                workspace.read(cx).unwrap().surface.opened_link.is_some(),
+                "the uncovered click should open the link"
+            );
             input(workspace, cx, [down(at)]);
             workspace
                 .update(cx, |ws, _, _| {
-                    ws.opened_link = None;
-                    assert!(ws.drag.as_ref().and_then(Drag::selection).unwrap().click.is_some());
+                    ws.surface.opened_link = None;
+                    assert!(ws.surface.drag.as_ref().and_then(Drag::selection).unwrap().click.is_some());
                     restore_shelf(ws, [0.35, 0.14, 0.48, 0.65]);
                     set_terminal(ws, "shelved-pane", b"https://example.invalid/restored");
                 })
@@ -555,20 +569,20 @@ fn a_restoring_float_blocks_release_of_a_pressed_terminal_link() {
             workspace
                 .update(cx, |ws, _, _| {
                     advance_shelf(ws, fade);
-                    assert!(ws.float_shelf.morph_covers_point(at));
+                    assert!(ws.surface.float_shelf.morph_covers_point(at));
                     assert_eq!(ws.pane_under(at), Some("front-top"));
                 })
                 .unwrap();
             input(workspace, cx, [up(at)]);
             let ws = workspace.read(cx).unwrap();
-            assert!(ws.drag.is_none(), "selection must release even under the silhouette");
-            assert!(ws.opened_link.is_none(), "release opened a link behind the silhouette");
-            assert!(ws.hovered_link.is_none());
+            assert!(ws.surface.drag.is_none(), "selection must release even under the silhouette");
+            assert!(ws.surface.opened_link.is_none(), "release opened a link behind the silhouette");
+            assert!(ws.surface.hovered_link.is_none());
 
             workspace.update(cx, |ws, _, _| advance_shelf(ws, fade + Duration::from_millis(60))).unwrap();
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
-            assert_eq!(ws.hovered_link.as_ref().map(|h| h.block.as_str()), Some("shelved-pane"));
+            assert_eq!(ws.surface.hovered_link.as_ref().map(|h| h.block.as_str()), Some("shelved-pane"));
         },
     );
 }
@@ -591,8 +605,8 @@ fn drop_file(workspace: WindowHandle<Workspace>, cx: &mut App, at: Point<Pixels>
 fn a_split_float_gap_blocks_an_external_file_drop_even_at_its_resize_edge() {
     with_floats("a_split_float_gap_blocks_an_external_file_drop_even_at_its_resize_edge", |workspace, cx, _| {
         let ws = workspace.read(cx).unwrap();
-        let front = ws.placement.floats[1].bounds;
-        let gap = ws.placement.dividers[0].bounds.center();
+        let front = ws.surface.placement.floats[1].bounds;
+        let gap = ws.surface.placement.dividers[0].bounds.center();
         let at = point(front.left() + px(2.0), gap.y);
         let pane = point(at.x, ws.painted_bounds("front-top").unwrap().center().y);
         assert_eq!(float_resize::handle_at(front, at), Some(Handle::Left));
@@ -623,7 +637,7 @@ fn a_restoring_float_blocks_an_external_file_drop() {
         workspace
             .update(cx, |ws, _, _| {
                 advance_shelf(ws, Instant::now() + Duration::from_millis(230));
-                assert!(ws.float_shelf.morph_covers_point(at));
+                assert!(ws.surface.float_shelf.morph_covers_point(at));
                 assert_eq!(ws.pane_under(at), Some("front-top"));
             })
             .unwrap();
@@ -647,19 +661,19 @@ fn a_moving_float_has_no_resize_region_until_it_settles() {
         draw(workspace, cx);
         let ws = workspace.read(cx).unwrap();
         let pane = ws.painted_bounds("front-top").unwrap();
-        assert_ne!(pane.left(), ws.placement.floats[1].bounds.left());
+        assert_ne!(pane.left(), ws.surface.placement.floats[1].bounds.left());
         let edge = point(pane.left() + px(2.0), pane.center().y);
         input(workspace, cx, [down(edge)]);
-        assert!(matches!(workspace.read(cx).unwrap().drag, Some(Drag::Select(_))));
+        assert!(matches!(workspace.read(cx).unwrap().surface.drag, Some(Drag::Select(_))));
         input(workspace, cx, [up(edge)]);
         let head = pane.origin + point(px(40.0), px(12.0));
         input(workspace, cx, [down(head)]);
         let ws = workspace.read(cx).unwrap();
-        let Some(Drag::Float { start, action: FloatDrag::Move, .. }) = &ws.drag else {
+        let Some(Drag::Float { start, action: FloatDrag::Move, .. }) = &ws.surface.drag else {
             panic!("expected a header move during animation");
         };
-        let drawn_x =
-            f64::from((pane.left() - ws.stage_area.left()).as_f32()) / f64::from(ws.stage_area.size.width.as_f32());
+        let drawn_x = f64::from((pane.left() - ws.surface.stage_area.left()).as_f32())
+            / f64::from(ws.surface.stage_area.size.width.as_f32());
         assert!((start[0] - drawn_x).abs() < 1e-6);
         input(workspace, cx, [up(head)]);
 
@@ -669,7 +683,7 @@ fn a_moving_float_has_no_resize_region_until_it_settles() {
         let edge = point(settled.left() + px(2.0), settled.center().y);
         input(workspace, cx, [down(edge)]);
         assert!(matches!(
-            workspace.read(cx).unwrap().drag,
+            workspace.read(cx).unwrap().surface.drag,
             Some(Drag::Float { action: FloatDrag::Resize(Handle::Left), .. })
         ));
         input(workspace, cx, [up(edge)]);
@@ -697,14 +711,14 @@ fn a_lent_float_leaves_a_restore_capsule() {
         };
         open(cx);
         let ws = workspace.read(cx).unwrap();
-        assert!(ws.placement.float_of("back-pane").is_none());
-        assert_eq!(ws.float_shelf.slots().len(), 2, "the lent float needs a restore capsule");
-        let [slot, minimized] = ws.float_shelf.slots() else { unreachable!() };
+        assert!(ws.surface.placement.float_of("back-pane").is_none());
+        assert_eq!(ws.surface.float_shelf.slots().len(), 2, "the lent float needs a restore capsule");
+        let [slot, minimized] = ws.surface.float_shelf.slots() else { unreachable!() };
         assert_eq!(minimized.target, float_shelf::Target::Layer("shelved".into()));
         let float_shelf::Target::Lent(loan) = &slot.target else { panic!("missing capsule") };
         let (loan, tab, point) = (loan.clone(), ws.shelf_tab().unwrap().clone(), slot.bounds.center());
         assert!(ws.valid_shelf_target(&tab, &slot.target));
-        assert_eq!(ws.float_shelf.hit(point), Some(slot));
+        assert_eq!(ws.surface.float_shelf.hit(point), Some(slot));
 
         let restore = |loan, cx: &mut App| {
             workspace.update(cx, |ws, _, cx| ws.restore_lent_float(&tab, loan, cx)).unwrap();
@@ -712,13 +726,13 @@ fn a_lent_float_leaves_a_restore_capsule() {
         };
         restore(loan.clone(), cx);
         let ws = workspace.read(cx).unwrap();
-        assert!(ws.placement.float_of("back-pane").is_some());
-        assert_eq!(ws.float_shelf.slots().len(), 1, "the minimized capsule stays");
+        assert!(ws.surface.placement.float_of("back-pane").is_some());
+        assert_eq!(ws.surface.float_shelf.slots().len(), 1, "the minimized capsule stays");
 
         open(cx);
         restore(loan, cx);
         assert!(
-            workspace.read(cx).unwrap().placement.float_of("back-pane").is_none(),
+            workspace.read(cx).unwrap().surface.placement.float_of("back-pane").is_none(),
             "a stale target restored a new loan"
         );
         assert!(rx.try_recv().is_err(), "restoring the window is local");
@@ -730,21 +744,21 @@ fn a_shelf_chip_over_a_resize_band_keeps_the_press() {
     with_floats("a_shelf_chip_over_a_resize_band_keeps_the_press", |workspace, cx, mut rx| {
         workspace
             .update(cx, |ws, _, _| {
-                let chip = ws.float_shelf.slots()[0].bounds.center();
+                let chip = ws.surface.float_shelf.slots()[0].bounds.center();
                 let mut view = ws.snapshot().raw().clone();
                 view["revision"] = json!(3);
-                let x = (chip.x - ws.stage_area.left() - px(2.0)) / ws.stage_area.size.width;
+                let x = (chip.x - ws.surface.stage_area.left() - px(2.0)) / ws.surface.stage_area.size.width;
                 view["windows"][0]["layers"][1]["bounds"] = json!([x, 0.25, 0.5, 0.75]);
                 ws.on_view(view);
             })
             .unwrap();
         draw(workspace, cx);
         let ws = workspace.read(cx).unwrap();
-        let chip = ws.float_shelf.slots()[0].bounds.center();
-        assert_eq!(float_resize::handle_at(ws.placement.floats[1].bounds, chip), Some(Handle::Left));
-        assert!(!ws.placement.floats.iter().any(|f| f.layer == "shelved"));
+        let chip = ws.surface.float_shelf.slots()[0].bounds.center();
+        assert_eq!(float_resize::handle_at(ws.surface.placement.floats[1].bounds, chip), Some(Handle::Left));
+        assert!(!ws.surface.placement.floats.iter().any(|f| f.layer == "shelved"));
         input(workspace, cx, [down(chip)]);
-        assert!(matches!(&workspace.read(cx).unwrap().drag,
+        assert!(matches!(&workspace.read(cx).unwrap().surface.drag,
             Some(Drag::MinimizedFloat(press)) if press.target == float_shelf::Target::Layer("shelved".into())));
         assert!(rx.try_recv().is_err());
     });

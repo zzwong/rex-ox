@@ -36,7 +36,7 @@ impl Workspace {
                 cursors.push((window.insert_hitbox(rect, HitboxBehavior::Normal), cursor));
             }
         };
-        let placement = &self.placement;
+        let placement = &self.surface.placement;
         for (b, rect) in drawn.iter().filter(|(b, _)| placement.float_of(b).is_none()) {
             add(*rect, StageCursor::pane(self.is_terminal_block(b)));
         }
@@ -45,7 +45,7 @@ impl Workspace {
         }
         // Register each card's whole surface before its controls so even a split gap
         // covers cursors belonging to another layer.
-        for f in placement.floats.iter().filter(|f| !self.float_shelf.animating(&f.layer)) {
+        for f in placement.floats.iter().filter(|f| !self.surface.float_shelf.animating(&f.layer)) {
             let frame = float_drawn_bounds(f, drawn, shift);
             add(frame, StageCursor::Fixed(CursorStyle::Arrow));
             for (b, rect) in drawn.iter().filter(|(b, _)| f.blocks.contains(b)) {
@@ -64,11 +64,11 @@ impl Workspace {
                 add(region, StageCursor::Fixed(cursor));
             }
         }
-        for morph in self.float_shelf.silhouettes() {
+        for morph in self.surface.float_shelf.silhouettes() {
             add(morph.bounds, StageCursor::Fixed(CursorStyle::Arrow));
         }
-        for slot in self.float_shelf.slots().iter().filter(|s| self.float_shelf.covers(s)) {
-            let cursor = if self.float_shelf.hit(slot.bounds.center()).is_some() {
+        for slot in self.surface.float_shelf.slots().iter().filter(|s| self.surface.float_shelf.covers(s)) {
+            let cursor = if self.surface.float_shelf.hit(slot.bounds.center()).is_some() {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::Arrow

@@ -91,7 +91,7 @@ pub(super) fn window_drag_input(cx: &Context<Workspace>) -> impl IntoElement + u
                         } else if (ev.position.x - start.x).abs() > px(3.0) || (ev.position.y - start.y).abs() > px(3.0)
                         {
                             ws.sidebar_top_press = None;
-                            ws.last_click = None;
+                            ws.surface.last_click = None;
                             window.start_window_move();
                             cx.stop_propagation();
                         }

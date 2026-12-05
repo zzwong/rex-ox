@@ -197,7 +197,7 @@ fn collect(node: &Value, out: &mut Vec<Split>) -> BTreeSet<String> {
 impl Workspace {
     /// Evens out the tabs of the view just taken, as Autobalance splits says.
     pub fn autobalance_view(&mut self) {
-        let held = match &self.drag {
+        let held = match &self.surface.drag {
             Some(Drag::Divider { divider, .. }) => {
                 Some((divider.direction, divider.before.as_str(), divider.after.as_str()))
             }

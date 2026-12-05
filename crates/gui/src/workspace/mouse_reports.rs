@@ -80,8 +80,8 @@ impl Workspace {
         if bytes.is_empty() {
             return None;
         }
-        self.mouse_reports.retain(|_| true);
-        if self.mouse_reports.pending.len() >= MAX_PENDING {
+        self.surface.mouse_reports.retain(|_| true);
+        if self.surface.mouse_reports.pending.len() >= MAX_PENDING {
             return None;
         }
         let connection = self.accepted_epoch();
@@ -89,7 +89,7 @@ impl Workspace {
             if !self.current_control(connection)
                 || self.last_direct_epoch() != connection
                 || self.was_destroyed()
-                || self.mouse_reports.pending.iter().any(|report| {
+                || self.surface.mouse_reports.pending.iter().any(|report| {
                     report.block == block && report.check.is_some_and(|check| check.connection == connection)
                 })
             {
@@ -135,7 +135,7 @@ impl Workspace {
             self.write_mouse_input(block, write);
         }
         if release.pending() {
-            self.mouse_reports.pending.push(Pending {
+            self.surface.mouse_reports.pending.push(Pending {
                 block: block.to_owned(),
                 recovery_mode: press.recovery_mode,
                 press_connection,
@@ -152,7 +152,7 @@ impl Workspace {
         // Attachment confirmation is independent of whether its layout wins the revision check.
         let installed = self.apply_view(view);
         if confirmed && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw()) {
-            self.mouse_reports.recovered = Some(connection);
+            self.surface.mouse_reports.recovered = Some(connection);
             self.check_recovered_mouse_modes();
         }
         installed
@@ -160,14 +160,16 @@ impl Workspace {
 
     fn check_recovered_mouse_modes(&mut self) {
         let connection = self.accepted_epoch();
-        if self.mouse_reports.recovered != Some(connection) || !self.current_control(connection) {
+        if self.surface.mouse_reports.recovered != Some(connection) || !self.current_control(connection) {
             return;
         }
-        self.mouse_reports.retain(|report| report.press_connection == connection || report.recovery_mode.is_some());
-        self.mouse_reports.batch += 1;
-        let check = Check { connection, batch: self.mouse_reports.batch };
+        self.surface
+            .mouse_reports
+            .retain(|report| report.press_connection == connection || report.recovery_mode.is_some());
+        self.surface.mouse_reports.batch += 1;
+        let check = Check { connection, batch: self.surface.mouse_reports.batch };
         let mut blocks = HashSet::new();
-        for report in &mut self.mouse_reports.pending {
+        for report in &mut self.surface.mouse_reports.pending {
             if report.press_connection != connection
                 && report.release.pending()
                 && report.check.is_none_or(|previous| previous.connection != connection)
@@ -201,7 +203,7 @@ impl Workspace {
             && self.terminal_presence(self.shown_id(), &block) == Some(true)
             && !self.older_than_tab_transfer(self.shown_id(), self.snapshot().raw())
             && self.mouse_mode(&block) == mode;
-        self.mouse_reports.pending.retain_mut(|report| {
+        self.surface.mouse_reports.pending.retain_mut(|report| {
             if report.block == block && report.check == Some(check) {
                 if valid && report.recovery_mode == mode {
                     report.release.recover(check.connection);
@@ -215,17 +217,17 @@ impl Workspace {
 
     pub(super) fn check_mouse_report_mode(&mut self, block: &str) {
         use super::Drag;
-        let held = matches!(&self.drag, Some(Drag::Report { block: owner, .. }) if owner == block);
-        if !held && !self.mouse_reports.pending.iter().any(|report| report.block == block) {
+        let held = matches!(&self.surface.drag, Some(Drag::Report { block: owner, .. }) if owner == block);
+        if !held && !self.surface.mouse_reports.pending.iter().any(|report| report.block == block) {
             return;
         }
         let mode = self.mouse_mode(block);
-        if let Some(Drag::Report { block: owner, held, .. }) = &mut self.drag
+        if let Some(Drag::Report { block: owner, held, .. }) = &mut self.surface.drag
             && owner == block
         {
             held.check_recovery_mode(mode);
         }
-        self.mouse_reports.pending.retain_mut(|report| {
+        self.surface.mouse_reports.pending.retain_mut(|report| {
             if report.block == block && report.recovery_mode != mode {
                 report.recovery_mode = None;
                 // The check marks a reconnect attempt, not a release still

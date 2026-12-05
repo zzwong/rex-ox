@@ -936,11 +936,11 @@ fn a_pane_drop_blocks_floating_while_queued_in_flight_or_awaiting_its_view_hando
                 f.start(app);
                 let float_submit = f.next();
                 ws.update(app, |ws, window, _| {
-                    ws.stage_window = Some("dest".into());
+                    ws.surface.stage_window = Some("dest".into());
                     ws.note_stage_frame(window);
                     let at = point(px(1.), px(1.));
                     assert!(ws.arm_tiled_drag("keeper".into(), at));
-                    let Some(Drag::Tiled(capture)) = ws.drag.take() else { panic!("expected tiled capture") };
+                    let Some(Drag::Tiled(capture)) = ws.surface.drag.take() else { panic!("expected tiled capture") };
                     let target = if cross_tab {
                         Target::Tab { window: "spare".into() }
                     } else {

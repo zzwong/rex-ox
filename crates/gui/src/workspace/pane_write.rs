@@ -202,25 +202,25 @@ impl Workspace {
     }
 
     pub fn reset_cursor_blink_at(&mut self, now: Instant) {
-        self.cursor_blink_at = now;
-        self.cursor_blink_gen = self.cursor_blink_gen.wrapping_add(1);
-        self.cursor_blink_armed = None;
+        self.surface.cursor_blink_at = now;
+        self.surface.cursor_blink_gen = self.surface.cursor_blink_gen.wrapping_add(1);
+        self.surface.cursor_blink_armed = None;
     }
 
     pub(crate) fn clear_scroll_overlays(&mut self, block: &str) -> bool {
         let shine = self.shine.as_ref().is_some_and(|s| s.block == block);
-        let flash = self.opened_link.as_ref().is_some_and(|h| h.block == block);
+        let flash = self.surface.opened_link.as_ref().is_some_and(|h| h.block == block);
         if shine {
             self.shine = None;
         }
         if flash {
-            self.opened_link = None;
+            self.surface.opened_link = None;
         }
         shine || flash
     }
 
     pub(crate) fn reset_pane_scroll(&mut self, block: &str) {
-        self.scroll_rows.remove(block);
+        self.surface.scroll_rows.remove(block);
         self.clear_scroll_overlays(block);
         if let Some(t) = self.terms.get_mut(block) {
             t.clear_fraction();
@@ -228,9 +228,9 @@ impl Workspace {
     }
 
     pub(crate) fn reset_scrolling(&mut self) {
-        self.scroll_rows.clear();
+        self.surface.scroll_rows.clear();
         self.shine = None;
-        self.opened_link = None;
+        self.surface.opened_link = None;
         for t in self.terms.values_mut() {
             t.clear_fraction();
         }
@@ -238,8 +238,8 @@ impl Workspace {
 
     /// Typing returns the pane to its live screen, not its copy-mode entry view.
     pub(super) fn prepare_terminal_input(&mut self, block: &str, cx: &mut Context<Self>) {
-        if self.copy.as_ref().is_some_and(|copy| copy.block == block) {
-            self.copy = None;
+        if self.surface.copy.as_ref().is_some_and(|copy| copy.block == block) {
+            self.surface.copy = None;
             self.cancel_copy_find(block, cx);
             cx.notify();
         }

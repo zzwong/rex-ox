@@ -27,7 +27,7 @@ impl Workspace {
             maximized: window.is_maximized(),
             viewport: window.viewport_size(),
         }
-        .replace(&mut self.window_resize_sample)
+        .replace(&mut self.surface.window_resize_sample)
     }
 
     /// Returns whether this pane should use confirmed geometry instead of the preview in this layout.
@@ -229,13 +229,13 @@ mod tests {
                             for (block, grid) in blocks.into_iter().zip(old) {
                                 ws.terms.insert(block.into(), terminal(grid, true));
                             }
-                            let divider = &ws.placement.dividers[0];
+                            let divider = &ws.surface.placement.dividers[0];
                             for (target, grab, geometry) in [
                                 // A preview that collapses the right pane must not hide it from confirmed sizing.
                                 (divider.target(), divider.bounds.center(), Geometry::Ratio(1.0)),
                                 (
                                     Target::Layer("card".into()),
-                                    ws.placement.floats[0].bounds.center(),
+                                    ws.surface.placement.floats[0].bounds.center(),
                                     Geometry::BoundsFractions([0.1, 0.1, 0.6, 0.55]),
                                 ),
                             ] {
@@ -246,7 +246,7 @@ mod tests {
                         .unwrap();
                     draw(cx);
                     let ws = workspace.read(cx).unwrap();
-                    assert!(ws.placement.bounds_of("right").is_none());
+                    assert!(ws.surface.placement.bounds_of("right").is_none());
                     for (block, old) in blocks.into_iter().zip(old) {
                         assert_eq!(ws.settling.contains_key(block), block != "right", "only drawn panes queue timers");
                         assert_eq!(ws.terms[block].requested, Some(old));
@@ -257,8 +257,8 @@ mod tests {
                     draw(cx);
                     workspace
                         .update(cx, |ws, window, _| {
-                            let confirmed = place_window(&view["windows"][0], ws.stage_area, ws.gap());
-                            let metrics = ws.metrics.as_ref().unwrap();
+                            let confirmed = place_window(&view["windows"][0], ws.surface.stage_area, ws.gap());
+                            let metrics = ws.surface.metrics.as_ref().unwrap();
                             let grid_for = |placement: &Placement, block: &str| {
                                 let rect = placement.bounds_of(block).unwrap();
                                 metrics.grid_for(
@@ -267,12 +267,16 @@ mod tests {
                                 )
                             };
                             assert_eq!(ws.geometry_previews().len(), 2);
-                            assert!(ws.placement.bounds_of("right").is_none());
+                            assert!(ws.surface.placement.bounds_of("right").is_none());
                             let grids = blocks.map(|block| {
                                 let grid = grid_for(&confirmed, block);
                                 assert!(grid.0 > 0 && grid.1 > 0);
                                 if block != "right" {
-                                    assert_ne!(grid, grid_for(&ws.placement, block), "{block} still draws its preview");
+                                    assert_ne!(
+                                        grid,
+                                        grid_for(&ws.surface.placement, block),
+                                        "{block} still draws its preview"
+                                    );
                                 }
                                 assert_eq!(
                                     ws.terms[block].requested,
@@ -391,12 +395,12 @@ mod tests {
                     workspace
                         .update(cx, |ws, window, _| {
                             assert!(ws.geometry_previews().is_empty());
-                            let metrics = ws.metrics.as_ref().unwrap();
+                            let metrics = ws.surface.metrics.as_ref().unwrap();
                             let grids = blocks.map(|block| {
-                                let rect = ws.placement.bounds_of(block).unwrap();
+                                let rect = ws.surface.placement.bounds_of(block).unwrap();
                                 let grid = metrics.grid_for(
                                     rect,
-                                    header::pane_inset(&ws.placement, block, rect, ws.settings.pane_headers),
+                                    header::pane_inset(&ws.surface.placement, block, rect, ws.settings.pane_headers),
                                 );
                                 assert_ne!(grid, (22, 10));
                                 assert_eq!(ws.terms[block].requested, Some(grid));
@@ -498,7 +502,7 @@ mod tests {
                     draw(cx);
                     let ws = workspace.read(cx).unwrap();
                     assert!(ws.font_moving);
-                    assert_ne!(ws.metrics.as_ref().unwrap().size, px(target));
+                    assert_ne!(ws.surface.metrics.as_ref().unwrap().size, px(target));
                     assert_eq!(ws.terms["pane"].requested, Some(old), "do not send an interpolated grid immediately");
                     ws.settling["pane"].0
                 });
@@ -512,7 +516,7 @@ mod tests {
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
                             *since = cx.background_executor().now() - RESIZE_SETTLE;
-                            let metrics = ws.metrics.as_ref().unwrap();
+                            let metrics = ws.surface.metrics.as_ref().unwrap();
                             assert_eq!(metrics.size, px(target));
                             let scale = window.scale_factor();
                             let cell = (
@@ -599,7 +603,7 @@ mod tests {
                             let (grid, since) = ws.settling.get_mut("pane").unwrap();
                             assert_ne!(*grid, intermediate);
                             *since = cx.background_executor().now() - RESIZE_SETTLE;
-                            let metrics = ws.metrics.as_ref().unwrap();
+                            let metrics = ws.surface.metrics.as_ref().unwrap();
                             let scale = window.scale_factor();
                             let cell = (
                                 (metrics.cell_w.as_f32() * scale).round() as u32,
@@ -653,8 +657,8 @@ mod tests {
                     let mut unrequested = terminal((42, 18), true);
                     unrequested.requested = None;
                     ws.terms.insert("unrequested".into(), unrequested);
-                    ws.window_resize_sample = Some(sample(true, false, 1280., 800.));
-                    let discrete = sample(false, false, 1000., 640.).replace(&mut ws.window_resize_sample);
+                    ws.surface.window_resize_sample = Some(sample(true, false, 1280., 800.));
+                    let discrete = sample(false, false, 1000., 640.).replace(&mut ws.surface.window_resize_sample);
                     assert!(discrete);
                     for (block, _, grid) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));
@@ -687,7 +691,7 @@ mod tests {
             workspace
                 .update(cx, |ws, _, cx| {
                     // A pending debounce timer only causes another layout.
-                    let discrete = sample(false, false, 1000., 640.).replace(&mut ws.window_resize_sample);
+                    let discrete = sample(false, false, 1000., 640.).replace(&mut ws.surface.window_resize_sample);
                     assert!(!discrete);
                     for (block, _, (cols, rows)) in changed {
                         ws.want_size(block, cols, rows, cell, false, cx);
@@ -705,7 +709,7 @@ mod tests {
             assert!(!ctl.is_up());
             workspace
                 .update(cx, |ws, _, cx| {
-                    let discrete = sample(true, false, 1280., 800.).replace(&mut ws.window_resize_sample);
+                    let discrete = sample(true, false, 1280., 800.).replace(&mut ws.surface.window_resize_sample);
                     assert!(discrete);
                     for (block, grid, requested) in changed {
                         assert!(ws.want_confirmed_stage_size(block, grid, cell, cx));

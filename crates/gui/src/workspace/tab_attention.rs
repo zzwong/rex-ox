@@ -266,7 +266,7 @@ impl Workspace {
 
     pub(crate) fn front_tab_counts_as_seen(&self) -> bool {
         // A notification can raise the window while it still shows another host.
-        self.window_active
+        self.surface.window_active
             && !self
                 .switches
                 .host

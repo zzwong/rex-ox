@@ -13,11 +13,11 @@ impl Workspace {
     /// Picks up the control the pointer is on and starts its tooltip's rest,
     /// or lets a tooltip go when the pointer or the control has gone.
     pub(super) fn sync_hover_tip(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.find.as_ref().is_none_or(|find| find.total == 0) {
+        if self.surface.find.as_ref().is_none_or(|find| find.total == 0) {
             crate::tooltip::forget("find-up");
             crate::tooltip::forget("find-down");
         }
-        if self.drag.is_some() || self.tab_reorder.carrying() || self.host_filter_menu {
+        if self.surface.drag.is_some() || self.tab_reorder.carrying() || self.host_filter_menu {
             self.hover_tip = None;
             self.tip_dismissed = None;
             return;

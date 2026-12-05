@@ -544,10 +544,10 @@ fn chrome_release_samples_the_endpoint_and_only_the_matching_revision_hands_back
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
             let ws = workspace.read(cx).unwrap();
-            let divider = &ws.placement.dividers[0];
+            let divider = &ws.surface.placement.dividers[0];
             let grab = divider.bounds.center();
             let release = point(grab.x + px(60.0), px(0.0));
-            assert!(!ws.stage_area.contains(&release));
+            assert!(!ws.surface.stage_area.contains(&release));
             let expected = divider.ratio_at(release.x.as_f32(), ws.gap(), 0.0);
             let down = || {
                 PlatformInput::MouseDown(MouseDownEvent {
@@ -585,12 +585,12 @@ fn chrome_release_samples_the_endpoint_and_only_the_matching_revision_hands_back
             assert!(rx.try_recv().is_err());
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
             let ws = workspace.read(cx).unwrap();
-            assert!(ws.pane_motion["left"].settled());
+            assert!(ws.surface.pane_motion["left"].settled());
             let edge = ws.painted_bounds("left").unwrap().right() + px(ws.gap() / 2.0);
             assert!((edge - release.x).abs() <= px(1.0));
             workspace
                 .update(cx, |ws, _, _| {
-                    assert!(ws.drag.is_none());
+                    assert!(ws.surface.drag.is_none());
                     assert!(ws.geometry_previews()[&update.target].released);
                     ws.on_drag_resize_result(CONTROL_ID - 1, update.clone(), Ok(1), None);
                     assert!(ws.geometry_previews()[&update.target].submission.as_ref().unwrap().revision.is_none());
@@ -663,16 +663,16 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
                     crate::workspace::tests::bootstrap_test_display(ws, SESSION, generation);
                     crate::workspace::tests::bootstrap_test_control(ws, ctl, generation);
                     ws.ordered_tx = Some(tx.clone());
-                    ws.stage_area = Bounds { origin: point(px(0.), px(0.)), size: size(px(1000.), px(700.)) };
-                    ws.stage_window = Some("w".into());
+                    ws.surface.stage_area = Bounds { origin: point(px(0.), px(0.)), size: size(px(1000.), px(700.)) };
+                    ws.surface.stage_window = Some("w".into());
                     ws.note_stage_frame(window);
                     ws.on_view(view(1, "w", "w", 0.1));
                     let begin_split = |ws: &mut crate::workspace::Workspace| {
                         let w = ws.snapshot().active_window().unwrap().raw();
-                        let mut placed = crate::split::place_window(w, ws.stage_area, ws.gap());
+                        let mut placed = crate::split::place_window(w, ws.surface.stage_area, ws.gap());
                         let divider = placed.dividers.pop().unwrap();
                         let capture = ws.geometry_capture(divider.target(), divider.bounds.center(), cx).unwrap();
-                        ws.drag = Some(crate::workspace::Drag::Divider {
+                        ws.surface.drag = Some(crate::workspace::Drag::Divider {
                             divider,
                             gap: ws.gap(),
                             minimum: 60.0,
@@ -681,19 +681,19 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
                         capture
                     };
                     let capture = begin_split(ws);
-                    let Some(crate::workspace::Drag::Divider { divider, .. }) = &ws.drag else {
+                    let Some(crate::workspace::Drag::Divider { divider, .. }) = &ws.surface.drag else {
                         panic!("expected a divider capture");
                     };
                     let stale_hit = divider.clone();
                     assert!(ws.update_geometry_preview(&capture, Some(Geometry::Ratio(0.6)), false));
                     ws.on_view(view(2, "w", "w", 0.25));
-                    assert!(ws.drag.is_none(), "the float moved the captured split's parent");
+                    assert!(ws.surface.drag.is_none(), "the float moved the captured split's parent");
                     assert!(ws.current_divider(&stale_hit, &stale_hit.target()).is_none());
                     assert_eq!(tx.pending(), 0);
                     assert!(ws.geometry_previews().is_empty());
 
                     let capture = begin_split(ws);
-                    ws.drag = None;
+                    ws.surface.drag = None;
                     assert!(ws.update_geometry_preview(&capture, Some(Geometry::Ratio(0.7)), true));
                     ws.on_view(view(3, "other", "w", 0.25));
                     assert!(ws.geometry_previews().is_empty());
@@ -701,7 +701,7 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
                     ws.on_view(view(4, "other", "other", 0.25));
                     assert_eq!(tx.pending(), 0, "an unsent resize must not cross with its border blocks");
 
-                    ws.stage_window = Some("other".into());
+                    ws.surface.stage_window = Some("other".into());
                     let capture = begin_split(ws);
                     assert!(ws.update_geometry_preview(&capture, Some(Geometry::Ratio(0.6)), false));
                     let float = ws.geometry_capture(Target::Layer("float".into()), capture.grab, cx).unwrap();
@@ -709,7 +709,7 @@ fn pending_resizes_follow_the_captured_window_and_cancel_if_its_target_moves() {
                     assert!(ws.update_geometry_preview(&float, Some(bounds), true));
                     tx.send(ordinary("session.view", json!({"session_id": SESSION}))).unwrap();
                     ws.command_in(crate::workspace::Command::CloseWindow, window, cx);
-                    assert!(ws.drag.is_none());
+                    assert!(ws.surface.drag.is_none());
                     assert!(matches!(rx.try_recv().unwrap(), Ordered::DragResize(update) if update.geometry == bounds));
                     assert!(matches!(rx.try_recv().unwrap(), Ordered::Call(method, _) if method == "session.view"));
                     assert!(rx.try_recv().is_err());
@@ -805,8 +805,8 @@ pub(in crate::workspace) fn motion(position: Point<Pixels>, pressed_button: Opti
 fn resize_cancels_before_the_next_layout_or_release() {
     with_divider("resize_cancels_before_the_next_layout_or_release", |ws, cx, _, _, mut rx| {
         let state = ws.read(cx).unwrap();
-        let grab = state.placement.dividers[0].bounds.center();
-        let area = state.stage_area;
+        let grab = state.surface.placement.dividers[0].bounds.center();
+        let area = state.surface.stage_area;
         let at = point(grab.x + px(25.), grab.y);
         input(ws, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
         assert_eq!(ws.read(cx).unwrap().ordered_tx.as_ref().unwrap().pending(), 1);
@@ -818,8 +818,8 @@ fn resize_cancels_before_the_next_layout_or_release() {
             assert_eq!(window.viewport_size(), size);
         })
         .unwrap();
-        assert_eq!(ws.read(cx).unwrap().stage_area, area, "there was no intervening layout");
-        assert!(ws.read(cx).unwrap().drag.is_none());
+        assert_eq!(ws.read(cx).unwrap().surface.stage_area, area, "there was no intervening layout");
+        assert!(ws.read(cx).unwrap().surface.drag.is_none());
         input(ws, cx, [up(at)]);
         assert!(rx.try_recv().is_err());
     });
@@ -828,7 +828,7 @@ fn resize_cancels_before_the_next_layout_or_release() {
 #[test]
 fn stale_hitboxes_cannot_start_a_drag_until_the_resized_stage_is_laid_out() {
     with_divider("stale_hitboxes_cannot_start_a_drag_until_the_resized_stage_is_laid_out", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         cx.update_window(ws.into(), |_, window, cx| {
             let mut size = window.viewport_size();
             size.width += px(100.);
@@ -839,7 +839,7 @@ fn stale_hitboxes_cannot_start_a_drag_until_the_resized_stage_is_laid_out() {
         input(ws, cx, [down(grab), up(point(grab.x + px(25.), grab.y))]);
         assert!(rx.try_recv().is_err(), "the stale divider must not submit a resize");
         draw(ws, cx);
-        let new_grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let new_grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         assert_ne!(new_grab, grab);
         input(ws, cx, [down(new_grab), up(point(new_grab.x + px(25.), new_grab.y))]);
         assert!(matches!(rx.try_recv(), Ok(Ordered::DragResize(_))));
@@ -849,7 +849,7 @@ fn stale_hitboxes_cannot_start_a_drag_until_the_resized_stage_is_laid_out() {
 #[test]
 fn a_bounds_callback_without_a_changed_frame_preserves_the_drag() {
     with_divider("a_bounds_callback_without_a_changed_frame_preserves_the_drag", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab)]);
         cx.update_window(ws.into(), |_, window, cx| window.bounds_changed(cx)).unwrap();
         input(ws, cx, [up(point(grab.x + px(25.), grab.y))]);
@@ -862,13 +862,13 @@ fn releasing_right_during_a_left_drag_does_not_cancel_unpressed_wayland_motion()
     with_divider(
         "releasing_right_during_a_left_drag_does_not_cancel_unpressed_wayland_motion",
         |ws, cx, _, _, mut rx| {
-            let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+            let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
             let PlatformInput::MouseDown(right_down) = down(grab) else { unreachable!() };
             let PlatformInput::MouseUp(right_up) = up(grab) else { unreachable!() };
             let at = point(grab.x + px(25.), grab.y);
             let release = point(grab.x + px(40.), grab.y);
             let state = ws.read(cx).unwrap();
-            let expected = state.placement.dividers[0].ratio_at(release.x.as_f32(), state.gap(), 0.0);
+            let expected = state.surface.placement.dividers[0].ratio_at(release.x.as_f32(), state.gap(), 0.0);
             input(
                 ws,
                 cx,
@@ -879,7 +879,7 @@ fn releasing_right_during_a_left_drag_does_not_cancel_unpressed_wayland_motion()
                     motion(at, None),
                 ],
             );
-            assert!(ws.read(cx).unwrap().drag.is_some());
+            assert!(ws.read(cx).unwrap().surface.drag.is_some());
             assert!(matches!(rx.try_recv(), Ok(Ordered::DragResize(_))), "movement should still resize");
             input(ws, cx, [up(release)]);
             assert!(
@@ -894,7 +894,7 @@ fn a_keyboard_grow_starts_at_the_released_drag_position() {
     use crate::workspace::Command;
 
     with_divider("a_keyboard_grow_starts_at_the_released_drag_position", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), up(point(grab.x + px(100.), grab.y))]);
         ws.update(cx, |ws, window, cx| ws.command_in(Command::ResizePane("right", 2.), window, cx)).unwrap();
         let Ordered::DragResize(drag) = rx.try_recv().unwrap() else { panic!("expected the drag endpoint") };
@@ -909,17 +909,17 @@ fn a_keyboard_grow_starts_at_the_released_drag_position() {
 #[test]
 fn app_shutdown_cancels_the_capture_while_the_workspace_is_still_alive() {
     with_divider("app_shutdown_cancels_the_capture_while_the_workspace_is_still_alive", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), motion(point(grab.x + px(25.), grab.y), Some(MouseButton::Left))]);
         let entity = ws
             .update(cx, |ws, _, cx| {
-                assert!(ws.drag.is_some());
+                assert!(ws.surface.drag.is_some());
                 assert_eq!(ws.ordered_tx.as_ref().unwrap().pending(), 1);
                 cx.entity()
             })
             .unwrap();
         cx.shutdown();
-        assert!(entity.read(cx).drag.is_none());
+        assert!(entity.read(cx).surface.drag.is_none());
         assert!(rx.try_recv().is_err());
     });
 }
@@ -929,13 +929,13 @@ fn an_unpressed_move_cancels_an_unfinished_drag_without_sending_the_endpoint() {
     with_divider(
         "an_unpressed_move_cancels_an_unfinished_drag_without_sending_the_endpoint",
         |ws, cx, _, _, mut rx| {
-            let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+            let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
             let at = point(grab.x + px(25.), grab.y);
             input(ws, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
             assert_eq!(ws.read(cx).unwrap().ordered_tx.as_ref().unwrap().pending(), 1);
             input(ws, cx, [motion(point(at.x + px(5.), at.y), None)]);
             let state = ws.read(cx).unwrap();
-            assert!(state.drag.is_none());
+            assert!(state.surface.drag.is_none());
             assert!(state.geometry_previews().is_empty());
             input(ws, cx, [up(at)]);
             assert!(rx.try_recv().is_err());
@@ -946,7 +946,7 @@ fn an_unpressed_move_cancels_an_unfinished_drag_without_sending_the_endpoint() {
 #[test]
 fn moved_release_can_restore_the_old_ratio_after_a_remote_view_changes_it() {
     with_divider("moved_release_can_restore_the_old_ratio_after_a_remote_view_changes_it", |ws, cx, _, _, mut rx| {
-        let bounds = ws.read(cx).unwrap().placement.dividers[0].bounds;
+        let bounds = ws.read(cx).unwrap().surface.placement.dividers[0].bounds;
         let at = bounds.center();
         let grab = point(at.x - px(1.), at.y);
         input(ws, cx, [down(grab)]);
@@ -964,7 +964,7 @@ fn moved_release_can_restore_the_old_ratio_after_a_remote_view_changes_it() {
 #[test]
 fn removing_the_window_directly_cancels_the_unfinished_capture() {
     with_divider("removing_the_window_directly_cancels_the_unfinished_capture", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), motion(point(grab.x + px(25.), grab.y), Some(MouseButton::Left))]);
         assert_eq!(ws.read(cx).unwrap().ordered_tx.as_ref().unwrap().pending(), 1);
         cx.update_window(ws.into(), |_, w, cx| {
@@ -982,7 +982,7 @@ fn an_unanswered_cancelled_drag_reads_the_view_without_removing_a_new_preview() 
     with_divider(
         "an_unanswered_cancelled_drag_reads_the_view_without_removing_a_new_preview",
         |ws, cx, rt, mut peer, mut rx| {
-            let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+            let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
             let at = point(grab.x + px(25.), grab.y);
             input(ws, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
             let Ordered::DragResize(update) = rx.try_recv().unwrap() else { panic!("expected the in-flight resize") };
@@ -1020,11 +1020,11 @@ fn an_unanswered_cancelled_drag_reads_the_view_without_removing_a_new_preview() 
 fn chrome_release_clears_header_hover_without_waiting_for_motion() {
     use crate::header::HeaderBtn;
     with_divider("chrome_release_clears_header_hover_without_waiting_for_motion", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab)]);
-        ws.update(cx, |ws, _, _| ws.hovered_btn = Some(("left".into(), HeaderBtn::Close))).unwrap();
+        ws.update(cx, |ws, _, _| ws.surface.hovered_btn = Some(("left".into(), HeaderBtn::Close))).unwrap();
         input(ws, cx, [up(point(grab.x + px(25.), px(0.)))]);
-        assert!(ws.read(cx).unwrap().hovered_btn.is_none());
+        assert!(ws.read(cx).unwrap().surface.hovered_btn.is_none());
         assert!(matches!(rx.try_recv(), Ok(Ordered::DragResize(_))));
         assert!(rx.try_recv().is_err(), "release must not act on the header button");
     });
@@ -1033,11 +1033,11 @@ fn chrome_release_clears_header_hover_without_waiting_for_motion() {
 #[test]
 fn confirmation_view_marks_the_new_front_tab_seen() {
     with_divider("confirmation_view_marks_the_new_front_tab_seen", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), up(point(grab.x + px(25.), grab.y))]);
         let Ordered::DragResize(update) = rx.try_recv().unwrap() else { panic!("expected a final resize") };
         ws.update(cx, |ws, _, cx| {
-            ws.window_active = true;
+            ws.surface.window_active = true;
             assert!(ws.front_tab_counts_as_seen());
             ws.mark_unread(Some("w".into()));
             ws.mark_unread(Some("other".into()));
@@ -1057,11 +1057,11 @@ fn confirmation_view_marks_the_new_front_tab_seen() {
 #[test]
 fn a_confirmation_updates_the_view_under_a_newer_drag_preview() {
     with_divider("a_confirmation_updates_the_view_under_a_newer_drag_preview", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), up(point(grab.x + px(25.), grab.y))]);
         let Ordered::DragResize(old) = rx.try_recv().unwrap() else { panic!("expected a final resize") };
         draw(ws, cx);
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), motion(point(grab.x + px(25.), grab.y), Some(MouseButton::Left))]);
         let Ordered::DragResize(fresh) = rx.try_recv().unwrap() else { panic!("expected a fresh sample") };
         let Geometry::Ratio(confirmed) = old.geometry else { unreachable!() };
@@ -1078,18 +1078,22 @@ fn a_confirmation_updates_the_view_under_a_newer_drag_preview() {
         let state = ws.read(cx).unwrap();
         assert!(state.geometry_previews().is_empty());
         assert_eq!(state.view_floor(), 2);
-        assert_eq!(state.placement.dividers[0].bounds.center(), grab, "cancellation reveals the confirmed edge");
+        assert_eq!(
+            state.surface.placement.dividers[0].bounds.center(),
+            grab,
+            "cancellation reveals the confirmed edge"
+        );
     });
 }
 
 #[test]
 fn releasing_then_regrabbing_and_cancelling_sends_neither_queued_position() {
     with_divider("releasing_then_regrabbing_and_cancelling_sends_neither_queued_position", |ws, cx, _, _, mut rx| {
-        let grab = ws.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = ws.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         input(ws, cx, [down(grab), up(point(grab.x + px(25.), grab.y))]);
         draw(ws, cx);
         let state = ws.read(cx).unwrap();
-        let second_grab = state.placement.dividers[0].bounds.center();
+        let second_grab = state.surface.placement.dividers[0].bounds.center();
         let tx = state.ordered_tx.clone().unwrap();
         assert_eq!(tx.pending(), 1);
         let next = point(second_grab.x + px(25.), second_grab.y);

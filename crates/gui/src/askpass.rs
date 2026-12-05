@@ -193,7 +193,7 @@ impl Workspace {
             let _ = reply.send(answer);
         }
         if ask.focus.contains_focused(window, cx) || ask.input.read(cx).focus_handle(cx).is_focused(window) {
-            ask.prior_focus.as_ref().unwrap_or(&self.focus).focus(window, cx);
+            ask.prior_focus.as_ref().unwrap_or(&self.surface.focus).focus(window, cx);
         }
         cx.notify();
     }

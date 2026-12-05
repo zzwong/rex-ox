@@ -519,7 +519,7 @@ impl Workspace {
 
     /// Space above `block`'s grid when it's drawn at `r`.
     pub fn pane_inset(&self, block: &str, r: Bounds<Pixels>) -> f32 {
-        pane_inset(&self.placement, block, r, self.settings.pane_headers)
+        pane_inset(&self.surface.placement, block, r, self.settings.pane_headers)
     }
 
     /// Whether the tiled `block`'s bar should be up now.
@@ -527,9 +527,9 @@ impl Workspace {
         if self.resume_card_for(block) {
             return true;
         }
-        let pressing = matches!(&self.drag, Some(Drag::HeaderButton { key, .. }) if key == block);
-        let revealed = self.header_reveal.as_ref().is_some_and(|(b, at)| b == block && at.elapsed() < REVEAL);
-        let hovered = self.header_hover.as_deref() == Some(block);
+        let pressing = matches!(&self.surface.drag, Some(Drag::HeaderButton { key, .. }) if key == block);
+        let revealed = self.surface.header_reveal.as_ref().is_some_and(|(b, at)| b == block && at.elapsed() < REVEAL);
+        let hovered = self.surface.header_hover.as_deref() == Some(block);
         match self.settings.pane_headers {
             HeaderMode::Always => true,
             HeaderMode::Hover => hovered || pressing || revealed,
@@ -540,26 +540,32 @@ impl Workspace {
     /// A revealed bar stays while the pointer rests on it, past its time,
     /// until `expire_reveal` lets it go.
     fn header_reveal_held(&self, block: &str) -> bool {
-        self.header_reveal.as_ref().is_some_and(|(b, _)| b == block)
+        self.surface.header_reveal.as_ref().is_some_and(|(b, _)| b == block)
     }
 
     /// Whether `block`'s bar is up, or on its way up, for hit testing.
     pub fn header_live(&self, block: &str) -> bool {
         self.settings.pane_headers == HeaderMode::Always
-            || self.header_shown.get(block).is_some_and(|s| s.target() > 0.5)
+            || self.surface.header_shown.get(block).is_some_and(|s| s.target() > 0.5)
     }
 
     pub(crate) fn painted_tiled_bar(&self, block: &str, r: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let shown = if self.settings.pane_headers == HeaderMode::Always {
             1.0
         } else {
-            self.header_shown.get(block)?.value().clamp(0.0, 1.0)
+            self.surface.header_shown.get(block)?.value().clamp(0.0, 1.0)
         };
         sliding_bar(r, shown)
     }
 
     fn header_surface_at(&self, p: Point<Pixels>) -> Option<(Surface<'_>, Bounds<Pixels>)> {
-        surface_at(&self.placement, &self.painted, p, &self.float_shelf, self.tiled_drop_presentation.raised())
+        surface_at(
+            &self.surface.placement,
+            &self.surface.painted,
+            p,
+            &self.surface.float_shelf,
+            self.surface.tiled_drop_presentation.raised(),
+        )
     }
 
     pub(crate) fn hovered_pane_header(&self, pointer: Option<Point<Pixels>>) -> Option<&str> {
@@ -640,9 +646,9 @@ impl Workspace {
     /// Tracks the pointer for bars shown on hover and for button highlights.
     /// Returns whether anything changed.
     pub fn header_pointer(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) -> bool {
-        let unoccluded = |p: &Point<Pixels>| !self.float_shelf.occludes_point(*p);
+        let unoccluded = |p: &Point<Pixels>| !self.surface.float_shelf.occludes_point(*p);
         let at = p.filter(unoccluded);
-        let previous = self.pointer.filter(unoccluded);
+        let previous = self.surface.pointer.filter(unoccluded);
         let surface = at.and_then(|p| self.header_surface_at(p).map(|(s, r)| (s, r, p)));
         let old = self.hovered_pane_header(previous);
         let mut changed = surface.map(|(s, _, _)| s.key()) != old;
@@ -653,7 +659,7 @@ impl Workspace {
             changed |= hb.contains(&p) != previous.is_some_and(|p| hb.contains(&p));
         }
         let btn = surface.and_then(|(s, r, p)| self.button_on(s, r, p)).map(|h| (h.key, h.btn));
-        self.pointer = p;
+        self.surface.pointer = p;
         changed |= self.refresh_header_hover(at);
         self.update_hovered_button(btn, cx) || changed
     }
@@ -665,20 +671,20 @@ impl Workspace {
             (p.y < r.origin.y + px(reach)).then(|| block.to_owned())
         });
         let mut changed = self.expire_reveal();
-        if zone != self.header_hover {
-            self.header_hover = zone;
+        if zone != self.surface.header_hover {
+            self.surface.header_hover = zone;
             changed = true;
         }
         changed
     }
 
     pub fn update_hovered_button(&mut self, btn: Option<(String, HeaderBtn)>, cx: &mut Context<Self>) -> bool {
-        if btn == self.hovered_btn {
+        if btn == self.surface.hovered_btn {
             return false;
         }
-        self.hovered_btn = btn;
-        self.btn_hover_at = Instant::now();
-        if self.hovered_btn.is_some() {
+        self.surface.hovered_btn = btn;
+        self.surface.btn_hover_at = Instant::now();
+        if self.surface.hovered_btn.is_some() {
             // The tooltip comes up after a rest, which nothing else redraws for.
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::tooltip::DELAY).await;
@@ -693,10 +699,10 @@ impl Workspace {
     /// shown on hover.
     pub fn reveal_header(&mut self, cx: &mut Context<Self>) {
         let Some(block) = self.target_block() else { return };
-        if self.settings.pane_headers == HeaderMode::Always || self.placement.float_of(&block).is_some() {
+        if self.settings.pane_headers == HeaderMode::Always || self.surface.placement.float_of(&block).is_some() {
             return;
         }
-        self.header_reveal = Some((block, Instant::now()));
+        self.surface.header_reveal = Some((block, Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REVEAL).await;
             let _ = this.update(cx, |ws, cx| {
@@ -711,19 +717,19 @@ impl Workspace {
     /// Lets a revealed bar go once its time is up and the pointer has left
     /// it. Returns whether it went.
     fn expire_reveal(&mut self) -> bool {
-        let done = self
-            .header_reveal
-            .as_ref()
-            .is_some_and(|(b, at)| at.elapsed() >= REVEAL && self.header_hover.as_deref() != Some(b.as_str()));
+        let done =
+            self.surface.header_reveal.as_ref().is_some_and(|(b, at)| {
+                at.elapsed() >= REVEAL && self.surface.header_hover.as_deref() != Some(b.as_str())
+            });
         if done {
-            self.header_reveal = None;
+            self.surface.header_reveal = None;
         }
         done
     }
 
     /// How far each button's hover has faded in.
     fn btn_hover(&mut self, key: &str, btn: HeaderBtn, enabled: bool, now: Instant, moving: &mut bool) -> f32 {
-        let hovered = enabled && self.hovered_btn.as_ref().is_some_and(|(k, b)| k == key && *b == btn);
+        let hovered = enabled && self.surface.hovered_btn.as_ref().is_some_and(|(k, b)| k == key && *b == btn);
         let id = format!("hdr:{key}:{btn:?}");
         let s = self.hovers.entry(id).or_insert_with(|| Spring::new(0.0, Feel::Quick));
         s.set(if hovered { 1.0 } else { 0.0 });
@@ -733,8 +739,8 @@ impl Workspace {
     }
 
     fn pressed(&self, key: &str, btn: HeaderBtn) -> bool {
-        matches!(&self.drag, Some(Drag::HeaderButton { key: k, btn: b, .. }) if k == key && *b == btn)
-            && self.hovered_btn.as_ref().is_some_and(|(k, b)| k == key && *b == btn)
+        matches!(&self.surface.drag, Some(Drag::HeaderButton { key: k, btn: b, .. }) if k == key && *b == btn)
+            && self.surface.hovered_btn.as_ref().is_some_and(|(k, b)| k == key && *b == btn)
     }
 
     /// The tiled pane at the top of the sidebar's side of the window: the
@@ -753,8 +759,8 @@ impl Workspace {
             }
         };
         let mut best: Option<(String, Bounds<Pixels>)> = None;
-        for (block, r) in &self.painted {
-            if self.placement.float_of(block).is_some() {
+        for (block, r) in &self.surface.painted {
+            if self.surface.placement.float_of(block).is_some() {
                 continue;
             }
             let k = order(r);
@@ -825,7 +831,7 @@ impl Workspace {
         window: &Window,
         can_drag_tiled: impl FnOnce(&str) -> bool,
     ) -> Option<String> {
-        if self.float_shelf.covers_point(p) {
+        if self.surface.float_shelf.covers_point(p) {
             return None;
         }
         let (Surface::Tiled(block), pane) = self.header_surface_at(p)? else {
@@ -844,7 +850,7 @@ impl Workspace {
     /// Sample once before GPUI builds the tree so paint and accessibility use the same frame.
     pub(crate) fn sample_tiled_header(&mut self, block: &str, now: Instant) -> bool {
         let wanted = self.header_wanted(block);
-        let s = self.header_shown.entry(block.to_owned()).or_insert_with(|| Spring::new(0.0, Feel::Quick));
+        let s = self.surface.header_shown.entry(block.to_owned()).or_insert_with(|| Spring::new(0.0, Feel::Quick));
         s.set(if wanted { 1.0 } else { 0.0 });
         if self.settings.pane_headers == HeaderMode::Always {
             s.snap(1.0);
@@ -888,7 +894,7 @@ impl Workspace {
         cx: &mut App,
     ) {
         let reserved = self.settings.pane_headers == HeaderMode::Always;
-        let shown = if reserved { 1.0 } else { self.header_shown[block].value().clamp(0.0, 1.0) };
+        let shown = if reserved { 1.0 } else { self.surface.header_shown[block].value().clamp(0.0, 1.0) };
         let Some(hb) = self.painted_tiled_bar(block, r) else { return };
         let theme = self.theme.clone();
         if !reserved {
@@ -913,7 +919,7 @@ impl Workspace {
         ink.a *= shown;
         let icon = if can_drag_tiled
             && hovered
-            && self.pointer.is_some_and(|p| hb.contains(&p))
+            && self.surface.pointer.is_some_and(|p| hb.contains(&p))
             && let Some(bounds) = drag_handle_rect(title, title_max)
         {
             let ground = contrast_bg.map(|bg| bg.with_wash(theme.text, 0.08));
@@ -927,7 +933,8 @@ impl Workspace {
         window.with_content_mask(Some(ContentMask { bounds: r }), |window| {
             if let Some(t) = toggle {
                 crate::bounds::painted("toggle-sidebar", t, window);
-                let hovered = self.pointer.is_some_and(|p| t.contains(&p) && !self.float_shelf.occludes_point(p));
+                let hovered =
+                    self.surface.pointer.is_some_and(|p| t.contains(&p) && !self.surface.float_shelf.occludes_point(p));
                 if hovered {
                     window.paint_quad(fill(t, alpha(theme.text, 0.08 * shown)).corner_radii(px(6.0)));
                 }
@@ -1026,7 +1033,7 @@ impl Workspace {
         window.with_content_mask(Some(ContentMask { bounds: f_b }), |window| {
             paint_title(layout.title, &presentation.title, icon, ink, title_max, window, cx);
             for (btn, b) in layout.buttons {
-                if crate::bounds::enabled() && !self.float_shelf.animating(&f.layer) {
+                if crate::bounds::enabled() && !self.surface.float_shelf.animating(&f.layer) {
                     let name = match btn {
                         HeaderBtn::Minimize => Some("pane-minimize"),
                         HeaderBtn::Close => Some("pane-close"),
@@ -1063,13 +1070,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.drag.is_some() {
+        if self.surface.drag.is_some() {
             return;
         }
-        let Some((key, btn)) = self.hovered_btn.clone() else { return };
-        let Some(p) = self.pointer else { return };
+        let Some((key, btn)) = self.surface.hovered_btn.clone() else { return };
+        let Some(p) = self.surface.pointer else { return };
         let Some(hit) = self.button_at(p).filter(|h| h.key == key && h.btn == btn) else { return };
-        let rest = now.duration_since(self.btn_hover_at).as_secs_f32() - crate::tooltip::DELAY.as_secs_f32();
+        let rest = now.duration_since(self.surface.btn_hover_at).as_secs_f32() - crate::tooltip::DELAY.as_secs_f32();
         let Some(show) = crate::tooltip::show_for(rest, self.motion) else { return };
         *moving |= show < 1.0;
         let label = btn.label(self.header_allow(&hit.block).zoomed);
@@ -1111,7 +1118,7 @@ impl Workspace {
     /// then warns that the server didn't answer a close that worked. The
     /// server drops the layer once its last pane closes.
     fn close_float(&self, layer: &str, pane: &str) {
-        let mut blocks = self.placement.layer_blocks(layer);
+        let mut blocks = self.surface.placement.layer_blocks(layer);
         if blocks.is_empty() {
             blocks.push(pane.to_owned());
         }
@@ -1208,10 +1215,10 @@ mod tests {
                         ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                         ws.settings.pane_headers = HeaderMode::Always;
                         let pane = b(60.0, 54.0, 400.0, 100.0);
-                        ws.placement = Placement { panes: vec![("tile".into(), pane)], ..Placement::default() };
-                        ws.painted = ws.placement.panes.clone();
-                        ws.pointer = None;
-                        ws.header_hover = None;
+                        ws.surface.placement = Placement { panes: vec![("tile".into(), pane)], ..Placement::default() };
+                        ws.surface.painted = ws.surface.placement.panes.clone();
+                        ws.surface.pointer = None;
+                        ws.surface.header_hover = None;
                         let at = |x, y| point(px(x), px(y));
                         let hit = |ws: &Workspace, x, y| ws.tiled_drag_handle_at(at(x, y), window, |b| b == "tile");
 
@@ -1244,22 +1251,22 @@ mod tests {
 
                         ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
                         ws.settings.pane_headers = HeaderMode::Hidden;
-                        ws.header_shown.insert("tile".into(), Spring::new(0.0, Feel::Quick));
+                        ws.surface.header_shown.insert("tile".into(), Spring::new(0.0, Feel::Quick));
                         assert_eq!(hit(ws, 77.0, 68.0), None);
                         ws.settings.pane_headers = HeaderMode::Hover;
-                        ws.header_shown.get_mut("tile").unwrap().snap(0.5);
+                        ws.surface.header_shown.get_mut("tile").unwrap().snap(0.5);
                         assert_eq!(hit(ws, 77.0, 55.0).as_deref(), Some("tile"));
                         assert_eq!(hit(ws, 77.0, 51.0), None);
                         assert_eq!(hit(ws, 77.0, 74.0), None);
 
                         let float = b(65.0, 40.0, 180.0, 90.0);
-                        ws.placement.floats.push(Float {
+                        ws.surface.placement.floats.push(Float {
                             layer: "float".into(),
                             bounds: float,
                             wire_bounds: [0.0; 4],
                             blocks: vec!["a".into()],
                         });
-                        ws.painted.push(("a".into(), float));
+                        ws.surface.painted.push(("a".into(), float));
                         assert_eq!(hit(ws, 77.0, 55.0), None);
 
                         ws.toolbar.header_buttons = [Some(b(60.0, 54.0, 32.0, 28.0)), Some(b(396.0, 54.0, 64.0, 28.0))];

@@ -275,12 +275,12 @@ mod tests;
 impl Workspace {
     #[cfg(test)]
     pub(super) fn test_queue_hover(&mut self, to: &str) {
-        let Some(Drag::Tiled(capture)) = &self.drag else { panic!("no tiled drag") };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { panic!("no tiled drag") };
         let request = Focus::new(capture, None, to.to_owned());
         assert!(self.queue_tiled_focus(request.clone()));
         request.gate.submit(|| ()).unwrap();
         request.gate.answer(true);
-        let Some(Drag::Tiled(capture)) = &mut self.drag else { unreachable!() };
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { unreachable!() };
         capture.hover.pending = Some(request);
     }
 
@@ -295,9 +295,9 @@ impl Workspace {
     /// Called after paint as well as on motion: a sliding or folding strip can
     /// move a pill under a stationary pointer, or take it away again.
     pub(super) fn update_tiled_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return };
         let tab = self.hover_pill(capture);
-        let Some(Drag::Tiled(capture)) = &mut self.drag else { unreachable!() };
+        let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { unreachable!() };
         if !capture.hover.point_at(tab, Instant::now()) {
             return;
         }
@@ -308,7 +308,7 @@ impl Workspace {
     }
 
     fn fire_tiled_hover(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return };
         let Some(tab) = capture.hover.due(Instant::now()) else { return };
         if !window.is_window_active()
             || !self.tiled_capture_current(capture)
@@ -318,7 +318,7 @@ impl Workspace {
         }
         let request = Focus::new(capture, None, tab.to_owned());
         if self.queue_tiled_focus(request.clone()) {
-            let Some(Drag::Tiled(capture)) = &mut self.drag else { unreachable!() };
+            let Some(Drag::Tiled(capture)) = &mut self.surface.drag else { unreachable!() };
             capture.hover.pending = Some(request);
             capture.hover.left();
             cx.notify();
@@ -330,7 +330,7 @@ impl Workspace {
         if !self.ordered_tx.as_ref().is_some_and(|tx| tx.send(Ordered::TiledHover(request)).is_ok()) {
             return false;
         }
-        if let Some(old) = self.tiled_focus_gate.replace(gate) {
+        if let Some(old) = self.surface.tiled_focus_gate.replace(gate) {
             old.cancel();
         }
         // Back can run after the ordered switch but before its view is shown.
@@ -339,7 +339,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn tiled_hover_return(&self) -> Option<ReturnFromHover> {
-        let Some(Drag::Tiled(capture)) = &self.drag else { return None };
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else { return None };
         let origin = capture.focus_before_drag.clone()?;
         let shown = capture.hover.origin();
         let pending = capture.hover.pending_origin();
@@ -348,14 +348,14 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn cancel_tiled_navigation(&mut self) {
-        if let Some(gate) = self.tiled_focus_gate.take() {
+        if let Some(gate) = self.surface.tiled_focus_gate.take() {
             gate.cancel();
         }
         self.cancel_tiled_drag();
     }
 
     pub(crate) fn escape_tiled_drag(&mut self) -> bool {
-        let Some(Drag::Tiled(capture)) = &self.drag else {
+        let Some(Drag::Tiled(capture)) = &self.surface.drag else {
             // A navigation can retire the drag while the button is still down.
             // Escape must neither restore it nor send a key to the new pane.
             return self.tiled_pointer_captured() && !self.tiled_drag_obscured();
@@ -379,12 +379,12 @@ impl Workspace {
         if request.incarnation != self.incarnation()
             || request.session != self.shown_id()
             || !self.current_control(request.connection)
-            || !self.tiled_focus_gate.as_ref().is_some_and(|g| g.same(&request.gate))
+            || !self.surface.tiled_focus_gate.as_ref().is_some_and(|g| g.same(&request.gate))
         {
             return;
         }
-        self.tiled_focus_gate = None;
-        let dragging = matches!(&self.drag, Some(Drag::Tiled(capture))
+        self.surface.tiled_focus_gate = None;
+        let dragging = matches!(&self.surface.drag, Some(Drag::Tiled(capture))
             if capture.hover.owns(&request.gate));
         if dragging && !matches!(result, Ok(true)) {
             self.cancel_tiled_drag();

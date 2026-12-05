@@ -172,7 +172,7 @@ impl ScriptQuestions {
         // shortcut a chance before the field's action, but let panes resolve key modes first.
         let listener = cx.listener(move |ws, event: &KeystrokeEvent, window, cx| {
             if window.window_handle().window_id() == window_id
-                && !ws.focus.is_focused(window)
+                && !ws.surface.focus.is_focused(window)
                 && event.input_preference == InputPreference::KeyBindings
                 && window.root::<Workspace>().flatten().is_some_and(|root| root.entity_id() == workspace)
                 && ws.question_shortcut(event, window, cx)
@@ -273,12 +273,12 @@ impl Workspace {
             || (self.activity_sidebar && self.activity_focus.is_focused(window))
             || self.question_modal(window)
             || self.host_filter_menu
-            || self.menu.is_some()
+            || self.surface.menu.is_some()
             || self.tab_menu.as_ref().is_some_and(|menu| !menu.reveal.closing)
             || self.resume_card.is_some()
-            || self.copy.is_some()
+            || self.surface.copy.is_some()
             || self.leader.is_some()
-            || self.marked_text.is_some()
+            || self.surface.marked_text.is_some()
     }
 
     pub(crate) fn question_modal(&self, window: &Window) -> bool {

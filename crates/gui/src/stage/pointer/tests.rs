@@ -36,7 +36,7 @@ fn wheel_notches_match_vertical_rows_and_horizontal_detents() {
                 })
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             let position = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 1.5);
             let scroll = |cx: &mut gpui_kit::App, deltas: &[(f32, f32)], shift| {
                 cx.update_window(workspace.into(), |_, window, cx| {
@@ -143,9 +143,9 @@ fn local_wheel_uses_the_platforms_three_rows_per_notch() {
             workspace
                 .update(cx, |ws, _, cx| {
                     let m = preview_workspace(ws, &b"history\r\n".repeat(30));
-                    ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
+                    ws.surface.painted = vec![("b1".into(), box_at(0.0, 0.0, 220.0, 140.0))];
                     ws.update_painted_grids(&m, box_at(0.0, 0.0, 220.0, 140.0), 1.0, Instant::now());
-                    let position = ws.painted_grids["b1"].origin + point(px(17.0), px(21.0));
+                    let position = ws.surface.painted_grids["b1"].origin + point(px(17.0), px(21.0));
                     let event = |x, y| ScrollEvent {
                         position,
                         delta: ScrollDelta::Lines(point(x, y)),
@@ -197,14 +197,14 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
                     let m = preview_workspace_with_view(ws, track, view);
                     ws.settings.smooth_scrolling = false;
                     ws.terms.insert("b2".into(), mouse_term(track));
-                    ws.painted = vec![
+                    ws.surface.painted = vec![
                         ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
                         ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
                     ];
                     ws.update_painted_grids(&m, box_at(0.0, 0.0, 440.0, 140.0), 1.0, Instant::now());
                     let offset = point(px(17.0), px(21.0));
-                    let first = ws.painted_grids["b1"].origin + offset;
-                    let second = ws.painted_grids["b2"].origin + offset;
+                    let first = ws.surface.painted_grids["b1"].origin + offset;
+                    let second = ws.surface.painted_grids["b2"].origin + offset;
                     let scroll = |position, x, y| ScrollEvent {
                         position,
                         delta: ScrollDelta::Pixels(point(px(x), px(y))),
@@ -229,7 +229,7 @@ fn wheel_report_pixels_batch_diagonals_without_carry_between_panes_or_routes() {
                     ws.scroll(&scroll(first, 6.0, 15.0), cx);
                     ws.terms.get_mut("b1").unwrap().pane.feed_local(b"\x1b[?1000l\x1b[?1006l");
                     ws.scroll(&scroll(first, 0.0, 2.5), cx);
-                    assert_eq!(ws.scroll_rows["b1"].pending, 0.125);
+                    assert_eq!(ws.surface.scroll_rows["b1"].pending, 0.125);
                     assert!(ws.test_writes.borrow().is_empty());
                     ws.terms.get_mut("b1").unwrap().pane.feed_local(track);
                     ws.scroll(&scroll(first, 2.0, 5.0), cx);
@@ -571,7 +571,7 @@ fn workspace_dispatches_pixel_press_and_release_at_the_pointer() {
                 })
                 .unwrap();
             cx.update_window(workspace.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             let at = |x, y| grid.origin + point(grid.cell_w * x, grid.line_h * y);
             cx.update_window(workspace.into(), |_, window, cx| {
                 window.dispatch_event(
@@ -787,7 +787,7 @@ mod report_dispatch {
                     })
                     .unwrap();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
-                let position = at(cx.read(|app| workspace.read(app).unwrap().painted_grids["b1"]), 2.5);
+                let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
                 let plain = Modifiers::default();
                 cx.simulate_event(gpui_kit::KeyDownEvent {
                     keystroke: gpui_kit::Keystroke::parse("shift").unwrap(),
@@ -800,11 +800,11 @@ mod report_dispatch {
                 workspace
                     .update(cx, |ws, window, _| {
                         assert!(!ws.sidebar_open);
-                        assert!(ws.focus.is_focused(window));
+                        assert!(ws.surface.focus.is_focused(window));
                     })
                     .unwrap();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
-                let position = at(cx.read(|app| workspace.read(app).unwrap().painted_grids["b1"]), 2.5);
+                let position = at(cx.read(|app| workspace.read(app).unwrap().surface.painted_grids["b1"]), 2.5);
                 let viewport = |cx: &App| {
                     workspace.read(cx).unwrap().terms["b1"].pane.terminal().unwrap().scrollbar().unwrap().offset
                 };
@@ -841,7 +841,7 @@ mod report_dispatch {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let title = cx.read(|app| {
                     let ws = workspace.read(app).unwrap();
-                    let grid = ws.painted_grids["b1"];
+                    let grid = ws.surface.painted_grids["b1"];
                     let bar = crate::header::bar(ws.painted_bounds("b1").unwrap());
                     point(grid.origin.x + grid.cell_w * 8.5, bar.center().y)
                 });
@@ -852,7 +852,7 @@ mod report_dispatch {
                     let ws = workspace.read(app).unwrap();
                     assert_eq!(ws.header_at(title).as_deref(), Some("b1"));
                     assert!(ws.button_at(title).is_none());
-                    assert!(ws.painted_grids["b1"].clip.contains(&title));
+                    assert!(ws.surface.painted_grids["b1"].clip.contains(&title));
                 });
                 finger_scroll(cx, title, modifiers, TouchPhase::Started, -6.0, 0.0);
                 assert!(cx.read(|app| workspace.read(app).unwrap().sidebar_open));
@@ -892,7 +892,7 @@ mod report_dispatch {
                         let (left, right) = cx.read(|app| {
                             let ws = workspace.read(app).unwrap();
                             assert_eq!(ws.focused_block().as_deref(), Some("b1"));
-                            (at(ws.painted_grids["b1"], 2.5), at(ws.painted_grids["b2"], 2.5))
+                            (at(ws.surface.painted_grids["b1"], 2.5), at(ws.surface.painted_grids["b2"], 2.5))
                         });
                         let position = if captured {
                             cx.cx.update(|app| input(workspace, app, [down(Left, right, plain)]));
@@ -955,7 +955,7 @@ mod report_dispatch {
                 })
                 .unwrap();
             draw(workspace, cx);
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             ctrl_hover(workspace, cx, at(grid, 10.5));
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://real.example"));
 
@@ -967,7 +967,7 @@ mod report_dispatch {
                 })
                 .unwrap();
             draw(workspace, cx);
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             ctrl_hover(workspace, cx, at(grid, 10.5) + point(px(0.0), grid.line_h));
             assert_eq!(painted_site(workspace, cx), None);
         });
@@ -978,7 +978,7 @@ mod report_dispatch {
         with_hover_workspace("scroll_end_preserves_hover_selection_and_viewport", |workspace, cx| {
             workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\r\nhttps://a.invalid/x", false)).unwrap();
             draw(workspace, cx);
-            let position = at(workspace.read(cx).unwrap().painted_grids["b1"], 2.5);
+            let position = at(workspace.read(cx).unwrap().surface.painted_grids["b1"], 2.5);
             ctrl_hover(workspace, cx, position);
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
             let (selection, view) = workspace
@@ -1003,7 +1003,7 @@ mod report_dispatch {
                 let ws = workspace.read(cx).unwrap();
                 assert_eq!(ws.terms["b1"].pane.selection_text().as_deref(), Some(selection.as_str()));
                 assert_eq!(ws.terms["b1"].view_stamp(), Some(view));
-                assert!(ws.hovered_link.is_some());
+                assert!(ws.surface.hovered_link.is_some());
                 assert!(ws.test_writes.borrow().is_empty());
             }
         });
@@ -1024,7 +1024,7 @@ mod report_dispatch {
                 })
                 .unwrap();
             draw(workspace, cx);
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             let position = at(grid, 2.5);
             ctrl_hover(workspace, cx, position);
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
@@ -1049,7 +1049,7 @@ mod report_dispatch {
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
             assert!(ws.activity_sidebar && ws.sidebar_open && ws.activity_panel.is_none());
-            let position = at(ws.painted_grids["b1"], 2.5);
+            let position = at(ws.surface.painted_grids["b1"], 2.5);
             ctrl_hover(workspace, cx, position);
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.invalid"));
         });
@@ -1064,14 +1064,14 @@ mod report_dispatch {
                 })
                 .unwrap();
             draw(workspace, cx);
-            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
             let position = at(grid, 18.0);
             ctrl_hover(workspace, cx, position);
             assert_eq!(painted_site(workspace, cx).as_deref(), Some("https://a.example"));
 
             workspace
                 .update(cx, |ws, _, _| {
-                    let area = ws.stage_area;
+                    let area = ws.surface.stage_area;
                     let x = ((at(grid, 18.0).x - area.left()) / area.size.width).clamp(0.0, 1.0);
                     let mut view = ws.snapshot().raw().clone();
                     view["windows"][0]["layers"].as_array_mut().unwrap().push(json!({
@@ -1086,7 +1086,7 @@ mod report_dispatch {
                 .unwrap();
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
-            let divider = ws.placement.dividers.iter().find(|d| d.before == "f1").unwrap();
+            let divider = ws.surface.placement.dividers.iter().find(|d| d.before == "f1").unwrap();
             assert!(divider.bounds.contains(&position));
             assert_eq!(painted_site(workspace, cx), None);
         });
@@ -1097,7 +1097,7 @@ mod report_dispatch {
         with_test_workspace(module_path!(), "normal_click_releases_after_switch_to_drag_reporting", |workspace, cx| {
             workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\x1b[?1000h\x1b[?1006h", false)).unwrap();
             draw(workspace, cx);
-            let position = at(workspace.read(cx).unwrap().painted_grids["b1"], 2.5);
+            let position = at(workspace.read(cx).unwrap().surface.painted_grids["b1"], 2.5);
             let mods = Modifiers::default();
             input(workspace, cx, [down(Left, position, mods)]);
             assert_reports(workspace.read(cx).unwrap(), ["\x1b[<0;3;2M"]);
@@ -1123,7 +1123,7 @@ mod report_dispatch {
                     })
                     .unwrap();
                 draw(workspace, cx);
-                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
                 let (start, moved, later) = (at(grid, 2.5), at(grid, 4.5), at(grid, 6.5));
                 let mods = Modifiers::default();
                 for (first_up, last_up, expected) in [
@@ -1145,7 +1145,7 @@ mod report_dispatch {
                     let ws = workspace.read(cx).unwrap();
                     let [first, moved, last] = expected;
                     assert_reports(ws, ["\x1b[<0;3;2M", "\x1b[<1;3;2M", "\x1b[<32;5;2M", first, moved, last]);
-                    assert!(ws.drag.is_none());
+                    assert!(ws.surface.drag.is_none());
                 }
             },
         );
@@ -1163,7 +1163,7 @@ mod report_dispatch {
                 .unwrap();
             draw(workspace, cx);
             let ws = workspace.read(cx).unwrap();
-            let (left_grid, right_grid) = (ws.painted_grids["b1"], ws.painted_grids["b2"]);
+            let (left_grid, right_grid) = (ws.surface.painted_grids["b1"], ws.surface.painted_grids["b2"]);
             let (left, right, moved) = (at(left_grid, 2.5), at(right_grid, 2.5), at(left_grid, 4.5));
             let plain = Modifiers::default();
             let shift = Modifiers { shift: true, ..plain };
@@ -1179,7 +1179,7 @@ mod report_dispatch {
             );
             let ws = workspace.read(cx).unwrap();
             assert_eq!(ws.focused_block().as_deref(), Some("b1"));
-            assert!(matches!(&ws.drag, Some(Drag::Report { block, .. }) if block == "b1"));
+            assert!(matches!(&ws.surface.drag, Some(Drag::Report { block, .. }) if block == "b1"));
             assert!(ws.resize_preview_blocked("b1", None));
             assert!(!ws.resize_preview_blocked("b2", None));
             assert_reports(ws, ["\x1b[<0;3;2M", "\x1b[<1;20;2M", "\x1b[<2;20;2M"]);
@@ -1224,7 +1224,7 @@ mod report_dispatch {
                 workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\x1b[?1000h\x1b[?1006h", true)).unwrap();
                 draw(workspace, cx);
                 let ws = workspace.read(cx).unwrap();
-                let (left, right) = (at(ws.painted_grids["b1"], 2.5), at(ws.painted_grids["b2"], 2.5));
+                let (left, right) = (at(ws.surface.painted_grids["b1"], 2.5), at(ws.surface.painted_grids["b2"], 2.5));
                 let plain = Modifiers::default();
                 input(
                     workspace,
@@ -1242,7 +1242,7 @@ mod report_dispatch {
                     ws,
                     ["\x1b[<0;3;2M", "\x1b[<64;20;2M\x1b[<64;20;2M\x1b[<64;20;2M\x1b[<66;20;2M", "\x1b[<0;20;2m"],
                 );
-                assert!(ws.drag.is_none(), "wheel buttons do not extend the gesture");
+                assert!(ws.surface.drag.is_none(), "wheel buttons do not extend the gesture");
                 input(workspace, cx, [scroll(right, 3.0, 0.0)]);
                 assert_eq!(workspace.read(cx).unwrap().test_writes.take(), [("b2".into(), b"\x1b[<66;3;2M".to_vec())]);
             },
@@ -1262,7 +1262,7 @@ mod report_dispatch {
                     })
                     .unwrap();
                 draw(workspace, cx);
-                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
                 let at = |col| grid.origin + point(grid.cell_w * col, grid.line_h * 0.5);
                 let plain = Modifiers::default();
                 let shift = Modifiers { shift: true, ..plain };
@@ -1281,7 +1281,7 @@ mod report_dispatch {
                     );
                     let ws = workspace.read(cx).unwrap();
                     assert_reports(ws, ["\x1b[<1;3;1M", "\x1b[<1;6;1m"]);
-                    assert!(ws.drag.is_none());
+                    assert!(ws.surface.drag.is_none());
                     assert!(ws.terms["b1"].pane.selection_text().is_some_and(|text| text.starts_with("abcde")));
                 }
             },
@@ -1322,14 +1322,14 @@ mod report_dispatch {
                                 .update(cx, |ws, _, _| {
                                     tracking_panes(ws, bytes, false);
                                     ws.settings.link_handling = mode;
-                                    ws.opened_link = None;
+                                    ws.surface.opened_link = None;
                                     if offset != 0 {
                                         ws.terms.get_mut("b1").unwrap().pane.scroll(offset);
                                     }
                                 })
                                 .unwrap();
                             draw(workspace, cx);
-                            let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                            let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
                             let pos = grid.origin
                                 + point(grid.cell_w * (cell.0 as f32 + 0.5), grid.line_h * (cell.1 as f32 + 0.5));
                             let modifiers =
@@ -1342,7 +1342,7 @@ mod report_dispatch {
                                 "{mode:?} {cell:?} after press"
                             );
                             if expected.is_none() {
-                                assert!(matches!(workspace.read(cx).unwrap().drag, Some(Drag::Select(_))));
+                                assert!(matches!(workspace.read(cx).unwrap().surface.drag, Some(Drag::Select(_))));
                             }
                             input(workspace, cx, [up(Left, pos, modifiers)]);
                             assert_eq!(
@@ -1384,12 +1384,12 @@ mod report_dispatch {
                         })
                         .unwrap();
                     draw(workspace, cx);
-                    let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                    let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
                     let pos = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 0.5);
                     let modifiers = Modifiers::default();
                     input(workspace, cx, [down(Left, pos, modifiers)]);
                     let ws = workspace.read(cx).unwrap();
-                    assert!(matches!(&ws.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
+                    assert!(matches!(&ws.surface.drag, Some(Drag::Select(drag)) if drag.click.is_some()));
                     workspace
                         .update(cx, |ws, _, _| {
                             let term = ws.terms.get_mut("b1").unwrap();
@@ -1415,7 +1415,7 @@ mod report_dispatch {
             |workspace, cx| {
                 workspace.update(cx, |ws, _, _| tracking_panes(ws, b"\r\nabcdef", false)).unwrap();
                 draw(workspace, cx);
-                let grid = workspace.read(cx).unwrap().painted_grids["b1"];
+                let grid = workspace.read(cx).unwrap().surface.painted_grids["b1"];
                 let (start, end) = (at(grid, 0.5), at(grid, 4.5));
                 let modifiers = Modifiers::default();
                 let clipboard = |cx: &App| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
@@ -1473,23 +1473,23 @@ mod report_dispatch {
                 let plain = Modifiers::default();
                 input(workspace, cx, [down(Left, header, plain), motion(text, Left, plain)]);
                 let ws = workspace.read(cx).unwrap();
-                assert_eq!(ws.header_press, Some(header));
+                assert_eq!(ws.surface.header_press, Some(header));
                 assert!(ws.test_writes.take().iter().all(|(_, bytes)| bytes.is_empty()));
                 input(workspace, cx, [down(Middle, text, plain), up(Left, text, plain)]);
                 let ws = workspace.read(cx).unwrap();
-                assert!(matches!(ws.drag, Some(Drag::Report { .. })), "left-up must not retire middle capture");
-                assert!(ws.header_press.is_none(), "left-up must retire the local header press");
+                assert!(matches!(ws.surface.drag, Some(Drag::Report { .. })), "left-up must not retire middle capture");
+                assert!(ws.surface.header_press.is_none(), "left-up must retire the local header press");
                 input(workspace, cx, [up(Middle, text, plain)]);
                 let ws = workspace.read(cx).unwrap();
-                let column = ((text.x - ws.painted_grids["b1"].origin.x).as_f32()
-                    / ws.painted_grids["b1"].cell_w.as_f32())
+                let column = ((text.x - ws.surface.painted_grids["b1"].origin.x).as_f32()
+                    / ws.surface.painted_grids["b1"].cell_w.as_f32())
                 .floor() as u16
                     + 1;
                 let column = column.min(20);
                 let press = format!("\x1b[<1;{column};1M");
                 let release = format!("\x1b[<1;{column};1m");
                 assert_reports(ws, [&press, &release]);
-                assert!(ws.drag.is_none());
+                assert!(ws.surface.drag.is_none());
             },
         );
     }
@@ -1523,7 +1523,7 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                     assert!(drag_narrower(ws, &m, Instant::now()).projected);
                     ws.mouse_down(&press, window, cx);
                     assert!(ended(ws), "the press ends the preview");
-                    assert!(ws.drag.is_none() && ws.terms["b1"].pane.selection_text().is_none());
+                    assert!(ws.surface.drag.is_none() && ws.terms["b1"].pane.selection_text().is_none());
                     assert!(ws.test_writes.borrow().is_empty());
 
                     // The second press of a double click lands on the
@@ -1531,9 +1531,9 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                     // selection gesture, so it is a single click and
                     // selects no word under the old layout.
                     ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
-                    assert!(!ws.painted_grids["b1"].projected);
+                    assert!(!ws.surface.painted_grids["b1"].projected);
                     ws.mouse_down(&MouseDownEvent { click_count: 2, ..press }, window, cx);
-                    assert!(matches!(ws.drag, Some(crate::workspace::Drag::Select(_))));
+                    assert!(matches!(ws.surface.drag, Some(crate::workspace::Drag::Select(_))));
                     let release = MouseUpEvent {
                         button: MouseButton::Left,
                         position: at,
@@ -1575,13 +1575,13 @@ fn pointer_input_over_a_projected_pane_reaches_no_program_and_ends_the_preview()
                     // Still before the next paint, the pane is drawn as the preview.
                     ws.scroll(&wheel, cx);
                     ws.mouse_down(&press, window, cx);
-                    assert!(ws.drag.is_none());
+                    assert!(ws.surface.drag.is_none());
                     assert!(ws.test_writes.borrow().is_empty(), "{:?}", ws.test_writes.borrow());
 
                     // Once the mirror's frame is drawn, the program gets them.
-                    ws.painted = vec![("b1".into(), box_at(0.0, 0.0, 150.0, 140.0))];
+                    ws.surface.painted = vec![("b1".into(), box_at(0.0, 0.0, 150.0, 140.0))];
                     ws.update_painted_grids(&m, box_at(0.0, 0.0, 2000.0, 2000.0), 1.0, Instant::now());
-                    assert!(!ws.painted_grids["b1"].projected);
+                    assert!(!ws.surface.painted_grids["b1"].projected);
                     ws.mouse_move(&motion, true, window, cx);
                     ws.scroll(&wheel, cx);
                     assert_eq!(ws.test_writes.borrow().len(), 2);
@@ -1637,7 +1637,7 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                 let (rt, mut peer) = workspace
                     .update(cx, |ws, window, cx| {
                         let control = install_test_terminal_peer(ws);
-                        ws.drag = None;
+                        ws.surface.drag = None;
                         ws.settings.right_click_menu = true;
                         ws.settings.focus_follows_mouse = false;
                         let mut view = preview_view();
@@ -1652,12 +1652,12 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                         assert!(right.pane.select_all());
                         let selection = right.pane.selection_text().unwrap();
                         ws.terms.insert("b2".into(), right);
-                        ws.painted = vec![
+                        ws.surface.painted = vec![
                             ("b1".into(), box_at(0.0, 0.0, 220.0, 140.0)),
                             ("b2".into(), box_at(220.0, 0.0, 220.0, 140.0)),
                         ];
                         ws.update_painted_grids(&metrics, box_at(0.0, 0.0, 440.0, 140.0), 1.0, Instant::now());
-                        let grid = ws.painted_grids["b1"];
+                        let grid = ws.surface.painted_grids["b1"];
                         let position = grid.origin + point(grid.cell_w * 2.5, grid.line_h * 1.5);
                         ws.mouse_down(
                             &MouseDownEvent {
@@ -1670,14 +1670,14 @@ fn pane_body_menu_preserves_the_other_panes_selection() {
                             window,
                             cx,
                         );
-                        assert_eq!(ws.menu.take().and_then(|m| m.target).as_deref(), menu.then_some("b1"));
+                        assert_eq!(ws.surface.menu.take().and_then(|m| m.target).as_deref(), menu.then_some("b1"));
                         assert_eq!(
                             ws.terms["b2"].pane.selection_text().as_deref(),
                             menu.then_some(selection.as_str()),
                             "{button:?} shift={shift} must only clear the other pane's selection when not opening a menu",
                         );
-                        assert_eq!(matches!(ws.drag, Some(super::Drag::Report { .. })), report);
-                        assert_eq!(matches!(ws.drag, Some(super::Drag::Select(_))), button == MouseButton::Left);
+                        assert_eq!(matches!(ws.surface.drag, Some(super::Drag::Report { .. })), report);
+                        assert_eq!(matches!(ws.surface.drag, Some(super::Drag::Select(_))), button == MouseButton::Left);
                         control
                     })
                     .unwrap();

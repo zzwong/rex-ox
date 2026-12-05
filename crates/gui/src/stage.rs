@@ -24,6 +24,7 @@ pub(crate) mod terminal_a11y;
 mod terminal_viewport_fixture;
 
 pub(crate) use crate::float_resize::float_drawn_bounds;
+pub use crate::workspace::Surface;
 pub use geometry::{GAP, GAP_COMPACT, GridView, Metrics, cursor_bounds, text_origin, usable_family};
 pub(crate) use geometry::{pane_area_insets, paper_mask};
 use hitboxes::StageCursor;
@@ -198,32 +199,34 @@ impl Element for Stage {
 impl Workspace {
     fn prepare_stage(&mut self, hits: StageHits, window: &mut Window, cx: &mut Context<Self>) -> StageFrame {
         let now = Instant::now();
-        self.tiled_drop_presentation.settle_finished(&self.pane_motion);
+        self.surface.tiled_drop_presentation.settle_finished(&self.surface.pane_motion);
         // The onboarding overlay is laid out before the stage supplies its bounds.
         let mut moving = hits.drawn.iter().any(|(block, bounds)| {
-            !self.painted.iter().any(|(b, r)| b == block && r == bounds)
+            !self.surface.painted.iter().any(|(b, r)| b == block && r == bounds)
                 && self.block_presentation(block).view == rex_core::block_view::View::Onboarding
         });
         // Clicks go to where panes are drawn, which differs from where
         // they're headed while they move.
-        self.painted = hits
+        self.surface.painted = hits
             .drawn
             .iter()
-            .filter(|(b, _)| self.placement.float_of(b).is_none_or(|f| !self.float_shelf.animating(&f.layer)))
+            .filter(|(b, _)| {
+                self.surface.placement.float_of(b).is_none_or(|f| !self.surface.float_shelf.animating(&f.layer))
+            })
             .cloned()
             .collect();
-        let over_shelf = self.float_shelf.occludes_point(window.mouse_position());
+        let over_shelf = self.surface.float_shelf.occludes_point(window.mouse_position());
         if over_shelf {
-            self.hover_focus.cancel();
+            self.surface.hover_focus.cancel();
             // The silhouette can cover a hovered or pressed button without any pointer motion.
             moving |= self.update_hovered_button(None, cx);
         }
-        let pointer = self.pointer.filter(|_| !over_shelf);
-        if self.drag.is_none() {
+        let pointer = self.surface.pointer.filter(|_| !over_shelf);
+        if self.surface.drag.is_none() {
             moving |= self.refresh_header_hover(pointer);
         }
         for (block, _) in &hits.drawn {
-            if self.placement.float_of(block).is_none() {
+            if self.surface.placement.float_of(block).is_none() {
                 moving |= self.sample_tiled_header(block, now);
             }
         }
@@ -251,15 +254,15 @@ impl Workspace {
     /// Paints again at `due`, when a resize preview ends or its copy may be
     /// taken again, unless a paint is already due earlier.
     fn redraw_preview_at(&mut self, due: Instant, cx: &mut Context<Self>) {
-        if self.resize_preview_due.is_some_and(|d| d <= due && d > Instant::now()) {
+        if self.surface.resize_preview_due.is_some_and(|d| d <= due && d > Instant::now()) {
             return;
         }
-        self.resize_preview_due = Some(due);
+        self.surface.resize_preview_due = Some(due);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
             let _ = this.update(cx, |ws, cx| {
-                if ws.resize_preview_due == Some(due) {
-                    ws.resize_preview_due = None;
+                if ws.surface.resize_preview_due == Some(due) {
+                    ws.surface.resize_preview_due = None;
                 }
                 cx.notify();
             });

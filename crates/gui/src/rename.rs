@@ -189,7 +189,7 @@ impl Workspace {
                 self.renamed = Some((r.target.row_key(), Instant::now()));
             }
         }
-        self.focus.focus(window, cx);
+        self.surface.focus.focus(window, cx);
         cx.notify();
     }
 

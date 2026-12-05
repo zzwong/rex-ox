@@ -91,7 +91,7 @@ impl Workspace {
                 let bounds = bounds.intersect(&clip);
                 let at = bounds.center();
                 (!bounds.is_empty()
-                    && !self.float_shelf.occludes_point(at)
+                    && !self.surface.float_shelf.occludes_point(at)
                     && !self.over_folding_toolbar(at, window)
                     && self.header_surface_at(at).is_some_and(|(s, _)| s.key() == key))
                 .then_some(bounds)
@@ -135,7 +135,7 @@ impl Workspace {
             }
         };
         for (block, r) in drawn {
-            if self.placement.float_of(block).is_none()
+            if self.surface.placement.float_of(block).is_none()
                 && let Some(hb) = self.painted_tiled_bar(block, *r)
             {
                 let allow =
@@ -144,8 +144,8 @@ impl Workspace {
                 append(Surface::Tiled(block), block, *r, layout, window);
             }
         }
-        for f in &self.placement.floats {
-            if self.float_shelf.hides_float(&f.layer) || self.float_shelf.animating(&f.layer) {
+        for f in &self.surface.placement.floats {
+            if self.surface.float_shelf.hides_float(&f.layer) || self.surface.float_shelf.animating(&f.layer) {
                 continue;
             }
             let r = float_drawn_bounds(f, drawn, shift);
@@ -168,11 +168,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // A queued action can arrive after the pane moved, or after a prompt or drag took over.
-        if self.drag.is_some()
+        if self.surface.drag.is_some()
             || cx.has_active_drag()
             || window.has_active_prompt()
             || self.drag_obscured_by_overlay()
-            || self.float_shelf.occludes_point(target.at)
+            || self.surface.float_shelf.occludes_point(target.at)
             || self.over_folding_toolbar(target.at, window)
             || !self.snapshot().active_window().is_some_and(|w| w.blocks().any(|b| b.id() == Some(&target.block)))
         {
@@ -191,8 +191,8 @@ impl Workspace {
             }
             Action::Sidebar => return,
         };
-        self.focus.focus(window, cx);
-        self.hover_focus.cancel();
+        self.surface.focus.focus(window, cx);
+        self.surface.hover_focus.cancel();
         self.close_find(window, cx);
         if let Some(hit) = hit {
             self.run_header_button(&hit, window, cx);

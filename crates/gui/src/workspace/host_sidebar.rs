@@ -1222,7 +1222,7 @@ impl Workspace {
         self.close_palette(window, cx);
         self.close_switcher(window, cx);
         self.close_activity(window, cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         self.close_tab_menu(cx);
@@ -1238,7 +1238,7 @@ impl Workspace {
     pub fn clear_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_filter.update(cx, |i, cx| i.set_value("", window, cx));
         self.sidebar_state.clear_filter();
-        self.focus.focus(window, cx);
+        self.surface.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1254,7 +1254,7 @@ impl Workspace {
             && let Some((host, sid, wid)) = targets.get(ix)
         {
             self.choose_sidebar_host_target(host, sid.clone(), Some(wid.clone()), window, cx);
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
             cx.notify();
         }
     }
@@ -1263,7 +1263,7 @@ impl Workspace {
         let k = &ev.keystroke;
         let shortcut = shortcut(k, &self.keys);
         if k.key == "escape" {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         } else if shortcut == Some(Command::Paste) || (k.modifiers.control && k.key == "v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 self.focus_sidebar_filter(window, cx);
@@ -1309,7 +1309,7 @@ impl Workspace {
         ) = shortcut(k, &self.keys)
         {
             if !matches!(cmd, Command::FocusTabFilter | Command::DismissNotice) {
-                self.focus.focus(window, cx);
+                self.surface.focus.focus(window, cx);
             }
             self.command_in(cmd, window, cx);
             cx.stop_propagation();
@@ -1320,7 +1320,7 @@ impl Workspace {
                 if !self.sidebar_state.filter_query().is_empty() {
                     self.clear_sidebar_filter(window, cx);
                 } else {
-                    self.focus.focus(window, cx);
+                    self.surface.focus.focus(window, cx);
                     cx.notify();
                 }
                 cx.stop_propagation();

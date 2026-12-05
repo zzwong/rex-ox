@@ -66,17 +66,17 @@ impl Drag {
 impl Workspace {
     pub(super) fn retire_pane_gestures(&mut self, removed: impl Fn(&str) -> bool) {
         self.sidebar_swipe.retire(&removed);
-        self.mouse_reports.forget(&removed);
-        match &mut self.drag {
+        self.surface.mouse_reports.forget(&removed);
+        match &mut self.surface.drag {
             Some(Drag::Report { block, selection, .. }) => {
                 if selection.as_ref().is_some_and(|s| removed(&s.block)) {
                     *selection = None;
                 }
                 if removed(block) {
-                    self.drag = selection.take().map(Drag::Select);
+                    self.surface.drag = selection.take().map(Drag::Select);
                 }
             }
-            Some(Drag::Select(selection)) if removed(&selection.block) => self.drag = None,
+            Some(Drag::Select(selection)) if removed(&selection.block) => self.surface.drag = None,
             _ => {}
         }
     }

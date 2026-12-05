@@ -73,7 +73,7 @@ fn same_host_session_switch_keeps_the_shown_question_and_focus() {
                         }
                         assert!(ws.has_script_question_card());
                         let question_focus = window.focused(cx).expect("focused question input");
-                        assert!(!ws.focus.is_focused(window));
+                        assert!(!ws.surface.focus.is_focused(window));
                         ws.switches.attempt = Some(1);
                         let (shown, _) = oneshot::channel();
                         ws.on_msg(

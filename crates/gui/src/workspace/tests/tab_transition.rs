@@ -49,7 +49,7 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
                 assert!(ws.sidebar_filter_focused(window, cx));
                 ws.open_session_menu("source", point(px(50.), px(55.)), window, cx);
                 assert!(!ws.accepts_text_input(window, cx));
-                ws.cursor_blink_gen
+                ws.surface.cursor_blink_gen
             })
             .unwrap();
         dispatch_key(handle, app, Keystroke::parse("down").unwrap());
@@ -71,14 +71,14 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
         }
         handle
             .update(app, |ws, window, cx| {
-                assert_eq!(ws.cursor_blink_gen, blink, "no key reached the pane");
+                assert_eq!(ws.surface.cursor_blink_gen, blink, "no key reached the pane");
                 assert!(ws.palette.is_none() && !ws.is_switching());
-                assert!(ws.focus.is_focused(window) && !ws.sidebar_filter_focused(window, cx));
+                assert!(ws.surface.focus.is_focused(window) && !ws.sidebar_filter_focused(window, cx));
                 assert!(!ws.tab_menu_has_keys() && ws.accepts_text_input(window, cx));
             })
             .unwrap();
         dispatch_key(handle, app, Keystroke::parse("enter").unwrap());
-        assert_ne!(handle.read(app).unwrap().cursor_blink_gen, blink, "the next press reaches the pane");
+        assert_ne!(handle.read(app).unwrap().surface.cursor_blink_gen, blink, "the next press reaches the pane");
     });
 }
 
@@ -139,19 +139,19 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
 }
 
 fn motion(ws: &Workspace) -> (f32, f32) {
-    (ws.tab_shift.value(), ws.tab_fade.value())
+    (ws.surface.tab_shift.value(), ws.surface.tab_fade.value())
 }
 
 fn motion_targets(ws: &Workspace) -> (f32, f32) {
-    (ws.tab_shift.target(), ws.tab_fade.target())
+    (ws.surface.tab_shift.target(), ws.surface.tab_fade.target())
 }
 
 fn assert_stationary(ws: &Workspace, tab: &str) {
-    assert_eq!(ws.stage_window.as_deref(), Some(tab));
+    assert_eq!(ws.surface.stage_window.as_deref(), Some(tab));
     assert_eq!(motion(ws), (0.0, 1.0), "no slide or veil for {tab}");
-    assert!(ws.tab_shift.settled() && ws.tab_fade.settled());
-    let bounds = ws.placement.bounds_of(tab).expect("destination must be laid out");
-    assert_eq!(ws.painted, [(tab.to_owned(), bounds)]);
+    assert!(ws.surface.tab_shift.settled() && ws.surface.tab_fade.settled());
+    let bounds = ws.surface.placement.bounds_of(tab).expect("destination must be laid out");
+    assert_eq!(ws.surface.painted, [(tab.to_owned(), bounds)]);
 }
 
 fn source_frame(handle: WindowHandle<Workspace>, app: &mut App, tab: &str, revision: u64) {
@@ -165,10 +165,10 @@ fn source_frame(handle: WindowHandle<Workspace>, app: &mut App, tab: &str, revis
 }
 
 fn assert_transition(ws: &Workspace, tab: &str, direction: f32) {
-    assert_eq!(ws.stage_window.as_deref(), Some(tab));
-    assert!(direction * ws.tab_shift.value() > 0.0, "wrong slide direction for {tab}");
-    assert!(ws.tab_fade.value() < 1.0, "incoming tab should fade in");
-    assert!(!ws.tab_shift.settled() && !ws.tab_fade.settled());
+    assert_eq!(ws.surface.stage_window.as_deref(), Some(tab));
+    assert!(direction * ws.surface.tab_shift.value() > 0.0, "wrong slide direction for {tab}");
+    assert!(ws.surface.tab_fade.value() < 1.0, "incoming tab should fade in");
+    assert!(!ws.surface.tab_shift.settled() && !ws.surface.tab_fade.settled());
 }
 
 fn initial_source_frame(handle: WindowHandle<Workspace>, app: &mut App, style: Style) {
@@ -184,7 +184,7 @@ fn assert_next_source_frame(
     old_targets: (f32, f32),
 ) {
     let ws = handle.read(app).unwrap();
-    assert_eq!(ws.stage_window.as_deref(), Some("right"));
+    assert_eq!(ws.surface.stage_window.as_deref(), Some("right"));
     assert_eq!(motion(ws), old_motion, "tab motion must not snap before drawing");
     assert_eq!(motion_targets(ws), old_targets, "tab motion must not be retargeted");
 
@@ -199,9 +199,9 @@ fn assert_next_source_frame(
         assert_transition(ws, "right", 1.0);
         let (shift, fade) = motion(ws);
         assert!(shift < old_motion.0 && fade > old_motion.1, "the slide and fade must advance, not restart");
-        let mut bounds = ws.placement.bounds_of("right").expect("source tab must be laid out");
+        let mut bounds = ws.surface.placement.bounds_of("right").expect("source tab must be laid out");
         bounds.origin.x += px(shift);
-        assert_eq!(ws.painted, [("right".to_owned(), bounds)]);
+        assert_eq!(ws.surface.painted, [("right".to_owned(), bounds)]);
     }
 }
 

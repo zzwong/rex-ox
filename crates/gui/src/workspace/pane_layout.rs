@@ -105,7 +105,7 @@ impl Workspace {
     }
 
     pub(crate) fn shelf_tab(&self) -> Option<&crate::float_shelf::Tab> {
-        self.float_shelf.accepted_tab().filter(|tab| self.current_control(tab.connection))
+        self.surface.float_shelf.accepted_tab().filter(|tab| self.current_control(tab.connection))
     }
 
     pub(crate) fn move_float_shelf(
@@ -137,14 +137,14 @@ impl Workspace {
 
     pub(super) fn can_split_target(&self, vertical: bool) -> bool {
         let Some(block) = self.target_block() else { return true };
-        let Some(metrics) = &self.metrics else { return true };
+        let Some(metrics) = &self.surface.metrics else { return true };
         let unzoomed;
         let placement = match self.snapshot().active_window() {
             Some(w) if w.tiled_zoomed_block_id().is_some() || w.fullscreen_zoomed_block_id().is_some() => {
-                unzoomed = crate::split::place_window_unzoomed(w.raw(), self.stage_area, self.gap());
+                unzoomed = crate::split::place_window_unzoomed(w.raw(), self.surface.stage_area, self.gap());
                 &unzoomed
             }
-            _ => &self.placement,
+            _ => &self.surface.placement,
         };
         let Some(bounds) = placement.bounds_of(&block) else { return true };
         let mode = self.settings.pane_headers;

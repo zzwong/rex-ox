@@ -334,7 +334,7 @@ fn tab_shortcut_chord_follows_modifiers_seen_by_a_prompt() {
         |ws, app| {
             app.run_until_parked();
             app.update(|cx| {
-                ws.update(cx, |ws, window, cx| ws.focus.focus(window, cx)).unwrap();
+                ws.update(cx, |ws, window, cx| ws.surface.focus.focus(window, cx)).unwrap();
                 let prompt = cx.new(|cx| TestPrompt(cx.focus_handle()));
                 let view = prompt.clone();
                 cx.set_prompt_builder(move |_, _, _, _, handle, window, cx| handle.with_view(view.clone(), window, cx));

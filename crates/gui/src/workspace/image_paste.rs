@@ -278,7 +278,7 @@ impl Workspace {
 
     pub(crate) fn queue_pane_clipboard(&mut self, allow_image: bool, cx: &mut Context<Self>) {
         self.leader = None;
-        self.queue_pane_paste(self.target.clone(), PasteContent::Clipboard { allow_image }, cx);
+        self.queue_pane_paste(self.surface.target.clone(), PasteContent::Clipboard { allow_image }, cx);
     }
 
     pub(super) fn queue_pane_text(&mut self, block: String, text: String, cx: &mut Context<Self>) {

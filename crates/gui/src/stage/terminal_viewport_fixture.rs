@@ -36,17 +36,17 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
     if !window.is_a11y_active()
         || !window.is_visible()
         || !window.is_window_active()
-        || !ws.focus.is_focused(window)
+        || !ws.surface.focus.is_focused(window)
         || window.has_active_prompt()
         || ws.drag_obscured_by_overlay()
-        || ws.find.is_some()
-        || ws.copy.is_some()
-        || ws.drag.is_some()
+        || ws.surface.find.is_some()
+        || ws.surface.copy.is_some()
+        || ws.surface.drag.is_some()
         || cx.has_active_drag()
         || ws.font_moving
         || hits.layout_moving
-        || !ws.tab_fade.settled()
-        || !ws.placement.floats.is_empty()
+        || !ws.surface.tab_fade.settled()
+        || !ws.surface.placement.floats.is_empty()
         || !ws.fixture_pane_confirmed(block)
     {
         return None;
@@ -68,7 +68,7 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
     {
         return None;
     }
-    let m = ws.metrics.as_ref()?;
+    let m = ws.surface.metrics.as_ref()?;
     let inset = ws.pane_inset(block, *pane);
     let origin = text_origin(m, *pane, inset, ws.settings.terminal_anchoring);
     let grid = Bounds::new(origin, size(m.cell_w * f32::from(frame.cols), m.line_h * frame.rows.len() as f32));
@@ -92,7 +92,7 @@ pub(super) fn prepaint(ws: &Workspace, hits: &StageHits, window: &mut Window, cx
         .size_full()
         .role(Role::Terminal)
         .aria_label("Terminal viewport fixture")
-        .track_focus(&ws.focus)
+        .track_focus(&ws.surface.focus)
         .a11y_synthetic_children(move |builder| {
             builder.parent_node().set_read_only();
             for (i, row) in row_nodes.into_iter().enumerate() {

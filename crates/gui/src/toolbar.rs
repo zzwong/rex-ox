@@ -606,7 +606,7 @@ impl Workspace {
         self.close_tab_menu(cx);
         let to = self.settings.toolbar_layout;
         if to.has_sidebar() && self.toolbar.focus.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
         if from.has_sidebar() && !to.has_sidebar() {
             self.prune_unused_ssh_tunnels(cx);
@@ -819,7 +819,7 @@ impl Workspace {
         // A label drop needs a placeholder even when the tabs fill or overflow the strip.
         let track_avail = if placeholder { avail - avail.min(pane_drop::PLACEHOLDER_WIDTH) } else { avail };
 
-        let landing = self.tiled_drop_presentation.new_tab_landing(self.snapshot()).map(str::to_owned);
+        let landing = self.surface.tiled_drop_presentation.new_tab_landing(self.snapshot()).map(str::to_owned);
         let tab_shortcuts = self.tab_shortcut_hints(window, cx);
         let mut pills = self.pill_infos();
         self.tab_reorder.project(self.shown_id(), &mut pills, |p| &p.id);
@@ -1183,7 +1183,7 @@ impl Workspace {
                     if ws.armed_close.take().is_some() {
                         cx.notify();
                     }
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 }
                 // The focused control has had the press. The terminal must not get it as well.
                 cx.stop_propagation();
@@ -1781,7 +1781,7 @@ impl Workspace {
                         ws.start_rename(Target::Tab(go.clone()), window, cx);
                         return;
                     }
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 }
                 ws.command(Command::GoToTab(go.clone()), cx);
             }))

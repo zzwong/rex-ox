@@ -140,8 +140,8 @@ fn minimized_floats(ws: &Workspace) -> Vec<Item> {
     let tab = ws.shelf_tab();
     crate::float_shelf::minimized_layers(w)
         .map(|layer| {
-            let block =
-                tab.map_or_else(|| layer.representative(None), |tab| ws.float_shelf.representative(tab, &layer));
+            let block = tab
+                .map_or_else(|| layer.representative(None), |tab| ws.surface.float_shelf.representative(tab, &layer));
             let p = ws.block_presentation(block);
             Item {
                 glyph: Glyph::Icon(p.icon),

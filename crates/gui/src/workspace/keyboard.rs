@@ -101,9 +101,9 @@ impl Workspace {
     }
 
     pub(crate) fn prepare_tab_menu_keys(&mut self) {
-        self.typed_by = None;
-        self.marked_text = None;
-        self.empty_preedit = EmptyPreedit::Idle;
+        self.surface.typed_by = None;
+        self.surface.marked_text = None;
+        self.surface.empty_preedit = EmptyPreedit::Idle;
         self.clear_key_repeat();
     }
 
@@ -262,7 +262,7 @@ impl Workspace {
     pub(crate) fn overlay_has_keys(&self, window: &Window, cx: &App) -> bool {
         self.palette.is_some()
             || self.rename.is_some()
-            || self.find.is_some()
+            || self.surface.find.is_some()
             || self.popover_has_keys()
             || self.sidebar_filter_focused(window, cx)
             || self.sidebar_filter_button.is_focused(window)
@@ -279,7 +279,7 @@ impl Workspace {
             return false;
         }
         let Some(repeat) = self.repeat_for(&ev.keystroke.key, keys::current_physical()) else { return false };
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             use crate::server_keymap::Outcome;
 
             // Find Next and Previous can open the field themselves on the first press.
@@ -329,7 +329,7 @@ impl Workspace {
             match self.repeat_for(&k.key, physical) {
                 Some(KeyRepeat::Shortcut(cmd)) if crate::commands::repeats(cmd) => {
                     let cmd = cmd.clone();
-                    self.typed_by = None;
+                    self.surface.typed_by = None;
                     self.command_from_key(cmd, SwitchIntent::Chosen, window, cx);
                     cx.stop_propagation();
                     return KeyDispatch::Taken;
@@ -346,7 +346,7 @@ impl Workspace {
                 Some(KeyRepeat::Terminal { .. }) => return KeyDispatch::Unpaired,
                 Some(KeyRepeat::Server) => {}
                 _ => {
-                    self.typed_by = None;
+                    self.surface.typed_by = None;
                     cx.stop_propagation();
                     return KeyDispatch::Taken;
                 }
@@ -404,7 +404,7 @@ impl Workspace {
     }
 
     pub(super) fn composition_owns_key(&mut self, key: &Keystroke) -> bool {
-        self.empty_preedit.owns_key(key, self.marked_text.is_some())
+        self.surface.empty_preedit.owns_key(key, self.surface.marked_text.is_some())
     }
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -413,7 +413,7 @@ impl Workspace {
             return;
         }
         // Keep the target of an ongoing composition through its later key events.
-        let composing_target = self.typed_by.take().filter(|by| by.composition.is_some());
+        let composing_target = self.surface.typed_by.take().filter(|by| by.composition.is_some());
         if self.tab_menu_has_keys() {
             // Pending bindings can replay a raw key without the interceptor.
             window.prevent_default();
@@ -422,11 +422,11 @@ impl Workspace {
         }
         let composing = self.composition_owns_key(&ev.keystroke);
         if composing {
-            self.typed_by = composing_target;
-            if self.typed_by.is_none() && self.has_presenter_windows() {
+            self.surface.typed_by = composing_target;
+            if self.surface.typed_by.is_none() && self.has_presenter_windows() {
                 let mut by = TypedBy::new(None, false);
                 by.composition = Some(self.main_surface_target(cx));
-                self.typed_by = Some(by);
+                self.surface.typed_by = Some(by);
             }
         }
         #[cfg(feature = "terminal-bench")]
@@ -445,7 +445,7 @@ impl Workspace {
             return;
         }
         if self.overlay_has_keys(window, cx) {
-            self.typed_by = None;
+            self.surface.typed_by = None;
             return;
         }
         if self.leader.is_some_and(|at| at.elapsed() > LEADER_WAIT) {
@@ -458,7 +458,7 @@ impl Workspace {
             return;
         }
         if self.leader.is_some() {
-            self.typed_by = None;
+            self.surface.typed_by = None;
             if ev.is_held {
                 cx.stop_propagation();
                 return;
@@ -494,16 +494,16 @@ impl Workspace {
             None
         };
         let pane_has_focus =
-            self.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
+            self.surface.focus.is_focused(window) || (self.activity_sidebar && self.activity_focus.is_focused(window));
         match keys::route_key_down(ev, physical, alt_press_shift) {
             Route::LiteralText(key) => {
-                let target = self.typed_by.take().and_then(|by| by.composition);
+                let target = self.surface.typed_by.take().and_then(|by| by.composition);
                 // Use the same focus as the stage's input handler. XKB leaves
                 // key_char empty while composing; a completed stroke commits
                 // its text in place of the mark, just like an IME commit.
                 if pane_has_focus {
-                    self.marked_text = None;
-                    self.empty_preedit = EmptyPreedit::Idle;
+                    self.surface.marked_text = None;
+                    self.surface.empty_preedit = EmptyPreedit::Idle;
                     if let Some(target) = target {
                         self.send_main_surface_key(target, key, &[], None, cx);
                     } else {
@@ -545,14 +545,14 @@ impl Workspace {
             // A later IME commit is not a physical key event.
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |ws, _| {
-                    if let Some(by) = ws.typed_by.as_mut().filter(|by| by.at == at) {
+                    if let Some(by) = ws.surface.typed_by.as_mut().filter(|by| by.at == at) {
                         by.physical_commit = None;
                     }
                 });
             })
             .detach();
         }
-        self.typed_by = Some(by);
+        self.surface.typed_by = Some(by);
     }
 
     /// A dropdown from the toolbar is open, with its field taking the keys.
@@ -757,10 +757,10 @@ impl Workspace {
         if ev.is_none() && !self.overlay_action_takes_key("tab") {
             return;
         }
-        let composing_target = self.typed_by.take().filter(|by| by.composition.is_some());
+        let composing_target = self.surface.typed_by.take().filter(|by| by.composition.is_some());
         let composing = ev.is_some_and(|ev| self.composition_owns_key(&ev.keystroke));
         if composing {
-            self.typed_by = composing_target;
+            self.surface.typed_by = composing_target;
         }
         if self.resume_card_tab(window, cx) {
             return;
@@ -772,12 +772,12 @@ impl Workspace {
                 window.focus_next(cx);
             }
             if !self.toolbar.focus.contains_focused(window, cx) {
-                self.focus.focus(window, cx);
+                self.surface.focus.focus(window, cx);
             }
             return;
         }
         // Neither Find nor the folded filter button should send Tab to a pane.
-        if self.find.is_some() || self.sidebar_filter_button.is_focused(window) {
+        if self.surface.find.is_some() || self.sidebar_filter_button.is_focused(window) {
             return;
         }
         if self.sidebar_filter_focused(window, cx) {
@@ -798,7 +798,7 @@ impl Workspace {
             self.activity_move(if back { -1 } else { 1 }, cx);
             return;
         }
-        if self.rename.is_some() || (ev.is_none() && self.copy.is_some()) {
+        if self.rename.is_some() || (ev.is_none() && self.surface.copy.is_some()) {
             return;
         }
         if let Some(ev) = ev
@@ -861,13 +861,13 @@ impl EntityInputHandler for Workspace {
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
+        self.surface.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.typed_by = None;
-        self.empty_preedit = EmptyPreedit::Idle;
-        self.marked_text = None;
+        self.surface.typed_by = None;
+        self.surface.empty_preedit = EmptyPreedit::Idle;
+        self.surface.marked_text = None;
         cx.notify();
     }
 
@@ -885,9 +885,9 @@ impl EntityInputHandler for Workspace {
             self.note_pane_key();
         }
         // XIM can send the empty preedit update after the commit.
-        let had_mark = self.marked_text.take().is_some();
-        self.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
-        let mut by = self.typed_by.take();
+        let had_mark = self.surface.marked_text.take().is_some();
+        self.surface.empty_preedit = if had_mark { EmptyPreedit::AfterVisibleCommit } else { EmptyPreedit::Idle };
+        let mut by = self.surface.typed_by.take();
         let physical =
             by.as_ref().filter(|_| !had_mark).and_then(|by| by.physical_key(text, terminal_keys::down_code()));
         let target = by.as_mut().and_then(|by| by.composition.take().or_else(|| by.target.take())).or_else(|| {
@@ -921,24 +921,28 @@ impl EntityInputHandler for Workspace {
             return;
         }
         if self.has_presenter_windows() {
-            let mut by =
-                self.typed_by.take().filter(|by| by.composition.is_some()).unwrap_or_else(|| TypedBy::new(None, false));
+            let mut by = self
+                .surface
+                .typed_by
+                .take()
+                .filter(|by| by.composition.is_some())
+                .unwrap_or_else(|| TypedBy::new(None, false));
             if by.composition.is_none() {
                 by.composition = Some(self.main_surface_target(cx));
             }
-            self.typed_by = Some(by);
-        } else if self.typed_by.as_ref().is_none_or(|by| by.composition.is_none()) {
-            self.typed_by = None;
+            self.surface.typed_by = Some(by);
+        } else if self.surface.typed_by.as_ref().is_none_or(|by| by.composition.is_none()) {
+            self.surface.typed_by = None;
         }
-        let had_preedit = self.marked_text.is_some();
-        self.empty_preedit.mark(had_preedit, text.is_empty());
-        if !text.is_empty() || self.empty_preedit == EmptyPreedit::ComposingKey {
+        let had_preedit = self.surface.marked_text.is_some();
+        self.surface.empty_preedit.mark(had_preedit, text.is_empty());
+        if !text.is_empty() || self.surface.empty_preedit == EmptyPreedit::ComposingKey {
             self.note_pane_key();
         }
         if had_preedit == text.is_empty() {
             self.reset_scrolling();
         }
-        self.marked_text = (!text.is_empty()).then(|| text.to_owned());
+        self.surface.marked_text = (!text.is_empty()).then(|| text.to_owned());
         cx.notify();
     }
 

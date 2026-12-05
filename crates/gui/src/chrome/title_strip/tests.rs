@@ -31,13 +31,13 @@ fn only_sidebar_layouts_arm_a_window_move_from_the_pane_inset() {
                                 ws.settings.pane_headers = HeaderMode::Always;
                                 ws.sidebar_open = open;
                                 ws.motion = crate::motion::Style::Off;
-                                ws.last_click = None;
+                                ws.surface.last_click = None;
                             })
                             .unwrap();
                         cx.update_window(workspace.into(), |view, window, cx| {
                             window.draw(cx).clear(cx);
                             let view = view.downcast::<Workspace>().unwrap();
-                            let pane = view.read(cx).stage_area;
+                            let pane = view.read(cx).surface.stage_area;
                             let strip = point(pane.center().x, pane.top() - px(1.0));
                             let header = point(strip.x, pane.top() + px(10.0));
                             for (position, moves_window) in [(strip, layout.has_sidebar()), (header, false)] {

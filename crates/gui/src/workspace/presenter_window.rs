@@ -187,14 +187,14 @@ impl Workspace {
 
     pub(super) fn presented_stage_tab_key(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(focus) = self.presented_close_focus() else { return false };
-        if !self.focus.is_focused(window) && !focus.is_focused(window) {
+        if !self.surface.focus.is_focused(window) && !focus.is_focused(window) {
             return false;
         }
         let Some(token) = self.snapshot().active_window_id().and_then(|tab| self.presented_tab(tab)) else {
             return false;
         };
         if focus.is_focused(window) {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         } else if self.presented_tab_close_enabled(token) {
             focus.focus(window, cx);
         }
@@ -325,7 +325,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<WindowHandle<PresenterWindow>> {
         let owner = cx.weak_entity();
-        let owner_window = self.window_handle;
+        let owner_window = self.surface.window_handle;
         let theme = self.theme.clone();
         let handle = self.presenter_windows.open(
             &mut self.presenters,
@@ -620,7 +620,7 @@ impl PresenterWindow {
             let target = owner.update(cx, |ws, cx| {
                 ws.presenter_windows.window_closed(&mut ws.presenters, self.token).then(|| {
                     cx.notify();
-                    ws.window_handle
+                    ws.surface.window_handle
                 })
             });
             if let Some(target) = target {

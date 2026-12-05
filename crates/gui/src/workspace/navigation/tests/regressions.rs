@@ -66,7 +66,7 @@ fn accepted_back_acknowledges_the_destination_badge() {
         handle
             .update(app, |ws, window, cx| {
                 let (mut worker, _) = install(ws, &rt, &ctl);
-                ws.window_active = true;
+                ws.surface.window_active = true;
                 ws.activity.apply(
                     "other",
                     "x",

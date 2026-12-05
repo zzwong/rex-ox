@@ -97,7 +97,7 @@ fn invisible_preedit_owns_its_key_and_the_next_key() {
             .update(cx, |ws, window, cx| {
                 let enter = Keystroke::parse("enter").unwrap();
                 ws.replace_and_mark_text_in_range(None, "", None, window, cx);
-                assert!(ws.marked_text.is_none());
+                assert!(ws.surface.marked_text.is_none());
                 assert!(ws.composition_owns_key(&enter));
                 assert!(ws.composition_owns_key(&enter));
                 assert!(!ws.composition_owns_key(&enter), "a canceled compose sequence must not leave the guard armed");
@@ -134,11 +134,11 @@ fn compose_can_continue_invisibly_after_visible_preedit() {
                 ws.replace_and_mark_text_in_range(None, "´", None, window, cx);
                 ws.replace_and_mark_text_in_range(None, "", None, window, cx);
                 assert!(ws.composition_owns_key(&compose));
-                let before = ws.cursor_blink_gen;
+                let before = ws.surface.cursor_blink_gen;
                 ws.tab_key(false, Some(&tab), window, cx);
-                assert_eq!(ws.cursor_blink_gen, before, "Tab cancels Compose without reaching the terminal");
+                assert_eq!(ws.surface.cursor_blink_gen, before, "Tab cancels Compose without reaching the terminal");
                 ws.tab_key(false, Some(&tab), window, cx);
-                assert_ne!(ws.cursor_blink_gen, before, "the next Tab reaches the terminal normally");
+                assert_ne!(ws.surface.cursor_blink_gen, before, "the next Tab reaches the terminal normally");
             })
             .unwrap();
     });
@@ -160,13 +160,13 @@ fn clearing_visible_preedit_leaves_enter_for_the_terminal() {
                     }
                     ws.replace_and_mark_text_in_range(None, "", None, window, cx);
 
-                    let before = ws.cursor_blink_gen;
+                    let before = ws.surface.cursor_blink_gen;
                     ws.on_key_down(
                         &KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false },
                         window,
                         cx,
                     );
-                    assert_ne!(ws.cursor_blink_gen, before, "Enter must reach the terminal key path");
+                    assert_ne!(ws.surface.cursor_blink_gen, before, "Enter must reach the terminal key path");
                 }
             })
             .unwrap();
@@ -255,10 +255,10 @@ fn escape_leaves_a_nonexclusive_mode_before_copy_mode() {
                 };
                 ws.on_key_down(&key, window, cx);
                 assert!(ws.key_state.modes.is_empty());
-                assert!(ws.copy.is_some());
+                assert!(ws.surface.copy.is_some());
 
                 ws.on_key_down(&key, window, cx);
-                assert!(ws.copy.is_none());
+                assert!(ws.surface.copy.is_none());
             })
             .unwrap();
     });
@@ -281,7 +281,7 @@ fn paste_during_a_copy_mode_character_find_returns_to_live_output() {
                 window,
                 cx,
             );
-            assert!(ws.copy.as_ref().unwrap().awaiting_find_char());
+            assert!(ws.surface.copy.as_ref().unwrap().awaiting_find_char());
             ws.on_key_down(
                 &KeyDownEvent {
                     keystroke: Keystroke::parse("ctrl-shift-v").unwrap(),
@@ -933,7 +933,7 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
                     ws.take_keymap(&json!({"modes":[{"name":"nav", "blocked":[["a"]]}]}));
                     ws.key_state.enter("nav", false);
                 }
-                ws.focus.focus(window, cx);
+                ws.surface.focus.focus(window, cx);
                 ws.shown_id().to_owned()
             })
             .unwrap();
@@ -1033,7 +1033,7 @@ fn assert_copy_mode_input(
                 ws.input = Some(TerminalInput::new(ctl.clone(), rt.handle().clone(), |err| panic!("{err}")));
                 enter_scrolled_copy_mode(ws, window, cx);
                 send(ws, window, cx);
-                assert!(ws.copy.is_none());
+                assert!(ws.surface.copy.is_none());
                 assert!(ws.terms["b1"].pane.scrolled().is_none());
             })
             .unwrap();
@@ -1061,7 +1061,7 @@ fn enter_scrolled_copy_mode(ws: &mut Workspace, window: &mut Window, cx: &mut Co
     pane.scroll_to_top();
     install_test_mirror(ws, "b1", pane);
     ws.command_in(Command::CopyMode, window, cx);
-    assert!(ws.copy.is_some());
+    assert!(ws.surface.copy.is_some());
     assert!(ws.terms["b1"].pane.scrolled().is_some());
 }
 
@@ -1461,7 +1461,7 @@ pub(crate) fn test_workspace_root_at(
 fn notification_preflight_keeps_old_attention_and_owns_its_connecting_notice() {
     with_activity_workspace("notification_preflight_keeps_old_attention_and_owns_its_connecting_notice", |ws, cx| {
         ws.update(cx, |ws, _, _| {
-            ws.window_active = true;
+            ws.surface.window_active = true;
             assert!(ws.front_tab_counts_as_seen());
             ws.switches.host = Some(PendingHostSwitch {
                 seq: 7,
@@ -1685,7 +1685,7 @@ fn view_activity_reopens_a_collapsed_sidebar_and_focuses_its_list() {
                     assert!(ws.activity_sidebar);
                     assert!(ws.activity_focus.is_focused(window));
 
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                     ws.command_in(Command::ViewActivity, window, cx);
                     assert!(ws.sidebar_open && ws.activity_sidebar);
                     assert!(ws.activity_focus.is_focused(window));

@@ -66,7 +66,7 @@ fn the_main_stage_removes_only_the_lent_float() {
             .unwrap();
         draw(handle, cx);
         let ws = handle.read(cx).unwrap();
-        let before = ws.placement.clone();
+        let before = ws.surface.placement.clone();
         let point = before.bounds_of("far").unwrap().center();
         assert_eq!(ws.pane_under(point), Some("far"));
         assert!(ws.settling.contains_key("far"));
@@ -80,17 +80,17 @@ fn the_main_stage_removes_only_the_lent_float() {
             .unwrap();
         draw(handle, cx);
         let ws = handle.read(cx).unwrap();
-        assert!(ws.placement.bounds_of("far").is_none(), "a lent float must not be placed");
+        assert!(ws.surface.placement.bounds_of("far").is_none(), "a lent float must not be placed");
         assert_eq!(ws.pane_under(point), Some("right"));
-        assert!(ws.ghosts.is_empty());
-        assert!(!ws.painted_grids.contains_key("far"));
+        assert!(ws.surface.ghosts.is_empty());
+        assert!(!ws.surface.painted_grids.contains_key("far"));
         let mut candidates: Vec<_> = ws.settling.keys().map(String::as_str).collect();
         candidates.sort_unstable();
         assert_eq!(candidates, ["left", "near", "right"]);
         let mut expected = before;
         expected.panes.retain(|(block, _)| block != "far");
         expected.floats.retain(|float| float.layer != "lent");
-        assert_eq!(ws.placement, expected);
+        assert_eq!(ws.surface.placement, expected);
     });
 }
 
@@ -113,14 +113,14 @@ fn explicit_stage_scope() {
             draw(handle, cx);
             let ws = handle.read(cx).unwrap();
             assert_eq!(ws.snapshot().active_window_id(), Some("main"));
-            assert_eq!(ws.stage_window.as_deref(), tab);
+            assert_eq!(ws.surface.stage_window.as_deref(), tab);
             assert_eq!(ws.stage_focused_block(), pane);
-            assert_eq!(ws.pane_under(ws.stage_area.center()), pane);
-            assert!(ws.placement.floats.is_empty(), "the layer must not become a floating card");
-            assert!(ws.placement.dividers.is_empty());
-            assert!(ws.float_shelf.slots().is_empty());
-            let expected: Vec<_> = pane.into_iter().map(|block| (block.to_owned(), ws.stage_area)).collect();
-            assert_eq!(ws.placement.panes, expected);
+            assert_eq!(ws.pane_under(ws.surface.stage_area.center()), pane);
+            assert!(ws.surface.placement.floats.is_empty(), "the layer must not become a floating card");
+            assert!(ws.surface.placement.dividers.is_empty());
+            assert!(ws.surface.float_shelf.slots().is_empty());
+            let expected: Vec<_> = pane.into_iter().map(|block| (block.to_owned(), ws.surface.stage_area)).collect();
+            assert_eq!(ws.surface.placement.panes, expected);
         }
     });
 }

@@ -82,7 +82,9 @@ impl Workspace {
                 self.mode_action(name, args);
             }
         }
-        let Some(handle) = self.window_handle.downcast::<Workspace>().filter(|_| !commands.is_empty()) else { return };
+        let Some(handle) = self.surface.window_handle.downcast::<Workspace>().filter(|_| !commands.is_empty()) else {
+            return;
+        };
         let origin = cx.entity_id();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ws, window, cx| {

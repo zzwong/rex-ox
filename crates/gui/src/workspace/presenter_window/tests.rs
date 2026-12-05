@@ -281,11 +281,11 @@ fn tab_reaches_the_close_button_on_the_presented_stage() {
                     is_held: false,
                     prefer_character_input: false,
                 };
-                ws.focus.focus(window, cx);
+                ws.surface.focus.focus(window, cx);
                 ws.tab_key(false, Some(&event), window, cx);
                 assert!(ws.presented_close_focus().unwrap().is_focused(window), "Tab should focus Close Tab");
                 ws.tab_key(true, Some(&event), window, cx);
-                assert!(ws.focus.is_focused(window), "Shift+Tab should return to the stage");
+                assert!(ws.surface.focus.is_focused(window), "Shift+Tab should return to the stage");
                 ws.installed_control().unwrap().close();
             })
             .unwrap();

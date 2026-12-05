@@ -68,7 +68,7 @@ fn exit_during_drag(name: &str, change: HostChange) {
                 ws.open_test_presenter(&tab, cx)
             })
             .unwrap();
-        let grab = handle.read(cx).unwrap().placement.dividers[0].bounds.center();
+        let grab = handle.read(cx).unwrap().surface.placement.dividers[0].bounds.center();
         let at = point(grab.x + px(25.), grab.y);
         input(handle, cx, [down(grab), motion(at, Some(MouseButton::Left))]);
         handle
@@ -81,7 +81,7 @@ fn exit_during_drag(name: &str, change: HostChange) {
                 assert!(ws.palette.is_some());
                 assert!(presenter.update(cx, |_, _, _| ()).is_ok(), "a vetoed exit must leave the presenter open");
                 assert!(!ws.transfer_exit_pending(cx));
-                assert!(ws.drag.is_some(), "showing the confirmation is not a commitment");
+                assert!(ws.surface.drag.is_some(), "showing the confirmation is not a commitment");
                 assert_eq!(ws.ordered_tx.as_ref().unwrap().pending(), 1);
                 ws.palette.as_mut().unwrap().move_selection(1);
                 ws.palette_accept(window, cx);
@@ -109,7 +109,7 @@ fn exit_during_drag(name: &str, change: HostChange) {
             cx,
             [motion(at, Some(MouseButton::Left)), up(at), down(grab), motion(at, Some(MouseButton::Left)), up(at)],
         );
-        assert!(handle.read(cx).unwrap().drag.is_none());
+        assert!(handle.read(cx).unwrap().surface.drag.is_none());
         assert!(ordered.try_recv().is_err(), "exit must cancel the old drag and block new ones");
     });
 }

@@ -125,7 +125,7 @@ pub(crate) fn input(cx: &Context<Workspace>) -> impl IntoElement + use<> {
 }
 
 fn decide(workspace: &Workspace, window: &Window, position: Point<Pixels>) -> Option<FloatHeaderRelease> {
-    let Some(Drag::Float { capture, .. }) = &workspace.drag else { return None };
+    let Some(Drag::Float { capture, .. }) = &workspace.surface.drag else { return None };
     if !workspace.geometry_capture_is_current(capture) {
         return None;
     }

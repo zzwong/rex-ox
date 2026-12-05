@@ -33,11 +33,11 @@ impl Workspace {
             || self.overlay_has_keys(window, cx)
             || self.drag_obscured_by_overlay()
             || self.resume_card.is_some()
-            || self.copy.is_some()
+            || self.surface.copy.is_some()
             || self.leader.is_some()
-            || self.marked_text.is_some()
+            || self.surface.marked_text.is_some()
             || matches!(
-                self.empty_preedit,
+                self.surface.empty_preedit,
                 EmptyPreedit::ClearedVisible | EmptyPreedit::ComposingKey | EmptyPreedit::NextKey
             )
             || window.has_pending_keystrokes()

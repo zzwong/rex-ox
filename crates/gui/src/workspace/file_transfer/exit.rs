@@ -64,7 +64,7 @@ impl Workspace {
 
     pub(in crate::workspace) fn transfer_exit_pending(&self, cx: &App) -> bool {
         cx.try_global::<TransferExits>()
-            .is_some_and(|exits| exits.quitting || exits.closing.contains_key(&self.window_handle.window_id()))
+            .is_some_and(|exits| exits.quitting || exits.closing.contains_key(&self.surface.window_handle.window_id()))
     }
 
     pub(crate) fn defer_transfer_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -129,7 +129,7 @@ impl Workspace {
         if self.cancel_geometry_capture() {
             cx.notify();
         }
-        let handle = self.window_handle.downcast::<Self>().expect("workspace window");
+        let handle = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         let cleanup = self.wait_for_transfer_blocks(active.into_iter().collect(), cleanups);
         cx.default_global::<TransferExits>().closing.insert(handle.window_id(), cleanup.clone());
         cx.spawn(async move |_, cx| {
@@ -160,7 +160,7 @@ impl Workspace {
         if self.cancel_geometry_capture() {
             cx.notify();
         }
-        let me = self.window_handle.window_id();
+        let me = self.surface.window_handle.window_id();
         let mut active = Vec::new();
         let mut blocks = Vec::new();
         for handle in workspace_windows(cx) {

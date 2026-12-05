@@ -246,15 +246,15 @@ pub enum Command {
 impl Workspace {
     /// The pane a command acts on: the one it was aimed at, or the focused one.
     pub fn target_block(&self) -> Option<String> {
-        self.target.clone().or_else(|| self.focused_block())
+        self.surface.target.clone().or_else(|| self.focused_block())
     }
 
     /// Runs `cmd` on `block` rather than on the focused pane, so a click
     /// on another pane's button needn't wait for the server to move focus.
     pub fn command_on(&mut self, block: &str, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.target.replace(block.to_owned());
+        let before = self.surface.target.replace(block.to_owned());
         self.command_in(cmd, window, cx);
-        self.target = before;
+        self.surface.target = before;
     }
 
     /// Runs a command, including those that open something in the window.
@@ -287,10 +287,11 @@ impl Workspace {
             Command::Paste
                 if image_paste::use_image_paste(
                     intent,
-                    self.copy
+                    self.surface
+                        .copy
                         .as_ref()
-                        .is_some_and(|copy| self.target.as_ref().is_none_or(|block| block == &copy.block)),
-                    self.find.is_some(),
+                        .is_some_and(|copy| self.surface.target.as_ref().is_none_or(|block| block == &copy.block)),
+                    self.surface.find.is_some(),
                 ) =>
             {
                 self.queue_pane_clipboard(true, cx);
@@ -302,13 +303,13 @@ impl Workspace {
             | Command::OpenAnything
             | Command::ChooseTheme
             | Command::OpenAddHostStep
-                if self.find.is_some() =>
+                if self.surface.find.is_some() =>
             {
                 self.close_find(window, cx);
                 self.command_in_with_intent(cmd, intent, window, cx);
             }
             Command::GoToDirectory | Command::InsertPath | Command::UploadToPane | Command::DownloadFromPane
-                if self.find.is_some() =>
+                if self.surface.find.is_some() =>
             {
                 self.close_find(window, cx);
                 self.command_in_with_intent(cmd, intent, window, cx);
@@ -347,7 +348,7 @@ impl Workspace {
                     self.toast(why, true);
                 }
             }
-            Command::FindNext(next) => match self.find {
+            Command::FindNext(next) => match self.surface.find {
                 Some(_) => self.find_step(FindDirection::from_next(next), cx),
                 None => self.open_find(window, cx),
             },
@@ -479,7 +480,7 @@ impl Workspace {
             Command::ToggleSidebar => {
                 self.command(Command::ToggleSidebar, cx);
                 if !self.sidebar_open && self.sidebar_filter_focused(window, cx) {
-                    self.focus.focus(window, cx);
+                    self.surface.focus.focus(window, cx);
                 }
             }
             Command::FocusTabFilter => self.focus_sidebar_filter(window, cx),
@@ -599,7 +600,7 @@ impl Workspace {
             Command::SplitBestFit => {
                 let wide = self
                     .target_block()
-                    .and_then(|b| self.placement.bounds_of(&b))
+                    .and_then(|b| self.surface.placement.bounds_of(&b))
                     .is_none_or(|r| r.size.width >= r.size.height);
                 self.command(if wide { Command::SplitRight } else { Command::SplitDown }, cx);
                 return;
@@ -610,11 +611,11 @@ impl Workspace {
             }
             Command::CloseTab(window) => ("session.close_window", json!({"session_id": s, "window_id": window})),
             Command::Zoom => {
-                let payload = match &self.target {
+                let payload = match &self.surface.target {
                     Some(block) => json!({"session_id": s, "block_id": block}),
                     None => json!({"session_id": s}),
                 };
-                if self.target.is_some() && self.target != self.focused_block() {
+                if self.surface.target.is_some() && self.surface.target != self.focused_block() {
                     self.submit_focus("session.zoom_block", payload);
                     return;
                 }
@@ -629,10 +630,14 @@ impl Workspace {
                 let Some(active) = session::active_window(self.snapshot().raw()) else { return };
                 let gap = self.gap();
                 // A view update can change the split tree or zoom before the stage is redrawn.
-                let placement =
-                    crate::split::place_window_with_previews(active, self.stage_area, gap, self.geometry_previews());
+                let placement = crate::split::place_window_with_previews(
+                    active,
+                    self.surface.stage_area,
+                    gap,
+                    self.geometry_previews(),
+                );
                 let inset = crate::header::tiled_inset(self.settings.pane_headers);
-                let min = self.metrics.as_ref().map_or((60.0, 60.0), |m| m.min_pane_size(inset));
+                let min = self.surface.metrics.as_ref().map_or((60.0, 60.0), |m| m.min_pane_size(inset));
                 if let Some((divider, ratio)) = placement.resize_pane(&block, direction, amount, gap, min) {
                     self.call_ordered(
                         "session.resize_pane",
@@ -794,14 +799,14 @@ impl Workspace {
             }
             Command::CopyMode => {
                 let Some(block) = self.target_block() else { return };
-                if self.copy.as_ref().is_some_and(|c| c.block == block) {
+                if self.surface.copy.as_ref().is_some_and(|c| c.block == block) {
                     return;
                 }
-                if let Some(copy) = self.copy.take() {
+                if let Some(copy) = self.surface.copy.take() {
                     self.leave_copy_mode(copy, cx);
                 }
                 self.reset_scrolling();
-                self.copy = self
+                self.surface.copy = self
                     .terms
                     .get_mut(&block)
                     .and_then(|t| crate::copymode::CopyMode::enter(&block, &mut t.pane))
@@ -896,7 +901,7 @@ impl Workspace {
                         .is_some_and(|w| crate::float_shelf::minimized_layers(w).any(|l| l.id == layer))
                 {
                     self.selecting_focus();
-                    let completed = self.find.as_mut().map(|find| {
+                    let completed = self.surface.find.as_mut().map(|find| {
                         let (completed, reply) = oneshot::channel();
                         find.float_restore =
                             Some(crate::float_shelf::FindRestore::new(tab.clone(), layer.clone(), reply));
@@ -925,12 +930,12 @@ impl Workspace {
             }
             Command::MovePane(side) => {
                 let Some(block) = self.target_block() else { return };
-                if self.placement.float_of(&block).is_some() {
+                if self.surface.placement.float_of(&block).is_some() {
                     self.toast("Only a tiled pane can move", false);
                     cx.notify();
                     return;
                 }
-                let Some(other) = crate::split::neighbor(&self.placement, &block, side) else {
+                let Some(other) = crate::split::neighbor(&self.surface.placement, &block, side) else {
                     self.toast(format!("No pane to the {side}"), false);
                     cx.notify();
                     return;

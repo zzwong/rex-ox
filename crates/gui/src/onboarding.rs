@@ -870,7 +870,9 @@ impl Workspace {
     pub(crate) fn onboarding_footer_tab_target(&self, window: &Window, cx: &App) -> bool {
         !self.overlay_has_keys(window, cx)
             && self.current_footer_focus().is_some_and(|focus| {
-                self.focus.is_focused(window) || focus.first.is_focused(window) || focus.second.is_focused(window)
+                self.surface.focus.is_focused(window)
+                    || focus.first.is_focused(window)
+                    || focus.second.is_focused(window)
             })
     }
 
@@ -880,7 +882,7 @@ impl Workspace {
             &focus.second
         } else if focus.second.is_focused(window) {
             &focus.first
-        } else if self.focus.is_focused(window) {
+        } else if self.surface.focus.is_focused(window) {
             if back { &focus.second } else { &focus.first }
         } else {
             return false;
@@ -942,7 +944,7 @@ impl Workspace {
                     if ws.accepts_footer_click(event, FooterPage::Welcome, true, window) {
                         ws.set_onboarding_step(&block, "appearance", cx);
                         if matches!(event, ClickEvent::Keyboard(_)) {
-                            ws.focus.focus(window, cx);
+                            ws.surface.focus.focus(window, cx);
                         }
                     }
                 }))),
@@ -1431,7 +1433,7 @@ impl Workspace {
                     if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, true, window) {
                         ws.set_onboarding_step(&back, back_to, cx);
                         if appearance && matches!(event, ClickEvent::Keyboard(_)) {
-                            ws.focus.focus(window, cx);
+                            ws.surface.focus.focus(window, cx);
                         }
                     }
                 }))
@@ -1446,7 +1448,7 @@ impl Workspace {
                 if !appearance || ws.accepts_footer_click(event, FooterPage::Appearance, false, window) {
                     ws.set_onboarding_step(&ahead, next_to, cx);
                     if appearance && matches!(event, ClickEvent::Keyboard(_)) {
-                        ws.focus.focus(window, cx);
+                        ws.surface.focus.focus(window, cx);
                     }
                 }
             }));
@@ -1544,7 +1546,7 @@ mod tests {
                     layer["layout"] = json!({"block_id": "b1"});
                     crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     crate::workspace::tests::mark_test_attached(ws);
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 })
                 .unwrap();
             // The stage prepaints the pane before the next frame can mount the overlay.
@@ -1554,7 +1556,7 @@ mod tests {
             let (advance, skip, pane) = workspace
                 .update(app, |ws, _, _| {
                     let focus = ws.current_footer_focus().expect("the tiled Welcome pane and its footer rendered");
-                    (focus.first.clone(), focus.second.clone(), ws.focus.clone())
+                    (focus.first.clone(), focus.second.clone(), ws.surface.focus.clone())
                 })
                 .unwrap();
             let send = |app: &mut App, key: &'static str, down: bool, up: bool| {
@@ -1628,7 +1630,7 @@ mod tests {
                     crate::workspace::tests::show_test_snapshot(ws, snapshot);
                     crate::workspace::tests::mark_test_attached(ws);
                     ws.onboarding_steps.insert("b1".into(), "appearance".into());
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 })
                 .unwrap();
 
@@ -1670,7 +1672,7 @@ mod tests {
             draw(app);
             draw(app);
             let (back, advance) = handles(app);
-            let pane = workspace.read(app).unwrap().focus.clone();
+            let pane = workspace.read(app).unwrap().surface.focus.clone();
             workspace
                 .update(app, |ws, window, cx| {
                     gpui_kit::EntityInputHandler::replace_and_mark_text_in_range(ws, None, "", None, window, cx);
@@ -1717,7 +1719,7 @@ mod tests {
             workspace
                 .update(app, |ws, window, cx| {
                     crate::workspace::tests::show_test_session(ws, "appearance-fixture");
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                 })
                 .unwrap();
             draw(app);
@@ -1744,7 +1746,7 @@ mod tests {
                     assert!(focus.page == FooterPage::Welcome);
                     assert!(focus.first != advance);
                     let first = focus.first.clone();
-                    ws.focus.focus(window, cx);
+                    ws.surface.focus.focus(window, cx);
                     first
                 })
                 .unwrap();

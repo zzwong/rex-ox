@@ -190,7 +190,7 @@ impl Workspace {
     }
 
     fn link_source(&self, block: &str, cell: (u16, u16), projection: Option<Projection>) -> Option<Source> {
-        let shown = self.painted.iter().any(|(b, _)| b == block) && self.terms.contains_key(block);
+        let shown = self.surface.painted.iter().any(|(b, _)| b == block) && self.terms.contains_key(block);
         (shown && self.current_control(self.accepted_epoch()) && !self.is_switching()).then(|| Source {
             epoch: self.accepted_epoch(),
             server: self.endpoint().to_owned(),
@@ -284,7 +284,7 @@ impl Workspace {
         message: impl Into<SharedString>,
         cx: &Context<Self>,
     ) {
-        let Some(window) = self.window_handle.downcast::<Self>() else { return };
+        let Some(window) = self.surface.window_handle.downcast::<Self>() else { return };
         let message = message.into();
         cx.spawn(async move |_, cx| {
             if !handled.await {
@@ -307,7 +307,7 @@ impl Workspace {
             icon: crate::icons::IconName::ArrowUpRight,
             text: format!("Opening {}", links::label(&url)).into(),
         });
-        self.opened_link = Some(links::Hover { block: block.to_owned(), rows, url, since: now, site: None });
+        self.surface.opened_link = Some(links::Hover { block: block.to_owned(), rows, url, since: now, site: None });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -347,8 +347,8 @@ impl Workspace {
                 let _ = this.update(cx, |ws, cx| ws.consent_key(&ev.keystroke, window, cx));
             }
         });
-        self.hovered_link = None;
-        self.link_hover_key = None;
+        self.surface.hovered_link = None;
+        self.surface.link_hover_key = None;
         self.pending_terminal_link = Some(PendingTerminalLink {
             request: Request { id: self.consent_seq, source, uri },
             checked_projection,
@@ -420,7 +420,7 @@ impl Workspace {
         let mut pending = self.pending_terminal_link.take()?;
         match pending.prior_focus.take() {
             Some(prior) => prior.focus(window, cx),
-            None => self.focus.focus(window, cx),
+            None => self.surface.focus.focus(window, cx),
         }
         let kept = (std::mem::take(&mut pending.rows), pending.pointer);
         // A key answer runs inside the key interceptor this holds; drop it

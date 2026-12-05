@@ -292,7 +292,7 @@ impl Workspace {
 
     fn resume_target_for(&self, block: &str) -> Option<Target> {
         let generation = self.accepted_epoch();
-        if !self.window_active
+        if !self.surface.window_active
             || !self.current_control(generation)
             || self.is_switching()
             || self.switches.host.is_some()
@@ -343,7 +343,7 @@ impl Workspace {
                 if confirmed
                     && ws.current_navigation(navigation, target.generation)
                     && ws.incarnation() == incarnation
-                    && ws.focus.is_focused(window)
+                    && ws.surface.focus.is_focused(window)
                     && ws.resume_target().as_ref() == Some(&target)
                     && !ws.announced_after(&target.session, ws.view_floor())
                 {
@@ -381,12 +381,12 @@ impl Workspace {
 
     pub(super) fn open_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.resume_target() else { return };
-        if self.target.as_ref().is_some_and(|block| block != &target.block) {
+        if self.surface.target.as_ref().is_some_and(|block| block != &target.block) {
             return;
         }
         self.cancel_tiled_drag();
         self.close_resume_card(window, cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         let ctl = self.installed_control().unwrap();
@@ -485,7 +485,7 @@ impl Workspace {
         self.cancel_resume_focus();
         if let Some(card) = self.resume_card.take() {
             if card.focus.is_focused(window) || card.reveal_focus.is_focused(window) {
-                card.prior_focus.as_ref().unwrap_or(&self.focus).focus(window, cx);
+                card.prior_focus.as_ref().unwrap_or(&self.surface.focus).focus(window, cx);
             }
             cx.notify();
         }
@@ -567,9 +567,9 @@ impl Workspace {
             return None;
         }
         let block = &card.claim.ticket.target.block;
-        let mut pane = self.placement.float_of(block).map_or_else(
-            || self.painted_bounds(block).unwrap_or(self.stage_area),
-            |f| crate::stage::float_drawn_bounds(f, &self.painted, Point::default()),
+        let mut pane = self.surface.placement.float_of(block).map_or_else(
+            || self.painted_bounds(block).unwrap_or(self.surface.stage_area),
+            |f| crate::stage::float_drawn_bounds(f, &self.surface.painted, Point::default()),
         );
         pane.origin -= frame_origin;
         let (state, update) = self.installed_control()?.program_resume().observation(self.shown_id(), block);

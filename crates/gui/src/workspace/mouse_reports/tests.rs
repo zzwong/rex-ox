@@ -114,7 +114,7 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
             .update(app, |ws, _, _| {
                 assert!(!ws.is_connected());
                 ws.release_terminal_mouse("b1", press, RELEASE.to_vec());
-                assert_eq!(ws.mouse_reports.pending.len(), 1);
+                assert_eq!(ws.surface.mouse_reports.pending.len(), 1);
             })
             .unwrap();
         let (connection, mut peer) = rt.block_on(async {
@@ -192,7 +192,10 @@ fn exercise_recovery(name: &'static str, after: AfterReconnect) {
                     }
                     ws.on_msg(checked, cx);
                     if paste.is_some() {
-                        assert!(ws.mouse_reports.pending.is_empty(), "stale recovery must be discarded, not queued");
+                        assert!(
+                            ws.surface.mouse_reports.pending.is_empty(),
+                            "stale recovery must be discarded, not queued"
+                        );
                     }
                     paste
                 })

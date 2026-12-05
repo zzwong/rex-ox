@@ -266,7 +266,7 @@ impl Workspace {
     pub fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_tab_menu(cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         if self.palette.is_some() {
@@ -302,7 +302,7 @@ impl Workspace {
     pub fn open_sidebar_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_tab_menu(cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         if self.palette.is_some() {
@@ -350,12 +350,12 @@ impl Workspace {
             if !sidebar {
                 return;
             }
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
             cx.notify();
             return;
         };
         p.reveal.close();
-        self.focus.focus(window, cx);
+        self.surface.focus.focus(window, cx);
         cx.notify();
     }
 

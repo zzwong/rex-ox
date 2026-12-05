@@ -351,7 +351,7 @@ impl Workspace {
         // A replaced tab or session menu must stop taking keys before this one opens.
         self.close_tab_menu(cx);
         self.cancel_resume_focus();
-        self.menu = Some(ContextMenu::new(entries, target, at));
+        self.surface.menu = Some(ContextMenu::new(entries, target, at));
         self.host_filter_menu = false;
         cx.notify();
     }
@@ -359,7 +359,7 @@ impl Workspace {
     /// Starts the menu fading away; it's dropped once it has.
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
         self.host_filter_menu = false;
-        if let Some(m) = self.menu.as_mut()
+        if let Some(m) = self.surface.menu.as_mut()
             && !m.closing
         {
             m.closing = true;
@@ -370,7 +370,7 @@ impl Workspace {
 
     /// Runs the picked row's action on the menu's pane, then closes.
     fn pick_menu(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.menu.as_ref().and_then(|m| m.target.clone());
+        let target = self.surface.menu.as_ref().and_then(|m| m.target.clone());
         self.close_context_menu(cx);
         match target {
             Some(block) if cmd == Command::ShowProgramResume => self.open_resume_from_menu(&block, window, cx),
@@ -389,7 +389,7 @@ impl Workspace {
     /// Gives an open menu first say over a key. True when the menu took it.
     pub fn context_menu_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
-        let Some(m) = self.menu.as_mut().filter(|m| !m.closing) else {
+        let Some(m) = self.surface.menu.as_mut().filter(|m| !m.closing) else {
             return k.key == "escape" && self.resume_focus_escape();
         };
         let mods = &k.modifiers;
@@ -425,10 +425,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let style = self.motion;
-        let resume_ready = self.menu.as_ref()?.target.as_deref().is_some_and(|block| self.resume_menu_ready(block));
+        let resume_ready =
+            self.surface.menu.as_ref()?.target.as_deref().is_some_and(|block| self.resume_menu_ready(block));
         // The server may answer what it offers after the menu has opened.
-        let transfer = self.menu.as_ref()?.target.as_deref().and_then(|block| self.transfer_unavailable(Some(block)));
-        let m = self.menu.as_mut()?;
+        let transfer =
+            self.surface.menu.as_ref()?.target.as_deref().and_then(|block| self.transfer_unavailable(Some(block)));
+        let m = self.surface.menu.as_mut()?;
         for (index, entry) in m.entries.iter_mut().enumerate() {
             let Entry::Item(item) = entry else { continue };
             let enabled = if item.action == Some(Command::ShowProgramResume) {
@@ -447,7 +449,7 @@ impl Workspace {
         let shown = m.shown.step(style, now);
         *animating |= !m.shown.settled();
         if m.closing && m.shown.settled() {
-            self.menu = None;
+            self.surface.menu = None;
             return None;
         }
         let shown = shown.clamp(0.0, 1.05);
@@ -539,14 +541,14 @@ impl Workspace {
                         .text_color(ink)
                         .when(item.enabled, |d| {
                             d.on_mouse_move(cx.listener(move |ws, _: &MouseMoveEvent, _, cx| {
-                                if let Some(m) = ws.menu.as_mut().filter(|m| !m.closing)
+                                if let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing)
                                     && m.hover(i)
                                 {
                                     cx.notify();
                                 }
                             }))
                             .on_click(cx.listener(move |ws, _, window, cx| {
-                                let Some(m) = ws.menu.as_mut().filter(|m| !m.closing) else { return };
+                                let Some(m) = ws.surface.menu.as_mut().filter(|m| !m.closing) else { return };
                                 match m.choose(i) {
                                     Chosen::Opened => cx.notify(),
                                     Chosen::Run(cmd) => ws.pick_menu(cmd, window, cx),
@@ -573,7 +575,7 @@ impl Workspace {
             })
             .collect();
         let danger_hot = selected
-            .and_then(|i| self.menu.as_ref()?.entries.get(i).cloned())
+            .and_then(|i| self.surface.menu.as_ref()?.entries.get(i).cloned())
             .is_some_and(|e| matches!(e, Entry::Item(MenuItem { danger: true, .. })));
         let wash = if danger_hot { alpha(theme.danger, 0.20) } else { alpha(theme.accent, 0.20) };
         let opacity = shown.clamp(0.0, 1.0);

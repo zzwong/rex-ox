@@ -80,11 +80,11 @@ impl Render for Workspace {
         };
         if gone {
             self.rename = None;
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
         // A menu outlives neither its pane nor the tab it was opened in.
-        if let Some(b) = self.menu.as_ref().and_then(|m| m.target.as_deref())
-            && !self.placement.panes.iter().any(|(p, _)| p == b)
+        if let Some(b) = self.surface.menu.as_ref().and_then(|m| m.target.as_deref())
+            && !self.surface.placement.panes.iter().any(|(p, _)| p == b)
         {
             self.close_context_menu(cx);
         }
@@ -116,7 +116,7 @@ impl Render for Workspace {
         let snap_sidebar_layout = std::mem::take(&mut self.toolbar.snap_sidebar_layout);
         if self.sidebar_resize.is_some() {
             self.sidebar.snap(content_width);
-        } else if snap_sidebar_layout || (narrow_changed && self.stage_window.is_none()) {
+        } else if snap_sidebar_layout || (narrow_changed && self.surface.stage_window.is_none()) {
             self.sidebar.snap(target);
         } else if target != self.sidebar.target()
             && (target > 0.0) == (self.sidebar.target() > 0.0)
@@ -135,7 +135,7 @@ impl Render for Workspace {
                 || self.sidebar_filter_button.is_focused(window)
                 || self.activity_focus.is_focused(window))
         {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
         let sidebar_w =
             self.sidebar.step(self.motion, now).min(sidebar_resize::available_width(viewport.width.as_f32()));
@@ -198,7 +198,7 @@ impl Render for Workspace {
         if self.presented_close_focus().is_some_and(|focus| focus.is_focused(window))
             && presented.as_ref().is_none_or(|(_, token)| !self.presented_tab_close_enabled(*token))
         {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
         let mut overlay_groups = if layout.has_sidebar() { [left, right] } else { Default::default() };
         if sidebar_shown {
@@ -281,22 +281,22 @@ impl Render for Workspace {
         // The chrome gives way to the desktop when the window is translucent;
         // overlays on top of it stay solid so their text stays readable.
         let opacity = self.settings.opacity;
-        let terminal_tab = self.focus.is_focused(window)
+        let terminal_tab = self.surface.focus.is_focused(window)
             && self.ssh_ask.is_none()
-            && self.menu.is_none()
+            && self.surface.menu.is_none()
             && self.tab_menu.as_ref().is_none_or(|m| m.reveal.closing)
             && self
                 .snapshot()
                 .active_window()
                 .and_then(|w| w.focused_block_id())
                 .is_some_and(|block| self.is_terminal_block(block));
-        let copy_tab = self.copy.is_some() && self.focus.is_focused(window);
+        let copy_tab = self.surface.copy.is_some() && self.surface.focus.is_focused(window);
         // Onboarding footers need the raw event so Compose can claim Tab before they move focus.
         let raw_tab = terminal_tab || copy_tab || self.onboarding_footer_tab_target(window, cx);
         let root = div()
             .id("rex")
             .key_context(if raw_tab { "Rex RawTab" } else { "Rex" })
-            .track_focus(&self.focus)
+            .track_focus(&self.surface.focus)
             .capture_key_down(cx.listener(move |ws, ev: &KeyDownEvent, window, cx| {
                 // Child fields and overlays may take the press before the workspace sees it.
                 if !ev.is_held {
@@ -341,7 +341,7 @@ impl Render for Workspace {
                 if !ws.sidebar_swipe.enabled(ws.settings.sidebar_swipe, ev.modifiers) {
                     ws.sidebar_swipe.reset();
                 }
-                ws.hover_link(ws.pointer, ev.modifiers.control, cx);
+                ws.hover_link(ws.surface.pointer, ev.modifiers.control, cx);
                 // A layout, lock key or LevelThree can change the preview without changing GPUI's flags.
                 cx.notify();
             }))
@@ -448,7 +448,7 @@ impl Render for Workspace {
         let popup_open = self.tiled_pointer_captured()
             || resume_open
             || consent_open
-            || self.menu.is_some()
+            || self.surface.menu.is_some()
             || self.palette.is_some()
             || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
             || (self.popover_has_keys() && !activity_card);
@@ -548,7 +548,7 @@ impl Workspace {
         self.palette.is_some()
             || self.ssh_ask.is_some()
             || self.pending_terminal_link.is_some()
-            || self.menu.is_some()
+            || self.surface.menu.is_some()
             || self.host_filter_menu
             || self.tab_menu.as_ref().is_some_and(|m| !m.reveal.closing)
             || self.popover_has_keys()
@@ -746,7 +746,7 @@ impl Workspace {
         self.close_tab_menu(cx);
         self.settle_open(window, cx);
         if self.sidebar_filter_focused(window, cx) || self.sidebar_filter_button.is_focused(window) {
-            self.focus.focus(window, cx);
+            self.surface.focus.focus(window, cx);
         }
         if self.armed_close.take().is_some() {
             cx.notify();
@@ -773,14 +773,14 @@ impl Workspace {
     fn record_click(&mut self, key: &str, can_double: bool) -> bool {
         let now = Instant::now();
         let double = can_double
-            && matches!(&self.last_click, Some((k, at)) if k == key && now.duration_since(*at) < DOUBLE_CLICK);
-        self.last_click = if double { None } else { Some((key.to_owned(), now)) };
+            && matches!(&self.surface.last_click, Some((k, at)) if k == key && now.duration_since(*at) < DOUBLE_CLICK);
+        self.surface.last_click = if double { None } else { Some((key.to_owned(), now)) };
         double
     }
 
     /// The tab in front has been seen as it is now, while the window is.
     fn mark_seen(&mut self, window: &Window) {
-        self.window_active = window.is_window_active();
+        self.surface.window_active = window.is_window_active();
         let front = self.snapshot().active_window_id().map(str::to_owned);
         self.release_unread_hold(front.as_deref());
         if !self.front_tab_counts_as_seen() {

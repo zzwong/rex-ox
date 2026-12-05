@@ -55,8 +55,8 @@ impl Workspace {
     }
 
     pub(super) fn geometry_bounds_changed(&mut self, window: &Window) -> bool {
-        if self.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
-            self.stage_frame = None;
+        if self.surface.stage_frame.as_ref().is_some_and(|frame| *frame != StageFrame::of(window)) {
+            self.surface.stage_frame = None;
             return self.cancel_tiled_drag() | self.cancel_geometry_capture();
         }
         false
@@ -64,17 +64,17 @@ impl Workspace {
 
     pub(crate) fn note_stage_frame(&mut self, window: &Window) {
         self.geometry_bounds_changed(window);
-        self.stage_frame = Some(StageFrame::of(window));
+        self.surface.stage_frame = Some(StageFrame::of(window));
     }
 
     pub(crate) fn geometry_capture(&self, target: Target, grab: Point<Pixels>, cx: &App) -> Option<GeometryCapture> {
-        if self.stage_frame.is_none() || self.transfer_exit_pending(cx) {
+        if self.surface.stage_frame.is_none() || self.transfer_exit_pending(cx) {
             return None;
         }
         let (generation, window) = self.geometry_tab()?;
         let authoritative = self.snapshot().window(window)?;
-        if self.stage_window.as_deref() != Some(window)
-            || !place_window(authoritative.raw(), self.stage_area, self.gap()).target_visible(&target)
+        if self.surface.stage_window.as_deref() != Some(window)
+            || !place_window(authoritative.raw(), self.surface.stage_area, self.gap()).target_visible(&target)
         {
             return None;
         }
@@ -84,36 +84,42 @@ impl Workspace {
             target,
             gesture: Gesture::new(),
             grab,
-            area: self.stage_area,
+            area: self.surface.stage_area,
             other_button_released: false,
         })
     }
 
     pub(crate) fn geometry_capture_is_current(&self, capture: &GeometryCapture) -> bool {
         // Accepted views validate the captured target before another input event can use it.
-        self.geometry_tab() == Some((capture.generation, capture.window.as_str())) && self.stage_area == capture.area
+        self.geometry_tab() == Some((capture.generation, capture.window.as_str()))
+            && self.surface.stage_area == capture.area
     }
 
     pub(crate) fn has_geometry_sample(&self, capture: &GeometryCapture) -> bool {
-        self.drag_previews.targets.get(&capture.target).is_some_and(|preview| preview.gesture == capture.gesture)
+        self.surface
+            .drag_previews
+            .targets
+            .get(&capture.target)
+            .is_some_and(|preview| preview.gesture == capture.gesture)
     }
 
     pub(crate) fn geometry_previews(&self) -> &HashMap<Target, Preview> {
-        &self.drag_previews.targets
+        &self.surface.drag_previews.targets
     }
 
     pub(crate) fn geometry_affects_pane(&self, placement: &Placement, block: &str) -> bool {
-        self.drag_previews
+        self.surface
+            .drag_previews
             .targets
             .keys()
-            .chain(&self.drag_previews.snap_once)
+            .chain(&self.surface.drag_previews.snap_once)
             .any(|target| placement.target_affects_pane(target, block))
     }
 
     pub(crate) fn finish_geometry_layout(&mut self) {
-        self.drag_previews.snap_once.clear();
-        if self.drag_previews.targets.is_empty() {
-            self.drag_previews.window = None;
+        self.surface.drag_previews.snap_once.clear();
+        if self.surface.drag_previews.targets.is_empty() {
+            self.surface.drag_previews.window = None;
         }
     }
 
@@ -127,8 +133,9 @@ impl Workspace {
         if capture.gesture.is_cancelled() {
             return false;
         }
-        self.drag_previews.window.get_or_insert_with(|| capture.window.clone());
+        self.surface.drag_previews.window.get_or_insert_with(|| capture.window.clone());
         let preview = self
+            .surface
             .drag_previews
             .targets
             .entry(capture.target.clone())
@@ -152,13 +159,13 @@ impl Workspace {
                 geometry,
             };
             if tx.send(Ordered::DragResize(update)).is_ok() {
-                self.drag_previews.targets.get_mut(&capture.target).unwrap().submitted(sample, tx.serial());
+                self.surface.drag_previews.targets.get_mut(&capture.target).unwrap().submitted(sample, tx.serial());
                 return true;
             }
             // A worker failure racing this sample will clear the gesture via its tagged result.
             if !capture.gesture.is_cancelled() {
                 self.cancel_geometry_capture();
-                self.drag_previews.targets.remove(&capture.target);
+                self.surface.drag_previews.targets.remove(&capture.target);
             }
             return true;
         }
@@ -169,16 +176,16 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_geometry_capture(&mut self) -> bool {
-        let Some(capture) = self.drag.as_ref().and_then(Drag::geometry_capture) else { return false };
+        let Some(capture) = self.surface.drag.as_ref().and_then(Drag::geometry_capture) else { return false };
         if let Some(tx) = &self.ordered_tx {
             tx.cancel_drag(&capture.gesture);
         } else {
             capture.gesture.cancel();
         }
         if self.has_geometry_sample(capture) {
-            self.drag_previews.targets.remove(&capture.target);
+            self.surface.drag_previews.targets.remove(&capture.target);
         }
-        self.drag = None;
+        self.surface.drag = None;
         true
     }
 
@@ -188,28 +195,29 @@ impl Workspace {
             tx.cancel_drags();
         }
         self.cancel_geometry_capture();
-        for preview in self.drag_previews.targets.values() {
+        for preview in self.surface.drag_previews.targets.values() {
             preview.gesture.cancel();
         }
-        self.drag_previews = Previews::default();
+        self.surface.drag_previews = Previews::default();
     }
 
     pub(super) fn reconcile_geometry_previews(&mut self) {
         self.discard_invalid_queued_drags();
-        let capture = self.drag.as_ref().and_then(Drag::geometry_capture);
-        let old_window = self.drag_previews.window.as_deref().or(capture.map(|capture| capture.window.as_str()));
+        let capture = self.surface.drag.as_ref().and_then(Drag::geometry_capture);
+        let old_window =
+            self.surface.drag_previews.window.as_deref().or(capture.map(|capture| capture.window.as_str()));
         let Some(old_window) = old_window else { return };
         let current_tab = self.geometry_tab().is_some_and(|(_, window)| window == old_window);
         let canonical = self
             .snapshot()
             .window(old_window)
-            .map(|window| place_window(window.raw(), self.stage_area, self.gap()))
+            .map(|window| place_window(window.raw(), self.surface.stage_area, self.gap()))
             .unwrap_or_default();
         if capture.is_some_and(|capture| !current_tab || !canonical.target_visible(&capture.target)) {
             self.cancel_geometry_capture();
         }
         let floor = self.view_floor();
-        let previews = &mut self.drag_previews;
+        let previews = &mut self.surface.drag_previews;
         previews.targets.retain(|target, preview| {
             if !canonical.target_visible(target) {
                 if let Some(tx) = &self.ordered_tx {
@@ -247,7 +255,9 @@ impl Workspace {
             placements
                 .entry(update.window.clone())
                 .or_insert_with(|| {
-                    view.window(&update.window).map(|w| place_window(w.raw(), self.stage_area, gap)).unwrap_or_default()
+                    view.window(&update.window)
+                        .map(|w| place_window(w.raw(), self.surface.stage_area, gap))
+                        .unwrap_or_default()
                 })
                 .target_visible(&update.target)
         });
@@ -255,7 +265,7 @@ impl Workspace {
 
     pub(crate) fn current_divider(&self, divider: &Divider, target: &Target) -> Option<Divider> {
         let window = self.snapshot().active_window()?;
-        place_window_with_previews(window.raw(), self.stage_area, self.gap(), self.geometry_previews())
+        place_window_with_previews(window.raw(), self.surface.stage_area, self.gap(), self.geometry_previews())
             .dividers
             .into_iter()
             .find(|current| {
@@ -266,7 +276,7 @@ impl Workspace {
     }
 
     fn validate_divider_parent(&mut self) {
-        if let Some(Drag::Divider { divider, capture, .. }) = &self.drag
+        if let Some(Drag::Divider { divider, capture, .. }) = &self.surface.drag
             && self.current_divider(divider, &capture.target).is_none()
         {
             self.cancel_geometry_capture();
@@ -275,14 +285,14 @@ impl Workspace {
 
     fn advance_geometry_preview(&mut self, target: &Target) {
         let floor = self.view_floor();
-        let Some(preview) = self.drag_previews.targets.get_mut(target) else { return };
+        let Some(preview) = self.surface.drag_previews.targets.get_mut(target) else { return };
         if preview.ready(floor) {
-            self.drag_previews.targets.remove(target);
-            self.drag_previews.snap_once.insert(target.clone());
+            self.surface.drag_previews.targets.remove(target);
+            self.surface.drag_previews.snap_once.insert(target.clone());
             self.validate_divider_parent();
         } else if let Some((sample, _)) = preview.request_read(floor) {
             let (gesture, geometry) = (preview.gesture.clone(), preview.geometry);
-            let Some(window) = self.drag_previews.window.clone() else { return };
+            let Some(window) = self.surface.drag_previews.window.clone() else { return };
             let update = DragUpdate {
                 generation: self.accepted_epoch(),
                 session: self.shown_id().to_owned(),
@@ -312,7 +322,8 @@ impl Workspace {
         if !self.drag_result_is_current(control_id, &update) {
             return;
         }
-        let preview = self.drag_previews.targets.get_mut(&update.target).filter(|p| p.gesture == update.gesture);
+        let preview =
+            self.surface.drag_previews.targets.get_mut(&update.target).filter(|p| p.gesture == update.gesture);
         match result {
             Ok(revision) => {
                 if preview.is_some_and(|p| p.acknowledge(&update.gesture, update.sample, revision)) {
@@ -323,10 +334,15 @@ impl Workspace {
                 let unanswered = control::is_unanswered(&error);
                 let owns_preview = preview.is_some();
                 if owns_preview {
-                    self.drag_previews.targets.remove(&update.target);
-                    if self.drag.as_ref().and_then(Drag::geometry_capture).is_some_and(|c| c.gesture == update.gesture)
+                    self.surface.drag_previews.targets.remove(&update.target);
+                    if self
+                        .surface
+                        .drag
+                        .as_ref()
+                        .and_then(Drag::geometry_capture)
+                        .is_some_and(|c| c.gesture == update.gesture)
                     {
-                        self.drag = None;
+                        self.surface.drag = None;
                     }
                     if let Some(notice) = unanswered_notice {
                         self.toast(notice, true);
@@ -353,6 +369,7 @@ impl Workspace {
         let still_waiting = |ws: &Self| {
             ws.drag_result_is_current(control_id, &update)
                 && ws
+                    .surface
                     .drag_previews
                     .targets
                     .get(&update.target)
@@ -369,7 +386,7 @@ impl Workspace {
             Err(error) => format!("{error:#}"),
         };
         if still_waiting(self) {
-            self.drag_previews.targets.remove(&update.target);
+            self.surface.drag_previews.targets.remove(&update.target);
             self.validate_divider_parent();
             self.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
         }

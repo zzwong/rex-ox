@@ -518,7 +518,7 @@ impl Workspace {
                     let now = std::time::Instant::now();
                     if job.is_cross_tab() {
                         let destination = job.route.window().map(str::to_owned);
-                        self.tiled_drop_presentation.submitted_transfer(
+                        self.surface.tiled_drop_presentation.submitted_transfer(
                             job.source,
                             job.origin,
                             destination,
@@ -528,12 +528,12 @@ impl Workspace {
                         );
                     } else if let Route::Tile { window, block, action } = job.route
                         && window == job.origin
-                        && self.stage_window.as_deref() == Some(&window)
+                        && self.surface.stage_window.as_deref() == Some(&window)
                     {
-                        let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
+                        let mut presentation = std::mem::take(&mut self.surface.tiled_drop_presentation);
                         let baseline = if use_preflight { preflight } else { self.snapshot() };
                         presentation.submitted(job.source, block, action, baseline, now);
-                        self.tiled_drop_presentation = presentation;
+                        self.surface.tiled_drop_presentation = presentation;
                     }
                 }
             }
@@ -551,7 +551,7 @@ impl Workspace {
                     && !self.was_destroyed() =>
             {
                 if let Some(block) = rejected_source {
-                    self.tiled_drop_presentation.rejected(&block);
+                    self.surface.tiled_drop_presentation.rejected(&block);
                 }
                 self.toast(message, true);
                 if self.current_control(connection) {
@@ -759,7 +759,7 @@ mod tests {
                             crate::workspace::tests::mark_test_attached(ws);
                             crate::workspace::tests::bootstrap_test_control_as(ws, control_id, ctl.clone(), connection);
                             ws.pane_drop_methods = Some(MethodCache::test_methods(control_id, connection));
-                            ws.stage_window = Some("tab".into());
+                            ws.surface.stage_window = Some("tab".into());
                             crate::workspace::tests::show_test_snapshot(ws, shown);
                             if announced {
                                 // The held preflight and the painted layout both precede an announcement.
@@ -769,8 +769,10 @@ mod tests {
                             if authorized {
                                 let mut landed = ws.snapshot().raw().clone();
                                 landed["revision"] = 5.into();
-                                ws.tiled_drop_presentation.observe(SessionView::of(&landed), std::time::Instant::now());
-                                assert_eq!(ws.tiled_drop_presentation.raised(), Some("source"));
+                                ws.surface
+                                    .tiled_drop_presentation
+                                    .observe(SessionView::of(&landed), std::time::Instant::now());
+                                assert_eq!(ws.surface.tiled_drop_presentation.raised(), Some("source"));
                             }
                         })
                         .unwrap();

@@ -469,8 +469,8 @@ const TAB_FADE_FROM: f32 = 0.6;
 /// Where the input method should show its candidates: at the cursor.
 pub fn cursor_bounds(ws: &Workspace) -> Option<Bounds<Pixels>> {
     let block = ws.stage_focused_block()?.to_owned();
-    let m = ws.metrics.as_ref()?;
-    let b = ws.placement.bounds_of(&block)?;
+    let m = ws.surface.metrics.as_ref()?;
+    let b = ws.surface.placement.bounds_of(&block)?;
     let c = ws.terms.get(&block)?.frame.cursor?;
     let top_inset = ws.pane_inset(&block, b);
     let o = text_origin(m, b, top_inset, ws.settings.terminal_anchoring);
@@ -591,18 +591,18 @@ impl Workspace {
         let discrete_window_change = self.sample_window_resize(window);
         let discrete_resize = discrete_window_change && !self.font_moving && !stage_bounds_moving;
         let family = self.settings.font_family.as_deref().unwrap_or(FONT_FAMILY);
-        if self.metrics.as_ref().is_none_or(|m| m.needs_measure(family, size, &self.settings)) {
-            self.metrics = Some(Metrics::measure(window.text_system(), family, size, &self.settings));
+        if self.surface.metrics.as_ref().is_none_or(|m| m.needs_measure(family, size, &self.settings)) {
+            self.surface.metrics = Some(Metrics::measure(window.text_system(), family, size, &self.settings));
         }
-        if let Some(m) = self.metrics.as_mut() {
+        if let Some(m) = self.surface.metrics.as_mut() {
             m.pad_x = f32::from(self.settings.padding_x);
             m.pad_y = f32::from(self.settings.padding_y);
             m.selection_radius = if self.settings.rounded_selection { 3.0 } else { 0.0 };
         }
-        let metrics = self.metrics.clone().expect("measured above");
+        let metrics = self.surface.metrics.clone().expect("measured above");
         let scale = window.scale_factor();
         let geometry = (metrics.cell_w, metrics.line_h, scale);
-        if self.scroll_geometry.replace(geometry).is_some_and(|old| old != geometry) {
+        if self.surface.scroll_geometry.replace(geometry).is_some_and(|old| old != geometry) {
             self.reset_scrolling();
         }
         // Keep the pane gutters, but don't stack a full outer gutter under
@@ -619,20 +619,21 @@ impl Workspace {
         // edge and the panes' move as one: each motion is carried into the
         // area's new frame, so a split or a zoom under it keeps its shape
         // and its clock rather than jumping to its final rects.
-        let old_area = self.stage_area;
+        let old_area = self.surface.stage_area;
         let area_moved = area != old_area;
         if area_moved {
             self.cancel_tiled_drag();
             self.cancel_geometry_capture();
-            for motion in self.pane_motion.values_mut() {
+            for motion in self.surface.pane_motion.values_mut() {
                 motion.remap(old_area, area);
             }
-            for ghost in &mut self.ghosts {
+            for ghost in &mut self.surface.ghosts {
                 ghost.motion.remap(old_area, area);
             }
         }
-        self.stage_area = area;
-        if matches!(&self.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press) || area_moved) {
+        self.surface.stage_area = area;
+        if matches!(&self.surface.drag, Some(Drag::MinimizedFloat(press)) if !self.valid_shelf_press(press) || area_moved)
+        {
             self.cancel_shelf_press();
         }
         let (tab_index, tab) = self.stage_tab_entry().unzip();
@@ -655,46 +656,51 @@ impl Workspace {
             .filter(|_| discrete_resize && !previews.is_empty())
             .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent));
         let zoom = tab_stage.and_then(|w| w.fullscreen_zoomed_block_id().or(w.tiled_zoomed_block_id()));
-        let zoom_changed = zoom != self.stage_zoom.as_deref();
+        let zoom_changed = zoom != self.surface.stage_zoom.as_deref();
         let feel = match zoom {
             Some(_) if zoom_changed => crate::motion::PANE_ZOOM,
             None if zoom_changed => crate::motion::PANE_RESTORE,
-            _ if placement.panes.iter().any(|(b, _)| !self.pane_motion.contains_key(b)) => crate::motion::PANE_SPLIT,
+            _ if placement.panes.iter().any(|(b, _)| !self.surface.pane_motion.contains_key(b)) => {
+                crate::motion::PANE_SPLIT
+            }
             _ => crate::motion::PANE_CLOSE,
         };
         let window_id = tab.and_then(|w| w.id()).map(str::to_owned);
         if zoom_changed {
-            self.stage_zoom = zoom.map(str::to_owned);
+            self.surface.stage_zoom = zoom.map(str::to_owned);
         }
-        let tab_changed = window_id != self.stage_window;
+        let tab_changed = window_id != self.surface.stage_window;
         if tab_changed {
             // A new tab slides in from the side it sits on in the sidebar.
-            let old_index =
-                self.stage_window.as_deref().and_then(|id| self.snapshot().windows().position(|w| w.id() == Some(id)));
+            let old_index = self
+                .surface
+                .stage_window
+                .as_deref()
+                .and_then(|id| self.snapshot().windows().position(|w| w.id() == Some(id)));
             let dir = match (old_index, tab_index) {
                 (Some(a), Some(b)) if b < a => -1.0,
                 _ => 1.0,
             };
-            if self.stage_window.is_some() {
-                self.tab_shift.snap(dir * TAB_SLIDE);
-                self.tab_shift.set(0.0);
-                self.tab_fade.snap(TAB_FADE_FROM);
-                self.tab_fade.set(1.0);
-                if let Some(f) = self.find.take() {
-                    self.last_find = f.needle;
-                    self.focus.focus(window, cx);
+            if self.surface.stage_window.is_some() {
+                self.surface.tab_shift.snap(dir * TAB_SLIDE);
+                self.surface.tab_shift.set(0.0);
+                self.surface.tab_fade.snap(TAB_FADE_FROM);
+                self.surface.tab_fade.set(1.0);
+                if let Some(f) = self.surface.find.take() {
+                    self.surface.last_find = f.needle;
+                    self.surface.focus.focus(window, cx);
                 }
             }
-            self.pane_motion.clear();
-            self.tiled_drop_presentation.tab_changed();
-            self.dim.clear();
-            self.ghosts.clear();
-            self.ring.clear();
-            self.stage_window = window_id;
+            self.surface.pane_motion.clear();
+            self.surface.tiled_drop_presentation.tab_changed();
+            self.surface.dim.clear();
+            self.surface.ghosts.clear();
+            self.surface.ring.clear();
+            self.surface.stage_window = window_id;
         }
-        let first = self.pane_motion.is_empty();
+        let first = self.surface.pane_motion.is_empty();
         let anchor = self.settings.minimized_float_corner;
-        let preview = match &self.drag {
+        let preview = match &self.surface.drag {
             Some(Drag::MinimizedFloat(press)) => press.preview,
             _ => None,
         };
@@ -723,7 +729,7 @@ impl Workspace {
             Vec::new()
         };
         let endpoints = shelf_tab.zip(tab).map(|(tab, w)| {
-            let no_morph = !shelf_visible || preview.is_some() || !self.tab_shift.settled();
+            let no_morph = !shelf_visible || preview.is_some() || !self.surface.tab_shift.settled();
             let mut endpoints = Endpoints::new(tab, area, anchor, top_lane, no_morph, w.raw());
             endpoints.omit_lent(&lent);
             for slot in &slots {
@@ -742,27 +748,32 @@ impl Workspace {
             .into_iter()
             .flat_map(|l| l.blocks.into_iter().map(str::to_owned))
             .chain(
-                self.placement.floats.iter().filter(|f| lent.contains(f.layer.as_str())).flat_map(|f| f.blocks.clone()),
+                self.surface
+                    .placement
+                    .floats
+                    .iter()
+                    .filter(|f| lent.contains(f.layer.as_str()))
+                    .flat_map(|f| f.blocks.clone()),
             )
             .collect();
-        let restored = self.float_shelf.layout(endpoints, slots, self.motion, now);
+        let restored = self.surface.float_shelf.layout(endpoints, slots, self.motion, now);
         self.sync_find_restore(window, cx);
         if tab_changed {
             self.reset_scrolling();
         }
         let focus = self.stage_focused_block().map(str::to_owned);
-        if self.scroll_focus != focus
-            && let Some(old) = std::mem::replace(&mut self.scroll_focus, focus)
+        if self.surface.scroll_focus != focus
+            && let Some(old) = std::mem::replace(&mut self.surface.scroll_focus, focus)
         {
             self.reset_pane_scroll(&old);
         }
 
-        self.tiled_drop_presentation.retire(|block| {
+        self.surface.tiled_drop_presentation.retire(|block| {
             !zoom_changed && placement.bounds_of(block).is_some() && placement.float_of(block).is_none()
         });
-        let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
+        let mut presentation = std::mem::take(&mut self.surface.tiled_drop_presentation);
         presentation.observe(self.snapshot(), now);
-        self.tiled_drop_presentation = presentation;
+        self.surface.tiled_drop_presentation = presentation;
         let header_mode = self.settings.pane_headers;
         let grid_for = |placement: &Placement, block: &str, rect| {
             metrics.grid_for(rect, header::pane_inset(placement, block, rect, header_mode))
@@ -784,8 +795,8 @@ impl Workspace {
         for (block, rect) in &placement.panes {
             self.ensure_stream(block);
             let route = self.scroll_route_for(block);
-            if self.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
-                self.scroll_rows.remove(block);
+            if self.surface.scroll_rows.get(block).is_some_and(|rows| Some(rows.route) != route) {
+                self.surface.scroll_rows.remove(block);
             }
             if let Some(mut t) = self.terms.present(block) {
                 if route != Some(ScrollRoute::Precise) {
@@ -800,21 +811,21 @@ impl Workspace {
                 self.want_size(block, cols, rows, cell, self.can_resize_immediately(block), cx);
             }
             if placement.float_of(block).is_some_and(|f| restored.contains(&f.layer)) {
-                self.pane_motion.insert(block.clone(), BoundsSpring::new(*rect, feel));
+                self.surface.pane_motion.insert(block.clone(), BoundsSpring::new(*rect, feel));
                 relaid = true;
                 continue;
             }
-            match self.pane_motion.get_mut(block) {
+            match self.surface.pane_motion.get_mut(block) {
                 Some(s) => relaid |= s.set_as(*rect, feel),
                 None => {
                     relaid = true;
-                    let start = self
-                        .tiled_drop_presentation
-                        .entering_bounds(block, *rect, area)
-                        .unwrap_or_else(|| if first { *rect } else { grow_from(block, *rect, &placement.dividers) });
+                    let start =
+                        self.surface.tiled_drop_presentation.entering_bounds(block, *rect, area).unwrap_or_else(|| {
+                            if first { *rect } else { grow_from(block, *rect, &placement.dividers) }
+                        });
                     let mut s = BoundsSpring::new(start, feel);
                     s.set(*rect);
-                    self.pane_motion.insert(block.clone(), s);
+                    self.surface.pane_motion.insert(block.clone(), s);
                 }
             }
         }
@@ -822,25 +833,25 @@ impl Workspace {
             self.redraw_images_at(Instant::now() + Duration::from_millis(next.saturating_sub(now_ms)), cx);
         }
         // Copy mode belongs to the pane it started in.
-        if self.copy.as_ref().is_some_and(|c| self.stage_focused_block() != Some(c.block.as_str()))
-            && let Some(copy) = self.copy.take()
+        if self.surface.copy.as_ref().is_some_and(|c| self.stage_focused_block() != Some(c.block.as_str()))
+            && let Some(copy) = self.surface.copy.take()
         {
             self.leave_copy_mode(copy, cx);
         }
         let find_moved = self.find_layout(window, cx);
-        self.find_busy = find_moved || self.find.as_ref().is_some_and(|f| f.busy);
-        if let Some(c) = self.copy.as_mut()
+        self.surface.find_busy = find_moved || self.surface.find.as_ref().is_some_and(|f| f.busy);
+        if let Some(c) = self.surface.copy.as_mut()
             && c.anchor.is_some()
             && let Some(t) = self.terms.get(&c.block)
             && c.sync(&t.pane)
         {
             self.toast("Selection cleared", false);
         }
-        if let Some(c) = self.copy.as_mut()
+        if let Some(c) = self.surface.copy.as_mut()
             && let Some(mut t) = self.terms.present(&c.block)
         {
             t.refresh_copy_search(c);
-            self.find_busy |= c.search_busy();
+            self.surface.find_busy |= c.search_busy();
         }
         // Find and leaving copy mode can change which rows this layout draws.
         for (block, _) in &placement.panes {
@@ -850,17 +861,18 @@ impl Workspace {
                 t.refresh();
             }
         }
-        let gone: Vec<String> = self.pane_motion.keys().filter(|b| placement.bounds_of(b).is_none()).cloned().collect();
+        let gone: Vec<String> =
+            self.surface.pane_motion.keys().filter(|b| placement.bounds_of(b).is_none()).cloned().collect();
         for block in gone {
             self.reset_pane_scroll(&block);
-            let Some(motion) = self.pane_motion.remove(&block) else { continue };
+            let Some(motion) = self.surface.pane_motion.remove(&block) else { continue };
             relaid = true;
             if hidden_blocks.contains(&block) {
                 continue;
             }
-            let mut presentation = std::mem::take(&mut self.tiled_drop_presentation);
-            let suppressed = presentation.suppress_exit(self.snapshot(), &block, self.stage_window.as_deref());
-            self.tiled_drop_presentation = presentation;
+            let mut presentation = std::mem::take(&mut self.surface.tiled_drop_presentation);
+            let suppressed = presentation.suppress_exit(self.snapshot(), &block, self.surface.stage_window.as_deref());
+            self.surface.tiled_drop_presentation = presentation;
             if suppressed {
                 continue;
             }
@@ -871,15 +883,15 @@ impl Workspace {
             m.set_as(r.inset(px(r.size.width.min(r.size.height).as_f32() * 0.12)), feel);
             let mut fade = Spring::new(1.0, feel);
             fade.set(0.0);
-            self.ghosts.push(Ghost { motion: m, fade, bg });
+            self.surface.ghosts.push(Ghost { motion: m, fade, bg });
         }
-        self.dim.retain(|b, _| placement.bounds_of(b).is_some());
+        self.surface.dim.retain(|b, _| placement.bounds_of(b).is_some());
 
         let focused = self.stage_focused_block().map(str::to_owned);
         let several = placement.panes.len() > 1;
         for (block, _) in &placement.panes {
             let target = if several && focused.as_deref() != Some(block.as_str()) { 1.0 } else { 0.0 };
-            let dim = self.dim.entry(block.clone()).or_insert_with(|| Spring::new(target, Feel::Quick));
+            let dim = self.surface.dim.entry(block.clone()).or_insert_with(|| Spring::new(target, Feel::Quick));
             if dim.target() != target {
                 // Focus that moves with a split or a close lands with the
                 // panes; focus moved on its own keeps its quicker fade.
@@ -890,12 +902,12 @@ impl Workspace {
         // Keep panes flush with the edges that move directly with the pointer.
         let ring_block = focused
             .as_deref()
-            .filter(|b| placement.float_of(b).is_none_or(|f| !self.float_shelf.animating(&f.layer)))
+            .filter(|b| placement.float_of(b).is_none_or(|f| !self.surface.float_shelf.animating(&f.layer)))
             .filter(|f| several && self.settings.highlight_active_pane && placement.bounds_of(f).is_some());
-        self.ring.aim(ring_block, self.settings.highlight_animation);
+        self.surface.ring.aim(ring_block, self.settings.highlight_animation);
         for (block, rect) in &placement.panes {
             if (self.sidebar_resize.is_some() || self.geometry_affects_pane(&placement, block))
-                && let Some(s) = self.pane_motion.get_mut(block)
+                && let Some(s) = self.surface.pane_motion.get_mut(block)
             {
                 s.snap(*rect);
             }
@@ -904,13 +916,13 @@ impl Workspace {
 
         // Sample once so the cursor regions and the painted cards share a frame.
         let now = Instant::now();
-        let shift = point(px(self.tab_shift.step(self.motion, now)), px(0.0));
-        let mut layout_moving = !self.tab_shift.settled();
+        let shift = point(px(self.surface.tab_shift.step(self.motion, now)), px(0.0));
+        let mut layout_moving = !self.surface.tab_shift.settled();
         let drawn: Vec<_> = placement
             .panes
             .iter()
             .map(|(block, target)| {
-                let r = self.pane_motion.get_mut(block).map_or(*target, |s| {
+                let r = self.surface.pane_motion.get_mut(block).map_or(*target, |s| {
                     let r = s.step(self.motion, now);
                     layout_moving |= !s.settled();
                     r
@@ -919,38 +931,49 @@ impl Workspace {
             })
             .collect();
         // Resize is also suppressed for the rest of a tab's fade.
-        self.tab_fade.step(self.motion, now);
-        self.placement = placement;
+        self.surface.tab_fade.step(self.motion, now);
+        self.surface.placement = placement;
         let stage = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cursors = self.stage_cursor_hits(&drawn, shift, window);
         StageHits { stage, cursors, drawn, shift, layout_moving }
     }
 
     pub fn painted_bounds(&self, block: &str) -> Option<Bounds<Pixels>> {
-        if self.placement.float_of(block).is_some_and(|f| self.float_shelf.hides_float(&f.layer)) {
+        if self.surface.placement.float_of(block).is_some_and(|f| self.surface.float_shelf.hides_float(&f.layer)) {
             return None;
         }
-        self.painted.iter().find(|(b, _)| b == block).map(|(_, r)| *r).or_else(|| self.placement.bounds_of(block))
+        self.surface
+            .painted
+            .iter()
+            .find(|(b, _)| b == block)
+            .map(|(_, r)| *r)
+            .or_else(|| self.surface.placement.bounds_of(block))
     }
 
     pub(super) fn divider_at(&self, p: Point<Pixels>) -> Option<&Divider> {
-        let divider = divider_at_for_placement(&self.placement, &self.painted, p, &self.float_shelf, |f| {
-            self.float_resize_enabled(f)
-        })?;
-        let covered = self.placement.float_of(&divider.before).is_none()
-            && self
-                .tiled_drop_presentation
-                .raised()
-                .is_some_and(|raised| self.painted.iter().any(|(block, r)| block == raised && r.contains(&p)));
+        let divider = divider_at_for_placement(
+            &self.surface.placement,
+            &self.surface.painted,
+            p,
+            &self.surface.float_shelf,
+            |f| self.float_resize_enabled(f),
+        )?;
+        let covered =
+            self.surface.placement.float_of(&divider.before).is_none()
+                && self.surface.tiled_drop_presentation.raised().is_some_and(|raised| {
+                    self.surface.painted.iter().any(|(block, r)| block == raised && r.contains(&p))
+                });
         (!covered).then_some(divider)
     }
 
     pub(crate) fn pane_under(&self, p: Point<Pixels>) -> Option<&str> {
-        let mut hits = self.painted.iter().rev().filter(|(_, r)| r.contains(&p));
-        if let Some(raised) = self.tiled_drop_presentation.raised()
+        let mut hits = self.surface.painted.iter().rev().filter(|(_, r)| r.contains(&p));
+        if let Some(raised) = self.surface.tiled_drop_presentation.raised()
             && hits.clone().any(|(b, _)| b == raised)
         {
-            return Some(hits.find(|(b, _)| self.placement.float_of(b).is_some()).map_or(raised, |(b, _)| b.as_str()));
+            return Some(
+                hits.find(|(b, _)| self.surface.placement.float_of(b).is_some()).map_or(raised, |(b, _)| b.as_str()),
+            );
         }
         hits.next().map(|(b, _)| b.as_str())
     }
@@ -969,33 +992,33 @@ impl Workspace {
         scale: f32,
         now: Instant,
     ) -> Wake {
-        self.painted_grids.retain(|block, _| self.painted.iter().any(|(drawn, _)| drawn == block));
+        self.surface.painted_grids.retain(|block, _| self.surface.painted.iter().any(|(drawn, _)| drawn == block));
         let mut wakes = Wake::default();
         for (block, mut t) in self.terms.present_each() {
-            if !self.painted.iter().any(|(drawn, _)| drawn == block) {
+            if !self.surface.painted.iter().any(|(drawn, _)| drawn == block) {
                 t.forget_resize_preview();
             }
         }
         // A copy costs up to a few milliseconds, so a frame takes at most
         // one, and the pane being typed in gets it first.
         let focused = self.stage_focused_block().map(str::to_owned);
-        let mut order: Vec<usize> = (0..self.painted.len()).collect();
-        order.sort_by_key(|&i| focused.as_deref() != Some(self.painted[i].0.as_str()));
+        let mut order: Vec<usize> = (0..self.surface.painted.len()).collect();
+        order.sort_by_key(|&i| focused.as_deref() != Some(self.surface.painted[i].0.as_str()));
         let mut encode = true;
         let mut grids = Vec::with_capacity(order.len());
         let mut rebuilds = Vec::new();
         let cell_px = ((m.cell_w.as_f32() * scale).round() as u32, (m.line_h.as_f32() * scale).round() as u32);
         for i in order {
-            let (block, r) = &self.painted[i];
+            let (block, r) = &self.surface.painted[i];
             if self.block_presentation(block).view != rex_core::block_view::View::Terminal {
-                self.painted_grids.remove(block);
+                self.surface.painted_grids.remove(block);
                 continue;
             }
             let inset = self.pane_inset(block, *r);
             let previewable =
                 self.settings.smooth_terminal_resizing && !self.resize_preview_blocked(block, focused.as_deref());
             let Some(mut t) = self.terms.present(block).filter(|term| term.pane.ready()) else {
-                self.painted_grids.remove(block);
+                self.surface.painted_grids.remove(block);
                 continue;
             };
             let stamp = t.validated_fraction_stamp();
@@ -1032,13 +1055,13 @@ impl Workspace {
         for (_, i, drawn) in rebuilds.into_iter().take(REBUILDS_PER_FRAME) {
             #[cfg(feature = "terminal-bench")]
             let _timer = crate::terminal_bench::Phase::Refresh.start();
-            let block = &self.painted[i].0;
+            let block = &self.surface.painted[i].0;
             let mut t = self.terms.present(block).expect("mirror retained from painted-grid preparation");
             t.rebuild_resize_preview(drawn, cell_px);
         }
 
         for (i, inset, stamp, wake) in grids {
-            let (block, r) = &self.painted[i];
+            let (block, r) = &self.surface.painted[i];
             let t = self.terms.get(block).expect("mirror retained from painted-grid preparation");
             let preview = t.resize_preview.term();
             let projected = preview.is_some();
@@ -1069,10 +1092,10 @@ impl Workspace {
                 link_view: t.frame_link_view().filter(|_| !projected),
                 projected,
             };
-            if let Some(previous) = self.painted_grids.get_mut(block) {
+            if let Some(previous) = self.surface.painted_grids.get_mut(block) {
                 *previous = view;
             } else {
-                self.painted_grids.insert(block.clone(), view);
+                self.surface.painted_grids.insert(block.clone(), view);
             }
         }
         wakes
@@ -1082,35 +1105,35 @@ impl Workspace {
     /// is drawn: Find's and copy mode's marks, a selection or a program
     /// report in progress, and the input method's text at the cursor.
     pub(super) fn resize_preview_blocked(&self, block: &str, focused: Option<&str>) -> bool {
-        self.find.as_ref().is_some_and(|f| f.block == block)
-            || self.copy.as_ref().is_some_and(|c| c.block == block)
-            || self.drag.as_ref().and_then(Drag::selection).is_some_and(|s| s.block == block)
-            || matches!(&self.drag, Some(Drag::Report { block: b, .. }) if b == block)
-            || (focused == Some(block) && self.marked_text.is_some())
+        self.surface.find.as_ref().is_some_and(|f| f.block == block)
+            || self.surface.copy.as_ref().is_some_and(|c| c.block == block)
+            || self.surface.drag.as_ref().and_then(Drag::selection).is_some_and(|s| s.block == block)
+            || matches!(&self.surface.drag, Some(Drag::Report { block: b, .. }) if b == block)
+            || (focused == Some(block) && self.surface.marked_text.is_some())
     }
 
     pub(super) fn aligned_cell_at(&self, block: &str, p: Point<Pixels>) -> Option<PanePoint> {
         // Ghostty's selection autoscroll needs moves outside the pane.
-        let grid = self.painted_grids.get(block).filter(|g| !g.projected)?;
+        let grid = self.surface.painted_grids.get(block).filter(|g| !g.projected)?;
         Some(grid.cell(p, false))
     }
 
     pub(super) fn report_hit_at(&self, block: &str, at: Point<Pixels>) -> Option<MouseHit> {
-        self.painted_grids.get(block)?.report_hit(at)
+        self.surface.painted_grids.get(block)?.report_hit(at)
     }
 
     /// Whether `block` was last drawn from a resize preview. Pointer input
     /// that would name one of its cells ends the preview instead, and the
     /// next event after the mirror's frame is drawn behaves as usual.
     pub(super) fn projected(&self, block: &str) -> bool {
-        self.painted_grids.get(block).is_some_and(|g| g.projected)
+        self.surface.painted_grids.get(block).is_some_and(|g| g.projected)
     }
 
     pub(super) fn float_resize_enabled(&self, float: &Float) -> bool {
         !float.blocks.is_empty()
-            && self.tab_shift.settled()
-            && self.tab_fade.settled()
-            && float.blocks.iter().all(|b| self.pane_motion.get(b).is_none_or(BoundsSpring::settled))
+            && self.surface.tab_shift.settled()
+            && self.surface.tab_fade.settled()
+            && float.blocks.iter().all(|b| self.surface.pane_motion.get(b).is_none_or(BoundsSpring::settled))
     }
 }
 

@@ -13,7 +13,7 @@ impl Workspace {
     ) -> bool {
         use crate::copy_keys::{self, Route};
         let k = &ev.keystroke;
-        let Some(copy) = self.copy.as_mut() else { return false };
+        let Some(copy) = self.surface.copy.as_mut() else { return false };
         if ev.is_held {
             match self.repeat_for(&k.key, physical) {
                 Some(KeyRepeat::CopyBinding { command, repeats }) => {
@@ -61,10 +61,10 @@ impl Workspace {
 
     pub(crate) fn in_copy_mode(&mut self, cx: &mut Context<Self>, step: CopyStep<'_>) {
         use crate::copymode::Outcome;
-        let Some(mut copy) = self.copy.take() else { return };
+        let Some(mut copy) = self.surface.copy.take() else { return };
         let Some(mut t) = self.terms.present(&copy.block) else { return };
         match t.copy_mode_step(&mut copy, step) {
-            Outcome::Stay => self.copy = Some(copy),
+            Outcome::Stay => self.surface.copy = Some(copy),
             Outcome::Copy(text) => {
                 t.refresh();
                 self.copied(&copy.block, text, None, cx);
@@ -77,7 +77,7 @@ impl Workspace {
 
     pub fn leave_copy_mode(&mut self, copy: crate::copymode::CopyMode, cx: &mut Context<Self>) {
         self.cancel_copy_find(&copy.block, cx);
-        self.scroll_rows.remove(&copy.block);
+        self.surface.scroll_rows.remove(&copy.block);
         if let Some(mut t) = self.terms.present(&copy.block) {
             t.leave_copy_mode(copy);
         }

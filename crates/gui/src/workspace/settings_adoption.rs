@@ -115,7 +115,7 @@ impl Workspace {
         }
         self.settings_base = saved;
         crate::notify::Notifier::update_tailscale_preferences(&self.settings, cx);
-        let me = self.window_handle.window_id();
+        let me = self.surface.window_handle.window_id();
         let next = self.settings.clone();
         cx.defer(move |cx| {
             for ws in workspace_windows(cx) {
@@ -470,7 +470,7 @@ impl Workspace {
         }
 
         if self.settings.pane_headers != old_headers {
-            self.header_reveal = None;
+            self.surface.header_reveal = None;
         }
 
         if self.settings.blink_speed != old_blink_speed || self.settings.cursor_style != old_cursor_style {
@@ -479,10 +479,10 @@ impl Workspace {
 
         if self.settings.link_handling != old_link_handling {
             if self.settings.link_handling == crate::settings::LinkHandling::Off {
-                self.hovered_link = None;
-                self.link_hover_key = None;
+                self.surface.hovered_link = None;
+                self.surface.link_hover_key = None;
             } else {
-                self.hover_link(self.pointer, false, cx);
+                self.hover_link(self.surface.pointer, false, cx);
             }
         }
 

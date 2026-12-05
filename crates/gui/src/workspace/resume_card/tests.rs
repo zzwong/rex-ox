@@ -257,7 +257,7 @@ fn only_a_current_menu_resume_wait_consumes_escape() {
             let (rt, mut peer) = workspace
                 .update(cx, |ws, window, cx| {
                     let peer = install_test_terminal_peer(ws);
-                    ws.window_active = true;
+                    ws.surface.window_active = true;
                     let mut snapshot = ws.snapshot().raw().clone();
                     snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
                         "block_id": "b2", "flavor": "com.superlogical.terminal.shell",
@@ -344,7 +344,7 @@ fn tab_menu_gets_first_escape_while_resume_focus_is_pending() {
             let (rt, mut peer) = workspace
                 .update(cx, |ws, window, cx| {
                     let peer = install_test_terminal_peer(ws);
-                    ws.window_active = true;
+                    ws.surface.window_active = true;
                     let mut snapshot = ws.snapshot().raw().clone();
                     snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap().push(json!({
                         "block_id": "b2", "flavor": "com.superlogical.terminal.shell",

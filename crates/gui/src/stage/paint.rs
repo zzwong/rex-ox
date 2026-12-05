@@ -168,15 +168,15 @@ impl Workspace {
     /// Redraws at `due`, when an image animation's next frame is, unless a
     /// redraw is already waiting for an earlier time.
     pub(super) fn redraw_images_at(&mut self, due: Instant, cx: &mut Context<Self>) {
-        if self.images_due.is_some_and(|d| d <= due) {
+        if self.surface.images_due.is_some_and(|d| d <= due) {
             return;
         }
-        self.images_due = Some(due);
+        self.surface.images_due = Some(due);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
             let _ = this.update(cx, |ws, cx| {
-                if ws.images_due == Some(due) {
-                    ws.images_due = None;
+                if ws.surface.images_due == Some(due) {
+                    ws.surface.images_due = None;
                 }
                 cx.notify();
             });
@@ -205,14 +205,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let presentation = self.block_presentation(block);
-        let grid = self.painted_grids.get(block).copied();
+        let grid = self.surface.painted_grids.get(block).copied();
         let projected = grid.is_some_and(|g| g.projected);
         let terminal_view = presentation.view == rex_core::block_view::View::Terminal;
         // A pane drawn from a resize preview takes its paper from the
         // preview too, so its padding matches the rows beside it.
         let frame = ready_terminal_frame(self.terms.get(block).map(|t| shown_term(t, projected)), terminal_view);
-        let tiled = self.placement.float_of(block).is_none();
-        let focus_dim = match self.dim.get_mut(block) {
+        let tiled = self.surface.placement.float_of(block).is_none();
+        let focus_dim = match self.surface.dim.get_mut(block) {
             Some(step) => {
                 let d = step.step(style, now);
                 *moving |= !step.settled();
@@ -225,7 +225,7 @@ impl Workspace {
         let tint =
             tiled.then(|| program_header_bg(frame, mode, self.settings.pane_padding_program_background)).flatten();
         let header = tint.unwrap_or(Paper::Surface(theme.bg));
-        let target = self.placement.bounds_of(block).unwrap_or(r);
+        let target = self.surface.placement.bounds_of(block).unwrap_or(r);
         let top_inset = self.pane_inset(block, r);
         // Content stays put at its own size while the card moves, and the
         // card's edge (and any float header) clips it.
@@ -270,8 +270,12 @@ impl Workspace {
         let shown_cursor = self.terms.get(block).and_then(|t| shown_term(t, projected).frame.cursor);
         let requested = shown_cursor.map_or(CursorShape::Block, |c| c.shape);
         let shape = cursor_shape(self.settings.cursor_style, requested, self.settings.force_cursor_style);
-        let preedit = if is_focus && window.is_window_active() && self.focus.is_focused(window) && self.copy.is_none() {
-            self.marked_text.as_deref()
+        let preedit = if is_focus
+            && window.is_window_active()
+            && self.surface.focus.is_focused(window)
+            && self.surface.copy.is_none()
+        {
+            self.surface.marked_text.as_deref()
         } else {
             None
         };
@@ -281,12 +285,12 @@ impl Workspace {
                 if t.pane.ready()
                     && is_focus
                     && window.is_window_active()
-                    && self.copy.is_none()
+                    && self.surface.copy.is_none()
                     && shown_cursor.is_some() =>
             {
                 cursor_blink_state(
                     self.settings.blink_speed.half_period(self.settings.blink_interval_ms),
-                    now.saturating_duration_since(self.cursor_blink_at),
+                    now.saturating_duration_since(self.surface.cursor_blink_at),
                     style,
                 )
             }
@@ -297,16 +301,16 @@ impl Workspace {
             .get(block)
             .filter(|t| t.pane.ready() && presentation.view == rex_core::block_view::View::Terminal)
         {
-            Some(t) if !t.frame.images.is_empty() || self.images.contains_key(block) => {
+            Some(t) if !t.frame.images.is_empty() || self.surface.images.contains_key(block) => {
                 if let Some(term) = t.pane.terminal() {
-                    self.images.entry(block.to_owned()).or_default().sync(term, &t.frame.images, |image| {
+                    self.surface.images.entry(block.to_owned()).or_default().sync(term, &t.frame.images, |image| {
                         let _ = window.drop_image(image);
                     });
                 }
             }
             Some(_) => {}
             None => {
-                if let Some(textures) = self.images.get_mut(block) {
+                if let Some(textures) = self.surface.images.get_mut(block) {
                     textures.clear(|image| {
                         let _ = window.drop_image(image);
                     });
@@ -326,6 +330,7 @@ impl Workspace {
                 // while one of them would be drawn.
                 let preview = t.resize_preview.term().filter(|_| projected);
                 let marks = self
+                    .surface
                     .find
                     .as_ref()
                     .filter(|f| f.block == block && preview.is_none())
@@ -338,7 +343,8 @@ impl Workspace {
                         }
                     })
                     .or_else(|| {
-                        let hits = self.copy.as_ref().filter(|c| c.block == block && preview.is_none())?.hits()?;
+                        let hits =
+                            self.surface.copy.as_ref().filter(|c| c.block == block && preview.is_none())?.hits()?;
                         Some(crate::match_paint::Marks { hits, bloom: 0.0, dim: false })
                     });
                 *moving |= marks.is_some_and(|m| m.bloom > 0.0);
@@ -347,7 +353,7 @@ impl Workspace {
                 window.with_content_mask(shifted.map(|grid| ContentMask { bounds: grid.clip }), |window| {
                     paint_term(
                         preview.unwrap_or(t),
-                        self.images.get(block).filter(|_| preview.is_none()),
+                        self.surface.images.get(block).filter(|_| preview.is_none()),
                         r,
                         row_origin,
                         shifted.is_some(),
@@ -376,8 +382,8 @@ impl Workspace {
                     let at = origin + point(m.cell_w * f32::from(cursor.col), m.line_h * f32::from(cursor.row));
                     paint_preedit(text, at, content_mask, m, theme, window, cx);
                 }
-                if let Some(copy) = self.copy.as_ref().filter(|c| c.block == block) {
-                    let find_open = self.find.as_ref().is_some_and(|f| f.block == block);
+                if let Some(copy) = self.surface.copy.as_ref().filter(|c| c.block == block) {
+                    let find_open = self.surface.find.as_ref().is_some_and(|f| f.block == block);
                     paint_copy_cursor(copy, t, origin, r, top_inset, find_open, m, theme, window, cx);
                 }
             }
@@ -388,14 +394,15 @@ impl Workspace {
             }
         });
         if let Some(delay) = blink_delay {
-            let blink_gen = self.cursor_blink_gen;
-            if self.cursor_blink_armed != Some(blink_gen) {
-                self.cursor_blink_armed = Some(blink_gen);
+            let blink_gen = self.surface.cursor_blink_gen;
+            if self.surface.cursor_blink_armed != Some(blink_gen) {
+                self.surface.cursor_blink_armed = Some(blink_gen);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(delay).await;
                     let _ = this.update(cx, |ws, cx| {
-                        if ws.cursor_blink_gen == blink_gen && ws.cursor_blink_armed == Some(blink_gen) {
-                            ws.cursor_blink_armed = None;
+                        if ws.surface.cursor_blink_gen == blink_gen && ws.surface.cursor_blink_armed == Some(blink_gen)
+                        {
+                            ws.surface.cursor_blink_armed = None;
                             cx.notify();
                         }
                     });
@@ -434,7 +441,8 @@ impl Workspace {
             window.paint_quad(fill(r, alpha(theme.chrome, fade.veil)).corner_radii(px(RADIUS)));
         }
         if let Some(pointer) = hint_pointer
-            && let Some(site) = self.hovered_link.as_ref().filter(|h| h.block == block).and_then(|h| h.site.as_ref())
+            && let Some(site) =
+                self.surface.hovered_link.as_ref().filter(|h| h.block == block).and_then(|h| h.site.as_ref())
             && self
                 .terms
                 .get(block)
@@ -450,15 +458,16 @@ impl Workspace {
                 space.size.height -= extra;
             }
             let first_above = self
+                .surface
                 .placement
                 .floats
                 .iter()
                 .position(|f| f.blocks.iter().any(|b| b == block))
                 .map_or(0, |index| index + 1);
-            let mut floats_above = self.placement.floats[first_above..]
+            let mut floats_above = self.surface.placement.floats[first_above..]
                 .iter()
-                .filter(|f| !self.float_shelf.hides_float(&f.layer))
-                .map(|f| float_drawn_bounds(f, &self.painted, Point::default()));
+                .filter(|f| !self.surface.float_shelf.hides_float(&f.layer))
+                .map(|f| float_drawn_bounds(f, &self.surface.painted, Point::default()));
             // A split float's background covers the pointer even between its panes.
             if floats_above.clone().any(|bounds| bounds.contains(&pointer)) {
                 return;
@@ -467,10 +476,11 @@ impl Workspace {
                 // A later layer must not leave a partial site visible.
                 floats_above.any(|f| f.intersects(&bounds))
                     || self
+                        .surface
                         .float_shelf
                         .slots()
                         .iter()
-                        .any(|slot| slot.bounds.intersects(&bounds) && self.float_shelf.covers(slot))
+                        .any(|slot| slot.bounds.intersects(&bounds) && self.surface.float_shelf.covers(slot))
             };
             crate::link_hint::paint(site, space, pointer, &self.interface_theme(), covered, window, cx);
         }
@@ -485,7 +495,7 @@ impl Workspace {
     ) {
         let StageFrame { hits, now, mut moving, pointer, .. } = frame;
         let style = self.motion;
-        let Some(m) = self.metrics.clone() else { return };
+        let Some(m) = self.surface.metrics.clone() else { return };
         let glyph_tiles = gpui_linux::glyph_atlas_paint_scope();
         let theme = self.theme.clone();
         let interface = self.interface_theme();
@@ -497,27 +507,28 @@ impl Workspace {
             style,
             now,
         );
-        moving |= self.font_moving || self.find_busy || !self.window_fade.settled();
-        moving |= hits.layout_moving || !self.tab_fade.settled();
+        moving |= self.font_moving || self.surface.find_busy || !self.window_fade.settled();
+        moving |= hits.layout_moving || !self.surface.tab_fade.settled();
         let focused = self.stage_focused_block().map(str::to_owned);
         let shift = hits.shift;
         let drawn = &hits.drawn;
-        let tab_fade = self.tab_fade.value();
-        let raised = self.tiled_drop_presentation.raised().and_then(|block| drawn.iter().position(|(b, _)| b == block));
+        let tab_fade = self.surface.tab_fade.value();
+        let raised =
+            self.surface.tiled_drop_presentation.raised().and_then(|block| drawn.iter().position(|(b, _)| b == block));
         self.note_tiled_drag_stage_painted();
-        let over_shelf = self.float_shelf.occludes_point(window.mouse_position());
+        let over_shelf = self.surface.float_shelf.occludes_point(window.mouse_position());
         let previews = self.update_painted_grids(&m, window.content_mask().bounds, window.scale_factor(), now);
         if let Some(due) = previews.wake {
             self.redraw_preview_at(due, cx);
         }
         moving |= previews.again;
-        let link_pointer = self.link_pointer.filter(|_| !over_shelf);
-        self.update_link_hover(link_pointer, self.link_ctrl, true);
+        let link_pointer = self.surface.link_pointer.filter(|_| !over_shelf);
+        self.update_link_hover(link_pointer, self.surface.link_ctrl, true);
         let hint_pointer = link_pointer.filter(|&p| {
-            self.link_ctrl
+            self.surface.link_ctrl
                 && window.is_window_active()
                 && p == window.mouse_position()
-                && self.menu.is_none()
+                && self.surface.menu.is_none()
                 && self.tab_menu.is_none()
                 && self.palette.is_none()
                 && self.switcher.is_none()
@@ -525,12 +536,14 @@ impl Workspace {
                 && !cx.has_active_drag()
         });
 
-        let pane_cursor = if self.hovered_link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam };
+        let pane_cursor =
+            if self.surface.hovered_link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam };
         let mouse = window.mouse_position();
         let hovered_divider = self.divider_at(mouse).cloned();
-        let tiled_divider = hovered_divider.as_ref().is_none_or(|d| self.placement.float_of(&d.before).is_none());
+        let tiled_divider =
+            hovered_divider.as_ref().is_none_or(|d| self.surface.placement.float_of(&d.before).is_none());
         let divider_hover_blocked = self.divider_hover_blocked_for_drop(mouse, tiled_divider);
-        let dragging = match &self.drag {
+        let dragging = match &self.surface.drag {
             Some(Drag::Tiled(_)) => Some(CursorStyle::ClosedHand),
             Some(Drag::Divider { divider, .. }) => {
                 Some(if divider.is_vertical_line() { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
@@ -555,7 +568,7 @@ impl Workspace {
 
         let hovered_header = self.hovered_pane_header(pointer).map(str::to_owned);
         let terms = &self.terms;
-        self.images.retain(|block, textures| {
+        self.surface.images.retain(|block, textures| {
             let keep = terms.contains(block) && drawn.iter().any(|(b, _)| b == block);
             if !keep {
                 textures.clear(|image| {
@@ -565,7 +578,7 @@ impl Workspace {
             keep
         });
 
-        self.ghosts.retain_mut(|g| {
+        self.surface.ghosts.retain_mut(|g| {
             let r = g.motion.step(style, now);
             let f = g.fade.step(style, now);
             if f <= 0.01 {
@@ -577,7 +590,7 @@ impl Workspace {
         });
 
         let decor = PaneDecor::new(&self.settings, &theme);
-        let (rings, ring_moving) = self.ring.step(drawn, style, now);
+        let (rings, ring_moving) = self.surface.ring.step(drawn, style, now);
         moving |= ring_moving;
         // The glow goes under the cards, so it lights the chrome around the
         // focused pane and not the text in it.
@@ -599,7 +612,7 @@ impl Workspace {
         if let Some(s) = decor.tile_shadow
             && !self.is_layer_stage()
         {
-            for (_, r) in drawn.iter().filter(|(b, _)| self.placement.float_of(b).is_none()) {
+            for (_, r) in drawn.iter().filter(|(b, _)| self.surface.placement.float_of(b).is_none()) {
                 window.paint_drop_shadows(*r, Corners::all(px(RADIUS)), &[drop_shadow(s)]);
             }
         }
@@ -625,14 +638,14 @@ impl Workspace {
             );
         };
         for (index, (block, r)) in drawn.iter().enumerate() {
-            if Some(index) != raised && self.placement.float_of(block).is_none() {
+            if Some(index) != raised && self.surface.placement.float_of(block).is_none() {
                 paint_tile(self, block, *r, window, cx);
             }
         }
 
         // The highlight belongs to its pane's layer: around a tiled pane it
         // goes under the floating cards, which may cover that pane.
-        let ring_over_floats = focused.as_deref().is_some_and(|b| self.placement.float_of(b).is_some());
+        let ring_over_floats = focused.as_deref().is_some_and(|b| self.surface.placement.float_of(b).is_some());
         let paint_rings = |window: &mut Window| {
             let Some(ink) = decor.ring else { return };
             for (r, strength) in &rings {
@@ -663,15 +676,15 @@ impl Workspace {
         // card would show its own lift shadow and the panes beneath it.
         let opacity = 1.0;
         if crate::bounds::enabled() {
-            crate::bounds::painted("float-stage", self.stage_area, window);
+            crate::bounds::painted("float-stage", self.surface.stage_area, window);
         }
-        for f in self.placement.floats.clone() {
-            if self.float_shelf.hides_float(&f.layer) {
+        for f in self.surface.placement.floats.clone() {
+            if self.surface.float_shelf.hides_float(&f.layer) {
                 continue;
             }
             let f_b = float_drawn_bounds(&f, drawn, shift);
-            self.float_shelf.note_painted_float(&f.layer, f_b);
-            if crate::bounds::enabled() && !self.float_shelf.animating(&f.layer) {
+            self.surface.float_shelf.note_painted_float(&f.layer, f_b);
+            if crate::bounds::enabled() && !self.surface.float_shelf.animating(&f.layer) {
                 crate::bounds::painted(format!("float-card:{}", f.layer), f_b, window);
                 crate::bounds::painted(format!("float-header:{}", f.layer), header::bar(f_b), window);
                 if self.float_resize_enabled(&f) {
@@ -734,7 +747,7 @@ impl Workspace {
                 self.shine = None;
             } else if let Some((_, r)) = drawn.iter().find(|(b, _)| *b == shine.block) {
                 let top_inset = self.pane_inset(&shine.block, *r);
-                let grid = self.painted_grids.get(&shine.block).copied().filter(|grid| grid.fraction > 0.0);
+                let grid = self.surface.painted_grids.get(&shine.block).copied().filter(|grid| grid.fraction > 0.0);
                 let origin = grid.map_or_else(
                     || text_origin(&m, *r, top_inset, self.settings.terminal_anchoring),
                     GridView::translated_origin,
@@ -769,10 +782,11 @@ impl Workspace {
             window.paint_quad(fill(bounds, alpha(interface.chrome, veil.min(1.0) * opacity)).corner_radii(radii));
         }
 
-        let hot = match &self.drag {
+        let hot = match &self.surface.drag {
             // The dragged divider moves with the panes, so its stored position
             // is only the fallback for one that has left the layout.
             Some(Drag::Divider { divider, .. }) => self
+                .surface
                 .placement
                 .dividers
                 .iter()
@@ -794,7 +808,7 @@ impl Workspace {
         if dragging.is_none() && hovered_button.as_ref().is_some_and(|hit| hit.enabled && !hit.float) {
             window.set_cursor_style(CursorStyle::PointingHand, &hits.stage);
         }
-        if self.drag.is_none() {
+        if self.surface.drag.is_none() {
             moving |= self.update_hovered_button(hovered_button.map(|hit| (hit.key, hit.btn)), cx);
         }
         if pointer.is_some() {
@@ -802,7 +816,7 @@ impl Workspace {
         }
         self.register_mouse(bounds, &hits, window, cx);
         let handle_ws = cx.entity();
-        window.handle_input(&self.focus, ElementInputHandler::new(bounds, handle_ws.clone()), cx);
+        window.handle_input(&self.surface.focus, ElementInputHandler::new(bounds, handle_ws.clone()), cx);
         // The sidebar's Activity list can have the keys, for Esc; what is
         // typed still goes to the pane under it.
         if self.activity_sidebar {
@@ -819,14 +833,14 @@ impl Workspace {
     }
 
     fn paint_float_shelf(&self, window: &mut Window, cx: &mut App) -> bool {
-        let shelf = &self.float_shelf;
+        let shelf = &self.surface.float_shelf;
         let Some(tab) = shelf.tab() else { return false };
         let Some(w) = self.stage_tab().map(|w| w.raw()) else { return false };
         let block = |id| float_shelf::layers(w).find(|l| l.id == id).map(|l| shelf.representative(tab, &l));
-        let hovered = self.palette.is_none() && self.menu.is_none();
+        let hovered = self.palette.is_none() && self.surface.menu.is_none();
         let mouse = window.mouse_position();
         let theme = &self.interface_theme();
-        window.with_content_mask(Some(ContentMask { bounds: self.stage_area }), |window| {
+        window.with_content_mask(Some(ContentMask { bounds: self.surface.stage_area }), |window| {
             let paint = |r, radius, title, opacity, hot, window: &mut Window, cx: &mut App| {
                 if opacity <= 0.0 {
                     return;
@@ -878,16 +892,22 @@ impl Workspace {
     }
 
     fn paint_lent_float_tooltip(&self, now: Instant, theme: &Theme, window: &mut Window, cx: &mut App) -> bool {
-        if self.drag.is_some() || self.palette.is_some() || self.menu.is_some() || !window.is_window_active() {
+        if self.surface.drag.is_some()
+            || self.palette.is_some()
+            || self.surface.menu.is_some()
+            || !window.is_window_active()
+        {
             return false;
         }
-        let Some((bounds, since)) = self.float_shelf.lent_tooltip(window.mouse_position()) else { return false };
+        let Some((bounds, since)) = self.surface.float_shelf.lent_tooltip(window.mouse_position()) else {
+            return false;
+        };
         use crate::tooltip::{Card, DELAY, Side, place, show_for};
         let Some(show) = show_for(now.duration_since(since).as_secs_f32() - DELAY.as_secs_f32(), self.motion) else {
             return false;
         };
         let card = Card::new(float_shelf::RESTORE_LENT, None, show, theme, window);
-        let placed = place(bounds, card.size, self.stage_area, Side::Above);
+        let placed = place(bounds, card.size, self.surface.stage_area, Side::Above);
         card.paint(placed, show, theme.raised, theme.faint, window, cx);
         if crate::bounds::enabled() {
             crate::bounds::painted("lent-float-tooltip", Bounds { origin: placed.origin, size: card.size }, window);
@@ -966,12 +986,14 @@ impl Workspace {
         window: &mut Window,
     ) -> bool {
         let focused = self.stage_focused_block().map(str::to_owned);
-        if focused.as_ref().is_some_and(|b| self.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected))
+        if focused
+            .as_ref()
+            .is_some_and(|b| self.surface.painted_grids.get(b).is_some_and(|g| g.fraction > 0.0 || g.projected))
         {
             // Moving the view is not cursor motion, and neither is text
             // reflowing around it.
-            self.cursor_at = None;
-            self.trail = None;
+            self.surface.cursor_at = None;
+            self.surface.trail = None;
             return false;
         }
         let here = focused.as_ref().and_then(|b| {
@@ -983,27 +1005,27 @@ impl Workspace {
             Some((b.clone(), (c.col, c.row), Bounds { origin: at, size: size(m.cell_w, m.line_h) }))
         });
         let moved = matches!(
-            (&here, &self.cursor_at),
+            (&here, &self.surface.cursor_at),
             (Some((block, cell, _)), Some((was_block, was_cell, _))) if block != was_block || cell != was_cell
         );
         // Only the cursor moving between cells leaves a trail; a pane that
         // moves or a text size that eases carries the cursor along.
-        if let (Some((block, _, to)), Some((was_block, _, from))) = (&here, &self.cursor_at)
+        if let (Some((block, _, to)), Some((was_block, _, from))) = (&here, &self.surface.cursor_at)
             && moved
             && block == was_block
             && self.settings.cursor_trail
             && self.motion != crate::motion::Style::Off
         {
-            self.trail = Some(Trail { from: *from, to: *to, start: now });
+            self.surface.trail = Some(Trail { from: *from, to: *to, start: now });
         }
-        self.cursor_at = here;
+        self.surface.cursor_at = here;
         if moved {
             self.reset_cursor_blink_at(now);
         }
-        let Some(trail) = &self.trail else { return false };
+        let Some(trail) = &self.surface.trail else { return false };
         let t = now.duration_since(trail.start).as_secs_f32() / TRAIL.as_secs_f32();
         if t >= 1.0 {
-            self.trail = None;
+            self.surface.trail = None;
             return false;
         }
         let e = ease_out_cubic(t);
@@ -1046,7 +1068,7 @@ impl Workspace {
         let theme = &self.theme;
         // Copy mode's badge takes the bottom right corner while it's on, so
         // the scroll position gives way rather than sit under it.
-        let copying = self.copy.as_ref().is_some_and(|c| c.block == block);
+        let copying = self.surface.copy.as_ref().is_some_and(|c| c.block == block);
         if let Some((above, _)) = t.pane.scrolled().filter(|_| !copying) {
             let text = format!("↑ {above}");
             let side = pill_size(&text, m, window);
@@ -1092,18 +1114,18 @@ impl Workspace {
     ) -> Vec<(Rows, f32, f32)> {
         let mut out = Vec::new();
         let instant = style == crate::motion::Style::Off;
-        if let Some(h) = &self.opened_link
+        if let Some(h) = &self.surface.opened_link
             && h.block == block
         {
             let t = now.duration_since(h.since).as_secs_f32() / LINK_FLASH.as_secs_f32();
             if t >= 1.0 || instant {
-                self.opened_link = None;
+                self.surface.opened_link = None;
             } else {
                 *moving = true;
                 out.push((h.rows.clone(), 0.0, 1.0 - ease_out_cubic(t)));
             }
         }
-        if let Some(h) = self.hovered_link.as_ref().filter(|h| h.block == block) {
+        if let Some(h) = self.surface.hovered_link.as_ref().filter(|h| h.block == block) {
             let show =
                 if instant { 1.0 } else { ease_out_cubic(now.saturating_duration_since(h.since).as_secs_f32() / 0.09) };
             *moving |= show < 1.0;

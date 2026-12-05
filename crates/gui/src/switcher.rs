@@ -101,7 +101,7 @@ impl Workspace {
     pub fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_activity(window, cx);
         self.close_tab_menu(cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         if self.palette.is_some() {
@@ -156,7 +156,7 @@ impl Workspace {
         self.host_sessions.cancel_in_flight();
         s.speech.cancel(None);
         s.reveal.close();
-        self.focus.focus(window, cx);
+        self.surface.focus.focus(window, cx);
         cx.notify();
     }
 

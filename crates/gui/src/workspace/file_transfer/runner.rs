@@ -125,7 +125,7 @@ impl Workspace {
         let state = State::Running { progress: rx, seen: start, commit, settling: false, stopping: None, task };
         self.file_transfer.job = Some(Job { id, connection, label, state });
         self.file_transfer.cleanups.retain(|cleanup| !cleanup.is_finished());
-        let window = self.window_handle.downcast::<Self>().expect("workspace window");
+        let window = self.surface.window_handle.downcast::<Self>().expect("workspace window");
         cx.spawn(async move |_, cx| {
             let Some(outcome) = result.await else { return };
             // The action that stopped the job may have replaced the workspace

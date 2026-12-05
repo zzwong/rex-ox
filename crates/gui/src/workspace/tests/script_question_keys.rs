@@ -22,7 +22,7 @@ pub(crate) fn setup_pane(
             let peer = install_test_terminal_peer(ws);
             ws.local_server = ws.endpoint().to_owned();
             ws.take_keymap(&keymap);
-            ws.focus.focus(window, cx);
+            ws.surface.focus.focus(window, cx);
             peer
         })
         .unwrap()
@@ -167,10 +167,10 @@ fn compose_key_without_marked_text_keeps_the_question_waiting() {
             );
             workspace
                 .update(cx, |ws, window, cx| {
-                    assert!(ws.marked_text.is_none());
+                    assert!(ws.surface.marked_text.is_none());
                     ask(ws, window, cx);
                     assert!(ws.has_waiting_question(), "a question must not interrupt invisible Compose");
-                    assert!(ws.focus.is_focused(window));
+                    assert!(ws.surface.focus.is_focused(window));
                 })
                 .unwrap();
         },

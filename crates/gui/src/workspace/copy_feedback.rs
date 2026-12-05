@@ -52,7 +52,7 @@ impl Workspace {
         if let Some(t) = self.terms.get(block).filter(|_| self.settings.copy_animation) {
             self.shine = Some(Shine { block: block.to_owned(), rows: shine_rows(&t.frame), start: Instant::now() });
         }
-        let at = at.or_else(|| self.placement.bounds_of(block).map(|b| b.center()));
+        let at = at.or_else(|| self.surface.placement.bounds_of(block).map(|b| b.center()));
         if let Some(at) = at {
             let text = if chars == 1 { "Copied 1 character".into() } else { format!("Copied {chars} characters") };
             self.chip = Some(Chip { at, start: Instant::now(), icon: IconName::Check, text: text.into() });

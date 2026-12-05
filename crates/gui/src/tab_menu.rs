@@ -491,10 +491,10 @@ impl Workspace {
             .tab_menu
             .as_mut()
             .and_then(|m| m.prior_focus.take())
-            .or_else(|| window.focused(cx).filter(|focus| *focus != self.focus));
+            .or_else(|| window.focused(cx).filter(|focus| *focus != self.surface.focus));
         // The input handler under the menu may be a field, not a terminal.
         // Take it off that field until the menu lets go of the keys.
-        self.focus.focus(window, cx);
+        self.surface.focus.focus(window, cx);
         self.prepare_tab_menu_keys();
         let insets = crate::chrome::client_frame_insets(window.window_decorations());
         let at = point(position.x - insets.left, position.y - insets.top);
@@ -545,13 +545,15 @@ impl Workspace {
 
     fn close_tab_menu_restoring_focus(&mut self, cx: &mut Context<Self>) {
         let Some((prior, from_activity)) = self.start_tab_menu_close(cx) else { return };
-        let handle = self.window_handle;
+        let handle = self.surface.window_handle;
         let this = cx.entity().downgrade();
         // An action can focus a field as it closes the menu. Don't steal that focus.
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |ws, cx| {
-                    if !ws.tab_menu_has_keys() && ws.focus.is_focused(window) && (!from_activity || ws.activity_open())
+                    if !ws.tab_menu_has_keys()
+                        && ws.surface.focus.is_focused(window)
+                        && (!from_activity || ws.activity_open())
                     {
                         prior.focus(window, cx);
                     }
@@ -1156,7 +1158,7 @@ mod tests {
                     .unwrap();
                     handle
                         .update(cx, |ws, _, _| {
-                            let menu = ws.menu.as_ref().unwrap();
+                            let menu = ws.surface.menu.as_ref().unwrap();
                             assert_eq!(menu.selected.and_then(|row| menu.pick(row)), Some(Command::NewTab));
                             assert!(!ws.tab_menu_has_keys());
                         })
@@ -1190,7 +1192,7 @@ mod tests {
                             ws.focus_sidebar_filter(window, cx);
                             assert!(ws.sidebar_filter_focused(window, cx));
                             ws.open_tab_menu("inactive", Place::Sidebar, at, window, cx);
-                            assert!(ws.focus.is_focused(window));
+                            assert!(ws.surface.focus.is_focused(window));
                         })
                         .unwrap();
                     if escape {
@@ -1216,7 +1218,7 @@ mod tests {
                         .update(cx, |ws, window, cx| {
                             assert!(!ws.tab_menu_has_keys());
                             assert_eq!(ws.sidebar_filter_focused(window, cx), escape);
-                            assert_eq!(ws.focus.is_focused(window), !escape);
+                            assert_eq!(ws.surface.focus.is_focused(window), !escape);
                         })
                         .unwrap();
                 }
@@ -1256,7 +1258,7 @@ mod tests {
                             }
                             ws.on_view(remaining);
                             ws.assert_tab_menu_state(highlight.then_some(Item::Rename), false, false);
-                            ws.cursor_blink_gen
+                            ws.surface.cursor_blink_gen
                         })
                         .unwrap();
                     cx.update_window(handle.into(), |_, window, cx| {
@@ -1268,7 +1270,7 @@ mod tests {
                     .unwrap();
                     handle
                         .update(cx, |ws, _, _| {
-                            assert_eq!(ws.cursor_blink_gen, blink, "no key reached the pane");
+                            assert_eq!(ws.surface.cursor_blink_gen, blink, "no key reached the pane");
                             assert!(!ws.tab_menu_has_keys());
                             assert!(ws.palette.is_none());
                         })
@@ -1279,7 +1281,7 @@ mod tests {
                     .unwrap();
                     handle
                         .update(cx, |ws, _, _| {
-                            assert_ne!(ws.cursor_blink_gen, blink, "the next press reaches the pane");
+                            assert_ne!(ws.surface.cursor_blink_gen, blink, "the next press reaches the pane");
                         })
                         .unwrap();
                 }

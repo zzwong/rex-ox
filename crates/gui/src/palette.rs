@@ -646,7 +646,7 @@ impl Workspace {
     pub(crate) fn open_quick_switcher(&mut self, route: QuickSwitch, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_activity(window, cx);
-        if self.find.is_some() {
+        if self.surface.find.is_some() {
             self.close_find(window, cx);
         }
         self.open_palette_at(Mode::Anything, Some(route), window, cx);
@@ -890,7 +890,7 @@ impl Workspace {
             self.palette_closed = Some(Instant::now());
             if restore_focus {
                 let previous = p.dialog_title().and(p.prior_focus.as_ref());
-                previous.unwrap_or(&self.focus).focus(window, cx);
+                previous.unwrap_or(&self.surface.focus).focus(window, cx);
             }
             cx.notify();
         }
@@ -941,7 +941,7 @@ impl Workspace {
         self.pending_transfer_input =
             matches!(action, Action::Transfer(_)).then(|| self.palette.as_ref().map(|p| p.input.entity_id())).flatten();
         if action == Action::Run(Command::Paste) {
-            let allow_image = self.copy.is_none() && self.find.is_none();
+            let allow_image = self.surface.copy.is_none() && self.surface.find.is_none();
             self.close_palette(window, cx);
             self.queue_pane_clipboard(allow_image, cx);
             return;

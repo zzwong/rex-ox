@@ -142,7 +142,7 @@ pub(super) fn preview_workspace_with_view(
     term.refresh();
     ws.terms.insert("b1".into(), term);
     let m = test_metrics(8.0, 20.0);
-    ws.metrics = Some(m.clone());
+    ws.surface.metrics = Some(m.clone());
     m
 }
 
@@ -153,10 +153,10 @@ const STAGE_CLIP: (f32, f32, f32, f32) = (0.0, 0.0, 2000.0, 2000.0);
 pub(super) fn drag_narrower(ws: &mut crate::workspace::Workspace, m: &Metrics, now: Instant) -> GridView {
     let clip = box_at(STAGE_CLIP.0, STAGE_CLIP.1, STAGE_CLIP.2, STAGE_CLIP.3);
     for width in [220.0, 150.0] {
-        ws.painted = vec![("b1".into(), box_at(0.0, 0.0, width, 140.0))];
+        ws.surface.painted = vec![("b1".into(), box_at(0.0, 0.0, width, 140.0))];
         ws.update_painted_grids(m, clip, 1.0, now);
     }
-    ws.painted_grids["b1"]
+    ws.surface.painted_grids["b1"]
 }
 
 pub(super) fn box_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> {
