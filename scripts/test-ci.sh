@@ -11,11 +11,12 @@ failures=0
 
 repo=$scratch/repo
 mkdir -p "$repo/scripts" "$repo/crates/gui/assets/glyphs" "$repo/crates/core/src" "$repo/docs" "$repo/vendor/a"
-cp "$here/scripts/ci.sh" "$repo/scripts/"
+cp "$here/scripts/ci.sh" "$here/scripts/check.sh" "$repo/scripts/"
 cd "$repo"
 echo glyphs >crates/gui/assets/glyphs/SOURCES.md
 echo code >crates/core/src/lib.rs
 echo readme >README.md
+echo changelog >CHANGELOG.md
 echo lab >docs/lab.md
 echo vendored >vendor/a/README.md
 git init -q -b main
@@ -24,11 +25,11 @@ git add -A
 git -c user.name=ci -c user.email=ci@example.invalid commit -q -m base
 base=$(git rev-parse HEAD)
 
-# Runs the shell commands in $2 on a branch, merges it into main the way a
-# pull request's merge commit does, and compares scope's answer with $1.
+# Merge each fixture the way a pull request does and compare the check decisions.
 case_() {
     want="code=$1
-deps=$2"
+deps=$2
+scope=${4:-full}"
     change=$3
     git checkout -q main
     git reset -q --hard "$base"
@@ -40,16 +41,16 @@ deps=$2"
     git -c user.name=ci -c user.email=ci@example.invalid merge -q --no-ff -m merge pr
     got=$(GITHUB_EVENT_NAME=pull_request scripts/ci.sh scope)
     if [ "$got" = "$want" ]; then
-        printf 'ok   %s: %s\n' "$want" "$change"
+        printf 'ok   scope=%s: %s\n' "${4:-full}" "$change"
     else
         printf 'FAIL %s: %s (got %s)\n' "$want" "$change" "$got"
         failures=$((failures + 1))
     fi
 }
 
-case_ false false 'echo more >>README.md'
-case_ false false 'echo more >>docs/lab.md; echo new >docs/new.md'
-case_ false false 'git mv README.md docs/README.md'
+case_ false false 'echo more >>README.md' docs
+case_ false false 'echo more >>docs/lab.md; echo new >docs/new.md' docs
+case_ false false 'git mv README.md docs/README.md' docs
 case_ true false 'echo more >>crates/core/src/lib.rs'
 case_ true false 'echo more >>crates/gui/assets/glyphs/SOURCES.md'
 case_ true false 'echo more >>vendor/a/README.md'
@@ -67,11 +68,34 @@ case_ true true 'mkdir -p .cargo; echo config >.cargo/config.toml'
 case_ true true 'mkdir -p .github/workflows; echo workflow >.github/workflows/ci.yml'
 case_ true true 'echo "# more" >>scripts/ci.sh'
 
+case_ false false 'mkdir -p tools/lab; touch tools/lab/notes.md tools/lab/test_fixture.py' lab
+case_ false false 'mkdir -p tools/lab; touch tools/lab/test_fixture.py; echo more >>docs/lab.md' lab
+case_ false false 'mkdir -p tools/lab; git mv docs/lab.md tools/lab/new.md' lab
+case_ true false 'mkdir -p tools/lab; git mv crates/gui/assets/glyphs/SOURCES.md tools/lab/new.md'
+case_ true false 'mkdir -p crates/tui/src; touch crates/tui/src/main.rs' tui
+case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>README.md' tui
+case_ true false 'mkdir -p crates/tui; touch crates/tui/new.rs; echo more >>CHANGELOG.md' tui
+case_ true false 'mkdir -p crates/tui tools/lab; touch crates/tui/new.rs tools/lab/new.py; echo more >>CHANGELOG.md'
+case_ true true 'mkdir -p crates/tui; touch crates/tui/Cargo.toml'
+case_ true false 'mkdir -p crates/tui; touch crates/tui/build.rs'
+case_ true true 'mkdir -p tools/lab; touch tools/lab/Cargo.toml'
+for dir in crates/tui tools/lab; do
+    case_ true true "mkdir -p $dir/helper; touch $dir/helper/Cargo.toml"
+    case_ true false "mkdir -p $dir/helper; touch $dir/helper/build.rs"
+    case_ true true "mkdir -p $dir; touch $dir/Cargo.toml; echo more >>CHANGELOG.md"
+done
+case_ true false 'mkdir -p crates/tuish; touch crates/tuish/new.rs'
+case_ true false 'mkdir -p tools/labs; touch tools/labs/new.py'
+case_ true false 'mkdir -p crates/test_support; touch crates/test_support/property.rs'
+case_ true false 'mkdir -p build; touch build/git_revision.rs'
+case_ true false 'mkdir -p packaging/linux; touch packaging/linux/external.md'
+
 check_event() {
     want="code=$1
-deps=$2"
-    label=$3
-    shift 3
+deps=$2
+scope=$3"
+    label=$4
+    shift 4
     got=$(env "$@" scripts/ci.sh scope)
     if [ "$got" = "$want" ]; then
         echo "ok   $label"
@@ -86,14 +110,27 @@ git reset -q --hard "$base"
 echo more >>README.md
 git add README.md
 git -c user.name=ci -c user.email=ci@example.invalid commit -q -m docs
-check_event false false 'docs push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main CI_BEFORE="$base"
-check_event true true 'push without before' -u CI_BEFORE GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
-check_event true true 'push with zero before' GITHUB_EVENT_NAME=push CI_BEFORE=0000000000000000000000000000000000000000
-check_event true true 'push with unknown before' GITHUB_EVENT_NAME=push CI_BEFORE=1111111111111111111111111111111111111111
-check_event true true 'tag push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v1.0.0 CI_BEFORE="$base"
-check_event true true 'empty diff' GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main CI_BEFORE="$(git rev-parse HEAD)"
-check_event false true 'schedule' GITHUB_EVENT_NAME=schedule
-check_event true true 'workflow dispatch' GITHUB_EVENT_NAME=workflow_dispatch
+check_event true true full 'docs push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+for dir in tools/lab crates/tui; do
+    mkdir -p "$dir"
+    touch "$dir/push-fixture"
+    git add "$dir"
+    git -c user.name=ci -c user.email=ci@example.invalid commit -q -m scoped-push
+    check_event true true full "$dir push" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+done
+check_event true true full 'pull request checkout without a merge commit' GITHUB_EVENT_NAME=pull_request
+
+check_event true true full 'tag push' GITHUB_EVENT_NAME=push GITHUB_REF=refs/tags/v1.0.0
+check_event false true advisories 'schedule' GITHUB_EVENT_NAME=schedule
+check_event true true full 'workflow dispatch' GITHUB_EVENT_NAME=workflow_dispatch
+git checkout -q -b empty
+git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m empty
+git checkout -q main
+git -c user.name=ci -c user.email=ci@example.invalid merge -q --no-ff -m merge empty
+check_event true true full 'empty diff' GITHUB_EVENT_NAME=pull_request
+git rev-parse HEAD >.git/shallow
+check_event true true full 'missing parent' GITHUB_EVENT_NAME=pull_request 2>"$scratch/missing-parent.log"
+rm .git/shallow
 
 cp "$here/Cargo.lock" Cargo.lock
 scripts/ci.sh vendored
@@ -162,19 +199,27 @@ test --config .github/ci-test.toml --locked --workspace --test startup
 test --config .github/ci-test.toml --locked --doc --workspace
 test --config .github/ci-test.toml --locked -p gpui-pre-linux --lib pane_clipboard"
 check_test_commands() {
+    expected_status=$1 expected_calls=$2
+    shift 2
     : >"$CARGO_LOG"
     status=0
-    PATH="$test_bin:$PATH" NEXTEST_STATUS=$1 scripts/ci.sh test >"$scratch/test.log" 2>&1 || status=$?
-    if [ "$status" -eq "$1" ] && [ "$(cat "$CARGO_LOG")" = "$2" ]; then
-        printf 'ok   CI test commands: nextest exit %s\n' "$1"
+    PATH="$test_bin:$PATH" NEXTEST_STATUS=$expected_status scripts/check.sh "$@" >"$scratch/test.log" 2>&1 || status=$?
+    if [ "$status" -eq "$expected_status" ] && [ "$(cat "$CARGO_LOG")" = "$expected_calls" ]; then
+        printf 'ok   CI commands (%s): exit %s\n' "$*" "$status"
     else
-        printf 'FAIL CI test commands (exit %s, wanted %s)\n' "$status" "$1"
+        printf 'FAIL CI commands (%s): exit %s, wanted %s\n' "$*" "$status" "$expected_status"
         cat "$CARGO_LOG" "$scratch/test.log"
         failures=$((failures + 1))
     fi
 }
-check_test_commands 0 "$cargo_calls"
-check_test_commands 23 "$nextest_call"
+tui_nextest='nextest run --config .github/ci-test.toml --locked -p rex-core -p rex-tui -j 24'
+check_test_commands 0 "$cargo_calls" test full
+check_test_commands 23 "$nextest_call" test full
+check_test_commands 0 "$tui_nextest
+test --config .github/ci-test.toml --locked --doc -p rex-core -p rex-tui" test tui
+check_test_commands 23 "$tui_nextest" test tui
+check_test_commands 0 "$tui_nextest --no-run" test-build tui
+check_test_commands 0 'clippy --locked -p rex-core -p rex-tui --all-targets -- -D warnings' clippy tui
 
 check_target_build_jobs() {
     got=$(scripts/ci.sh target-build-jobs "$1") || got=failed

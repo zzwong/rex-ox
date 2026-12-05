@@ -2,7 +2,7 @@
 # CI steps that are easier to read as shell. Running setup in the background
 # lets downloads overlap cache restores on fresh hosted machines.
 #
-#   ci.sh scope              print code and deps decisions for CI steps
+#   ci.sh scope              print the check scope and dependency decision
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
 #   ci.sh wait NAME...       print each job's log and return the first failure
 #   ci.sh packages           install the GPUI build packages that are missing
@@ -14,7 +14,6 @@
 #   ci.sh vendored           fail unless Cargo.lock uses the patched crates
 #   ci.sh verify-target-cache CACHE_HIT
 #                            fail unless the cache service found the saved key
-#   ci.sh test               run the CI workspace and clipboard test suites
 #   ci.sh target-build-jobs MATCHED_KEY
 #                            choose build jobs based on the target/ restore
 set -eu
@@ -29,44 +28,38 @@ libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev
 libssl-dev libzstd-dev libvulkan-dev mesa-vulkan-drivers libegl1"
 
-# Documentation is Markdown outside crates/ and vendor/, where tests read
-# some Markdown files (the glyph SOURCES.md, for one), and anything in docs/.
 cmd_scope() {
-    base=
     case ${GITHUB_EVENT_NAME:-} in
     schedule)
-        printf 'code=false\ndeps=true\n'
+        printf 'code=false\ndeps=true\nscope=advisories\n'
         return
         ;;
     pull_request)
-        # The checkout's first parent is the base of the merge commit.
-        base=HEAD^1
-        ;;
-    push)
-        case ${GITHUB_REF:-} in refs/tags/*) ;; *)
-            before=${CI_BEFORE:-}
-            case $before in ''|*[!0]*)
-                if [ -n "$before" ] && git -C "$here" cat-file -e "$before^{commit}"; then
-                    base=$before
-                fi
-                ;;
-            esac
-            ;;
-        esac
+        # The merge commit's first parent is the base. Without renames, both
+        # ends of a move must be allowed. Missing history and empty diffs run all checks.
+        if git -C "$here" rev-parse --verify -q HEAD^2 >/dev/null &&
+            changed=$(git -C "$here" -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD --) &&
+            [ -n "$changed" ]; then
+            printf '%s\n' "$changed" | awk '
+                /^docs\// || /^[^\/".][^\/]*\.md$/ { next }
+                { not_docs = 1 }
+                !/^tools\/lab\// { not_lab = 1 }
+                !/^crates\/tui\// { not_tui = 1 }
+                # Manifests can change workspace feature unification without a
+                # lockfile diff. Build scripts can also change what Cargo builds.
+                /(^|\/)(Cargo\.toml|build\.rs)$/ { not_lab = not_tui = 1 }
+                /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ || /^\.cargo\// { deps = 1 }
+                END {
+                    scope = !not_docs ? "docs" : !not_lab ? "lab" : !not_tui ? "tui" : "full"
+                    code = scope == "tui" || scope == "full"
+                    printf "code=%s\ndeps=%s\nscope=%s\n", code ? "true" : "false", code && deps ? "true" : "false", scope
+                }'
+            return
+        fi
         ;;
     esac
-    # Without renames, a file moved out of a code path is also listed under
-    # its old path. Missing history and empty diffs run everything.
-    if [ -n "$base" ] &&
-        changed=$(git -C "$here" diff --no-renames --name-only "$base" HEAD) && [ -n "$changed" ] &&
-        decisions=$(printf '%s\n' "$changed" | awk '
-            !/^docs\// && !(/\.md$/ && !/^(crates|vendor)\//) { code = 1 }
-            /(^|\/)Cargo\.toml$/ || /^(Cargo\.lock|deny\.toml|rust-toolchain\.toml|\.github\/workflows\/ci\.yml|scripts\/ci\.sh)$/ || /^\.cargo\// { deps = 1 }
-            END { printf "code=%s\ndeps=%s\n", code ? "true" : "false", deps ? "true" : "false" }'); then
-        printf '%s\n' "$decisions"
-    else
-        printf 'code=true\ndeps=true\n'
-    fi
+    # Pushes also populate the shared cache and never take a narrow path.
+    printf 'code=true\ndeps=true\nscope=full\n'
 }
 
 # A path dependency's lockfile entry has no source line. If a version bump
@@ -337,17 +330,6 @@ cmd_verify_target_cache() {
     fi
 }
 
-cmd_test() {
-    # Many tests wait for mock peers, so run more tests than the guest has CPUs.
-    # Nextest cannot list the startup harness and does not run doctests.
-    cargo nextest run --config .github/ci-test.toml --locked --workspace -j 24 -E '!binary(startup)'
-    cargo test --config .github/ci-test.toml --locked --workspace --test startup
-    cargo test --config .github/ci-test.toml --locked --doc --workspace
-    # This patched dependency is not a workspace member. Its Xvfb
-    # integration tests stay ignored; the reader properties need no display.
-    cargo test --config .github/ci-test.toml --locked -p gpui-pre-linux --lib pane_clipboard
-}
-
 cmd_target_build_jobs() {
     # A fallback key also means dependencies were restored. Limit cold test
     # builds conservatively on 4 GiB lab guests.
@@ -384,7 +366,6 @@ verify-target-cache)
     [ $# -eq 1 ] || exit 2
     cmd_verify_target_cache "$1"
     ;;
-test) cmd_test ;;
 target-build-jobs)
     [ $# -eq 1 ] || exit 2
     cmd_target_build_jobs "$1"
