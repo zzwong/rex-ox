@@ -4,7 +4,7 @@
 #
 #   ci.sh scope              print code and deps decisions for CI steps
 #   ci.sh start NAME CMD...  run CMD in the background, logging to RUNNER_TEMP
-#   ci.sh wait NAME          wait for NAME, print its log, exit with its status
+#   ci.sh wait NAME...       print each job's log and return the first failure
 #   ci.sh packages           install the GPUI build packages that are missing
 #   ci.sh rust               install rustup if needed and the pinned toolchain
 #   ci.sh vt-env             print the stored libghostty-vt's variables for
@@ -12,6 +12,11 @@
 #   ci.sh vendor-mtimes      backdate vendor/ crates the cached target/ built
 #   ci.sh prune-target       drop what the next run rebuilds before a save
 #   ci.sh vendored           fail unless Cargo.lock uses the patched crates
+#   ci.sh verify-target-cache CACHE_HIT
+#                            fail unless the cache service found the saved key
+#   ci.sh test               run the CI workspace and clipboard test suites
+#   ci.sh target-build-jobs MATCHED_KEY
+#                            choose build jobs based on the target/ restore
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -101,25 +106,40 @@ cmd_start() {
     ) </dev/null >"$jobs/$name.log" 2>&1 &
 }
 
-cmd_wait() {
+wait_one() {
     name=$1
     [ -f "$jobs/$name.log" ] || {
         echo "ci.sh: $name was never started" >&2
-        exit 1
+        return 1
     }
     waited=0
     while [ ! -f "$jobs/$name.status" ]; do
-        sleep 1
+        sleep 1 || return
         waited=$((waited + 1))
         if [ $((waited % 30)) -eq 0 ]; then
             echo "ci.sh: still waiting for $name after ${waited}s; its log ends:"
-            tail -n 3 "$jobs/$name.log"
+            tail -n 3 "$jobs/$name.log" || return
         fi
     done
-    read -r status seconds <"$jobs/$name.status"
-    cat "$jobs/$name.log"
+    read -r status seconds <"$jobs/$name.status" || return
+    cat "$jobs/$name.log" || return
     echo "ci.sh: $name ran for ${seconds}s, and this step waited ${waited}s for it; exit status $status"
-    exit "$status"
+    return "$status"
+}
+
+cmd_wait() {
+    result=0
+    for job do
+        if wait_one "$job"; then
+            continue
+        else
+            wait_status=$?
+            if [ "$result" -eq 0 ]; then
+                result=$wait_status
+            fi
+        fi
+    done
+    return "$result"
 }
 
 apt_mirror=https://us.archive.ubuntu.com/ubuntu
@@ -308,8 +328,38 @@ print("\n".join(sorted(names)))
     du -sh target "$registry" 2>/dev/null || true
 }
 
+cmd_verify_target_cache() {
+    if [ "$1" = true ]; then
+        echo 'Saved build cache is available.'
+    else
+        echo 'The build cache was not saved. Check the Save target/ step for details, then rerun the job.' >&2
+        return 1
+    fi
+}
+
+cmd_test() {
+    # Many tests wait for mock peers, so run more tests than the guest has CPUs.
+    # Nextest cannot list the startup harness and does not run doctests.
+    cargo nextest run --config .github/ci-test.toml --locked --workspace -j 24 -E '!binary(startup)'
+    cargo test --config .github/ci-test.toml --locked --workspace --test startup
+    cargo test --config .github/ci-test.toml --locked --doc --workspace
+    # This patched dependency is not a workspace member. Its Xvfb
+    # integration tests stay ignored; the reader properties need no display.
+    cargo test --config .github/ci-test.toml --locked -p gpui-pre-linux --lib pane_clipboard
+}
+
+cmd_target_build_jobs() {
+    # A fallback key also means dependencies were restored. Limit cold test
+    # builds conservatively on 4 GiB lab guests.
+    if [ -n "$1" ]; then
+        printf 'test=4\n'
+    else
+        printf 'test=1\n'
+    fi
+}
+
 [ $# -gt 0 ] || {
-    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
     exit 2
 }
 command=$1
@@ -321,8 +371,8 @@ start)
     cmd_start "$@"
     ;;
 wait)
-    [ $# -eq 1 ] || exit 2
-    cmd_wait "$1"
+    [ $# -ge 1 ] || exit 2
+    cmd_wait "$@"
     ;;
 packages) cmd_packages ;;
 rust) cmd_rust ;;
@@ -330,8 +380,17 @@ vt-env) cmd_vt_env ;;
 vendor-mtimes) cmd_vendor_mtimes ;;
 prune-target) cmd_prune_target ;;
 vendored) cmd_vendored ;;
+verify-target-cache)
+    [ $# -eq 1 ] || exit 2
+    cmd_verify_target_cache "$1"
+    ;;
+test) cmd_test ;;
+target-build-jobs)
+    [ $# -eq 1 ] || exit 2
+    cmd_target_build_jobs "$1"
+    ;;
 *)
-    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,20s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 esac

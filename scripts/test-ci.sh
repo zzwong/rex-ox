@@ -107,6 +107,89 @@ fi
 grep -Fq 'accesskit_atspi_common comes from' "$scratch/guard.log"
 echo 'ok   registry AT-SPI crate rejected'
 
+check_target_cache() {
+    status=0
+    scripts/ci.sh verify-target-cache "$1" >"$scratch/target-cache.log" 2>&1 || status=$?
+    if [ "$status" -eq "$2" ] && grep -Fq "$3" "$scratch/target-cache.log"; then
+        printf 'ok   target cache lookup hit=%s\n' "${1:-<unset>}"
+    else
+        printf 'FAIL target cache lookup hit=%s (exit %s, wanted %s)\n' "${1:-<unset>}" "$status" "$2"
+        cat "$scratch/target-cache.log"
+        failures=$((failures + 1))
+    fi
+}
+check_target_cache true 0 'Saved build cache is available.'
+check_target_cache false 1 'The build cache was not saved.'
+check_target_cache '' 1 'The build cache was not saved.'
+
+# The post-test wait must report every script, including a success after a
+# failure, and return the first failure rather than the last script's result.
+export RUNNER_TEMP="$scratch/runner"
+check_background_scripts() {
+    scripts/ci.sh start signed-install sh -c 'echo signed fixture'
+    scripts/ci.sh start release-generations sh -c 'echo generations fixture; exit "$1"' sh "$1"
+    scripts/ci.sh start linux-notices sh -c 'echo notices fixture'
+    status=0
+    timeout 15s scripts/ci.sh wait signed-install release-generations linux-notices >"$scratch/wait.log" 2>&1 || status=$?
+    if [ "$status" -eq "$1" ] &&
+        grep -Fxq 'signed fixture' "$scratch/wait.log" && grep -q '^ci.sh: signed-install .*exit status 0$' "$scratch/wait.log" &&
+        grep -Fxq 'generations fixture' "$scratch/wait.log" && grep -q "^ci.sh: release-generations .*exit status $1\$" "$scratch/wait.log" &&
+        grep -Fxq 'notices fixture' "$scratch/wait.log" && grep -q '^ci.sh: linux-notices .*exit status 0$' "$scratch/wait.log"; then
+        printf 'ok   background scripts: exit %s\n' "$1"
+    else
+        printf 'FAIL background scripts (exit %s, wanted %s)\n' "$status" "$1"
+        failures=$((failures + 1))
+    fi
+    cat "$scratch/wait.log"
+}
+check_background_scripts 0
+check_background_scripts 23
+
+# Keep the non-libtest harness, doctests, and the vendored clipboard tests
+# alongside nextest. A failing runner must not be masked by a later command.
+test_bin=$scratch/test-bin
+mkdir "$test_bin"
+export CARGO_LOG="$scratch/cargo.log"
+cat >"$test_bin/cargo" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$CARGO_LOG"
+case "$1:$2" in nextest:run) exit "${NEXTEST_STATUS:-0}" ;; esac
+EOF
+chmod +x "$test_bin/cargo"
+nextest_call="nextest run --config .github/ci-test.toml --locked --workspace -j 24 -E !binary(startup)"
+cargo_calls="$nextest_call
+test --config .github/ci-test.toml --locked --workspace --test startup
+test --config .github/ci-test.toml --locked --doc --workspace
+test --config .github/ci-test.toml --locked -p gpui-pre-linux --lib pane_clipboard"
+check_test_commands() {
+    : >"$CARGO_LOG"
+    status=0
+    PATH="$test_bin:$PATH" NEXTEST_STATUS=$1 scripts/ci.sh test >"$scratch/test.log" 2>&1 || status=$?
+    if [ "$status" -eq "$1" ] && [ "$(cat "$CARGO_LOG")" = "$2" ]; then
+        printf 'ok   CI test commands: nextest exit %s\n' "$1"
+    else
+        printf 'FAIL CI test commands (exit %s, wanted %s)\n' "$status" "$1"
+        cat "$CARGO_LOG" "$scratch/test.log"
+        failures=$((failures + 1))
+    fi
+}
+check_test_commands 0 "$cargo_calls"
+check_test_commands 23 "$nextest_call"
+
+check_target_build_jobs() {
+    got=$(scripts/ci.sh target-build-jobs "$1") || got=failed
+    want="test=$2"
+    if [ "$got" = "$want" ]; then
+        printf 'ok   build jobs for cache key %s: test=%s\n' "${1:-<unset>}" "$2"
+    else
+        printf 'FAIL build jobs for cache key %s (got %s, wanted %s)\n' "${1:-<unset>}" "$got" "$want"
+        failures=$((failures + 1))
+    fi
+}
+check_target_build_jobs '' 1
+check_target_build_jobs rex-ox-lab-target-v1-primary 4
+check_target_build_jobs rex-ox-lab-target-v1-fallback 4
+
 # The hosted image keeps Ubuntu's sources in a deb822 file that takes its
 # mirrors from a list beside them, next to its own third-party sources. The
 # fixture mirrors that: Ubuntu's hosts answer, the third-party host does not.
