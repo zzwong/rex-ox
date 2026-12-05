@@ -89,8 +89,7 @@ fn same_id_switch_keeps_progress_and_cross_id_switch_rebinds_it() {
     assert!(install(&mut display, old.clone(), &sidebar));
     for (destination, direct, same_channel, seed) in [("shown", 2, true, 4), ("destination", 3, false, 0)] {
         let progress = display.view_progress();
-        let landing = display.begin_switch(destination.into());
-        display.rebind_switch_progress(&landing);
+        let landing = display.begin_switch(destination.into(), direct).unwrap();
         let switch = display.show_switch(landing);
         assert_eq!(display.shown_id(), destination);
         assert_eq!(display.last_direct_epoch(), direct - 1);
@@ -124,11 +123,7 @@ fn recovery_proof_and_view_admission_have_independent_outcomes() {
         display.on_accepted_back(true);
         assert_eq!(
             display.recover_current(2, false, lease, read.is_some()),
-            Some(if lease == ShownLease::Confirmed {
-                RecoveredDisplay::Attached
-            } else {
-                RecoveredDisplay::Unconfirmed
-            }),
+            Ok(if lease == ShownLease::Confirmed { RecoveredDisplay::Attached } else { RecoveredDisplay::Unconfirmed }),
         );
         assert_eq!(
             read.is_some_and(|revision| install(&mut display, view(Some("shown"), revision), &sidebar)),
@@ -177,8 +172,7 @@ fn a_probe_can_finish_but_not_destroy_the_session_landed_after_it_started() {
     let mut display = attached_display();
     let missing = inventory(&[]);
     assert_eq!(display.begin_missing_probe(&missing, false).as_deref(), Some("shown"));
-    let landing = display.begin_switch("next".into());
-    display.rebind_switch_progress(&landing);
+    let landing = display.begin_switch("next".into(), 1).unwrap();
     let switch = display.show_switch(landing);
     display.confirm_switch(switch, 1);
     assert_eq!(display.resolve_missing_probe("shown", true, true, false), None);
@@ -202,19 +196,47 @@ fn the_same_inventory_id_and_readable_view_do_not_restore_a_destroyed_attachment
     assert!(matches!(display.observe_inventory(&inventory(&["shown"])), ShownInventory::ListedAfterDestroy));
     assert_eq!(display.resolve_missing_probe("shown", true, true, false), None);
     assert!(install(&mut display, view(Some("shown"), 5), &sidebar));
+    assert!(display.begin_switch("shown".into(), 1).is_none());
+    assert_eq!(display.recover_current(2, true, ShownLease::Confirmed, true), Err(RecoveryRejected::Superseded));
+    display.begin_same_id_attach("shown", 1);
+    assert_eq!(display.restore_on_back(2), (true, false));
     for (restoring, lease, view_ok) in [
         (true, ShownLease::NeedsAttach, true),
         (true, ShownLease::Unanswered, true),
         (true, ShownLease::Confirmed, false),
         (false, ShownLease::Confirmed, true),
     ] {
-        assert_eq!(display.recover_current(2, restoring, lease, view_ok), None);
+        assert_eq!(display.recover_current(2, restoring, lease, view_ok), Err(RecoveryRejected::Unavailable));
         assert!(display.was_destroyed());
         assert_eq!(display.last_direct_epoch(), 1);
     }
-    assert!(display.begin_same_id_attach("shown"));
-    assert_eq!(display.recover_current(2, true, ShownLease::Confirmed, true), Some(RecoveredDisplay::Restored));
+    assert_eq!(display.recover_current(2, true, ShownLease::Confirmed, true), Ok(RecoveredDisplay::Restored));
     assert!(!display.was_destroyed());
     assert_eq!(display.last_direct_epoch(), 2);
     assert_eq!(display.view_floor(), 5);
+}
+
+#[test]
+fn only_a_new_attach_can_recover_after_a_second_destroy() {
+    let mut display = attached_display();
+    assert!(display.mark_destroyed("shown"));
+    display.begin_same_id_attach("shown", 1);
+    assert!(display.blocks_inventory_restore(1));
+    assert_eq!(display.restore_on_back(2), (true, false));
+    assert_eq!(display.recover_current(1, true, ShownLease::Confirmed, true), Err(RecoveryRejected::Superseded));
+
+    assert!(display.mark_destroyed("shown"));
+    assert_eq!(display.recover_current(2, true, ShownLease::Confirmed, true), Err(RecoveryRejected::Superseded));
+    assert!(display.begin_switch("shown".into(), 1).is_none());
+    assert!(display.blocks_inventory_restore(2));
+    assert_eq!(display.restore_on_back(3), (false, true));
+    assert!(display.was_destroyed());
+    assert_eq!(display.last_direct_epoch(), 1);
+
+    display.begin_same_id_attach("shown", 3);
+    let landing = display.begin_switch("shown".into(), 3).unwrap();
+    let shown = display.show_switch(landing);
+    display.confirm_switch(shown, 3);
+    assert!(!display.blocks_tab_pick());
+    assert_eq!(display.last_direct_epoch(), 3);
 }

@@ -56,7 +56,7 @@ pub(crate) use connection_receipt::{ReceiptStamp, revoke_other_receipt};
 mod control_state;
 use control_state::{Back, ControlState};
 mod displayed;
-use displayed::{Displayed, RecoveredDisplay, ShownInventory};
+use displayed::{Displayed, RecoveredDisplay, RecoveryRejected, ShownInventory};
 mod copy_feedback;
 pub use copy_feedback::{Chip, Shine};
 mod copy_mode;
@@ -1729,20 +1729,24 @@ impl Workspace {
                 } else {
                     AttachmentPhase::LeaseUnconfirmed
                 };
-                if !current || !self.switches.accepts_recovery(connection, restoring) {
+                if !current {
                     return;
                 }
-                let Some(recovered) = self.displayed.recover_current(connection, restoring, lease, view.is_ok()) else {
-                    if restoring {
-                        // An old lease can survive a failed direct client-list check.
-                        let phases: &[_] = if matches!(lease_phase, AttachmentPhase::LeaseUnconfirmed) {
-                            &[AttachmentPhase::LeaseUnconfirmed, AttachmentPhase::ViewUnavailable]
-                        } else {
-                            &[AttachmentPhase::ViewUnavailable]
-                        };
-                        self.connection_receipt.finish_attempt(key, attach_outcome, phases);
+                let recovered = match self.displayed.recover_current(connection, restoring, lease, view.is_ok()) {
+                    Ok(recovered) => recovered,
+                    Err(RecoveryRejected::Superseded) => return,
+                    Err(RecoveryRejected::Unavailable) => {
+                        if restoring {
+                            // An old lease can survive a failed direct client-list check.
+                            let phases: &[_] = if matches!(lease_phase, AttachmentPhase::LeaseUnconfirmed) {
+                                &[AttachmentPhase::LeaseUnconfirmed, AttachmentPhase::ViewUnavailable]
+                            } else {
+                                &[AttachmentPhase::ViewUnavailable]
+                            };
+                            self.connection_receipt.finish_attempt(key, attach_outcome, phases);
+                        }
+                        return;
                     }
-                    return;
                 };
                 if recovered == RecoveredDisplay::Restored {
                     self.switches.finish_attachment();
@@ -1786,6 +1790,7 @@ impl Workspace {
                 let key = AttemptKey::Session { seq, control_id };
                 let reply = SwitchReply {
                     seq,
+                    connection,
                     // Sample liveness only for the current attempt; a superseded reply must not read the socket.
                     live: self.switches.attempt == Some(seq)
                         && control_id == self.incarnation()
@@ -1795,18 +1800,11 @@ impl Workspace {
                     view: &view,
                     exact: exact.as_ref(),
                 };
-                match self.switches.complete_session(
-                    reply,
-                    &self.sessions,
-                    &self.sidebar_state,
-                    self.displayed.announcements(),
-                ) {
+                let completion =
+                    self.switches.complete_session(reply, &self.sessions, &self.sidebar_state, &self.displayed);
+                let landing = match completion {
                     SessionCompletion::Stale => return,
-                    SessionCompletion::Superseded => {
-                        self.connection_receipt.finish_attempt(key, None, &[AttachmentPhase::Superseded]);
-                        self.finish_session_switch_failed(None);
-                        return;
-                    }
+                    SessionCompletion::Superseded => None,
                     SessionCompletion::Refused(error) => {
                         self.connection_receipt.fail_attempt(key, attach_outcome, false);
                         self.finish_session_switch_failed(error.map(str::to_owned));
@@ -1817,9 +1815,13 @@ impl Workspace {
                         let _ = shown.send(SwitchHandoff::ReadAgain);
                         return;
                     }
-                    SessionCompletion::Install => {}
-                }
-                let (done, installed) = self.install_switched_view(session_id, view, cx);
+                    SessionCompletion::Install => self.install_switched_view(session_id, view, cx),
+                };
+                let Some((done, installed)) = landing else {
+                    self.connection_receipt.finish_attempt(key, None, &[AttachmentPhase::Superseded]);
+                    self.finish_session_switch_failed(None);
+                    return;
+                };
                 self.connection_receipt.finish_attempt(key, attach_outcome, &[AttachmentPhase::view(installed)]);
                 let _ = shown.send(SwitchHandoff::Shown(done));
                 self.continue_session_switch(true);
@@ -2303,7 +2305,6 @@ impl Workspace {
                 if self.displayed.mark_destroyed(id) {
                     self.retire_tab_menu();
                     self.recover_switch_input(false, cx);
-                    self.switches.cancel_restore_on_destroy();
                     self.retire_pane_gestures(|_| true);
                     self.cancel_navigation_step();
                     self.clear_geometry_drags();
@@ -2401,11 +2402,9 @@ impl Workspace {
             ShownInventory::ListedAfterDestroy => {
                 let connection = self.accepted_epoch();
                 let receipt = &mut self.connection_receipt;
-                if let Some((id, target)) =
-                    self.switches.inventory_restore(self.displayed.shown_id(), connection, || {
-                        receipt.supersede(AttemptKind::Session);
-                    })
-                {
+                if let Some((id, target)) = self.switches.inventory_restore(&self.displayed, connection, || {
+                    receipt.supersede(AttemptKind::Session);
+                }) {
                     self.show_session(id, target);
                 }
                 return;
@@ -2519,7 +2518,8 @@ impl Workspace {
             self.probe_transfer_support(cx);
         }
         crate::sidebar_ssh::note_attachment(self.endpoint(), ctl.ssh_attachment(connection));
-        let (restoring, restore_cancelled) = self.switches.reconnect(connection, self.displayed.was_destroyed());
+        self.switches.reconnect();
+        let (restoring, restore_cancelled) = self.displayed.restore_on_back(connection);
         let control_id = self.incarnation();
         if !restore_cancelled {
             self.connection_receipt.start_attempt(AttemptKey::Recovery { connection, control_id });
@@ -2857,10 +2857,12 @@ impl Workspace {
         session_id: String,
         view: Value,
         cx: &mut Context<Self>,
-    ) -> (Option<String>, bool) {
+    ) -> Option<(Option<String>, bool)> {
+        let different_session = self.shown_id() != session_id;
+        let landing = self.displayed.begin_switch(session_id, self.accepted_epoch())?;
         self.connection_receipt.supersede(AttemptKind::Recovery);
         self.record_held = false;
-        let onboarding_done = self.onboarding_done.take_if(|done| *done != session_id);
+        let onboarding_done = self.onboarding_done.take_if(|done| done != landing.destination());
         let shown = self.displayed.shown_id();
         if self.sessions.lost(shown, false) || self.switches.is_handover_from(shown) {
             self.ending.remove(shown);
@@ -2871,22 +2873,17 @@ impl Workspace {
         if let Some(id) = &outgoing {
             self.sidebar_state.snapshot_view(id, self.displayed.snapshot().raw());
         }
-        self.sidebar_state.clear_refresh_needed(&session_id);
+        self.sidebar_state.clear_refresh_needed(landing.destination());
         self.leave_outcomes();
         self.preview_theme(None, cx);
         self.find = None;
         self.copy = None;
         self.clear_geometry_drags();
         self.switches.finish_attachment();
-        let different_session = self.shown_id() != session_id;
-        let landing = self.displayed.begin_switch(session_id);
         if different_session {
             self.pane_sizing.new_attachment();
             self.recover_switch_input(false, cx);
             self.switcher.take_if(|s| s.reveal.closing);
-        }
-        self.displayed.rebind_switch_progress(&landing);
-        if different_session {
             // Tab order only applies within one session.
             self.stage_window = None;
             self.tab_shift.snap(0.0);
@@ -2940,7 +2937,7 @@ impl Workspace {
         let installed = self.apply_view(view);
         self.take_outcomes();
         self.remember_shown();
-        (onboarding_done, installed)
+        Some((onboarding_done, installed))
     }
 }
 

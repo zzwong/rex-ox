@@ -81,9 +81,11 @@ fn sizing_claims_only_the_shown_pane_and_reads_after_an_unanswered_take() {
             accept_test_terminal_generation(ws, true);
             assert!(ws.displayed.mark_destroyed("fixture"));
             ws.want_size("b1", 80, 24, (8, 16), true, cx);
+            ws.displayed.begin_same_id_attach("fixture", 1);
+            assert_eq!(ws.displayed.restore_on_back(ws.accepted_epoch()), (true, false));
             assert_eq!(
                 ws.displayed.recover_current(ws.accepted_epoch(), true, ShownLease::Confirmed, true),
-                Some(RecoveredDisplay::Restored),
+                Ok(RecoveredDisplay::Restored),
             );
             ws.displayed.announce("fixture", 2);
             ws.want_size("b1", 80, 24, (8, 16), true, cx);

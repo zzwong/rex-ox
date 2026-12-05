@@ -434,8 +434,7 @@ pub(crate) fn bootstrap_test_display(ws: &mut Workspace, session: &str, direct_e
 /// Switch the shown identity for a fixture that only checks the new destination.
 pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     let epoch = ws.last_direct_epoch();
-    let landing = ws.displayed.begin_switch(session.into());
-    ws.displayed.rebind_switch_progress(&landing);
+    let landing = ws.displayed.begin_switch(session.into(), epoch).unwrap();
     let shown = ws.displayed.show_switch(landing);
     ws.displayed.confirm_switch(shown, epoch);
     ws.displayed.reset_switch_admission();
@@ -449,7 +448,7 @@ pub(crate) fn show_test_snapshot(ws: &mut Workspace, snapshot: Value) {
 
 /// Land a test switch (or a same-ID restore) without running a switch RPC transaction.
 pub(crate) fn install_test_switch(ws: &mut Workspace, id: &str, snapshot: Value, cx: &mut Context<Workspace>) -> bool {
-    ws.install_switched_view(id.into(), snapshot, cx).1
+    ws.install_switched_view(id.into(), snapshot, cx).unwrap().1
 }
 
 /// Deliver destruction without replacing the last shown snapshot.
@@ -514,6 +513,7 @@ fn a_live_socket_is_neither_an_observed_back_nor_direct_attachment() {
                 assert!(ws.was_destroyed());
                 assert_eq!(ws.shown_id(), "other-fixture");
                 assert_eq!(ws.snapshot().raw(), &switched, "destroy does not erase the painted snapshot");
+                ws.displayed.begin_same_id_attach("other-fixture", ws.accepted_epoch());
                 assert!(install_test_switch(ws, "other-fixture", switched, cx));
                 assert!(!ws.was_destroyed(), "a same-ID restore clears destruction");
             })

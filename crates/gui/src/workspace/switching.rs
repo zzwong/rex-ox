@@ -15,10 +15,12 @@ use rex_core::{
 use serde_json::Value;
 
 use super::connection_receipt::AttemptKind;
+use super::displayed::Displayed;
 use super::{Command, ExactSwitch, RestoreFallback, Workspace};
 
 pub(super) struct SwitchReply<'a> {
     pub(super) seq: u64,
+    pub(super) connection: u64,
     pub(super) live: bool,
     pub(super) navigation: u64,
     pub(super) session: &'a str,
@@ -83,7 +85,6 @@ pub(super) struct SwitchState {
     pub(super) tab: Option<TabTarget>,
     pub(super) reconnect_input: Option<Vec<ReconnectInput>>,
     handover: Option<Handover>,
-    restore: RestoreAttach,
     host_seq: u64,
     pub(super) host: Option<PendingHostSwitch>,
     pub(super) pause_fallback: Option<u64>,
@@ -147,13 +148,15 @@ impl SwitchState {
         reply: SwitchReply<'_>,
         sessions: &session::SessionList,
         sidebar: &crate::sidebar::SidebarState,
-        announced: &rex_core::view::Announced,
+        displayed: &Displayed,
     ) -> SessionCompletion {
         use SessionCompletion::*;
         if self.attempt != Some(reply.seq) || !reply.live {
             return Stale;
         }
-        let result = if self.navigation != reply.navigation {
+        // A superseded attach must not ask the worker to read the destination again.
+        let result = if self.navigation != reply.navigation || !displayed.allows_switch(reply.session, reply.connection)
+        {
             Superseded
         } else {
             let lost = sessions.lost(reply.session, false);
@@ -161,7 +164,7 @@ impl SwitchState {
             if matches!(reply.exact, Some(ExactSwitch::Pane)) && lost {
                 Refused(None)
             } else if sidebar.older_than_tab_transfer(reply.session, view.revision())
-                || announced.newer_than(reply.session, view.revision())
+                || displayed.announcements().newer_than(reply.session, view.revision())
                 || (reply.exact.is_some() && lost)
             {
                 return ReadAgain;
@@ -207,43 +210,16 @@ impl SwitchState {
         self.choose();
     }
 
-    pub(super) fn reconnect(&mut self, connection: u64, shown_destroyed: bool) -> (bool, bool) {
+    pub(super) fn reconnect(&mut self) {
         // A switch from the lost socket can no longer change the UI.
         self.cancel_session();
-        let restoring =
-            shown_destroyed && matches!(self.restore, RestoreAttach::Switch(_) | RestoreAttach::Recovery(_));
-        let restore_cancelled = self.restore == RestoreAttach::Destroyed;
-        if restoring {
-            // Recovery gets the one restored-session attach on this connection.
-            self.restore = RestoreAttach::Recovery(connection);
-        }
         // The refreshed list can supply a successor, but not a second replacement.
         if let Some(handover) = &mut self.handover {
             handover.reset_after_reconnect();
         }
-        (restoring, restore_cancelled)
-    }
-
-    pub(super) fn begin_restore(&mut self, connection: u64) {
-        self.restore = RestoreAttach::Switch(connection);
-    }
-
-    pub(super) fn cancel_restore_on_destroy(&mut self) {
-        if self.restore != RestoreAttach::Idle {
-            self.restore = RestoreAttach::Destroyed;
-        }
-    }
-
-    pub(super) fn accepts_recovery(&self, connection: u64, restoring: bool) -> bool {
-        !restoring || self.restore == RestoreAttach::Recovery(connection)
-    }
-
-    pub(super) fn blocks_tab_pick(&self) -> bool {
-        self.restore != RestoreAttach::Idle
     }
 
     pub(super) fn finish_attachment(&mut self) {
-        self.restore = RestoreAttach::Idle;
         self.handover = None;
     }
 
@@ -255,15 +231,14 @@ impl SwitchState {
     /// Supersede its receipt before retiring the attempt that owns it.
     pub(super) fn inventory_restore(
         &mut self,
-        shown: &str,
+        displayed: &Displayed,
         connection: u64,
         supersede_handover: impl FnOnce(),
     ) -> Option<(String, SessionTarget)> {
-        if self.restore == RestoreAttach::Destroyed
-            || matches!(self.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == connection)
-        {
+        if displayed.blocks_inventory_restore(connection) {
             return None;
         }
+        let shown = displayed.shown_id();
         if self.handover.as_ref().is_some_and(|h| h.from == shown && h.switch == self.attempt) {
             supersede_handover();
             self.attempt = None;
@@ -449,17 +424,6 @@ pub(super) enum DestroyedSuccessor {
     Create,
 }
 
-/// Inventory can offer the restored ID once. Failure is not a new request to attach.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum RestoreAttach {
-    #[default]
-    Idle,
-    Switch(u64),
-    Recovery(u64),
-    // Blocks reconnect recovery and inventory-triggered restoration until a new Undo or selection.
-    Destroyed,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SwitchIntent {
     Automatic,
@@ -556,7 +520,7 @@ impl Workspace {
     }
 
     pub(super) fn tab_pick_blocked(&self) -> bool {
-        self.was_destroyed() || self.switches.blocks_tab_pick()
+        self.displayed.blocks_tab_pick()
     }
 }
 

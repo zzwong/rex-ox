@@ -170,9 +170,7 @@ impl Workspace {
                 SessionTarget::Restored => {}
             }
         }
-        if self.displayed.begin_same_id_attach(&id) {
-            self.switches.begin_restore(self.accepted_epoch());
-        }
+        self.displayed.begin_same_id_attach(&id, self.accepted_epoch());
         self.spawn_session_switch_to(target, |_| async move { Ok(id) });
     }
 

@@ -18,6 +18,7 @@ pub(super) struct Displayed {
     view_revisions: Announced,
     paste_view: watch::Sender<u64>,
     destroyed: bool,
+    restore: RestoreAttach,
     // Inventory may omit the row by the time a probe confirms destruction.
     shown_at: usize,
     // The reply is also scoped to the accepted control; the root checks that socket.
@@ -34,6 +35,7 @@ impl Default for Displayed {
             view_revisions: Announced::default(),
             paste_view: watch::Sender::new(0),
             destroyed: false,
+            restore: RestoreAttach::Idle,
             shown_at: 0,
             probing: None,
         }
@@ -44,9 +46,15 @@ impl Default for Displayed {
 #[must_use]
 pub(super) struct BootstrapDisplay(String);
 
-/// A landing clears destruction before the root retires outgoing input and view progress.
+/// A landing clears destruction and rebinds view progress before the shown ID changes.
 #[must_use]
 pub(super) struct SwitchDisplay(String);
+
+impl SwitchDisplay {
+    pub(super) fn destination(&self) -> &str {
+        &self.0
+    }
+}
 
 /// The outgoing sidebar refresh sees the new ID before direct evidence is published.
 #[must_use]
@@ -72,6 +80,22 @@ pub(super) enum RecoveredDisplay {
     Unconfirmed,
     Attached,
     Restored,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RecoveryRejected {
+    Superseded,
+    Unavailable,
+}
+
+/// An inventory row can offer the restored ID once, but cannot authorize an attach reply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoreAttach {
+    Idle,
+    Switch(u64),
+    Recovery(u64),
+    // Only a new Undo or selection can authorize another restoration.
+    Cancelled,
 }
 
 impl Displayed {
@@ -102,6 +126,7 @@ impl Displayed {
     pub(super) fn begin_bootstrap(&mut self, session: String, connection: u64) -> BootstrapDisplay {
         self.attachment_connection = connection;
         self.destroyed = false;
+        self.restore = RestoreAttach::Idle;
         BootstrapDisplay(session)
     }
 
@@ -143,6 +168,9 @@ impl Displayed {
             return false;
         }
         self.destroyed = true;
+        if self.restore != RestoreAttach::Idle {
+            self.restore = RestoreAttach::Cancelled;
+        }
         true
     }
 
@@ -193,50 +221,79 @@ impl Displayed {
         self.probing = None;
     }
 
-    pub(super) fn begin_same_id_attach(&mut self, session: &str) -> bool {
-        if self.shown_id() != session {
-            return false;
+    pub(super) fn begin_same_id_attach(&mut self, session: &str, connection: u64) {
+        if self.shown_id() == session {
+            self.probing = None;
+            if self.destroyed {
+                self.restore = RestoreAttach::Switch(connection);
+            }
         }
-        self.probing = None;
-        self.destroyed
     }
 
-    /// The root has already matched the recovery reply to control, shown ID and switch state.
-    /// A successful read alone cannot revive a destroyed display; a live display can still paint it.
+    pub(super) fn restore_on_back(&mut self, connection: u64) -> (bool, bool) {
+        let restoring = self.destroyed && matches!(self.restore, RestoreAttach::Switch(_) | RestoreAttach::Recovery(_));
+        let cancelled = self.restore == RestoreAttach::Cancelled;
+        if restoring {
+            // Recovery gets the one restored-session attach on this connection.
+            self.restore = RestoreAttach::Recovery(connection);
+        }
+        (restoring, cancelled)
+    }
+
+    pub(super) fn blocks_inventory_restore(&self, connection: u64) -> bool {
+        self.restore == RestoreAttach::Cancelled
+            || matches!(self.restore, RestoreAttach::Switch(c) | RestoreAttach::Recovery(c) if c == connection)
+    }
+
+    pub(super) fn blocks_tab_pick(&self) -> bool {
+        self.destroyed || self.restore != RestoreAttach::Idle
+    }
+
+    /// The root matches control and shown ID. Only current direct proof can revive a destroyed display.
     pub(super) fn recover_current(
         &mut self,
         connection: u64,
         restoring: bool,
         lease: ShownLease,
         view_ok: bool,
-    ) -> Option<RecoveredDisplay> {
+    ) -> Result<RecoveredDisplay, RecoveryRejected> {
+        if restoring && self.restore != RestoreAttach::Recovery(connection) {
+            return Err(RecoveryRejected::Superseded);
+        }
         let attached = lease == ShownLease::Confirmed;
         if self.destroyed {
             if !(restoring && attached && view_ok) {
-                return None;
+                return Err(RecoveryRejected::Unavailable);
             }
             self.destroyed = false;
+            self.restore = RestoreAttach::Idle;
             self.probing = None;
             self.confirm_direct(connection);
-            return Some(RecoveredDisplay::Restored);
+            return Ok(RecoveredDisplay::Restored);
         }
         if attached {
             self.confirm_direct(connection);
-            Some(RecoveredDisplay::Attached)
+            Ok(RecoveredDisplay::Attached)
         } else {
-            Some(RecoveredDisplay::Unconfirmed)
+            Ok(RecoveredDisplay::Unconfirmed)
         }
     }
 
-    pub(super) fn begin_switch(&mut self, destination: String) -> SwitchDisplay {
-        self.destroyed = false;
-        SwitchDisplay(destination)
+    /// A switch to the same ID needs an attach started after the latest destruction.
+    pub(super) fn allows_switch(&self, destination: &str, connection: u64) -> bool {
+        destination != self.shown_id() || !self.destroyed || self.restore == RestoreAttach::Switch(connection)
     }
 
-    pub(super) fn rebind_switch_progress(&mut self, landing: &SwitchDisplay) {
-        if self.session_id != landing.0 {
+    pub(super) fn begin_switch(&mut self, destination: String, connection: u64) -> Option<SwitchDisplay> {
+        if !self.allows_switch(&destination, connection) {
+            return None;
+        }
+        self.destroyed = false;
+        self.restore = RestoreAttach::Idle;
+        if self.session_id != destination {
             self.paste_view = watch::Sender::new(0);
         }
+        Some(SwitchDisplay(destination))
     }
 
     pub(super) fn show_switch(&mut self, landing: SwitchDisplay) -> ShownSwitch {

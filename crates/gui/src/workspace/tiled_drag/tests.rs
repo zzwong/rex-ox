@@ -948,7 +948,8 @@ fn source_close_and_session_switch_cancel_and_keep_the_captured_release() {
             input(ws, cx, [down(press), motion(mid, Some(MouseButton::Left))]);
             assert!(matches!(&ws.read(cx).unwrap().drag, Some(Drag::Tiled(c)) if c.started));
             ws.update(cx, |ws, _, cx| {
-                ws.install_switched_view("other".into(), json!({"session_id":"other", "revision":1, "windows":[]}), cx);
+                ws.install_switched_view("other".into(), json!({"session_id":"other", "revision":1, "windows":[]}), cx)
+                    .unwrap();
             })
             .unwrap();
             draw(ws, cx);

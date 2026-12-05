@@ -1,8 +1,8 @@
 //! Unit tests for switch targets and queue transitions used by Workspace.
 
 use super::{
-    DestroyedSuccessor, SessionCompletion, SessionTarget, SwitchReply, SwitchState, TabAfterSwitch, TabChoice,
-    TabTarget, same_exact_target, session, tab_choice,
+    DestroyedSuccessor, Displayed, SessionCompletion, SessionTarget, SwitchReply, SwitchState, TabAfterSwitch,
+    TabChoice, TabTarget, same_exact_target, session, tab_choice,
 };
 use serde_json::json;
 
@@ -12,19 +12,43 @@ fn ordinary_session_switch_waits_for_the_announced_view() {
     let seq = state.begin_session(1).unwrap();
     let sessions = session::SessionList::default();
     let sidebar = crate::sidebar::SidebarState::default();
-    let mut announced = rex_core::view::Announced::default();
-    announced.note("destination", 8);
+    let mut displayed = Displayed::default();
+    displayed.announce("destination", 8);
     let reply = |revision| json!({"session_id": "destination", "revision": revision});
     let mut complete = |view: &serde_json::Value| {
         state.complete_session(
-            SwitchReply { seq, live: true, navigation: 1, session: "destination", view, exact: None },
+            SwitchReply { seq, connection: 1, live: true, navigation: 1, session: "destination", view, exact: None },
             &sessions,
             &sidebar,
-            &announced,
+            &displayed,
         )
     };
     assert!(matches!(complete(&reply(7)), SessionCompletion::ReadAgain));
     assert!(matches!(complete(&reply(8)), SessionCompletion::Install));
+}
+
+#[::core::prelude::v1::test]
+fn an_attach_superseded_by_destruction_does_not_read_again() {
+    let mut state = SwitchState::default();
+    let mut displayed = Displayed::default();
+    let bootstrap = displayed.begin_bootstrap("shown".into(), 1);
+    displayed.finish_bootstrap(bootstrap, || {});
+    assert!(displayed.mark_destroyed("shown"));
+    displayed.begin_same_id_attach("shown", 1);
+    let seq = state.begin_session(1).unwrap();
+    assert!(displayed.mark_destroyed("shown"));
+    displayed.announce("shown", 8);
+    let view = json!({"session_id": "shown", "revision": 7});
+    assert!(matches!(
+        state.complete_session(
+            SwitchReply { seq, connection: 1, live: true, navigation: 1, session: "shown", view: &view, exact: None },
+            &session::SessionList::default(),
+            &crate::sidebar::SidebarState::default(),
+            &displayed,
+        ),
+        SessionCompletion::Superseded
+    ));
+    assert!(state.attempt.is_none());
 }
 
 #[::core::prelude::v1::test]
@@ -141,6 +165,10 @@ fn an_already_shown_queued_destination_takes_the_tab() {
 #[::core::prelude::v1::test]
 fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
     let mut switches = SwitchState::default();
+    let mut displayed = Displayed::default();
+    let landing = displayed.begin_bootstrap("shown".into(), 1);
+    displayed.finish_bootstrap(landing, || {});
+    assert!(displayed.mark_destroyed("shown"));
     assert_eq!(
         switches.next_after_destroy("shown", Some("successor")),
         Some(DestroyedSuccessor::Switch("successor".into()))
@@ -149,38 +177,15 @@ fn restored_inventory_can_supersede_only_its_own_successor_attempt() {
     switches.record_handover_attempt();
     let mut superseded = 0;
     assert_eq!(
-        switches.inventory_restore("shown", 1, || superseded += 1),
+        switches.inventory_restore(&displayed, 1, || superseded += 1),
         Some(("shown".into(), SessionTarget::Restored))
     );
     assert_eq!(superseded, 1);
     assert_eq!(switches.fail_session(successor, true, 1, Some("successor".into()), None), None);
 
     let explicit = switches.begin_session(2).unwrap();
-    assert_eq!(switches.inventory_restore("shown", 1, || panic!("explicit switch was superseded")), None);
+    assert_eq!(switches.inventory_restore(&displayed, 1, || panic!("explicit switch was superseded")), None);
     assert_eq!(switches.attempt, Some(explicit));
-}
-
-#[::core::prelude::v1::test]
-fn refusal_does_not_retry_until_back_and_second_destruction_cancels_recovery() {
-    let mut switches = SwitchState::default();
-    let seq = switches.begin_session(1).unwrap();
-    switches.begin_restore(1);
-    assert_eq!(
-        switches.fail_session(seq, true, 1, Some("shown".into()), Some("refused".into())),
-        Some(Some("refused".into()))
-    );
-    assert_eq!(switches.inventory_restore("shown", 1, || panic!("unexpected supersession")), None);
-    assert_eq!(switches.reconnect(2, true), (true, false));
-    assert!(!switches.accepts_recovery(1, true));
-    assert!(switches.accepts_recovery(2, true));
-    switches.cancel_restore_on_destroy();
-    assert!(!switches.accepts_recovery(2, true));
-    assert_eq!(switches.inventory_restore("shown", 2, || panic!("unexpected supersession")), None);
-    assert_eq!(switches.reconnect(3, true), (false, true));
-    switches.begin_restore(3);
-    assert_eq!(switches.reconnect(4, true), (true, false));
-    switches.finish_attachment();
-    assert!(!switches.blocks_tab_pick());
 }
 
 #[::core::prelude::v1::test]
@@ -192,9 +197,9 @@ fn successor_attempts_are_bounded_and_back_does_not_reset_replacement_creation()
     }
     assert_eq!(switches.next_after_destroy("shown", Some("fourth")), None);
     assert_eq!(switches.next_after_destroy("shown", None), None);
-    assert_eq!(switches.reconnect(2, true), (false, false));
+    switches.reconnect();
     assert_eq!(switches.next_after_destroy("shown", None), Some(DestroyedSuccessor::Create));
-    assert_eq!(switches.reconnect(3, true), (false, false));
+    switches.reconnect();
     assert_eq!(switches.next_after_destroy("shown", None), None);
     assert_eq!(switches.next_after_destroy("shown", Some("next")), Some(DestroyedSuccessor::Switch("next".into())));
 }

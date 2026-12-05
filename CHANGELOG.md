@@ -134,6 +134,7 @@ launch is source only; older entries describe development before that launch.
 - rex-tui shows when a shell is opening and holds layout commands until it settles. Keep typing in the source pane or click another pane to work there. Detach still works immediately.
 - rex-tui shows when a shell is opening and holds commands until its layout is ready. Typing still goes to the source pane while you wait.
 - rex-tui drops a queued paste rather than sending it to a different pane after a reconnect. The status line tells you to paste again.
+- rex-gui keeps a session closed when it is closed again, for example from another window, before Undo Close finishes reopening it.
 - Accented letters and emoji stay intact in rex-tui’s file transfer paths and filters. Press Backspace once to remove a whole character there or in a name field.
 - A tab dragged past the window edge and back before release stays in its original slot.
 - Composed text stays intact when you name a window or session in rex-tui, including when you create a session.

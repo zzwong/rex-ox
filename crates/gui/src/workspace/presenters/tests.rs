@@ -310,7 +310,7 @@ fn fresh_client_and_committed_switch_retire_every_assignment() {
             assert_eq!(presenters.on_connection_lost(), []);
             presenters.on_fresh_client_accepted()
         } else {
-            let landing = display.begin_switch("destination".into());
+            let landing = display.begin_switch("destination".into(), 1).unwrap();
             assert!(presenters.presents(&identity, display.snapshot(), None, Presenter::Window(float), "float"));
             let switch = display.show_switch(landing);
             assert_eq!(display.shown_id(), "destination");

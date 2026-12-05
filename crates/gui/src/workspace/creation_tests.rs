@@ -309,6 +309,65 @@ fn same_id_undo_needs_attach_before_reviving_the_shown_view() {
 }
 
 #[::core::prelude::v1::test]
+fn pending_same_socket_undo_reply_must_not_revive_a_second_destroy() {
+    workspace_case(
+        "pending_same_socket_undo_reply_must_not_revive_a_second_destroy",
+        |ws, window, cx, rt, _, mut peer, _, mut rx| {
+            let session = ws.shown_id().to_owned();
+            let connection = ws.accepted_epoch();
+            let old_label = ws.session_label();
+            destroy_test_shown(ws, window, cx);
+            ws.on_msg(
+                Msg::UndoFinished {
+                    connection,
+                    navigation: ws.navigation,
+                    outcome: UndoOutcome::Restored(session.clone()),
+                    settled: watch::channel(()).0,
+                },
+                cx,
+            );
+            let attach = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+            assert_eq!(attach["method"], "session.attach");
+            assert_eq!(attach["payload"]["session_id"], session);
+            ws.set_sessions(
+                vec![SessionEntry { id: session.clone(), label: "Restored".into() }],
+                2,
+                ws.sessions.epoch(),
+                Instant::now(),
+            );
+            rt.block_on(answer(
+                &mut peer,
+                &attach,
+                json!({"payload":{"view":{
+                    "session_id":session, "revision":3, "label":"From held reply", "windows":[]
+                }}}),
+            ));
+            let held = rt.block_on(message(&mut rx));
+            assert!(matches!(&held, Msg::Switched { session_id, .. } if session_id == &session));
+            ws.on_event(
+                control::Event::Server {
+                    connection,
+                    seq: 3,
+                    received_at: Instant::now(),
+                    event: json!({"type":"session_destroyed", "payload":{"session_id":session}}),
+                },
+                window,
+                cx,
+            );
+            assert!(ws.was_destroyed());
+            ws.on_msg(held, cx);
+            assert_eq!((ws.was_destroyed(), ws.session_label()), (true, old_label));
+            assert!(!ws.is_switching());
+            // The missing-session probe still runs; the late reply must not trigger another attach.
+            let probe = rt.block_on(async { timeout(SHORT, request(&mut peer)).await.unwrap() });
+            assert_eq!(probe["method"], "session.view");
+            assert_eq!(probe["payload"], json!({"session_id": session}));
+            assert!(rt.block_on(timeout_request(&mut peer)).is_none());
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
 fn a_refused_attach_after_undo_is_not_sent_again() {
     workspace_case("a_refused_attach_after_undo_is_not_sent_again", |ws, window, cx, rt, _, mut peer, _, mut rx| {
         refuse_attach_after_undo(ws, window, cx, rt, &mut peer, &mut rx);
@@ -413,7 +472,7 @@ fn reconnect_after_undo(name: &str, resumed: bool, accepted: bool) {
         assert_eq!(ws.was_destroyed(), !accepted, "only the successful reconnect attach revives the shown session");
         if accepted {
             assert_eq!((ws.last_direct_epoch(), ws.session_label()), (2, "Restored".into()));
-            assert!(!ws.switches.blocks_tab_pick());
+            assert!(!ws.tab_pick_blocked());
         }
         assert!(!ws.is_switching());
         assert_eq!(direct_requests, if resumed { &["list_clients", "attach"][..] } else { &["attach"][..] });

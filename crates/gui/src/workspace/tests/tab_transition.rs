@@ -60,7 +60,7 @@ fn tab_menu_keeps_keys_through_shown_session_destruction() {
                 ws.assert_tab_menu_state(None, false, false);
                 let mut shell = super::focused_pane_view("com.superlogical.terminal.shell");
                 shell["session_id"] = json!("destination");
-                assert!(ws.install_switched_view("destination".into(), shell, cx).1);
+                assert!(ws.install_switched_view("destination".into(), shell, cx).unwrap().1);
                 assert!(ws.tab_menu_has_keys() && !ws.accepts_text_input(window, cx));
             })
             .unwrap();
@@ -97,9 +97,9 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
                 let open = |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
                     ws.open_session_tab_menu("destination", "target", crate::tab_menu::Place::Sidebar, pos, window, cx);
                 };
-                ws.install_switched_view("destination".into(), destination(), cx);
+                ws.install_switched_view("destination".into(), destination(), cx).unwrap();
                 assert!(ws.tab_menu.is_none(), "an ordinary switch clears a live menu");
-                ws.install_switched_view("source".into(), source("right", 2), cx);
+                ws.install_switched_view("source".into(), source("right", 2), cx).unwrap();
                 open(ws, window, cx);
                 let shown = ws.sessions.entries.remove(0);
                 ws.check_shown();
@@ -122,7 +122,7 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
                 ws.assert_tab_menu_state(None, false, false);
                 open(ws, window, cx);
                 ws.assert_tab_menu_state(None, false, false);
-                ws.install_switched_view("destination".into(), destination(), cx);
+                ws.install_switched_view("destination".into(), destination(), cx).unwrap();
             })
             .unwrap();
         draw(handle, app);
@@ -130,7 +130,7 @@ fn tab_menu_probe_retires_even_a_live_other_tab() {
         dispatch_key(handle, app, Keystroke::parse("escape").unwrap());
         handle
             .update(app, |ws, _, cx| {
-                ws.install_switched_view("source".into(), source("left", 1), cx);
+                ws.install_switched_view("source".into(), source("left", 1), cx).unwrap();
                 assert!(ws.tab_menu.is_none(), "install must not resurrect a closing menu");
             })
             .unwrap();
@@ -553,7 +553,7 @@ fn same_session_tabs_keep_their_slide_and_fade() {
             let old_targets = motion_targets(ws);
             handle
                 .update(app, |ws, _, cx| {
-                    ws.install_switched_view("source".into(), source("right", revision + 1), cx);
+                    ws.install_switched_view("source".into(), source("right", revision + 1), cx).unwrap();
                     cx.notify();
                 })
                 .unwrap();

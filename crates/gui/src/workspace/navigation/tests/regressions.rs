@@ -643,16 +643,21 @@ fn anything_tab_does_not_take_over_restore() {
             .update(app, |ws, window, cx| {
                 assert!(install_test_switch(ws, "s", view("s", "chosen", "y", 1), cx));
                 destroy_test_shown(ws, window, cx);
-                ws.switches.begin_restore(1);
-                assert_eq!(ws.switches.reconnect(2, ws.was_destroyed()), (true, false));
+                ws.displayed.begin_same_id_attach("s", 1);
+                ws.switches.reconnect();
+                assert_eq!(ws.displayed.restore_on_back(2), (true, false));
                 ws.switches.attempt = Some(7);
                 let navigation = ws.navigation;
                 ws.go_to_anything_tab("s".into(), "chosen".into(), cx);
                 assert_eq!(ws.navigation, navigation);
                 assert_eq!(ws.switches.attempt, Some(7));
                 assert!(ws.switches.next.is_none());
-                assert!(ws.was_destroyed() && ws.switches.accepts_recovery(2, true));
+                assert!(ws.was_destroyed());
                 assert_eq!(ws.toast.as_ref().unwrap().text.as_ref(), "Could not select that tab. Try again.");
+                assert_eq!(
+                    ws.displayed.recover_current(2, true, crate::attachments::ShownLease::Confirmed, true),
+                    Ok(crate::workspace::RecoveredDisplay::Restored),
+                );
             })
             .unwrap();
     });

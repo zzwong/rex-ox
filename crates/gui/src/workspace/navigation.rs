@@ -509,7 +509,9 @@ impl Workspace {
                             self.on_view(view);
                             None
                         } else {
-                            self.install_switched_view(target.session, view, cx).0
+                            self.install_switched_view(target.session, view, cx)
+                                .expect("cross-session navigation can land")
+                                .0
                         };
                         let _ = shown.send(SwitchHandoff::Shown(done));
                         self.check_shown();
