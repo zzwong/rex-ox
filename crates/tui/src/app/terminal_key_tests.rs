@@ -131,7 +131,7 @@ async fn name_prompt_inserts_composed_text_before_submitting() {
 #[tokio::test]
 async fn session_name_prompts_filter_controls_and_keep_edits_local() {
     let (mut app, mut peer, _, _, _) = connect(true).await;
-    for kind in [PromptKind::SessionLabel, PromptKind::NewSession(1)] {
+    for kind in [PromptKind::SessionLabel, PromptKind::NewSession { picker: app.picker_request, connection: 1 }] {
         app.overlay = Some(Overlay::Prompt { kind, text: "old".into() });
         app.render_to(&mut Vec::new()).unwrap();
         type_bytes(&mut app, b"\x1b[117;5;120:121u"); // Ctrl+U, not the associated text.

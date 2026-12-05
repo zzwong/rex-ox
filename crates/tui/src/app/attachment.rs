@@ -418,7 +418,11 @@ mod tests {
             for connection in [1, 2] {
                 assert!(!app.accepts(connection));
                 app.render_to(&mut Vec::new()).unwrap();
-                app.submit_prompt(PromptKind::NewSession(connection), "premature".into(), Some(connection));
+                app.submit_prompt(
+                    PromptKind::NewSession { picker: 1, connection },
+                    "premature".into(),
+                    crate::input::InputTarget::NewSessionPrompt { picker: 1, connection },
+                );
             }
             no_request(&mut next).await;
 

@@ -109,7 +109,12 @@ async fn download_path() {
 #[tokio::test]
 async fn name_fields() {
     let (mut app, mut peer) = fixture().await;
-    for kind in [PromptKind::WindowLabel("w".into()), PromptKind::SessionLabel, PromptKind::NewSession(1)] {
+    let picker = app.picker_request;
+    for kind in [
+        PromptKind::WindowLabel("w".into()),
+        PromptKind::SessionLabel,
+        PromptKind::NewSession { picker, connection: 1 },
+    ] {
         app.show_overlay(Overlay::Prompt { kind, text: String::new() });
         app.render_to(&mut Vec::new()).unwrap();
         let assert_name = |app: &App, expected: &str| {

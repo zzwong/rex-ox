@@ -130,6 +130,7 @@ launch is source only; older entries describe development before that launch.
 - Accented letters and emoji stay intact in rex-tui’s file transfer paths and filters. Press Backspace once to remove a whole character there or in a name field.
 - Composed text stays intact when you name a window or session in rex-tui, including when you create a session.
 - Opening a dialog in rex-tui ends a text selection or divider drag immediately, so the pane stops scrolling behind the dialog.
+- In rex-tui, Enter creates a session only after the new session prompt appears. You can still start typing the name right after pressing `n`.
 - After rex-tui reconnects, panes fit the current terminal size without another resize.
 - Connect to Rex servers that send a minimal welcome without a revision range or client ID.
 - `rex-tui ls` writes a backslash in a session label or ID as `\\`, so a label containing the text `\u{a}` no longer looks like one holding a newline (#1392).

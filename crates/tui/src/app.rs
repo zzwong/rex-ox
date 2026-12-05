@@ -242,7 +242,7 @@ struct ResumeView {
 enum PromptKind {
     WindowLabel(String),
     SessionLabel,
-    NewSession(u64),
+    NewSession { picker: u64, connection: u64 },
 }
 
 #[derive(Clone, Copy)]
@@ -255,6 +255,7 @@ struct CommandContext {
 enum LocalKeyTarget {
     ScriptQuestion(u64),
     SessionPicker(u64),
+    NewSessionPrompt(u64),
     PanePicker(u64),
     Ports(u64),
     HostPicker,
@@ -273,7 +274,7 @@ impl PromptKind {
         match self {
             PromptKind::WindowLabel(_) => "name window",
             PromptKind::SessionLabel => "name session",
-            PromptKind::NewSession(_) => "new session",
+            PromptKind::NewSession { .. } => "new session",
         }
     }
 }
@@ -984,9 +985,12 @@ impl App {
             InputTarget::SessionPicker { id, .. } => match &self.overlay {
                 Some(Overlay::Sessions(picker)) => picker.id == id,
                 Some(Overlay::TargetOpening { kind: OpeningKind::Search(picker), .. }) => *picker == id,
-                Some(Overlay::Prompt { kind: PromptKind::NewSession(_), .. }) => self.picker_request == id,
+                Some(Overlay::Prompt { kind: PromptKind::NewSession { picker, .. }, .. }) => *picker == id,
                 _ => false,
             },
+            InputTarget::NewSessionPrompt { picker, .. } => {
+                matches!(&self.overlay, Some(Overlay::Prompt { kind: PromptKind::NewSession { picker: id, .. }, .. }) if *id == picker)
+            }
             InputTarget::Ports { .. }
                 if matches!(received.input, Input::Key(..) | Input::Event(Event::Paste(_) | Event::Mouse(_))) =>
             {
@@ -1088,6 +1092,10 @@ impl App {
             && picker.input_target() == target
         {
             return Some(LocalKeyTarget::Ports(id));
+        }
+        if let Some(Overlay::Prompt { kind: PromptKind::NewSession { picker, connection }, .. }) = &self.overlay {
+            return (target == (InputTarget::NewSessionPrompt { picker: *picker, connection: *connection }))
+                .then_some(LocalKeyTarget::NewSessionPrompt(*picker));
         }
         if !target.is_pane() {
             return None;
@@ -1289,7 +1297,14 @@ impl App {
             Overlay::Transfer(panel) => self.transfer_key(panel, k, committed, received),
             Overlay::Prompt { kind, mut text } => match k.code {
                 KeyCode::Esc => {}
-                KeyCode::Enter => self.submit_prompt(kind, text.trim().to_owned(), received),
+                KeyCode::Enter
+                    if matches!((&kind, target),
+                        (PromptKind::NewSession { picker, .. }, InputTarget::SessionPicker { id, .. }) if *picker == id) =>
+                {
+                    // Keep the draft when Enter was typed on the screen that opened it.
+                    self.overlay = Some(Overlay::Prompt { kind, text });
+                }
+                KeyCode::Enter => self.submit_prompt(kind, text.trim().to_owned(), target),
                 KeyCode::Backspace => {
                     text_edit::backspace(&mut text);
                     self.overlay = Some(Overlay::Prompt { kind, text });
@@ -1347,7 +1362,7 @@ impl App {
         None
     }
 
-    fn submit_prompt(&mut self, kind: PromptKind, text: String, received: Option<u64>) {
+    fn submit_prompt(&mut self, kind: PromptKind, text: String, received: InputTarget) {
         let s = self.attachment.session().to_owned();
         match kind {
             // An empty label restores the one Rex made up, which is a fine way to clear a name.
@@ -1355,9 +1370,11 @@ impl App {
                 self.call("session.set_window_label", json!({"session_id": s, "window_id": window, "label": text}));
             }
             PromptKind::SessionLabel => self.call("session.set_label", json!({"session_id": s, "label": text})),
-            PromptKind::NewSession(connection) => {
+            PromptKind::NewSession { picker, connection } => {
                 let failed = "Could not create the session. Check the session list and try again.";
-                if !self.painted_picker(connection, received) {
+                let expected = InputTarget::NewSessionPrompt { picker, connection };
+                if received != expected || self.display.target() != expected || !self.accepts(connection) {
+                    self.connection_changed();
                     return;
                 }
                 let Some(action) = self.prepare_creation(connection, failed) else { return };
@@ -1929,7 +1946,7 @@ impl App {
                 KeyCode::Char('n') if confirm => {
                     if self.painted_picker(connection, received) {
                         self.show_overlay(Overlay::Prompt {
-                            kind: PromptKind::NewSession(connection),
+                            kind: PromptKind::NewSession { picker: picker.id, connection },
                             text: String::new(),
                         });
                     }
@@ -2848,7 +2865,6 @@ impl App {
         let painted = match &self.overlay {
             Some(Overlay::Transfer(panel)) if !panel.can_confirm() => None,
             Some(Overlay::Activity(_)) => connection,
-            Some(Overlay::Prompt { kind: PromptKind::NewSession(connection), .. }) if h > 1 => Some(*connection),
             _ => self.display.displayed(),
         };
         let connection = painted.filter(|&connection| self.accepts(connection));
@@ -2865,6 +2881,13 @@ impl App {
         } else if let Some(Overlay::Sessions(picker)) = &self.overlay {
             let connection = (picker.visible() && self.accepts(picker.connection)).then_some(picker.connection);
             InputTarget::SessionPicker { id: picker.id, paint: picker.paint, connection }
+        } else if let Some(Overlay::Prompt { kind: PromptKind::NewSession { picker, connection }, .. }) = &self.overlay
+        {
+            if h > 1 && self.accepts(*connection) {
+                InputTarget::NewSessionPrompt { picker: *picker, connection: *connection }
+            } else {
+                InputTarget::Pane(None)
+            }
         } else if let Some(Overlay::TargetOpening { kind: OpeningKind::Search(picker), .. }) = &self.overlay {
             InputTarget::SessionPicker { id: *picker, paint: 0, connection: None }
         } else if let (Some(connection), Some(offer)) = (connection, open_offer) {
@@ -4252,6 +4275,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn picker_enter_cannot_submit_new_session_prompt() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for repaint in [false, true] {
+                let (mut app, _, mut peer, _, _) = recovery_fixture().await;
+                app.show_closed_session();
+                let (mut reader, mut host) = host_reader(&mut app);
+                install_picker(&mut app, 1, vec![]);
+                app.render_to(&mut Vec::new()).unwrap();
+                host.write_all(b"n\r").unwrap();
+                let new = reader.recv().await.unwrap();
+                let enter = reader.recv().await.unwrap();
+                assert!(matches!(enter.target, InputTarget::SessionPicker { .. }));
+                app.on_input(new);
+                if repaint {
+                    app.render_to(&mut Vec::new()).unwrap();
+                }
+                app.on_input(enter);
+                no_request(&mut peer).await;
+                assert!(matches!(
+                    app.overlay,
+                    Some(Overlay::Prompt { kind: PromptKind::NewSession { connection: 1, .. }, .. })
+                ));
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn new_session_prompt_can_paint_its_own_connection_without_an_open_view() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut app, _, mut peer, _, _) = recovery_fixture().await;
@@ -4260,17 +4312,55 @@ mod tests {
             install_picker(&mut app, 1, vec![]);
             app.render_to(&mut Vec::new()).unwrap();
             assert!(matches!(app.display.target(), InputTarget::SessionPicker { connection: Some(1), .. }));
-            host_bytes(&mut app, &mut reader, &mut host, b"n", 1).await;
+            host_bytes(&mut app, &mut reader, &mut host, b"nfix", 4).await;
             no_request(&mut peer).await;
             // No accepted view is necessary for a visible create prompt.
             assert!(!app.attachment.has_view_stamp());
-            assert!(matches!(app.overlay, Some(Overlay::Prompt { kind: PromptKind::NewSession(1), .. })));
+            assert!(matches!(&app.overlay, Some(Overlay::Prompt { kind: PromptKind::NewSession { connection: 1, .. }, text }) if text == "fix"));
+            assert!(app.render_frame(&mut BrokenFrame { fail_on_flush: true }, false, false).is_err());
+            host_bytes(&mut app, &mut reader, &mut host, b"\r", 1).await;
+            no_request(&mut peer).await;
             app.render_to(&mut Vec::new()).unwrap();
-            assert_eq!(app.display.target(), InputTarget::Pane(Some(1)));
-            host_bytes(&mut app, &mut reader, &mut host, b"fixture\r", 8).await;
+            assert_eq!(app.display.target(), InputTarget::NewSessionPrompt { picker: app.picker_request, connection: 1 });
+            host_bytes(&mut app, &mut reader, &mut host, b"ture\r", 5).await;
             let create = peer.next().await;
             assert_eq!(create["method"], "session.create");
             assert_eq!(create["payload"]["label"], "fixture");
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_session_prompt_enter_reports_connection_change_after_repaint() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for reconnect in [true, false] {
+                let (mut app, _, first, listener, mut events) = recovery_fixture().await;
+                app.show_closed_session();
+                open_new_session_prompt(&mut app, 1);
+                drop(first);
+                let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
+                app.on_lost(why);
+                let mut next = if reconnect {
+                    let next = Peer::accept(&listener, 27, true).await;
+                    assert!(matches!(events.recv().await, Some(control::Event::Back { connection: 2, resumed: true })));
+                    app.on_back(2, true);
+                    assert!(app.accepts(2));
+                    Some(next)
+                } else {
+                    None
+                };
+                app.render_to(&mut Vec::new()).unwrap();
+                assert_eq!(app.display.target(), InputTarget::Pane(None));
+                assert!(matches!(app.overlay, Some(Overlay::Prompt { .. })));
+                key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED), "reconnect={reconnect}");
+                assert!(app.overlay.is_none());
+                if let Some(next) = &mut next {
+                    no_request(next).await;
+                }
+                app.attachment.control().close();
+            }
         })
         .await
         .unwrap();
@@ -4297,7 +4387,9 @@ mod tests {
             let mut app = App::new(endpoint, ctl.clone(), "s".into(), (1, view.clone()), (80, 24), data_tx, msg_tx);
             let (mut reader, mut host) = host_reader(&mut app);
             open_new_session_prompt(&mut app, 1);
+            let old_prompt_target = app.display.target();
             let old_prompt = app.overlay.take();
+            app.render_to(&mut Vec::new()).unwrap();
             prefix(&mut app);
             let old_prefix = app.prefix.take();
             let old_switch = app.attach_attempts.begin(Some("old"));
@@ -4312,6 +4404,9 @@ mod tests {
                     received_key(&app, KeyCode::Char(command), KeyModifiers::NONE),
                 ]
             });
+            app.overlay = old_prompt;
+            app.render_to(&mut Vec::new()).unwrap();
+            assert_eq!(app.display.target(), old_prompt_target);
             drop(first);
             let mut next = Peer::accept(&listener, revision, resumed).await;
             let Some(control::Event::Lost(why)) = events.recv().await else { panic!("expected Lost") };
@@ -4321,9 +4416,9 @@ mod tests {
             assert_eq!(ctl.connection(), 2);
             assert!(ctl.is_up());
             // The supervisor is live, but neither event has reached App.
-            app.overlay = old_prompt;
             key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            app.render_to(&mut Vec::new()).unwrap();
             for command in ['%', 'c'] {
                 prefix(&mut app);
                 key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
@@ -4331,9 +4426,11 @@ mod tests {
             }
             no_request(&mut next).await;
 
-            // Let another prompt survive the whole transition.
-            app.overlay = Some(Overlay::Prompt { kind: PromptKind::NewSession(1), text: "old".into() });
-            let old_prompt = app.overlay.take();
+            // Enter on the recovered screen must not submit a prompt from the old connection.
+            let old_prompt = Some(Overlay::Prompt {
+                kind: PromptKind::NewSession { picker: app.picker_request, connection: 1 },
+                text: "old".into(),
+            });
             app.on_lost(why);
             app.on_back(2, resumed);
             let recovery = next.next().await;
@@ -4416,8 +4513,10 @@ mod tests {
             no_request(&mut next).await;
 
             app.overlay = old_prompt;
+            app.status = None;
             key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
+            assert!(app.overlay.is_none());
             app.prefix = old_prefix;
             key(&mut app, KeyCode::Char('%'), KeyModifiers::NONE);
             assert_eq!(app.status.as_deref(), Some(CONNECTION_CHANGED));
@@ -5238,11 +5337,13 @@ mod tests {
     async fn a_superseded_create_reports_created_but_not_opened_without_attaching_it() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut app, mut msgs, mut peer, _, _) = recovery_fixture().await;
-            app.submit_prompt(PromptKind::NewSession(1), "not shown".into(), Some(1));
+            open_new_session_prompt(&mut app, 1);
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             let create = peer.next().await;
             assert_eq!(create["method"], "session.create");
-            assert_eq!(create["payload"]["label"], "not shown");
+            assert_eq!(create["payload"]["label"], "w");
             assert_eq!(app.attach_attempts.target(), None);
+            app.render_to(&mut Vec::new()).unwrap();
             app.switch_from_picker("other".into(), 1, Some(1));
             let attach = expect_session_request(&mut peer, "session.attach", "other").await;
             peer.answer(&create, json!({"session_id":"made"})).await;
@@ -6211,7 +6312,8 @@ mod tests {
             prefix(&mut app);
             self::key(&mut app, KeyCode::Char(command), KeyModifiers::NONE);
         } else {
-            app.submit_prompt(PromptKind::NewSession(1), "work".into(), Some(1));
+            open_new_session_prompt(&mut app, 1);
+            self::key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         }
         let request = tokio::time::timeout(Duration::from_secs(4), peer.next()).await.unwrap();
         assert_eq!(request["method"], method);

@@ -93,6 +93,7 @@ pub enum InputTarget {
     ScriptQuestion(u64),
     CloseSession(u64),
     SessionPicker { id: u64, paint: u64, connection: Option<u64> },
+    NewSessionPrompt { picker: u64, connection: u64 },
     PanePicker { id: u64, stamp: u64 },
     Discard,
 }
@@ -111,7 +112,9 @@ impl InputTarget {
     pub fn connection(self) -> Option<u64> {
         match self {
             Self::Pane(connection) | Self::SessionPicker { connection, .. } => connection,
-            Self::Layout { connection, .. } | Self::OpenReview { connection, .. } => Some(connection),
+            Self::Layout { connection, .. }
+            | Self::OpenReview { connection, .. }
+            | Self::NewSessionPrompt { connection, .. } => Some(connection),
             _ => None,
         }
     }
@@ -136,6 +139,10 @@ impl InputTarget {
             (Self::SessionPicker { id: a, .. }, Self::SessionPicker { id: b, .. }) if a == b => {
                 // Editing can cross a repaint, but confirmation needs its painted row.
                 Self::SessionPicker { id: a, paint: 0, connection: None }
+            }
+            (Self::SessionPicker { id, .. }, Self::NewSessionPrompt { picker, .. }) if id == picker => {
+                // Keep label typeahead without giving it the prompt's confirmation target.
+                Self::SessionPicker { id, paint: 0, connection: None }
             }
             (a @ Self::PanePicker { id, .. }, Self::PanePicker { id: next, .. }) if id == next => a,
             // A repaint can change the rows without changing which picker Escape dismisses.
@@ -1245,6 +1252,29 @@ mod tests {
         assert_eq!(buf, *b"\x1dH");
         assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, after));
         assert_eq!(buf, *b"\x1dL");
+    }
+
+    #[test]
+    fn unread_picker_bytes_keep_a_picker_stamp_when_the_prompt_is_drawn() {
+        use std::os::fd::OwnedFd;
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        let painted = PaintedConnection::with_input(OwnedFd::from(reader).into()).unwrap();
+        let picker = InputTarget::SessionPicker { id: 7, paint: 3, connection: Some(1) };
+        let prompt = InputTarget::NewSessionPrompt { picker: 7, connection: 1 };
+        painted.publish(0, picker).unwrap();
+        writer.write_all(b"a\r").unwrap();
+        painted.publish(0, prompt).unwrap();
+        writer.write_all(b"b\r").unwrap();
+
+        let mut buf = [0; 2];
+        assert_eq!(
+            painted.read_ready(&mut buf).unwrap(),
+            (2, 0, InputTarget::SessionPicker { id: 7, paint: 0, connection: None })
+        );
+        assert_eq!(buf, *b"a\r");
+        assert_eq!(painted.read_ready(&mut buf).unwrap(), (2, 0, prompt));
+        assert_eq!(buf, *b"b\r");
     }
 
     #[test]
