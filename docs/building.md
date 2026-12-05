@@ -336,17 +336,19 @@ to check a mixed change.
 
 ## Hosted checks
 
-While the repository is private, CI runs on the maintainers' self-hosted
-Ubuntu runners rather than GitHub-hosted ones. The required `checks` job
-uses the same steps as `scripts/check.sh`. A pull request scoped to
-`crates/tui/` runs the rex-core and rex-tui checks. One scoped to `tools/lab/`
-runs the lab unit tests without Cargo. Changes under `docs/` and to top-level
-Markdown files such as `CHANGELOG.md` can accompany either scope. Pull
-requests that change only those documentation paths skip build checks.
+On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same steps as
+`scripts/check.sh`. A pull request scoped to `crates/tui/` runs the rex-core
+and rex-tui checks. One scoped to `tools/lab/` runs the lab unit tests
+without Cargo. Changes under `docs/` and to top-level Markdown files such as
+`CHANGELOG.md` can accompany either scope. Pull requests that change only
+those documentation paths skip build checks.
 Changes to a `Cargo.toml` or `build.rs` anywhere under either scoped directory
 run the full suite, as do mixed changes and pushes to `main`. When `main`
 saves the build cache, it also builds the rex-core and rex-tui dependency
 selection used by scoped checks.
+
+A repository can set the `CI_RUNS_ON` variable to run the same jobs on its
+own runners, using a JSON string for one label or a JSON array for a list.
 
 The scope input test checks Rust includes and Cargo paths against the
 workspace's known cross-directory inputs. If a build script or test starts

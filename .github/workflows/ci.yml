@@ -1,0 +1,377 @@
+name: ci
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+  # Check for new advisories even when dependencies have not changed.
+  schedule:
+    - cron: '23 6 * * 1'
+
+permissions:
+  contents: read
+
+# bash rather than the default `bash -e`, so that pipefail makes a step fail
+# when the command before a `| tee` does.
+defaults:
+  run:
+    shell: bash
+
+# The merge ref distinguishes PRs from different forks with the same branch name.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 60
+    # Profile changes need a new target cache key, below.
+    env:
+      TMPDIR: /var/tmp
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: short
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Classify the pull request against the merge commit's base.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: what changed
+        id: scope
+        run: scripts/ci.sh scope | tee -a "$GITHUB_OUTPUT"
+
+      - name: Explain skipped checks
+        if: steps.scope.outputs.scope != 'full'
+        env:
+          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: |
+          case "$CHECK_SCOPE" in
+            docs) echo 'Only documentation changed. No build checks ran.' ;;
+            advisories) echo 'This run checks for new dependency advisories only.' ;;
+            lab) echo 'Changes are limited to the lab kit and documentation. This run checks the lab kit without building either client.' ;;
+            tui) echo 'Changes are limited to rex-tui and documentation. This run checks rex-tui and rex-core without building rex-gui.' ;;
+          esac >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start lab unit tests
+        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh start lab-tests scripts/check.sh lab-tests
+
+      # The rex-gui test crate peaks near 3.9 GB in one rustc, more than a
+      # 4 GiB guest holds beside the runner, whose OOM handling then drops
+      # the job. Swap absorbs the peak; hosted runners already have swap.
+      - name: Add swap on repository runners
+        if: steps.scope.outputs.scope == 'full' && runner.environment != 'github-hosted'
+        run: |
+          df -h / | tail -n 1
+          sudo fallocate -l 4G /ci-swapfile || sudo dd if=/dev/zero of=/ci-swapfile bs=1M count=4096 status=none
+          sudo chmod 600 /ci-swapfile
+          sudo mkswap -q /ci-swapfile
+          sudo swapon /ci-swapfile
+          free -m
+
+      # Overlap the setup and offline tests with cache restores.
+      - name: start setup in the background
+        if: steps.scope.outputs.code != 'false'
+        run: |
+          printf 'Guest capacity: %s CPUs, ' "$(nproc)"
+          awk '/^MemTotal:/ { print $2, $3, "RAM" }' /proc/meminfo
+          scripts/ci.sh start packages scripts/ci.sh packages
+          scripts/ci.sh start rust scripts/ci.sh rust
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+          # setup-rust-toolchain's problem matcher (MIT), which turns rustfmt
+          # and clippy output into annotations.
+          echo "::add-matcher::$GITHUB_WORKSPACE/.github/rust-matcher.json"
+
+      - name: Start offline script tests
+        if: steps.scope.outputs.scope == 'full'
+        run: |
+          scripts/ci.sh start build-cache-test scripts/check.sh build-cache-test
+          scripts/ci.sh start ci-script-test scripts/check.sh ci-script-test
+          scripts/ci.sh start release-script-test scripts/check.sh release-script-test
+
+      # This namespace is only for CI. The release controller never consumes
+      # it. actions/cache stores paths outside the workspace relative to it,
+      # and repository and GitHub-hosted runners nest the workspace at different
+      # depths, so each needs its own key prefix. The toolchain is not
+      # installed yet, so name the target.
+      - name: Locate the libghostty-vt cache entry
+        id: vt
+        if: steps.scope.outputs.code != 'false'
+        run: CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-cache.sh cache-info | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore libghostty-vt
+        id: restore-vt
+        if: steps.scope.outputs.code != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
+          path: ${{ steps.vt.outputs.path }}
+
+      # The compiled dependencies. This is actions/cache rather than
+      # Swatinem/rust-cache because rust-cache asks rustc for its key, which
+      # would hold the restore until the toolchain is installed, and it
+      # deletes the vendored GPUI crate, which then rebuilds with everything
+      # above it.
+      - name: Restore target/
+        id: restore-target
+        if: steps.scope.outputs.code != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # v2 also contains the core + TUI feature resolution.
+          key: rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'vendor/**', '.github/ci-test.toml') }}
+          restore-keys: |
+            rex-ox-${{ runner.environment }}-target-v2-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
+            rex-ox-${{ runner.environment }}-target-v1-ubuntu24-x64-${{ hashFiles('rust-toolchain.toml') }}-
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+            target/
+
+      - name: Set Cargo build jobs
+        id: target-jobs
+        if: steps.scope.outputs.code != 'false'
+        env:
+          MATCHED_KEY: ${{ steps.restore-target.outputs.cache-matched-key }}
+        run: scripts/ci.sh target-build-jobs "$MATCHED_KEY" >> "$GITHUB_OUTPUT"
+
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
+        with:
+          version: 2026.11.12
+          cache: false
+
+      - name: Rust toolchain
+        if: steps.scope.outputs.code != 'false'
+        timeout-minutes: 10
+        run: scripts/ci.sh wait rust
+
+      - name: Start native cache test
+        if: steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test
+
+      - name: Build and test dependencies
+        if: steps.scope.outputs.code != 'false'
+        timeout-minutes: 25
+        run: scripts/ci.sh wait packages
+
+      - name: Start release script tests
+        id: start-release-tests
+        if: steps.scope.outputs.scope == 'full'
+        run: |
+          scripts/ci.sh start signed-install scripts/check.sh signed-install
+          scripts/ci.sh start release-generations scripts/check.sh release-generations
+          scripts/ci.sh start linux-notices scripts/check.sh linux-notices
+
+      - name: Build libghostty-vt
+        if: steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true'
+        run: scripts/build-cache.sh ensure >/dev/null
+
+      - name: Save libghostty-vt
+        if: >-
+          steps.scope.outputs.code != 'false' && steps.restore-vt.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: rex-ox-${{ runner.environment }}-vt-v1-ubuntu24-x64-${{ steps.vt.outputs.key }}
+          path: ${{ steps.vt.outputs.path }}
+
+      - name: Link the stored libghostty-vt
+        if: steps.scope.outputs.code != 'false'
+        run: scripts/ci.sh vt-env | tee -a "$GITHUB_ENV"
+
+      - name: Reuse cached vendored builds
+        if: steps.scope.outputs.scope == 'full'
+        run: scripts/ci.sh vendor-mtimes
+
+      - name: lab unit tests
+        if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
+        run: scripts/ci.sh wait lab-tests
+
+      - name: vendored GPUI is the one built
+        if: steps.scope.outputs.scope == 'full'
+        run: scripts/check.sh vendored
+
+      - name: Check scope inputs
+        if: steps.scope.outputs.code != 'false'
+        run: scripts/check.sh scope-inputs
+
+      - name: fmt
+        if: steps.scope.outputs.code != 'false'
+        env:
+          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: scripts/check.sh fmt "$CHECK_SCOPE"
+
+      - name: build-cache script
+        if: steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
+        run: scripts/ci.sh wait build-cache-test
+
+      - name: CI script tests
+        if: steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
+        run: scripts/ci.sh wait ci-script-test
+
+      - name: Release script tests
+        if: steps.scope.outputs.scope == 'full'
+        timeout-minutes: 10
+        run: scripts/ci.sh wait release-script-test native-cache-test
+
+      - name: Install nextest
+        if: steps.scope.outputs.code != 'false'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - name: clippy
+        if: steps.scope.outputs.code != 'false'
+        env:
+          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+        run: scripts/check.sh clippy "$CHECK_SCOPE"
+
+      - name: terminal benchmark hooks and atlas lifetime
+        if: steps.scope.outputs.scope == 'full'
+        env:
+          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
+        run: scripts/check.sh atlas
+
+      - name: test
+        id: workspace-test
+        if: steps.scope.outputs.code != 'false'
+        env:
+          CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
+          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
+          # Applies to the remaining cargo test runs: clipboard tests and doctests.
+          RUST_TEST_THREADS: 12
+        run: scripts/check.sh test "$CHECK_SCOPE"
+
+      - name: Report memory after tests
+        if: >-
+          !cancelled() &&
+          (steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure')
+        run: free -m
+
+      - name: Wait for release script tests
+        if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}
+        timeout-minutes: 10
+        run: scripts/ci.sh wait signed-install release-generations linux-notices
+
+      # Even with the same lockfile, selecting fewer workspace members changes
+      # dependency features. Build that selection before publishing a new cache.
+      - name: Warm target/ for TUI checks
+        if: >-
+          steps.restore-target.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CARGO_BUILD_JOBS: ${{ steps.target-jobs.outputs.test || '1' }}
+        run: |
+          scripts/check.sh clippy tui
+          scripts/check.sh test-build tui
+
+      # Only main saves, so pull requests share one entry per lockfile, and
+      # only after every check passed, because the vendor trees prune-target
+      # records must be the ones that built target/.
+      - name: Prune target/
+        if: >-
+          steps.scope.outputs.code != 'false' && steps.restore-target.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: scripts/ci.sh prune-target
+
+      - name: Save target/
+        id: save-target
+        if: >-
+          steps.scope.outputs.code != 'false' && steps.restore-target.outputs.cache-hit != 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.restore-target.outputs.cache-primary-key }}
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+            target/
+
+      # A save can warn without failing. Check the exact key with the same
+      # path list, which is part of the cache version, without downloading it.
+      - name: Look up the saved target/
+        id: lookup-target
+        if: steps.save-target.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.restore-target.outputs.cache-primary-key }}
+          lookup-only: true
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+            target/
+
+      - name: Verify target/ was saved
+        if: steps.save-target.outcome == 'success'
+        env:
+          CACHE_HIT: ${{ steps.lookup-target.outputs.cache-hit }}
+        run: scripts/ci.sh verify-target-cache "$CACHE_HIT"
+
+      # No `lab.py ... smoke` step: it clicks through rex-gui, which needs a
+      # Rex server binary. This runner has none, and the lab kit does not
+      # download one or take a secret for it. See docs/lab.md.
+
+  dependencies:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Only an explicit deps=false from a successful scope step skips policy.
+      # With pipefail, a scope error fails the job even if tee succeeds.
+      - name: what changed
+        id: scope
+        run: scripts/ci.sh scope | tee -a "$GITHUB_OUTPUT"
+
+      - name: Explain skipped dependency checks
+        if: steps.scope.outputs.deps == 'false'
+        run: echo 'This change does not affect dependency policy.' >> "$GITHUB_STEP_SUMMARY"
+
+      # cargo-deny reads the tree with cargo metadata. Nothing is compiled,
+      # so nothing is cached.
+      - name: Rust toolchain
+        if: steps.scope.outputs.deps != 'false'
+        run: |
+          scripts/ci.sh rust
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: steps.scope.outputs.deps != 'false'
+        with:
+          tool: cargo-deny@0.22.0
+
+      - name: advisories, bans, licenses, sources
+        if: steps.scope.outputs.deps != 'false'
+        run: |
+          # Select the repository pin for cargo-deny and its cargo subprocesses,
+          # not the runner image's preinstalled default.
+          channel=$(python3 -I -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          export RUSTUP_TOOLCHAIN="$channel"
+          version=$(cargo --version)
+          printf '%s\n' "$version"
+          if [[ "$version" != "cargo $channel "* ]]; then
+            echo "The dependency check needs Rust $channel. Check the Rust toolchain setup and run the check again." >&2
+            exit 1
+          fi
+          cargo deny --locked check advisories bans licenses sources

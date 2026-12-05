@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Check runner selection and keep CI separate from the release controller."""
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC = ROOT / ".github/workflows"
+CI = PUBLIC / "ci.yml"
+PREVIEW = PUBLIC / "release.yml"
+PACKAGE = PUBLIC / "package-linux.yml"
+CONTROLLER = ROOT / "ci/maintainer/.github"
+DISPATCH = CONTROLLER / "workflows/maintainer-release.yml"
+
+
+class WorkflowTests(unittest.TestCase):
+    # The public repository leaves CI_RUNS_ON unset. Runner admission on the forge,
+    # not these workflows, decides which repositories may use their own runners.
+    def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
+        runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
+        self.assertEqual({path.name for path in PUBLIC.iterdir()}, {"ci.yml", "release.yml", "package-linux.yml"})
+        for path, count in ((CI, 2), (PREVIEW, 0), (PACKAGE, 1)):
+            text = path.read_text()
+            with self.subTest(workflow=path.name):
+                self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), [runner] * count)
+                self.assertEqual(re.findall(r"^    uses: (.+)$", text, re.M),
+                                 ["./.github/workflows/package-linux.yml"] if path == PREVIEW else [])
+                self.assertNotRegex(text, r"pull_request_target|secrets\.|environment:|contents: write")
+
+    def test_public_workflows_do_not_name_the_runner_pool(self):
+        for path in (CI, PREVIEW, PACKAGE):
+            with self.subTest(workflow=path.name):
+                text = path.read_text()
+                self.assertNotRegex(text, r"(?m)^ +runs-on:[ \t]*\[")
+                self.assertNotIn("self-hosted", text)
+                self.assertNotIn("rex-ox-lab-", text)
+
+    def test_hosted_package_preview_is_manual_only(self):
+        triggers = PREVIEW.read_text().split("permissions:", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
+        self.assertIn("    tags: ['v*']", CI.read_text())
+        text = PACKAGE.read_text()
+        job, steps = text.split("    steps:\n", 1)
+        self.assertIn("  workflow_call:\n", job)
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'", job)
+        self.assertNotRegex(job, r"pull_request|'push'|'schedule'|seed-only")
+        self.assertIn("'native-release-main-writer'", job)
+        self.assertIn("cancel-in-progress: false", job)
+        self.assertIn("PACKAGE_CACHE_MODE: hosted-preview", job)
+        restore = steps.split("id: restore-native", 1)[1].split("      - name:", 1)[0]
+        self.assertNotIn("restore-keys:", restore)
+        prune = steps.split("id: prune-native", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", prune)
+        self.assertIn("steps.package.outcome == 'success'", prune)
+        self.assertIn("steps.smoke.outcome == 'success' && steps.smoke-rpm.outcome == 'success'", prune)
+        self.assertIn("scripts/native-release-cache.sh prune", prune)
+        self.assertIn("if: steps.prune-native.outcome == 'success'", steps)
+
+    def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
+        text = CI.read_text()
+        self.assertIn("  pull_request:\n", text)
+        self.assertEqual(re.findall(r"^  (checks|dependencies):$", text, re.M), ["checks", "dependencies"])
+        self.assertNotRegex(text, r"(?m)^    if:")  # Scope skips steps, not required jobs.
+        self.assertIn("    branches: [main]", text)
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertEqual(text.count("persist-credentials: false"), 2)
+        self.assertIn("tool: cargo-deny@0.22.0", text)
+        self.assertIn("steps.scope.outputs.scope != 'full'", text)
+        self.assertIn("steps.scope.outputs.deps == 'false'", text)
+
+    def test_local_and_ci_use_the_same_checks(self):
+        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        foreground = re.findall(r'^        run: scripts/check\.sh (\S+)(?: "\$CHECK_SCOPE")?$', checks, re.M)
+        background = re.findall(r"^ +(?:run: )?scripts/ci\.sh start (\S+) scripts/check\.sh \1$", checks, re.M)
+        self.assertCountEqual(foreground + background, [
+            "lab-tests", "vendored", "scope-inputs", "fmt", "build-cache-test", "ci-script-test", "release-script-test",
+            "native-cache-test", "signed-install", "release-generations", "linux-notices", "clippy", "atlas", "test",
+        ])
+        result, cargo = self.run_local_checks()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), foreground + background)
+        self.assertIn("clippy:fixture-target/clippy:fixture-target/clippy", cargo)
+        self.assertIn("nextest:fixture-target:fixture-build", cargo)
+        self.assertIn("scripts/check.sh", (ROOT / "AGENTS.md").read_text())
+        self.assertIn("scripts/check.sh", (ROOT / "docs/building.md").read_text())
+
+    def test_local_check_reports_format_lint_and_test_failures(self):
+        for cmd, step in (("fmt", "fmt"), ("clippy", "clippy"), ("nextest", "test")):
+            with self.subTest(step=step):
+                result, cargo = self.run_local_checks(fail=cmd)
+                self.assertEqual(result.returncode, 23, result.stdout)
+                self.assertIn(f"==> {step}", result.stdout)
+                if cmd == "fmt":
+                    self.assertEqual(cargo, ["fmt:fixture-target:fixture-build"])
+                else:
+                    # A failure must not prevent collecting the offline test logs.
+                    self.assertIn("==> release-generations", result.stdout)
+
+    def test_scoped_local_checks_use_the_ci_steps(self):
+        for scope, steps, commands in (
+            ("tui", ["scope-inputs", "fmt", "clippy", "test"], ["fmt", "clippy", "nextest", "test"]),
+            ("lab", ["lab-tests"], []),
+        ):
+            with self.subTest(scope=scope):
+                result, cargo = self.run_local_checks(args=("--scope", scope))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertCountEqual(re.findall(r"^==> (\S+)$", result.stdout, re.M), steps)
+                self.assertCountEqual([call.split(":")[0] for call in cargo], commands)
+
+    def test_ci_scope_gates_steps_not_the_required_check(self):
+        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        steps = dict(re.findall(r"^      - name: (.+)\n((?:        .+\n)*)", checks, re.M))
+        for name in ("Start lab unit tests", "lab unit tests"):
+            self.assertIn("if: steps.scope.outputs.scope == 'lab' || steps.scope.outputs.scope == 'full'", steps[name])
+        for name in ("Start offline script tests", "Start native cache test", "Start release script tests",
+                     "vendored GPUI is the one built", "terminal benchmark hooks and atlas lifetime"):
+            self.assertIn("if: steps.scope.outputs.scope == 'full'", steps[name])
+        for name in ("start setup in the background", "Restore target/", "Rust toolchain",
+                     "Check scope inputs", "Install nextest", "fmt", "clippy", "test"):
+            self.assertIn("if: steps.scope.outputs.code != 'false'", steps[name])
+        for name in ("fmt", "clippy", "test"):
+            self.assertIn("CHECK_SCOPE: ${{ steps.scope.outputs.scope }}", steps[name])
+            self.assertIn(f'run: scripts/check.sh {name} "$CHECK_SCOPE"', steps[name])
+
+    def run_local_checks(self, fail="", args=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mock_bin = root / "bin"
+            mock_bin.mkdir()
+            for tool in ("python3", "sh"):
+                path = mock_bin / tool
+                path.write_text("#!/bin/sh\nexit 0\n")
+                path.chmod(0o755)
+            cargo = mock_bin / "cargo"
+            cargo.write_text('''#!/bin/sh
+if [ "$2" = --version ]; then exit 0; fi
+printf '%s:%s:%s\\n' "$1" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" >>"$CARGO_LOG"
+if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
+''')
+            cargo.chmod(0o755)
+            log = root / "cargo.log"
+            env = os.environ | {
+                "PATH": f"{mock_bin}:{os.environ['PATH']}", "CARGO_LOG": str(log), "FAIL_CARGO": fail,
+                "CARGO_TARGET_DIR": "fixture-target", "CARGO_BUILD_BUILD_DIR": "fixture-build",
+            }
+            result = subprocess.run([str(ROOT / "scripts/check.sh"), *args], cwd=root, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            return result, log.read_text().splitlines() if log.exists() else []
+
+    def test_main_target_save_requires_an_exact_cache_entry(self):
+        text = CI.read_text()
+        save = text.split("- name: Save target/\n", 1)[1].split("\n\n", 1)[0]
+        lookup = text.split("- name: Look up the saved target/\n", 1)[1].split("\n\n", 1)[0]
+        guard = text.split("- name: Verify target/ was saved\n", 1)[1].split("\n\n", 1)[0]
+        self.assertLess(text.index(save), text.index(lookup))
+        self.assertLess(text.index(lookup), text.index(guard))
+        main_cache_miss = ("steps.restore-target.outputs.cache-hit != 'true' &&\n"
+                           "          github.event_name == 'push' && github.ref == 'refs/heads/main'")
+        self.assertIn("steps.scope.outputs.code != 'false' && " + main_cache_miss, save)
+        self.assertIn("id: save-target", save)
+        self.assertIn("if: steps.save-target.outcome == 'success'", lookup)
+        self.assertIn("id: lookup-target", lookup)
+        self.assertIn("uses: actions/cache/restore@", lookup)
+        self.assertIn("lookup-only: true", lookup)
+        self.assertNotIn("restore-keys:", lookup)
+        for step in (save, lookup):
+            self.assertIn("key: ${{ steps.restore-target.outputs.cache-primary-key }}", step)
+        restore = text.split("- name: Restore target/\n", 1)[1].split("\n\n", 1)[0]
+        warm = text.split("- name: Warm target/ for TUI checks\n", 1)[1].split("\n\n", 1)[0]
+        self.assertLess(text.index(warm), text.index("- name: Prune target/"))
+        self.assertIn(main_cache_miss, warm)
+        self.assertIn("scripts/check.sh clippy tui\n          scripts/check.sh test-build tui", warm)
+        prefix = "rex-ox-${{ runner.environment }}-target-"
+        self.assertIn(f"key: {prefix}v2-", restore)
+        self.assertIn(f"restore-keys: |\n            {prefix}v2-", restore)
+        self.assertIn(f"\n            {prefix}v1-", restore)
+        self.assertEqual(restore.split("path: |\n", 1)[1], save.split("path: |\n", 1)[1])
+        self.assertEqual(lookup.split("path: |\n", 1)[1], save.split("path: |\n", 1)[1])
+        self.assertIn("if: steps.save-target.outcome == 'success'", guard)
+        self.assertIn("CACHE_HIT: ${{ steps.lookup-target.outputs.cache-hit }}", guard)
+        self.assertIn('scripts/ci.sh verify-target-cache "$CACHE_HIT"', guard)
+
+    def test_release_script_tests_start_after_packages_and_are_all_waited_for(self):
+        text = CI.read_text()
+        start = text.split("- name: Start release script tests\n", 1)[1].split("\n\n", 1)[0]
+        wait = text.split("- name: Wait for release script tests\n", 1)[1].split("\n\n", 1)[0]
+        self.assertLess(text.index("scripts/ci.sh wait packages"), text.index(start))
+        self.assertLess(text.index(start), text.index("      - name: clippy\n"))
+        self.assertLess(text.index("      - name: test\n"), text.index(wait))
+        self.assertLess(text.index(wait), text.index("      - name: Save target/\n"))
+        self.assertIn("id: start-release-tests", start)
+        self.assertIn("if: steps.scope.outputs.scope == 'full'", start)
+        self.assertIn("if: ${{ !cancelled() && steps.start-release-tests.outcome == 'success' }}", wait)
+        names = ("signed-install", "release-generations", "linux-notices")
+        for name in names:
+            self.assertIn(f"scripts/ci.sh start {name} scripts/check.sh {name}", start)
+        self.assertIn("run: scripts/ci.sh wait " + " ".join(names), wait)
+
+    def test_nextest_is_installed_for_build_checks_only(self):
+        text = CI.read_text()
+        checks = text.split("\n  dependencies:\n", 1)[0]
+        install = checks.split("- name: Install nextest\n", 1)[1].split("\n\n", 1)[0]
+        test = checks.split("- name: test\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(text.count("tool: cargo-nextest@"), 1)
+        self.assertIn("uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c", install)
+        self.assertIn("tool: cargo-nextest@0.9.152", install)
+        self.assertIn("if: steps.scope.outputs.code != 'false'", install)
+        self.assertLess(checks.index("scripts/ci.sh wait rust"), checks.index(install))
+        self.assertLess(checks.index(install), checks.index(test))
+        self.assertIn("if: steps.scope.outputs.code != 'false'", test)
+        self.assertIn("run: scripts/check.sh test", test)
+
+    def test_test_build_jobs_depend_on_a_restored_target_cache(self):
+        checks = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        job, _ = checks.split("    steps:\n", 1)
+        jobs = checks.split("- name: Set Cargo build jobs\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("CARGO_BUILD_JOBS: 2", job)
+        self.assertIn("id: target-jobs", jobs)
+        self.assertIn("if: steps.scope.outputs.code != 'false'", jobs)
+        self.assertIn("MATCHED_KEY: ${{ steps.restore-target.outputs.cache-matched-key }}", jobs)
+        self.assertIn('scripts/ci.sh target-build-jobs "$MATCHED_KEY" >> "$GITHUB_OUTPUT"', jobs)
+        self.assertLess(checks.index("- name: Restore target/\n"), checks.index(jobs))
+        clippy = checks.split("- name: clippy\n", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("CARGO_BUILD_JOBS:", clippy)
+        for name, key in (("terminal benchmark hooks and atlas lifetime", "test"), ("test", "test")):
+            step = checks.split(f"- name: {name}\n", 1)[1].split("\n\n", 1)[0]
+            self.assertLess(checks.index(jobs), checks.index(step))
+            self.assertIn(f"CARGO_BUILD_JOBS: ${{{{ steps.target-jobs.outputs.{key} || '1' }}}}", step)
+        test = checks.split("- name: test\n", 1)[1].split("\n\n", 1)[0]
+        memory = checks.split("- name: Report memory after tests\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("id: workspace-test", test)
+        self.assertLess(checks.index(test), checks.index(memory))
+        self.assertIn("steps.workspace-test.outcome == 'success' || steps.workspace-test.outcome == 'failure'", memory)
+        self.assertIn("run: free -m", memory)
+
+    def test_native_cache_test_runs_only_after_pinned_rust_is_ready(self):
+        text = CI.read_text().split("\n  dependencies:\n", 1)[0]
+        start = "scripts/ci.sh start native-cache-test scripts/check.sh native-cache-test"
+        self.assertEqual(text.count(start), 1)
+        self.assertLess(text.index("scripts/ci.sh wait rust"), text.index(start))
+
+    def test_controller_admission_and_write_access_are_separate(self):
+        text = DISPATCH.read_text()
+        self.assertEqual(re.findall(r"(?m)^  (\w+):$", text.split("permissions:", 1)[0]), ["workflow_dispatch"])
+        self.assertNotRegex(text, r"pull_request|actions/cache|secrets: inherit|contents: write|id-token:")
+        self.assertIn("github.ref == 'refs/heads/main' && github.ref_protected", text)
+        for arch in ("x86_64", "aarch64"):
+            job = text.split(f"  package-{arch}:\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("needs: approved-source", job)
+            self.assertIn("environment: release-build", job)
+            self.assertIn("group: example-release\n      labels: example-linux", job)
+            self.assertIn("sha: ${{ needs.approved-source.outputs.sha }}", job)
+        self.assertEqual(re.findall(r"(?m)^    runs-on:(.*)$", text),
+                         [" ubuntu-24.04", "", "", " ubuntu-24.04", " ubuntu-24.04"])
+        runner_blocks = re.findall(r"(?m)^    runs-on:[ \t]*\n((?:      .+\n)+)", text)
+        self.assertEqual(
+            [re.findall(r"(?m)^      (group|labels): (.+)$", block) for block in runner_blocks],
+            [[("group", "example-release"), ("labels", "example-linux")]] * 2,
+        )
+        self.assertEqual((CONTROLLER / "actionlint.yaml").read_text(),
+                         "self-hosted-runner:\n  labels:\n    - example-linux\n")
+        no_draft, draft = text.split("\n  draft:\n", 1)
+        self.assertNotIn("secrets.", no_draft)
+        self.assertIn("needs.verify.result == 'success'", draft)
+        self.assertIn("inputs.tag != '' && vars.ENABLE_BINARY_DRAFTS == 'true'", draft)
+        self.assertIn("environment: release-draft\n    runs-on: ubuntu-24.04", draft)
+        self.assertIn("tag-ci-run-id: ${{ steps.source.outputs.tag-ci-run-id }}", no_draft)
+        self.assertIn("TAG_CI_RUN_ID: ${{ needs.approved-source.outputs.tag-ci-run-id }}", draft)
+        self.assertEqual(draft.count("secrets.PUBLIC_RELEASE_TOKEN"), 1)
+        self.assertLess(draft.rindex("./.github/actions/verify-package"), draft.index("secrets.PUBLIC_RELEASE_TOKEN"))
+
+    def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
+        paths = [CI, PREVIEW, PACKAGE, DISPATCH, *CONTROLLER.glob("actions/*/action.yml")]
+        for path in paths:
+            with self.subTest(file=path.name):
+                text = path.read_text()
+                for uses in re.findall(r"(?m)^ +(?:- )?uses: (\S+)", text):
+                    if not uses.startswith("./"):
+                        self.assertRegex(uses, r"^[^@]+@[0-9a-f]{40}$")
+                self.assertEqual(text.count("uses: actions/checkout@"), text.count("persist-credentials: false"))
+
+    def test_handoffs_cannot_fall_back_to_an_artifact_from_another_run(self):
+        verify = (CONTROLLER / "actions/verify-package/action.yml").read_text()
+        self.assertIn("artifact-ids: ${{ steps.artifact.outputs.id }}", verify)
+        self.assertIn("digest-mismatch: error", verify)
+        self.assertNotRegex(verify, r"(?m)^        (run-id|repository|github-token|pattern):")
+        self.assertIn("steps.receipt.outputs.receipt-sha",
+                      (CONTROLLER / "actions/build-package/action.yml").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

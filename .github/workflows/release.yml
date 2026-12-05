@@ -1,0 +1,12 @@
+name: Linux package preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package-x86_64:
+    uses: ./.github/workflows/package-linux.yml
