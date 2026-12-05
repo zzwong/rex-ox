@@ -138,10 +138,14 @@ fn buffered_question_does_not_follow_the_window_to_another_host() {
                 .to_string(),
             )
             .unwrap();
+            workspace
+                .update(cx, |_, window, cx| {
+                    window.replace_root(cx, |window, cx| test_workspace_root_at(rt.handle(), &a_addr, window, cx));
+                })
+                .unwrap();
             let old_root = workspace.root(cx).unwrap();
             workspace
                 .update(cx, |ws, _, cx| {
-                    crate::workspace::tests::point_test_root_at(ws, a_addr.clone());
                     ws.local_server = a_addr;
                     ws.settings = Settings::load_from_path(&settings_path);
                     ws.rt = rt.handle().clone();

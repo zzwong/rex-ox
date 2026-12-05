@@ -12,7 +12,7 @@ use crate::workspace::{
     tests::{
         TestPeer, accept_test_peer, bootstrap_test_control, bootstrap_test_display, connect_test_peer,
         drag_resize::{reply, request},
-        mark_test_attached, show_test_snapshot, with_test_workspace,
+        mark_test_attached, show_test_session, show_test_snapshot, with_test_workspace,
     },
     tiled_drag::{
         Target, Zone,
@@ -235,7 +235,8 @@ impl Fixture {
                 bootstrap_test_control(ws, ctl.clone(), connection);
                 bootstrap_test_display(ws, SESSION, connection);
                 assert!(!ws.was_destroyed());
-                ws.displayed.reset_fresh_client_admission();
+                // Each peer serves a separate synthetic session, reusing the same fixture ID.
+                ws.displayed.forget_announcements(SESSION);
                 mark_test_attached(ws);
                 ws.switches = Default::default();
                 ws.tab_transfers = Default::default();
@@ -893,7 +894,7 @@ fn a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn() {
         module_path!(),
         "a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn",
         |ws, app| {
-            for change in ["switch", "transfer", "reorder", "navigation", "direct", "floor", "destroyed"] {
+            for change in ["switch", "transfer", "reorder", "navigation", "same-id-landing", "destroyed"] {
                 let mut f = Fixture::new(ws, app, "source");
                 f.start(app);
                 let msg = f.next();
@@ -911,8 +912,13 @@ fn a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn() {
                         );
                     }
                     "navigation" => ws.reset_navigation(),
-                    "direct" => ws.displayed.confirm_direct(ws.last_direct_epoch() + 1),
-                    "floor" => ws.displayed.reset_fresh_client_admission(),
+                    "same-id-landing" => {
+                        let direct = ws.last_direct_epoch();
+                        assert_eq!(ws.view_floor(), 10);
+                        show_test_session(ws, SESSION);
+                        assert_eq!(ws.last_direct_epoch(), direct);
+                        assert_eq!(ws.view_floor(), 0);
+                    }
                     "destroyed" => assert!(ws.displayed.mark_destroyed(SESSION)),
                     _ => unreachable!(),
                 })
@@ -922,6 +928,25 @@ fn a_pending_change_or_invalid_ticket_blocks_selection_on_its_ui_turn() {
                 f.quiet();
                 f.close(app);
             }
+        },
+    );
+}
+
+#[test]
+fn an_outdated_direct_stamp_invalidates_an_otherwise_current_float_plan() {
+    with_test_workspace(
+        module_path!(),
+        "an_outdated_direct_stamp_invalidates_an_otherwise_current_float_plan",
+        |ws, app| {
+            let fixture = Fixture::new(ws, app, "source");
+            ws.update(app, |ws, _, _| {
+                let mut plan = ws.plan_float_tab(Some("source")).unwrap();
+                assert!(ws.float_tab_current(&plan));
+                plan.ticket.direct -= 1;
+                assert!(!ws.float_tab_current(&plan));
+            })
+            .unwrap();
+            fixture.close(app);
         },
     );
 }

@@ -9,8 +9,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::workspace::tests::{
     TestPeer, accept_test_peer, accept_test_terminal_generation, connect_test_peer, drag_resize::input,
-    install_test_terminal_control, point_test_root_at, reinstall_test_control_at_accepted_epoch, show_test_session,
-    show_test_snapshot, with_test_clipboard_workspace,
+    install_test_terminal_control, reinstall_test_control_at_accepted_epoch, show_test_session, show_test_snapshot,
+    test_workspace_root_at, with_test_clipboard_workspace,
 };
 
 const UPLOAD: &str = "com.superlogical.terminal.upload_begin";
@@ -154,13 +154,28 @@ fn with_fixture_using(
             let (ctl, events, peer) = connect_test_peer(&listener).await;
             (listener, ctl, events, peer)
         });
+        let ctl = prepare(ctl);
+        // The peer must stay available to detect an upload even after its root is replaced.
+        let _keep_control_live = ctl.clone();
         app.update(|cx| {
             window
+                .update(cx, |_, window, cx| {
+                    window.replace_root(cx, |window, cx| {
+                        test_workspace_root_at(
+                            rt.handle(),
+                            &format!("http://{}", listener.local_addr().unwrap()),
+                            window,
+                            cx,
+                        )
+                    });
+                })
+                .unwrap();
+            window
                 .update(cx, |ws, _, _| {
-                    point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
+                    ws.local_server = "unix:///fixture-local.sock".into();
                     ws.settings.smooth_terminal_resizing = false;
                     ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
-                    install_test_terminal_control(ws, prepare(ctl), rt.handle().clone(), |error| panic!("{error}"));
+                    install_test_terminal_control(ws, ctl, rt.handle().clone(), |error| panic!("{error}"));
                     let mut snapshot = ws.snapshot().raw().clone();
                     let blocks = snapshot["windows"][0]["layers"][0]["blocks"].as_array_mut().unwrap();
                     blocks[0]["owner"] = json!("fixture");
@@ -198,6 +213,7 @@ fn a_file_drop_reserves_one_ordered_batch_for_the_unfocused_pane() {
                         if local {
                             ws.local_server = ws.endpoint().to_owned();
                         }
+                        assert_eq!(rex_core::server::same_server(ws.endpoint(), &ws.local_server), local);
                         assert_eq!(ws.chosen_pane(), Some("b1"));
                     })
                     .unwrap();
@@ -443,7 +459,7 @@ fn a_drop_of_seventeen_files_sends_nothing() {
     });
 }
 
-fn drop_while_changing(name: &str, change: impl FnOnce(&mut Workspace)) {
+fn drop_while_changing(name: &str, change: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
     with_fixture(name, |fixture, app| {
         // Hold the file inspection until the workspace changes.
         let (unblock, blocked) = std::sync::mpsc::channel();
@@ -452,10 +468,10 @@ fn drop_while_changing(name: &str, change: impl FnOnce(&mut Workspace)) {
         app.update(|cx| {
             fixture
                 .window
-                .update(cx, |ws, _, _| {
+                .update(cx, |ws, window, cx| {
                     assert!(ws.inspecting_drops.iter().any(|target| target.strong_count() > 0));
                     assert!(ws.file_choice.is_none());
-                    change(ws);
+                    change(ws, window, cx);
                 })
                 .unwrap();
         });
@@ -479,7 +495,7 @@ fn remove_drop_pane(view: &mut Value) -> Value {
 
 #[::core::prelude::v1::test]
 fn a_drop_stops_when_its_pane_closes() {
-    drop_while_changing("a_drop_stops_when_its_pane_closes", |ws| {
+    drop_while_changing("a_drop_stops_when_its_pane_closes", |ws, _, _| {
         let mut view = next_view(ws);
         remove_drop_pane(&mut view);
         ws.on_view(view);
@@ -488,7 +504,7 @@ fn a_drop_stops_when_its_pane_closes() {
 
 #[::core::prelude::v1::test]
 fn a_drop_stops_when_its_pane_moves_to_another_tab() {
-    drop_while_changing("a_drop_stops_when_its_pane_moves_to_another_tab", |ws| {
+    drop_while_changing("a_drop_stops_when_its_pane_moves_to_another_tab", |ws, _, _| {
         let mut view = next_view(ws);
         let b2 = remove_drop_pane(&mut view);
         view["windows"].as_array_mut().unwrap().push(json!({
@@ -502,7 +518,7 @@ fn a_drop_stops_when_its_pane_moves_to_another_tab() {
 
 #[::core::prelude::v1::test]
 fn a_drop_cannot_follow_a_tab_switch() {
-    drop_while_changing("a_drop_cannot_follow_a_tab_switch", |ws| {
+    drop_while_changing("a_drop_cannot_follow_a_tab_switch", |ws, _, _| {
         let mut view = next_view(ws);
         view["windows"].as_array_mut().unwrap().push(json!({"window_id":"other", "layers":[]}));
         view["active_window_id"] = json!("other");
@@ -512,19 +528,21 @@ fn a_drop_cannot_follow_a_tab_switch() {
 
 #[::core::prelude::v1::test]
 fn a_drop_cannot_follow_a_session_switch() {
-    drop_while_changing("a_drop_cannot_follow_a_session_switch", |ws| show_test_session(ws, "other"));
+    drop_while_changing("a_drop_cannot_follow_a_session_switch", |ws, _, _| show_test_session(ws, "other"));
 }
 
 #[::core::prelude::v1::test]
 fn a_drop_cannot_follow_a_host_switch() {
-    drop_while_changing("a_drop_cannot_follow_a_host_switch", |ws| {
-        point_test_root_at(ws, "unix:///fixture-other.sock")
+    drop_while_changing("a_drop_cannot_follow_a_host_switch", |ws, window, cx| {
+        window.replace_root(cx, |window, cx| test_workspace_root_at(&ws.rt, "unix:///fixture-other.sock", window, cx));
     });
 }
 
 #[::core::prelude::v1::test]
 fn a_drop_cannot_follow_a_new_control_installation() {
-    drop_while_changing("a_drop_cannot_follow_a_new_control_installation", reinstall_test_control_at_accepted_epoch);
+    drop_while_changing("a_drop_cannot_follow_a_new_control_installation", |ws, _, _| {
+        reinstall_test_control_at_accepted_epoch(ws);
+    });
 }
 
 #[::core::prelude::v1::test]

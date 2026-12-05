@@ -45,13 +45,25 @@ impl Bootstrap {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Admitted {
     connection: u64,
+    continuous: bool,
+}
+
+/// Proof that the admitted Back has been accepted, for display work later in the same turn.
+pub(super) struct AcceptedBack {
+    continuous: bool,
+}
+
+impl AcceptedBack {
+    pub(super) fn continuous(&self) -> bool {
+        self.continuous
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Back {
     Skipped,
     Duplicate,
-    Accepted { admitted: Admitted, client_since: u64, continuous: bool },
+    Accepted { admitted: Admitted, client_since: u64 },
 }
 
 impl ControlState {
@@ -92,15 +104,15 @@ impl ControlState {
             Back::Skipped
         } else {
             Back::Accepted {
-                admitted: Admitted { connection },
+                admitted: Admitted { connection, continuous: (self.client_since..connection).contains(&self.accepted) },
                 client_since: self.client_since,
-                continuous: (self.client_since..connection).contains(&self.accepted),
             }
         }
     }
 
-    pub(super) fn accept_back(&mut self, admitted: Admitted) {
+    pub(super) fn accept_back(&mut self, admitted: Admitted) -> AcceptedBack {
         self.accepted = admitted.connection;
+        AcceptedBack { continuous: admitted.continuous }
     }
 
     pub(super) fn attached(&mut self) {
@@ -178,22 +190,15 @@ impl ControlState {
         self.is_current(self.accepted).then_some(info.revision)
     }
 
-    /// Point a fixture's root at the listener it bound after building the root. Production
-    /// replaces the root to change host, which a fixture with an installed peer can't.
+    /// Replay a successor's Back without a second socket, for fixtures testing the effects of
+    /// an accepted handshake independently of transport.
     #[cfg(test)]
-    pub(super) fn point_test_endpoint(&mut self, endpoint: String) {
-        self.endpoint = endpoint;
-    }
-
-    /// Accept the next socket's resumed Back without its handshake, so a fixture can move the
-    /// accepted epoch past a socket that still answers. Only forward, as in production.
-    #[cfg(test)]
-    pub(super) fn accept_test_successor(&mut self) {
+    pub(super) fn replay_test_back(&mut self, wire_resumed: bool) -> AcceptedBack {
         let successor = self.accepted + 1;
-        let Back::Accepted { admitted, .. } = self.classify_back(successor, true, Some(successor)) else {
+        let Back::Accepted { admitted, .. } = self.classify_back(successor, wire_resumed, Some(successor)) else {
             panic!("the accepted socket's successor is admitted");
         };
-        self.accept_back(admitted);
+        self.accept_back(admitted)
     }
 }
 
@@ -283,9 +288,8 @@ mod tests {
         let _ = state.begin_bootstrap(1);
         for (step, &(connection, resumed, live, expected)) in rows.iter().enumerate() {
             let seen = match state.classify_back(connection, resumed, live) {
-                Back::Accepted { admitted, client_since, continuous } => {
-                    state.accept_back(admitted);
-                    Ok((client_since, continuous))
+                Back::Accepted { admitted, client_since } => {
+                    Ok((client_since, state.accept_back(admitted).continuous()))
                 }
                 Back::Skipped => Err("skipped"),
                 Back::Duplicate => Err("duplicate"),
@@ -325,11 +329,13 @@ mod tests {
             let mut state = ControlState::opening(ENDPOINT.into());
             let _ = state.begin_bootstrap(1);
             assert_eq!(state.classify_back(2, wire_resumed, live), Back::Skipped);
-            let Back::Accepted { admitted, client_since, continuous } = state.classify_back(3, true, Some(3)) else {
+            let Back::Accepted { admitted, client_since } = state.classify_back(3, true, Some(3)) else {
                 panic!("a live resumed Back is admitted");
             };
-            assert_eq!((client_since, continuous), (if wire_resumed { 1 } else { 2 }, wire_resumed));
-            state.accept_back(admitted);
+            assert_eq!(
+                (client_since, state.accept_back(admitted).continuous()),
+                (if wire_resumed { 1 } else { 2 }, wire_resumed)
+            );
             assert_eq!(state.classify_back(3, true, Some(3)), Back::Duplicate);
         }
     }
@@ -338,12 +344,12 @@ mod tests {
     fn a_fresh_duplicate_updates_the_boundary_even_when_down() {
         let mut state = ControlState::opening(ENDPOINT.into());
         let _ = state.begin_bootstrap(1);
-        state.accept_test_successor();
+        state.replay_test_back(true);
         assert_eq!(state.classify_back(2, false, None), Back::Duplicate);
-        let Back::Accepted { client_since, continuous, .. } = state.classify_back(3, true, Some(3)) else {
+        let Back::Accepted { client_since, admitted } = state.classify_back(3, true, Some(3)) else {
             panic!("a live resumed Back is admitted");
         };
-        assert_eq!((client_since, continuous), (2, true));
+        assert_eq!((client_since, state.accept_back(admitted).continuous()), (2, true));
     }
 
     #[test]
@@ -369,11 +375,11 @@ mod tests {
         assert!(ctl.is_up() && ctl.connection() == 2);
         assert!(!state.is_current(1) && !state.is_current(2));
         assert_eq!(state.current_revision(), None, "the supervisor's welcome is not yet the UI's");
-        let Back::Accepted { admitted, client_since: 1, continuous: true } = state.observe_back(2, true) else {
+        let Back::Accepted { admitted, client_since: 1 } = state.observe_back(2, true) else {
             panic!("the installed live socket admits its Back");
         };
         assert_eq!(state.accepted_epoch(), 1, "accepting is the root's separate commit");
-        state.accept_back(admitted);
+        assert!(state.accept_back(admitted).continuous());
         assert!(state.is_current(2) && state.current_revision() == welcome);
         assert_eq!(state.observe_back(2, true), Back::Duplicate);
 

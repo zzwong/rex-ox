@@ -341,7 +341,8 @@ pub(crate) use super::open_target::tests::fixture_with_revision as with_terminal
 
 pub(crate) type TestPeer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-/// Install a terminal peer without the attachment gate needed to process Back.
+/// Install a terminal peer for tests of the transport, without changing the root's endpoint
+/// or installing the attachment gate needed to process Back.
 pub(crate) fn install_test_terminal_peer(ws: &mut Workspace) -> (tokio::runtime::Runtime, TestPeer) {
     let (rt, _, peer) = install_test_terminal_peer_with_report(ws, |err| panic!("{err}"));
     (rt, peer)
@@ -370,7 +371,6 @@ fn install_test_terminal_peer_using(
     let listener = rt.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
     let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
     let ctl = prepare(ctl);
-    point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
     install_test_terminal_control(ws, ctl, rt.handle().clone(), report);
     (rt, listener, peer)
 }
@@ -401,14 +401,8 @@ pub(crate) fn reinstall_test_control_at_accepted_epoch(ws: &mut Workspace) {
 
 fn install_test_control(ws: &mut Workspace, ctl: Control, rt: Handle, report: impl Fn(String) + Send + Sync + 'static) {
     bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-    ws.displayed.confirm_direct(ws.accepted_epoch());
     ws.rt = rt;
     ws.input = Some(TerminalInput::new(ctl, ws.rt.clone(), report));
-}
-
-/// Point the root at a fixture's endpoint without replacing the root.
-pub(crate) fn point_test_root_at(ws: &mut Workspace, endpoint: impl Into<String>) {
-    ws.control_state.point_test_endpoint(endpoint.into());
 }
 
 /// Show the root as attached, as a finished bootstrap does, without running one.
@@ -447,7 +441,7 @@ pub(crate) fn bootstrap_test_control_as(ws: &mut Workspace, incarnation: u64, ct
 /// Accept a resumed Back for the socket after the live one, which keeps answering. Work bound to
 /// the live socket then belongs to an earlier accepted epoch of the same installation.
 pub(crate) fn accept_test_later_handshake(ws: &mut Workspace) {
-    ws.control_state.accept_test_successor();
+    ws.control_state.replay_test_back(true);
 }
 
 /// Seed a completed bootstrap so the workspace can process Back without running bootstrap RPCs.
@@ -465,12 +459,17 @@ pub(super) fn bootstrap_test_terminal_peer(
 pub(crate) fn accept_test_terminal_generation(ws: &mut Workspace, attached: bool) {
     let connection = ws.installed_control().unwrap().connection();
     match ws.control_state.observe_back(connection, true) {
-        Back::Accepted { admitted, .. } => ws.control_state.accept_back(admitted),
+        Back::Accepted { admitted, .. } => {
+            ws.control_state.accept_back(admitted);
+        }
         Back::Duplicate => {}
         Back::Skipped => panic!("the installed socket must be live"),
     }
     if attached {
-        ws.displayed.confirm_direct(connection);
+        assert_eq!(
+            ws.displayed.recover_current(connection, false, ShownLease::Confirmed, true),
+            Ok(RecoveredDisplay::Attached),
+        );
     }
 }
 
@@ -486,8 +485,8 @@ pub(crate) fn show_test_session(ws: &mut Workspace, session: &str) {
     let epoch = ws.last_direct_epoch();
     let landing = ws.displayed.begin_switch(session.into(), epoch).unwrap();
     let shown = ws.displayed.show_switch(landing);
-    ws.displayed.confirm_switch(shown, epoch);
-    ws.displayed.reset_switch_admission();
+    let confirmed = ws.displayed.confirm_switch(shown, epoch);
+    ws.displayed.finish_switch(confirmed);
 }
 
 /// Admit a synthetic snapshot without launching followers or other view effects.
@@ -926,10 +925,11 @@ fn check_terminal_key_tap(name: &str, tap: Tap) {
         let refuse_write = matches!(tap, Tap::Queued | Tap::Dropped);
         let session = workspace
             .update(cx, |ws, window, cx| {
+                bootstrap_test_control(ws, ctl.clone(), ctl.connection());
+                let shown = ws.shown_id().to_owned();
+                bootstrap_test_display(ws, &shown, ctl.connection());
                 show_test_snapshot(ws, focused_pane_view("com.superlogical.terminal.shell"));
                 mark_test_attached(ws);
-                bootstrap_test_control(ws, ctl.clone(), ctl.connection());
-                ws.displayed.confirm_direct(ws.accepted_epoch());
                 let input = TerminalInput::new(ctl.clone(), rt.handle().clone(), move |err| {
                     let _ = report.send(err);
                 });
@@ -1181,15 +1181,15 @@ fn resuming_a_paused_host_while_merging_a_rename_reopens_once() {
     with_test_workspace(
         module_path!(),
         "resuming_a_paused_host_while_merging_a_rename_reopens_once",
-        |workspace, cx| {
+        |template, cx| {
             let path = Settings::settings_path().unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let sockets = crate::test_socket::private_tempdir_in(std::path::Path::new("/var/tmp"));
-            workspace
+            let sockets = crate::test_socket::socket_dir(&["server.sock"]);
+            let rt = template.read(cx).unwrap().rt.clone();
+            let endpoint = sockets.path().join("server.sock");
+            // The replacement dial must stay on the fixture's socket.
+            open_test_workspace_at(&rt, endpoint.to_str().unwrap(), cx)
                 .update(cx, |ws, window, cx| {
-                    // Keep the replacement dial isolated and worker path delimiters out of the host label.
-                    point_test_root_at(ws, sockets.path().join("server.sock").to_str().unwrap());
-                    ws.local_server = ws.endpoint().to_owned();
                     std::fs::write(
                         &path,
                         json!({"remote_hosts": [
@@ -1281,28 +1281,32 @@ fn toolbar_toggle_matches_the_window_even_if_the_committed_layout_differs() {
 
 #[::core::prelude::v1::test]
 fn copy_debug_info_omits_the_connection_error() {
-    with_test_clipboard_workspace(module_path!(), "copy_debug_info_omits_the_connection_error", |workspace, app| {
-        app.update(|cx| {
-            workspace
-                .update(cx, |ws, window, cx| {
-                    point_test_root_at(ws, "ssh://fixture-user@private.example.invalid:2222/fixture/rex.sock");
-                    ws.control_state.gone("Could not run fixture-command with token=fixture-secret".to_owned());
-                    ws.command_in(Command::CopyDebugInfo, window, cx);
-                    let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
-                    assert!(text.contains("\nEndpoint: Remote host (SSH)\nConnected: no\n"), "{text}");
-                    for private in [
-                        "fixture-user",
-                        "private.example.invalid",
-                        "/fixture/rex.sock",
-                        "fixture-command",
-                        "fixture-secret",
-                    ] {
-                        assert!(!text.contains(private), "{text}");
-                    }
-                })
-                .unwrap();
-        });
-    });
+    with_test_clipboard_workspace_at(
+        module_path!(),
+        "copy_debug_info_omits_the_connection_error",
+        "ssh://fixture-user@private.example.invalid:2222/fixture/rex.sock",
+        |workspace, app| {
+            app.update(|cx| {
+                workspace
+                    .update(cx, |ws, window, cx| {
+                        ws.control_state.gone("Could not run fixture-command with token=fixture-secret".to_owned());
+                        ws.command_in(Command::CopyDebugInfo, window, cx);
+                        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+                        assert!(text.contains("\nEndpoint: Remote host (SSH)\nConnected: no\n"), "{text}");
+                        for private in [
+                            "fixture-user",
+                            "private.example.invalid",
+                            "/fixture/rex.sock",
+                            "fixture-command",
+                            "fixture-secret",
+                        ] {
+                            assert!(!text.contains(private), "{text}");
+                        }
+                    })
+                    .unwrap();
+            })
+        },
+    );
 }
 
 fn with_activity_workspace(name: &str, test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static) {
@@ -1317,7 +1321,19 @@ pub(crate) fn with_test_workspace(
     name: &str,
     test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static,
 ) {
-    with_test_workspace_using(module, name, false, test);
+    with_test_workspace_at(module, name, "activity-test", test);
+}
+
+pub(crate) fn with_test_workspace_at(
+    module: &str,
+    name: &str,
+    endpoint: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut App) + 'static,
+) {
+    with_test_workspace_then_at(module, name, endpoint, false, move |workspace, cx| {
+        test(workspace, cx);
+        |_: &mut App| {}
+    });
 }
 
 pub(crate) fn with_test_workspace_using(
@@ -1338,18 +1354,29 @@ pub(crate) fn with_test_workspace_then<F: FnOnce(&mut App)>(
     with_clipboard: bool,
     test: impl FnOnce(WindowHandle<Workspace>, &mut App) -> F + 'static,
 ) {
+    with_test_workspace_then_at(module, name, "activity-test", with_clipboard, test);
+}
+
+fn with_test_workspace_then_at<F: FnOnce(&mut App)>(
+    module: &str,
+    name: &str,
+    endpoint: &str,
+    with_clipboard: bool,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut App) -> F + 'static,
+) {
     if with_clipboard {
-        with_test_clipboard_workspace(module, name, move |workspace, app| {
+        with_test_clipboard_workspace_at(module, name, endpoint, move |workspace, app| {
             let verify = app.update(|cx| test(workspace, cx));
             app.update(verify);
         });
     } else if test_workspace_child(module, name, |_, _| {}) {
+        let endpoint = endpoint.to_owned();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         Application::with_platform(gpui_linux::linux_platform(WindowingModes::HEADLESS))
             .with_assets(crate::icons::AppIcons)
             .with_windowing(WindowingRequest::Headless)
             .run(move |cx| {
-                let workspace = open_test_workspace(rt.handle(), cx);
+                let workspace = open_test_workspace_at(rt.handle(), &endpoint, cx);
                 test(workspace, cx)(cx);
                 // Quit after the platform enters its event loop.
                 cx.spawn(async |cx| cx.update(|cx| cx.quit())).detach();
@@ -1362,12 +1389,31 @@ pub(crate) fn with_test_clipboard_workspace(
     name: &str,
     test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
 ) {
-    with_test_clipboard_workspace_configured(module, name, |_, _| {}, test);
+    with_test_clipboard_workspace_at(module, name, "activity-test", test);
+}
+
+pub(crate) fn with_test_clipboard_workspace_at(
+    module: &str,
+    name: &str,
+    endpoint: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
+) {
+    with_test_clipboard_workspace_configured_at(module, name, endpoint, |_, _| {}, test);
 }
 
 pub(crate) fn with_test_clipboard_workspace_configured(
     module: &str,
     name: &str,
+    configure_child: impl FnOnce(&mut std::process::Command, &std::path::Path),
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
+) {
+    with_test_clipboard_workspace_configured_at(module, name, "activity-test", configure_child, test);
+}
+
+pub(crate) fn with_test_clipboard_workspace_configured_at(
+    module: &str,
+    name: &str,
+    endpoint: &str,
     configure_child: impl FnOnce(&mut std::process::Command, &std::path::Path),
     test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
 ) {
@@ -1379,7 +1425,7 @@ pub(crate) fn with_test_clipboard_workspace_configured(
     let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
     let mut app =
         gpui_kit::TestApp::with_text_system_and_assets(platform.text_system(), Arc::new(crate::icons::AppIcons));
-    let workspace = app.update(|cx| open_test_workspace(rt.handle(), cx));
+    let workspace = app.update(|cx| open_test_workspace_at(rt.handle(), endpoint, cx));
     app.update(|cx| workspace.update(cx, |_, window, _| window.activate_window()).unwrap());
     test(workspace, &mut app);
 }
@@ -1441,8 +1487,13 @@ fn test_workspace_child(
 }
 
 pub(crate) fn open_test_workspace(rt: &Handle, cx: &mut App) -> WindowHandle<Workspace> {
+    open_test_workspace_at(rt, "activity-test", cx)
+}
+
+pub(crate) fn open_test_workspace_at(rt: &Handle, endpoint: &str, cx: &mut App) -> WindowHandle<Workspace> {
     gpui_kit::init(cx);
-    cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| test_workspace_root(rt, window, cx))).unwrap()
+    cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| test_workspace_root_at(rt, endpoint, window, cx)))
+        .unwrap()
 }
 
 pub(crate) fn test_workspace_root(rt: &Handle, window: &mut Window, cx: &mut Context<Workspace>) -> Workspace {

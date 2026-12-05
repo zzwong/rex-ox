@@ -195,6 +195,27 @@ pub(crate) struct Transaction<'a> {
     pub(crate) socket: Socket,
 }
 
+/// The pinned check result. A view alone cannot prove that the lease was confirmed.
+pub struct ShownCheck {
+    connection: u64,
+    session: String,
+    view: Option<Value>,
+}
+
+impl ShownCheck {
+    pub(crate) fn target(&self) -> (u64, &str) {
+        (self.connection, &self.session)
+    }
+
+    pub(crate) fn succeeded(&self) -> bool {
+        self.view.is_some()
+    }
+
+    pub(crate) fn into_view(self) -> Option<Value> {
+        self.view
+    }
+}
+
 impl Attachments {
     pub(crate) fn new(control: Control, connection: u64, shown: String) -> Self {
         let leases = Leases {
@@ -225,6 +246,14 @@ impl Attachments {
         let leases = self.0.leases.lock().await;
         anyhow::ensure!(leases.connection == connection && self.current(connection), "The Rex connection changed");
         Ok(self.transaction(leases))
+    }
+
+    pub(crate) async fn confirm_shown(&self, connection: u64, session: String) -> ShownCheck {
+        let view = match self.begin(connection).await {
+            Ok(mut attach) => attach.confirmed_shown_view(&session).await,
+            Err(_) => None,
+        };
+        ShownCheck { connection, session, view }
     }
 
     pub(crate) async fn reconnect(&self, connection: u64, client_since: u64) -> anyhow::Result<Transaction<'_>> {
@@ -303,7 +332,7 @@ impl Transaction<'_> {
 
     /// A read of the direct attachment list can settle a lost attach reply;
     /// a session view or the global event subscription cannot.
-    pub(crate) async fn confirm_shown(&mut self, session: &str) -> Option<Value> {
+    async fn confirmed_shown_view(&mut self, session: &str) -> Option<Value> {
         if self.leases.shown != session {
             return None;
         }

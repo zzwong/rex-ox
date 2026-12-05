@@ -133,9 +133,8 @@ async fn message_while_answering(
     .expect("workspace message timed out")
 }
 
-fn install_creation_peer(ws: &mut Workspace, rt: &tokio::runtime::Runtime, listener: &TcpListener, ctl: &Control) {
+fn install_creation_peer(ws: &mut Workspace, rt: &tokio::runtime::Runtime, ctl: &Control) {
     install_test_terminal_control(ws, ctl.clone(), rt.handle().clone(), |_| {});
-    crate::workspace::tests::point_test_root_at(ws, format!("http://{}", listener.local_addr().unwrap()));
     ws.attachments = Some(Attachments::new(ctl.clone(), ws.accepted_epoch(), ws.shown_id().to_owned()));
 }
 
@@ -185,14 +184,16 @@ fn workspace_case_with(
         mpsc::UnboundedReceiver<Msg>,
     ) + 'static,
 ) {
-    with_test_workspace(module_path!(), name, move |window, app| {
+    with_test_workspace(module_path!(), name, move |_, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let window = open_test_workspace_at(rt.handle(), &endpoint, app);
         let (ctl, events, peer) = rt.block_on(connect_test_peer(&listener));
         let ctl = prepare(ctl);
         window
             .update(app, |ws, window, cx| {
-                install_creation_peer(ws, &rt, &listener, &ctl);
+                install_creation_peer(ws, &rt, &ctl);
                 ws.bind_clipboard("fixture-run", ctl.connection(), cx);
                 let (tx, rx) = mpsc::unbounded_channel();
                 ws.msg_tx = tx;
@@ -841,14 +842,17 @@ fn new_session_notices_a_lost_create_reply_on_normal_close() {
 
 #[::core::prelude::v1::test]
 fn rex_open_notices_a_lost_dial_block_reply() {
-    with_test_clipboard_workspace(module_path!(), "rex_open_notices_a_lost_dial_block_reply", |workspace, app| {
+    with_test_clipboard_workspace(module_path!(), "rex_open_notices_a_lost_dial_block_reply", |_, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let workspace = app.update(|cx| open_test_workspace_at(rt.handle(), &endpoint, cx));
+        app.update(|cx| workspace.update(cx, |_, window, _| window.activate_window()).unwrap());
         let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
         app.update(|app| {
             workspace
                 .update(app, |ws, _, cx| {
-                    install_creation_peer(ws, &rt, &listener, &ctl);
+                    install_creation_peer(ws, &rt, &ctl);
                     let epoch = ctl.connection();
                     let path = Settings::settings_path().unwrap();
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -933,14 +937,17 @@ async fn answer_forward_preflight(peer: &mut TestPeer, rpc: &Value) {
 }
 
 fn forward_across_reconnect(name: &str, pending_create: bool, resumed: bool) {
-    with_test_clipboard_workspace(module_path!(), name, move |workspace, app| {
+    with_test_clipboard_workspace(module_path!(), name, move |_, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let listener = rt.block_on(async { TcpListener::bind("127.0.0.1:0").await.unwrap() });
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let workspace = app.update(|cx| open_test_workspace_at(rt.handle(), &endpoint, cx));
+        app.update(|cx| workspace.update(cx, |_, window, _| window.activate_window()).unwrap());
         let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
         let gate = app.update(|app| {
             workspace
                 .update(app, |ws, _, _| {
-                    install_creation_peer(ws, &rt, &listener, &ctl);
+                    install_creation_peer(ws, &rt, &ctl);
                     ws.forward_gate.clone()
                 })
                 .unwrap()

@@ -226,6 +226,9 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _events, _peer) = rt.block_on(tests::test_control_peer());
         let connection = ctl.connection();
+        let gate = crate::attachments::Attachments::new(ctl.clone(), connection, "shown".into());
+        let stale_checks = [(connection + 1, "shown"), (connection, "elsewhere")]
+            .map(|(epoch, session)| rt.block_on(gate.confirm_shown(epoch, session.into())));
         let (publish, palettes) = tokio::sync::watch::channel(std::sync::Arc::new(Palettes::default()));
         desktop_theme::install(palettes, cx);
         window
@@ -296,13 +299,8 @@ fn followed_palette_updates_only_eligible_blocks_and_preserves_previews() {
                 assert!(picker_theme_change(ws.picker_base(&ws.settings.themes()), picked).is_none());
 
                 ws.theme_delivery = ThemeDelivery::Checking { requested_again: false };
-                for (generation, session) in [(connection + 1, "shown"), (connection, "elsewhere")] {
-                    let result = Msg::ThemeAttachmentChecked {
-                        connection: generation,
-                        session: session.into(),
-                        view: Some(ws.snapshot().raw().clone()),
-                    };
-                    ws.on_msg(result, cx);
+                for check in stale_checks {
+                    ws.on_msg(Msg::ThemeAttachmentChecked(check), cx);
                     assert!(matches!(ws.theme_delivery, ThemeDelivery::Checking { .. }));
                     assert!(rx.try_recv().is_err());
                 }

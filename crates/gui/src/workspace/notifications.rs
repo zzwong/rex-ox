@@ -351,6 +351,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::tests::{open_test_workspace_at, with_test_workspace_at};
     use rex_core::server::{
         Transport,
         test_support::{bare_host_choice, bare_host_http_choice},
@@ -364,26 +365,31 @@ mod tests {
         let _first = bare_host_choice(FIRST, Transport::Http, 7297);
         let _second = bare_host_http_choice(SECOND, "100.64.0.1:7297".parse().unwrap());
         let _secure = bare_host_choice(HTTPS, Transport::Https, 7297);
-        super::super::tests::with_test_workspace(
+        with_test_workspace_at(
             module_path!(),
             "bare_http_toast_uses_the_saved_name_and_fires_once_per_host_across_windows",
+            HTTPS,
             |window, cx| {
                 let rt = window
-                .update(cx, |ws, _, cx| {
-                    ws.settings.remote_hosts = vec![crate::settings::RemoteHost {
-                        id: "fixture".into(),
-                        name: "Fixture label".into(),
-                        address: FIRST.into(),
-                        icon: Default::default(),
-                        paused: false,
-                        home_key: None,
-                        allow_script_questions: false,
-                        script_questions_identity: None,
-                    }];
-                    ws.control_state.point_test_endpoint(HTTPS.into());
-                    ws.show_bare_http_notice(server::resolved_fallback(HTTPS), cx);
-                    assert!(ws.toast.is_none());
-                    ws.control_state.point_test_endpoint(FIRST.into());
+                    .update(cx, |ws, _, cx| {
+                        ws.show_bare_http_notice(server::resolved_fallback(HTTPS), cx);
+                        assert!(ws.toast.is_none());
+                        ws.rt.clone()
+                    })
+                    .unwrap();
+                open_test_workspace_at(&rt, FIRST, cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = HTTPS.into();
+                        ws.settings.remote_hosts = vec![crate::settings::RemoteHost {
+                            id: "fixture".into(),
+                            name: "Fixture label".into(),
+                            address: FIRST.into(),
+                            icon: Default::default(),
+                            paused: false,
+                            home_key: None,
+                            allow_script_questions: false,
+                            script_questions_identity: None,
+                        }];
                     ws.show_bare_http_notice(server::resolved_fallback(FIRST), cx);
                     let toast = ws.toast.take().unwrap();
                     assert!(toast.wrap);
@@ -391,15 +397,18 @@ mod tests {
                         toast.text.as_ref(),
                         "Connected to Fixture label over plain HTTP on port 7297. Rex does not encrypt this connection."
                     );
-                    ws.rt.clone()
                 })
                 .unwrap();
-                super::super::tests::open_test_workspace(&rt, cx)
+                open_test_workspace_at(&rt, "TOAST-FIRST.EXAMPLE.TEST/", cx)
                     .update(cx, |ws, _, cx| {
-                        ws.control_state.point_test_endpoint("TOAST-FIRST.EXAMPLE.TEST/".into());
+                        ws.local_server = HTTPS.into();
                         ws.show_bare_http_notice(server::resolved_fallback(ws.endpoint()), cx);
                         assert!(ws.toast.is_none());
-                        ws.control_state.point_test_endpoint(SECOND.into());
+                    })
+                    .unwrap();
+                open_test_workspace_at(&rt, SECOND, cx)
+                    .update(cx, |ws, _, cx| {
+                        ws.local_server = HTTPS.into();
                         ws.show_bare_http_notice(server::resolved_fallback(SECOND), cx);
                         let name = ws.startup_host_name();
                         assert_eq!(ws.toast.take().unwrap().text.as_ref(), format!(

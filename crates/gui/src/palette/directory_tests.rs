@@ -10,7 +10,7 @@ use crate::{
     dirs::{PathKind, RecentPath},
     workspace::tests::{
         TestPeer, accept_test_peer, focused_pane_view, install_test_terminal_peer,
-        install_test_terminal_peer_with_report, with_test_clipboard_workspace,
+        install_test_terminal_peer_with_report, with_test_clipboard_workspace, with_test_clipboard_workspace_at,
     },
 };
 
@@ -367,7 +367,7 @@ enum Reply {
 }
 
 fn check_confirmation(name: &str, reply: Reply) {
-    with_test_clipboard_workspace(module_path!(), name, move |workspace, app| {
+    with_test_clipboard_workspace_at(module_path!(), name, "http://browser.example.invalid", move |workspace, app| {
         let (rt, listener, mut peer, ctl, host) = app.update(|cx| {
             workspace
                 .update(cx, |ws, window, cx| {

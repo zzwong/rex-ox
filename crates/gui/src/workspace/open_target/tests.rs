@@ -8,8 +8,8 @@ use crate::{
         presenters::Scope,
         remote_control::State,
         tests::{
-            TestPeer, focused_pane_view, hold_test_root, install_test_mirror, point_test_root_at, test_control_peer,
-            test_workspace_root_at, with_test_clipboard_workspace_configured,
+            TestPeer, focused_pane_view, hold_test_root, install_test_mirror, test_control_peer,
+            test_workspace_root_at, with_test_clipboard_workspace_configured_at,
         },
     },
 };
@@ -101,25 +101,18 @@ pub(crate) fn fixture_with_revision(
     revision: &str,
     run: impl FnOnce(&mut Fixture<'_>),
 ) {
-    with_test_clipboard_workspace_configured(
+    with_test_clipboard_workspace_configured_at(
         module,
         name,
+        address,
         |child, home| {
             child.env(links::OPEN_LOG_ENV, home.join("open.log")).env("REX_OX_API_REVISION", revision);
         },
-        |template, app| {
+        |window, app| {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             let path = Settings::settings_path().unwrap();
             let settings = profile(&path);
             let (ctl, events, peer) = rt.block_on(test_control_peer());
-            let window = app.update(|cx| {
-                let handle = template.read(cx).unwrap().rt.clone();
-                cx.open_window(Default::default(), |window, cx| {
-                    cx.new(|cx| test_workspace_root_at(&handle, address, window, cx))
-                })
-                .unwrap()
-            });
-            app.update(|cx| window.update(cx, |_, window, _| window.activate_window()).unwrap());
             app.update(|cx| {
                 window
                     .update(cx, |ws, _, _| {
@@ -452,15 +445,20 @@ fn a_forward_created_during_presenter_retirement_is_closed_without_handoff() {
 }
 
 #[::core::prelude::v1::test]
-fn terminal_clicks_leave_local_loopback_and_public_urls_unchanged() {
-    fixture("terminal_clicks_leave_local_loopback_and_public_urls_unchanged", "unix:///lab/other.sock", |f| {
+fn terminal_clicks_leave_local_loopback_urls_unchanged() {
+    fixture("terminal_clicks_leave_local_loopback_urls_unchanged", "unix:///lab/other.sock", |f| {
         f.click_terminal(LOOPBACK);
         assert_eq!(f.wait_for_open().as_str(), LOOPBACK);
         f.quiet(1, 0);
-        f.update(|ws, _, _| point_test_root_at(ws, UNGRANTED));
+    });
+}
+
+#[::core::prelude::v1::test]
+fn terminal_clicks_leave_public_urls_unchanged_on_a_remote_host() {
+    fixture("terminal_clicks_leave_public_urls_unchanged_on_a_remote_host", UNGRANTED, |f| {
         f.click_terminal(WEB);
-        assert_eq!(f.wait_for_handoff(1).as_str(), WEB);
-        f.quiet(2, 0);
+        assert_eq!(f.wait_for_open().as_str(), WEB);
+        f.quiet(1, 0);
     });
 }
 
@@ -522,10 +520,18 @@ fn a_terminal_forward_created_during_a_host_switch_is_closed_without_handoff() {
     fixture("a_terminal_forward_created_during_a_host_switch_is_closed_without_handoff", UNGRANTED, |f| {
         f.click_terminal(LOOPBACK);
         let new = f.dial();
-        f.update(|ws, _, _| point_test_root_at(ws, GRANTED));
+        let (retired, _keep_control_live) = f.update(|ws, window, cx| {
+            // Keep the original socket open independently of its retired root to observe cleanup there.
+            let control = ws.installed_control().unwrap().clone();
+            window.replace_root(cx, |window, cx| test_workspace_root_at(&ws.rt, GRANTED, window, cx));
+            (cx.weak_entity(), control)
+        });
+        f.app.run_until_parked();
+        assert!(retired.upgrade().is_none());
         f.answer(&new, json!({"block_id": DIAL}));
         f.close_dial();
         f.quiet(0, 0);
+        f.update(|ws, _, _| assert_eq!(ws.endpoint(), GRANTED));
     });
 }
 

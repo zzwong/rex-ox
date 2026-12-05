@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     activity::StatusSample,
-    attachments::{Attachments, ShownLease},
+    attachments::{Attachments, ShownCheck, ShownLease},
     commands::Fold,
     drag_resize::DragUpdate,
     motion::{Feel, Spring, Style},
@@ -198,11 +198,7 @@ pub enum Msg {
         attach_outcome: Option<session::AttachOutcome>,
     },
     MouseModeChecked(mouse_reports::CheckedMode),
-    ThemeAttachmentChecked {
-        connection: u64,
-        session: String,
-        view: Option<Value>,
-    },
+    ThemeAttachmentChecked(ShownCheck),
     /// Every session, as read at an event `seq` on the connection of a
     /// `SessionList` epoch.
     Sessions(Vec<SessionEntry>, u64, u64, Instant),
@@ -1623,14 +1619,11 @@ impl Workspace {
             Msg::DragViewResult { control_id, update, result } => {
                 self.on_drag_view_result(control_id, update, result, cx);
             }
-            Msg::ThemeAttachmentChecked { connection, session, view } => {
-                if self.current_control(connection)
-                    && self.displayed.shown_id() == session
-                    && !self.displayed.was_destroyed()
-                    && self.theme_delivery.checked(view.is_some())
+            Msg::ThemeAttachmentChecked(check) => {
+                if let Some(check) =
+                    self.displayed.confirm_theme_check(&self.control_state, &mut self.theme_delivery, check)
                 {
-                    if let Some(view) = view {
-                        self.displayed.confirm_direct(connection);
+                    if let Some(view) = check.into_view() {
                         self.on_view(view);
                     }
                     self.send_theme();
@@ -2419,8 +2412,8 @@ impl Workspace {
         let (Some(ctl), Some(attachments)) = (self.installed_control().cloned(), self.attachments.clone()) else {
             return;
         };
-        let (admitted, client_since, continuous) = match self.control_state.observe_back(connection, resumed) {
-            Back::Accepted { admitted, client_since, continuous } => (admitted, client_since, continuous),
+        let (admitted, client_since) = match self.control_state.observe_back(connection, resumed) {
+            Back::Accepted { admitted, client_since } => (admitted, client_since),
             Back::Skipped => {
                 self.connection_receipt.observe(ReceiptTransition::SkippedBack, cx);
                 return;
@@ -2434,11 +2427,12 @@ impl Workspace {
         self.retain_key_releases(Some(connection));
         self.clear_geometry_drags();
         self.reset_navigation();
-        self.control_state.accept_back(admitted);
+        let back = self.control_state.accept_back(admitted);
+        let continuous = back.continuous();
         self.sidebar_control_since = Some(Instant::now());
         self.fetch_pane_drop_methods();
         self.local_pane_focus = None;
-        self.displayed.on_accepted_back(continuous);
+        let fresh_display = self.displayed.begin_back(back);
         self.presenters_transition(presenter_window::Transition::AcceptedBack { continuous }, cx);
         self.clear_shelf_tabs();
         self.queue_open_forward_cleanup();
@@ -2469,10 +2463,10 @@ impl Workspace {
         self.show_pending_create_notices();
         self.ending.clear();
         self.ends = Default::default();
-        if !continuous {
+        if let Some(fresh_display) = fresh_display {
             self.pane_sizing.new_attachment();
             self.retire_pane_gestures(|_| true);
-            self.displayed.reset_fresh_client_admission();
+            self.displayed.finish_fresh_back(fresh_display);
             self.sidebar_state.reset_tab_transfer_floors();
             let (inbox, data_rx) = self.terminals.fresh_client();
             Self::pump_data(inbox, data_rx, cx);
@@ -2894,7 +2888,7 @@ impl Workspace {
             self.request_session_view(&id, u64::MAX);
         }
         self.local_pane_focus = None;
-        self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
+        let confirmed = self.displayed.confirm_switch(shown, self.control_state.accepted_epoch());
         self.for_each_surface(|ws| ws.reset_surface_for_switch(different_session));
         self.terminals.retire_for_switch();
         self.theme_delivery.attached();
@@ -2914,7 +2908,7 @@ impl Workspace {
         self.terminals.clear_size_candidates();
         self.tab_reorder.cancel();
         self.armed_close = None;
-        self.displayed.reset_switch_admission();
+        self.displayed.finish_switch(confirmed);
         // Lifts the closed blocks too, so a same-ID restore can follow them again.
         let (inbox, data_rx) = self.terminals.renew_for_switch();
         Self::pump_data(inbox, data_rx, cx);

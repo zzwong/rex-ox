@@ -40,9 +40,9 @@ use crate::{
         Command, Msg, ShownLease, SwitchHandoff, Workspace,
         terminal_keys::{TEST_DOWN, TEST_UP},
         tests::{
-            accept_test_stream_with_limit, install_test_mirror, reinstall_test_control_at_accepted_epoch,
-            with_test_clipboard_workspace, with_test_clipboard_workspace_configured, with_test_workspace_then,
-            with_test_workspace_using,
+            accept_test_stream_with_limit, install_test_mirror, open_test_workspace_at,
+            reinstall_test_control_at_accepted_epoch, with_test_clipboard_workspace,
+            with_test_clipboard_workspace_configured, with_test_workspace_then, with_test_workspace_using,
         },
     },
 };
@@ -95,7 +95,6 @@ impl Peer {
 
     fn install_with_direct_evidence(&self, ws: &mut Workspace, direct_epoch: u64) {
         ws.rt = self.rt.handle().clone();
-        crate::workspace::tests::point_test_root_at(ws, format!("http://{}", self.listener.local_addr().unwrap()));
         crate::workspace::tests::bootstrap_test_display(ws, SESSION, direct_epoch);
         crate::workspace::tests::show_test_snapshot(
             ws,
@@ -2594,8 +2593,11 @@ fn an_early_view_is_enough_even_if_the_recovery_read_fails() {
 }
 
 fn failure_toast(name: &str, failure: fn(&mut Peer, &Value), expected: &'static str) {
-    with_test_workspace_then(module_path!(), name, true, move |workspace, cx| {
+    with_test_workspace_then(module_path!(), name, true, move |_, cx| {
         let mut peer = Peer::new();
+        let endpoint = format!("http://{}", peer.listener.local_addr().unwrap());
+        let workspace = open_test_workspace_at(peer.rt.handle(), &endpoint, cx);
+        workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
         cx.write_to_clipboard(mixed_clipboard("must not fall back"));
         workspace
             .update(cx, |ws, window, cx| {

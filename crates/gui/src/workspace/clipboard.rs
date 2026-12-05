@@ -289,7 +289,7 @@ pub(super) mod tests {
             Command,
             tests::{
                 TestPeer, accept_test_stream_as, open_test_workspace, reinstall_test_control_at_accepted_epoch,
-                test_workspace_root, with_test_clipboard_workspace, with_test_workspace_using,
+                test_workspace_root, test_workspace_root_at, with_test_clipboard_workspace, with_test_workspace_using,
             },
         },
     };
@@ -401,7 +401,6 @@ pub(super) mod tests {
         let workspace = handle.entity(cx).unwrap();
         workspace.update(cx, |ws, _| {
             peer.install(ws);
-            crate::workspace::tests::point_test_root_at(ws, format!("http://{}", peer.listener.local_addr().unwrap()));
             crate::workspace::tests::show_test_session(ws, "shown");
             // Clipboard events use control; this fixture doesn't open terminal data streams.
             crate::workspace::tests::show_test_snapshot(ws, json!({"active_window_id": "front", "windows": [
@@ -417,6 +416,22 @@ pub(super) mod tests {
             ]}));
         });
         workspace
+    }
+
+    fn open_reconnecting_fixture(handle: WindowHandle<Workspace>, peer: &Peer, cx: &mut App) -> Entity<Workspace> {
+        let endpoint = format!("http://{}", peer.listener.local_addr().unwrap());
+        handle
+            .update(cx, |ws, window, cx| {
+                let local = ws.local_server.clone();
+                window.replace_root(cx, |window, cx| {
+                    let mut ws = test_workspace_root_at(peer.rt.handle(), &endpoint, window, cx);
+                    // The reconnect's home-host read belongs to a different endpoint.
+                    ws.local_server = local;
+                    ws
+                });
+            })
+            .unwrap();
+        open_fixture(handle, peer, cx)
     }
 
     fn deliver(handle: WindowHandle<Workspace>, session: &str, block: &str, text: &str, cx: &mut App) {
@@ -1153,7 +1168,7 @@ pub(super) mod tests {
             "clipboard_recovery_waits_for_proof_only_without_continuity",
             |handle, app| {
                 let mut peer = Peer::new();
-                let tx = app.update(|cx| clipboard_pump(&open_fixture(handle, &peer, cx), "A", cx));
+                let tx = app.update(|cx| clipboard_pump(&open_reconnecting_fixture(handle, &peer, cx), "A", cx));
                 let event = |id, text: &str| clipboard_event("shown", "focused", json!({"id":id,"text":text}));
                 let emit = |peer: &mut Peer, id: u64, text: &str| {
                     tx.send(peer.send_event_at(id + 1, event(id, text))).unwrap()
@@ -1301,7 +1316,7 @@ pub(super) mod tests {
         with_test_clipboard_workspace(module_path!(), name, |handle, app| {
             let mut peer = Peer::new();
             let (workspace, tx) = app.update(|cx| {
-                let workspace = open_fixture(handle, &peer, cx);
+                let workspace = open_reconnecting_fixture(handle, &peer, cx);
                 let tx = clipboard_pump(&workspace, "A", cx);
                 (workspace, tx)
             });

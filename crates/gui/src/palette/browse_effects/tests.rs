@@ -4,17 +4,19 @@ use crate::{
     workspace::tests::{connect_test_peer, install_test_terminal_control, test_workspace_root_at},
 };
 
+const BROWSER_ENDPOINT: &str = "http://browser.example.invalid";
+
 fn open_browser_peer(
     rt: &tokio::runtime::Runtime,
     listener: &tokio::net::TcpListener,
+    endpoint: &str,
     cx: &mut App,
 ) -> (gpui_kit::WindowHandle<Workspace>, crate::workspace::tests::TestPeer) {
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (ctl, _, peer) = rt.block_on(connect_test_peer(listener));
     let window = cx
         .open_window(Default::default(), |window, cx| {
             cx.new(|cx| {
-                let mut ws = test_workspace_root_at(rt.handle(), &endpoint, window, cx);
+                let mut ws = test_workspace_root_at(rt.handle(), endpoint, window, cx);
                 install_test_terminal_control(&mut ws, ctl, rt.handle().clone(), |err| panic!("{err}"));
                 ws
             })
@@ -94,14 +96,15 @@ async fn acknowledge_fixture_write(
 
 #[::core::prelude::v1::test]
 fn path_browser_does_not_record_or_retry_a_refused_go_write() {
-    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace_at};
     use futures::{SinkExt, StreamExt};
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::Message;
 
-    with_test_clipboard_workspace(
+    with_test_clipboard_workspace_at(
         module_path!(),
         "path_browser_does_not_record_or_retry_a_refused_go_write",
+        BROWSER_ENDPOINT,
         |workspace, app| {
             let (tx, mut reports) = tokio::sync::mpsc::unbounded_channel();
             let (rt, mut peer, host) = app.update(|cx| {
@@ -158,14 +161,15 @@ fn path_browser_does_not_record_or_retry_a_refused_go_write() {
 
 #[::core::prelude::v1::test]
 fn path_browser_only_records_submitted_input_with_its_kind() {
-    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace_at};
     use futures::SinkExt;
     use std::time::Duration;
     use tokio_tungstenite::tungstenite::Message;
 
-    with_test_clipboard_workspace(
+    with_test_clipboard_workspace_at(
         module_path!(),
         "path_browser_only_records_submitted_input_with_its_kind",
+        BROWSER_ENDPOINT,
         |workspace, app| {
             let (dropped, mut reports) = tokio::sync::mpsc::unbounded_channel();
             let accept = |ws: &mut Workspace, ctrl, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -343,10 +347,11 @@ fn path_browser_refresh_preserves_selection() {
 
 #[::core::prelude::v1::test]
 fn path_browser_refresh_keeps_evicted_selection_empty() {
-    use crate::workspace::tests::{install_test_terminal_peer, with_test_clipboard_workspace};
-    with_test_clipboard_workspace(
+    use crate::workspace::tests::{install_test_terminal_peer, with_test_clipboard_workspace_at};
+    with_test_clipboard_workspace_at(
         module_path!(),
         "path_browser_refresh_keeps_evicted_selection_empty",
+        BROWSER_ENDPOINT,
         |workspace, app| {
             app.update(|cx| {
                 workspace
@@ -388,11 +393,12 @@ fn path_browser_refresh_keeps_evicted_selection_empty() {
 
 #[::core::prelude::v1::test]
 fn path_browser_receipts_from_different_windows_keep_choice_order() {
-    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace_at};
 
-    with_test_clipboard_workspace(
+    with_test_clipboard_workspace_at(
         module_path!(),
         "path_browser_receipts_from_different_windows_keep_choice_order",
+        BROWSER_ENDPOINT,
         |first, app| {
             let (rt, mut first_peer, mut second_peer, host) = app.update(|cx| {
                 let (rt, listener, first_peer, host) = first
@@ -404,7 +410,7 @@ fn path_browser_receipts_from_different_windows_keep_choice_order() {
                         (rt, listener, peer, permission_endpoint(ws.endpoint()).unwrap())
                     })
                     .unwrap();
-                let (second, second_peer) = open_browser_peer(&rt, &listener, cx);
+                let (second, second_peer) = open_browser_peer(&rt, &listener, BROWSER_ENDPOINT, cx);
                 second
                     .update(cx, |ws, window, cx| {
                         assert_eq!(permission_endpoint(ws.endpoint()).as_deref(), Some(host.as_str()));
@@ -438,11 +444,12 @@ fn path_browser_receipts_from_different_windows_keep_choice_order() {
 
 #[::core::prelude::v1::test]
 fn path_browser_receipt_refreshes_the_recorded_and_evicted_hosts() {
-    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace};
+    use crate::workspace::tests::{install_test_terminal_peer_with_report, with_test_clipboard_workspace_at};
 
-    with_test_clipboard_workspace(
+    with_test_clipboard_workspace_at(
         module_path!(),
         "path_browser_receipt_refreshes_the_recorded_and_evicted_hosts",
+        BROWSER_ENDPOINT,
         |sender, app| {
             let (rt, listener, mut peer, host) = app.update(|cx| {
                 sender
@@ -458,13 +465,18 @@ fn path_browser_receipt_refreshes_the_recorded_and_evicted_hosts() {
                 app.update(|cx| {
                     [(true, false), (false, true), (false, false)].map(|(same_host, has_history)| {
                         let other;
-                        let peer_listener = if same_host {
-                            &listener
+                        let (peer_listener, endpoint) = if same_host {
+                            (&listener, BROWSER_ENDPOINT)
                         } else {
                             other = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-                            &other
+                            let endpoint = if has_history {
+                                "http://evicted.example.invalid"
+                            } else {
+                                "http://other.example.invalid"
+                            };
+                            (&other, endpoint)
                         };
-                        let (handle, peer) = open_browser_peer(&rt, peer_listener, cx);
+                        let (handle, peer) = open_browser_peer(&rt, peer_listener, endpoint, cx);
                         let host = handle
                             .update(cx, |ws, window, cx| {
                                 let host = permission_endpoint(ws.endpoint()).unwrap();
@@ -521,14 +533,16 @@ fn path_browser_receipt_refreshes_the_recorded_and_evicted_hosts() {
 #[::core::prelude::v1::test]
 fn path_browser_refuses_old_replies_and_commits_after_reconnect() {
     use crate::workspace::tests::{
-        accept_test_peer, accept_test_terminal_generation, install_test_terminal_peer_with_report, with_test_workspace,
+        accept_test_peer, accept_test_terminal_generation, install_test_terminal_peer_with_report,
+        with_test_workspace_at,
     };
     use futures::StreamExt;
     use std::time::Duration;
 
-    with_test_workspace(
+    with_test_workspace_at(
         module_path!(),
         "path_browser_refuses_old_replies_and_commits_after_reconnect",
+        BROWSER_ENDPOINT,
         |workspace, cx| {
             let (rt, listener, mut peer, ctl, identity, generation, home) = workspace
                 .update(cx, |ws, window, cx| {

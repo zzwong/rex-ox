@@ -124,11 +124,8 @@ impl Workspace {
             let Some(gate) = self.attachments.clone() else { return };
             let (session, tx) = (self.shown_id().to_owned(), self.msg_tx.clone());
             self.rt.spawn(async move {
-                let view = match gate.begin(connection).await {
-                    Ok(mut attach) => attach.confirm_shown(&session).await,
-                    Err(_) => None,
-                };
-                let _ = tx.send(Msg::ThemeAttachmentChecked { connection, session, view });
+                let check = gate.confirm_shown(connection, session).await;
+                let _ = tx.send(Msg::ThemeAttachmentChecked(check));
             });
             return;
         }

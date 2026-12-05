@@ -1935,17 +1935,17 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn migration_split_supersedes_navigation_before_the_peer_answers() {
-        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace_at};
         use futures::StreamExt;
-        with_test_workspace(
+        let endpoint = std::env::temp_dir().join("onboarding-fixture.sock");
+        with_test_workspace_at(
             module_path!(),
             "migration_split_supersedes_navigation_before_the_peer_answers",
+            endpoint.to_str().unwrap(),
             |handle, app| {
                 handle
                     .update(app, |ws, _, cx| {
                         let (rt, mut peer) = install_test_terminal_peer(ws);
-                        ws.local_server = std::env::temp_dir().join("onboarding-fixture.sock").display().to_string();
-                        crate::workspace::tests::point_test_root_at(ws, ws.local_server.clone());
                         ws.onboarding_agents = Some(crate::agents::parse_status_json(
                             r#"{"harnesses":[{"id":"pi","detected":true,"items":[]}]}"#,
                         ));

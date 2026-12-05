@@ -513,7 +513,7 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
     use crate::{
         attachments::Attachments,
         workspace::tests::{
-            connect_test_peer, install_test_terminal_control, install_test_terminal_peer, test_workspace_root,
+            connect_test_peer, install_test_terminal_control, install_test_terminal_peer, test_workspace_root_at,
             with_test_workspace,
         },
     };
@@ -561,9 +561,17 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
                 })
                 .unwrap();
 
-            let handle = template.read(app).unwrap().rt.clone();
+            let template = template.read(app).unwrap();
+            let handle = template.rt.clone();
+            let local = template.local_server.clone();
             let remote = app
-                .open_window(Default::default(), |window, cx| cx.new(|cx| test_workspace_root(&handle, window, cx)))
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let mut ws = test_workspace_root_at(&handle, "http://remote.example.invalid", window, cx);
+                        ws.local_server = local;
+                        ws
+                    })
+                })
                 .unwrap();
             remote
                 .update(app, |ws, _, _| {
@@ -585,7 +593,7 @@ fn transfer_availability_reads_the_shown_connection_session_and_pane() {
 fn a_transfer_binding_refuses_another_host_connection_session_or_pane() {
     use crate::workspace::tests::{
         accept_test_peer, focused_pane_view, install_test_switch, install_test_terminal_peer,
-        install_test_terminal_peer_with_report, test_workspace_root, with_test_workspace,
+        install_test_terminal_peer_with_report, test_workspace_root_at, with_test_workspace,
     };
     use tokio::time::timeout;
 
@@ -605,7 +613,9 @@ fn a_transfer_binding_refuses_another_host_connection_session_or_pane() {
 
             // A root for another host can repeat the connection number, client ID, session and pane.
             let other = app
-                .open_window(Default::default(), |window, cx| cx.new(|cx| test_workspace_root(&handle, window, cx)))
+                .open_window(Default::default(), |window, cx| {
+                    cx.new(|cx| test_workspace_root_at(&handle, "http://other.example.invalid", window, cx))
+                })
                 .unwrap();
             other
                 .update(app, |ws, _, cx| {

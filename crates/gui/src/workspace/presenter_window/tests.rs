@@ -2,7 +2,7 @@ use super::*;
 use crate::workspace::{
     Attachment, Command, Ordered, ordered_queue,
     tests::{
-        bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
+        accept_test_terminal_generation, bootstrap_test_display, bootstrap_test_terminal_peer, destroy_test_shown,
         drag_resize::{reply, request, request_method},
         install_test_switch, install_test_terminal_peer_with_short_reply_deadline, reconnect_test_peer,
         show_test_snapshot, test_control_peer, with_test_clipboard_workspace, with_test_workspace,
@@ -416,7 +416,8 @@ fn close_after_cut(resumed: bool, test: &str) {
                 let (tx, mut jobs) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
                 ws.on_event(rex_core::control::Event::Back { connection, resumed }, window, cx);
-                ws.displayed.confirm_direct(connection);
+                assert_eq!(ws.accepted_epoch(), connection);
+                accept_test_terminal_generation(ws, true);
                 assert!(ws.apply_view(view("fixture", 2, &["one", "two"])));
                 assert_eq!(ws.presented_tab("one"), resumed.then_some(token));
                 if resumed {
@@ -1021,8 +1022,10 @@ fn presenter_resume_pane(matching: bool, test: &str) {
         let mut peer = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
         owner
             .update(cx, |ws, window, cx| {
-                ws.on_event(rex_core::control::Event::Back { connection: ctl.connection(), resumed: true }, window, cx);
-                ws.displayed.confirm_direct(ctl.connection());
+                let connection = ctl.connection();
+                ws.on_event(rex_core::control::Event::Back { connection, resumed: true }, window, cx);
+                assert_eq!(ws.accepted_epoch(), connection);
+                accept_test_terminal_generation(ws, true);
                 chosen["revision"] = json!(3);
                 if !matching {
                     chosen["windows"][0]["focused_block_id"] = json!("presented-pane");
@@ -1958,7 +1961,7 @@ fn accepted_fresh_client_retires_all_windows() {
         assert!(windows.iter().all(|handle| handle.read(cx).is_err()));
         owner
             .update(cx, |ws, _, _| {
-                ws.displayed.confirm_direct(ctl.connection());
+                accept_test_terminal_generation(ws, true);
                 assert!(ws.apply_view(view("fixture", 3, &["two"])));
                 assert!(ws.post_restore.is_none(), "a fresh client's admitted view must release the old input fence");
                 assert_eq!(ws.tab_to_show_in_window(None), Ok("two"));

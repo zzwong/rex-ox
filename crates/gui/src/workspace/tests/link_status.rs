@@ -348,6 +348,14 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
             let holds = [Hold::PausedAtOpen, Hold::DisconnectedAtOpen, Hold::PausedLive, Hold::DisconnectedLive];
             for (index, hold) in holds.into_iter().enumerate() {
                 let held = sockets.path().join(format!("server-{index}.sock")).to_str().unwrap().to_owned();
+                let live = matches!(hold, Hold::PausedLive | Hold::DisconnectedLive).then(|| {
+                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                    let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+                    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                    let (ctl, _, peer) = rt.block_on(connect_test_peer(&listener));
+                    (rt, ctl, peer, endpoint)
+                });
+                let endpoint = live.as_ref().map_or(held.as_str(), |(_, _, _, endpoint)| endpoint);
                 std::fs::write(
                 &path,
                 json!({"remote_hosts": [{"id": "held", "name": "Held Host", "address": held, "paused": index == 0}]})
@@ -357,7 +365,7 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                 let workspace = app
                     .open_window(WindowOptions::default(), |window, cx| {
                         cx.new(|cx| {
-                            let mut ws = test_workspace_root_at(&rt, &held, window, cx);
+                            let mut ws = test_workspace_root_at(&rt, endpoint, window, cx);
                             ws.settings = Settings::load();
                             ws.settings_base = ws.settings.clone();
                             ws
@@ -376,8 +384,9 @@ fn reopening_a_held_host_claims_connecting_on_the_same_endpoint() {
                             (None, held.clone())
                         }
                         Hold::PausedLive | Hold::DisconnectedLive => {
-                            let peer = install_test_terminal_peer(ws);
-                            let endpoint = ws.endpoint().to_owned();
+                            let (rt, ctl, peer, endpoint) = live.unwrap();
+                            install_test_terminal_control(ws, ctl, rt.handle().clone(), |why| panic!("{why}"));
+                            let peer = (rt, peer);
                             // Pausing a window that isn't on This Computer would also preflight a fallback.
                             ws.local_server = endpoint.clone();
                             if matches!(hold, Hold::PausedLive) {

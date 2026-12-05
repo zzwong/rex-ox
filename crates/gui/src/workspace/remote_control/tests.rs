@@ -1,7 +1,7 @@
 use super::*;
 use crate::workspace::tests::{
-    TestPeer, accept_test_peer, connect_test_peer, focused_pane_view, open_test_workspace, test_control_peer,
-    with_test_clipboard_workspace,
+    TestPeer, accept_test_peer, connect_test_peer, focused_pane_view, open_test_workspace_at, test_control_peer,
+    with_test_clipboard_workspace_at,
 };
 use futures::{SinkExt, StreamExt};
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ fn two_panes() -> Value {
 
 fn attach(ws: &mut Workspace, rt: &Handle, ctl: Control, settings: &Settings, address: &str) {
     ws.local_server = LOCAL.into();
-    crate::workspace::tests::point_test_root_at(ws, address);
+    assert_eq!(ws.endpoint(), address);
     ws.settings = settings.clone();
     ws.remote_control = State::new(settings, LOCAL, address);
     ws.rt = rt.clone();
@@ -146,18 +146,26 @@ fn grant_fixture() -> (PathBuf, Settings, HostIdentity) {
     (path, settings, remote)
 }
 
+fn with_remote_workspace_at(
+    name: &str,
+    endpoint: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp),
+) {
+    with_test_clipboard_workspace_at(module_path!(), name, endpoint, test);
+}
+
 #[::core::prelude::v1::test]
 fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actions() {
-    with_test_clipboard_workspace(
-        module_path!(),
+    with_remote_workspace_at(
         "two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actions",
+        LOCAL,
         |first, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let (local, _events_a, mut a) = rt.block_on(test_control_peer());
             let (build, _events_b, mut b) = rt.block_on(test_control_peer());
             let (_path, settings, _) = grant_fixture();
             let second = app.update(|cx| {
-                let second = open_test_workspace(rt.handle(), cx);
+                let second = open_test_workspace_at(rt.handle(), BUILD, cx);
                 first.update(cx, |ws, _, _| attach(ws, rt.handle(), local, &settings, LOCAL)).unwrap();
                 second.update(cx, |ws, _, _| attach(ws, rt.handle(), build, &settings, BUILD)).unwrap();
                 second
@@ -225,9 +233,9 @@ fn two_windows_route_same_host_mutations_and_refuse_cross_host_and_invalid_actio
 
 #[::core::prelude::v1::test]
 fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
-    with_test_clipboard_workspace(
-        module_path!(),
+    with_remote_workspace_at(
         "presenter_refuses_relative_requests_and_runs_an_addressed_request_once",
+        LOCAL,
         |owner, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
@@ -352,9 +360,9 @@ fn presenter_refuses_relative_requests_and_runs_an_addressed_request_once() {
 
 #[::core::prelude::v1::test]
 fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_replacement() {
-    with_test_clipboard_workspace(
-        module_path!(),
+    with_remote_workspace_at(
         "queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_replacement",
+        BUILD,
         |first, app| {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let (original, _events_a, mut a) = rt.block_on(test_control_peer());
@@ -362,7 +370,7 @@ fn queued_requests_are_refused_on_the_original_socket_after_focus_revocation_or_
             let (replacement, _events_c, mut c) = rt.block_on(test_control_peer());
             let (path, settings, remote) = grant_fixture();
             let second = app.update(|cx| {
-                let second = open_test_workspace(rt.handle(), cx);
+                let second = open_test_workspace_at(rt.handle(), BUILD, cx);
                 first.update(cx, |ws, _, _| attach(ws, rt.handle(), original, &settings, BUILD)).unwrap();
                 second.update(cx, |ws, _, _| attach(ws, rt.handle(), other, &settings, BUILD)).unwrap();
                 second
@@ -436,11 +444,19 @@ fn workspace_peer(
     name: &str,
     test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp, &Runtime, &mut TestPeer, Settings),
 ) {
-    with_test_clipboard_workspace(module_path!(), name, |window, app| {
+    workspace_peer_at(name, LOCAL, test);
+}
+
+fn workspace_peer_at(
+    name: &str,
+    endpoint: &str,
+    test: impl FnOnce(WindowHandle<Workspace>, &mut gpui_kit::TestApp, &Runtime, &mut TestPeer, Settings),
+) {
+    with_remote_workspace_at(name, endpoint, |window, app| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
         let (_, settings, _) = grant_fixture();
-        app.update(|cx| window.update(cx, |ws, _, _| attach(ws, rt.handle(), ctl, &settings, LOCAL)).unwrap());
+        app.update(|cx| window.update(cx, |ws, _, _| attach(ws, rt.handle(), ctl, &settings, endpoint)).unwrap());
         test(window, app, &rt, &mut peer, settings);
     });
 }
@@ -544,7 +560,7 @@ fn a_tab_lookup_cannot_apply_after_navigating_away_and_back() {
 #[::core::prelude::v1::test]
 fn ambiguous_ssh_picker_row_is_refused() {
     const UPPER: &str = "ssh://BUILD/lab/local.sock";
-    workspace_peer("ambiguous_ssh_picker_row_is_refused", |window, app, _, _, _| {
+    workspace_peer_at("ambiguous_ssh_picker_row_is_refused", BUILD, |window, app, _, _, _| {
         let path = Settings::settings_path().unwrap();
         let root = json!({"remote_control": true, "remote_hosts": [
             {"id": "upper", "name": "Upper", "address": UPPER},
@@ -559,7 +575,6 @@ fn ambiguous_ssh_picker_row_is_refused() {
         app.update(|cx| {
             window
                 .update(cx, |ws, _, _| {
-                    crate::workspace::tests::point_test_root_at(ws, BUILD);
                     ws.settings = settings.clone();
                     ws.remote_control = State::new(&settings, LOCAL, BUILD);
                     let settings = ws.perform_permissions(ws.accepted_epoch()).unwrap();

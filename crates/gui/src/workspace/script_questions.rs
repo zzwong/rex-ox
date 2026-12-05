@@ -545,10 +545,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::App;
     use serde_json::json;
 
     use super::*;
-    use crate::workspace::tests::with_test_workspace;
+    use crate::workspace::tests::{test_workspace_root_at, with_test_workspace, with_test_workspace_at};
 
     #[::core::prelude::v1::test]
     fn reply_prepared_before_reconnect_is_not_written_on_the_new_socket() {
@@ -675,24 +676,34 @@ mod tests {
                         (bind(&socket), bind(&plain))
                     };
                     let (ctl, mut first_peer) = unix_fixture(&rt, &suffixed);
+                    let attach = |ws: &mut Workspace, ctl: rex_core::control::Control| {
+                        let connection = ctl.connection();
+                        crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
+                    };
+                    let ask = |ws: &mut Workspace, id, window: &Window, cx: &mut Context<Workspace>| {
+                        let payload = json!({"call_id": id, "prompt": {"kind": "input", "title": "Fixture"}});
+                        ws.prompt_requested(ws.accepted_epoch(), &payload, Instant::now(), window, cx);
+                    };
+                    let replace = |address: &std::path::Path, cx: &mut App| {
+                        workspace
+                            .update(cx, |ws, window, cx| {
+                                let local = ws.local_server.clone();
+                                window.replace_root(cx, |window, cx| {
+                                    let mut ws =
+                                        test_workspace_root_at(rt.handle(), address.to_str().unwrap(), window, cx);
+                                    ws.local_server = local;
+                                    ws.settings = Settings::load_from_path(&file);
+                                    ws.started_via_cli_server = true;
+                                    crate::workspace::tests::mark_test_attached(&mut ws);
+                                    ws
+                                });
+                            })
+                            .unwrap();
+                    };
+                    replace(&socket, cx);
                     workspace
                         .update(cx, |ws, window, cx| {
-                            ws.settings = Settings::load_from_path(&file);
-                            ws.started_via_cli_server = true;
-                            crate::workspace::tests::mark_test_attached(ws);
-                            ws.rt = rt.handle().clone();
-                            let attach =
-                                |ws: &mut Workspace, address: &std::path::Path, ctl: rex_core::control::Control| {
-                                    crate::workspace::tests::point_test_root_at(ws, address.to_str().unwrap());
-                                    let connection = ctl.connection();
-                                    crate::workspace::tests::bootstrap_test_control(ws, ctl, connection);
-                                };
-                            let ask = |ws: &mut Workspace, id, window: &Window, cx: &mut Context<Workspace>| {
-                                let payload = json!({"call_id": id, "prompt": {"kind": "input", "title": "Fixture"}});
-                                ws.prompt_requested(ws.accepted_epoch(), &payload, Instant::now(), window, cx);
-                            };
-
-                            attach(ws, &socket, ctl);
+                            attach(ws, ctl);
                             let row = ordered_hosts(&ws.local_server, ws.endpoint(), &ws.settings.remote_hosts)
                                 .into_iter()
                                 .find(|row| row.is_current)
@@ -719,18 +730,24 @@ mod tests {
                             );
                             ws.close_palette(window, cx);
                             expect_reply(&rt, &mut first_peer, prompt::reply("later", &Answer::Cancelled));
-
-                            for (id, address, listener) in
-                                [("new-attachment", &socket, &suffixed), ("unsuffixed", &plain, &unsuffixed)]
-                            {
-                                let (ctl, mut peer) = unix_fixture(&rt, listener);
-                                attach(ws, address, ctl);
+                        })
+                        .unwrap();
+                    for (id, address, listener) in
+                        [("new-attachment", &socket, &suffixed), ("unsuffixed", &plain, &unsuffixed)]
+                    {
+                        let (ctl, mut peer) = unix_fixture(&rt, listener);
+                        if address != &socket {
+                            replace(address, cx);
+                        }
+                        workspace
+                            .update(cx, |ws, window, cx| {
+                                attach(ws, ctl);
                                 ask(ws, id, window, cx);
                                 expect_reply(&rt, &mut peer, prompt::decline(id, REFUSED));
                                 assert!(ws.script_questions.queue.is_empty());
-                            }
-                        })
-                        .unwrap();
+                            })
+                            .unwrap();
+                    }
                     assert_eq!(std::fs::read(&file).unwrap(), before);
                 }
             },
@@ -739,46 +756,49 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn a_presenter_does_not_take_a_second_script_question() {
-        with_test_workspace(module_path!(), "a_presenter_does_not_take_a_second_script_question", |owner, cx| {
-            use futures::StreamExt;
-            let path = write_hosts(json!([]));
-            std::fs::write(
-                &path,
-                json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string(),
-            )
-            .unwrap();
-            let (rt, mut peer, presenter) = owner
-                .update(cx, |ws, _, cx| {
-                    use crate::workspace::tests::{bootstrap_test_terminal_peer, point_test_root_at};
-                    let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
-                    point_test_root_at(ws, "/lab/question.sock");
-                    ws.local_server = "/lab/question.sock".into();
-                    (rt, peer, ws.open_test_presenter("w1", cx))
-                })
+        with_test_workspace_at(
+            module_path!(),
+            "a_presenter_does_not_take_a_second_script_question",
+            "/lab/question.sock",
+            |owner, cx| {
+                use futures::StreamExt;
+                let path = write_hosts(json!([]));
+                std::fs::write(
+                    &path,
+                    json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string(),
+                )
                 .unwrap();
-            presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
-            owner
-                .update(cx, |ws, window, cx| {
-                    let request = json!({"call_id":"question", "prompt":{"kind":"input", "title":"Lab question"}});
-                    for _ in 0..2 {
-                        ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
-                    }
-                    assert_eq!(ws.script_questions.queue.waiting.len(), 1);
-                    assert!(ws.open_waiting_question(window, cx));
-                    ws.answer_prompt(&Answer::Cancelled);
-                    ws.answer_prompt(&Answer::Cancelled);
-                })
-                .unwrap();
-            let frame = rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap()
-            });
-            let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-            assert_eq!(wire["method"], "client.reply");
-            assert_eq!(wire["payload"], prompt::reply("question", &Answer::Cancelled));
-            assert!(
-                rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await }).is_err()
-            );
-        });
+                let (rt, mut peer, presenter) = owner
+                    .update(cx, |ws, _, cx| {
+                        use crate::workspace::tests::bootstrap_test_terminal_peer;
+                        let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
+                        (rt, peer, ws.open_test_presenter("w1", cx))
+                    })
+                    .unwrap();
+                presenter.update(cx, |_, window, _| window.activate_window()).unwrap();
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let request = json!({"call_id":"question", "prompt":{"kind":"input", "title":"Lab question"}});
+                        for _ in 0..2 {
+                            ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+                        }
+                        assert_eq!(ws.script_questions.queue.waiting.len(), 1);
+                        assert!(ws.open_waiting_question(window, cx));
+                        ws.answer_prompt(&Answer::Cancelled);
+                        ws.answer_prompt(&Answer::Cancelled);
+                    })
+                    .unwrap();
+                let frame = rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap()
+                });
+                let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                assert_eq!(wire["method"], "client.reply");
+                assert_eq!(wire["payload"], prompt::reply("question", &Answer::Cancelled));
+                assert!(
+                    rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await }).is_err()
+                );
+            },
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -795,21 +815,30 @@ mod tests {
                     {"id": "alias-a", "name": "A", "address": "/lab/fixture.sock#marker"},
                     {"id": "alias-b", "name": "B", "address": "unix:///lab/fixture.sock#marker"},
                 ]));
+                let (rt, local) = workspace.update(cx, |ws, _, _| (ws.rt.clone(), ws.local_server.clone())).unwrap();
+                for (address, name) in [
+                    (local.as_str(), "This Computer"),
+                    ("wss://BUILD.TEST:443/", "Build"),
+                    ("other.test", "Build (2)"),
+                    ("plain.test", "plain.test"),
+                    ("/lab/paused.sock#marker", "/lab/paused.sock"),
+                    ("/lab/fixture.sock#marker", "/lab/fixture.sock (2)"),
+                ] {
+                    workspace
+                        .update(cx, |_, window, cx| {
+                            window.replace_root(cx, |window, cx| {
+                                let mut ws = test_workspace_root_at(&rt, address, window, cx);
+                                ws.local_server = local.clone();
+                                ws.settings = Settings::load_from_path(&file);
+                                ws.started_via_cli_server = true;
+                                ws
+                            });
+                        })
+                        .unwrap();
+                    workspace.update(cx, |ws, _, _| assert_eq!(ws.question_host_name(), name)).unwrap();
+                }
                 workspace
                     .update(cx, |ws, _, _| {
-                        ws.settings = Settings::load_from_path(&file);
-                        ws.started_via_cli_server = true;
-                        for (address, name) in [
-                            (ws.local_server.clone(), "This Computer"),
-                            ("wss://BUILD.TEST:443/".into(), "Build"),
-                            ("other.test".into(), "Build (2)"),
-                            ("plain.test".into(), "plain.test"),
-                            ("/lab/paused.sock#marker".into(), "/lab/paused.sock"),
-                            ("/lab/fixture.sock#marker".into(), "/lab/fixture.sock (2)"),
-                        ] {
-                            crate::workspace::tests::point_test_root_at(ws, address);
-                            assert_eq!(ws.question_host_name(), name);
-                        }
                         let source = ws.question_attachment();
                         assert_eq!(ws.question_permission(&source), (false, None));
                     })

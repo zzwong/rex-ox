@@ -1,4 +1,11 @@
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
 use serde_json::json;
+use tokio::io::AsyncWriteExt as _;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::attachments::Attachments;
 
 use super::*;
 
@@ -60,17 +67,22 @@ fn back_rebinds_progress_and_only_fresh_resets_admission() {
     let old = view(Some("shown"), 7);
     assert!(install(&mut display, old.clone(), &SidebarState::default()));
     display.announce("shown", 8);
+    let mut control = ControlState::opening("/lab/display.sock".into());
+    let _ = control.begin_bootstrap(1);
     for continuous in [true, false] {
         let previous = display.view_progress();
-        display.on_accepted_back(continuous);
-        if !continuous {
-            display.reset_fresh_client_admission();
-        }
+        let fresh = display.begin_back(control.replay_test_back(continuous));
         let current = display.view_progress();
         let floor = if continuous { 7 } else { 0 };
         assert!(!previous.same_channel(&current));
         assert!(previous.has_changed().is_err());
         assert_eq!(*current.borrow(), floor);
+        assert_eq!(display.view_floor(), 7, "the floor stays through the old UI cleanup");
+        assert!(display.announcements().newer_than("shown", 7));
+        assert_eq!(fresh.is_none(), continuous);
+        if let Some(fresh) = fresh {
+            display.finish_fresh_back(fresh);
+        }
         assert_eq!(display.view_floor(), floor);
         assert_eq!(display.last_direct_epoch(), 1);
         assert_eq!(display.shown_id(), "shown");
@@ -88,15 +100,17 @@ fn same_id_switch_keeps_progress_and_cross_id_switch_rebinds_it() {
     let old = view(Some("shown"), 4);
     assert!(install(&mut display, old.clone(), &sidebar));
     for (destination, direct, same_channel, seed) in [("shown", 2, true, 4), ("destination", 3, false, 0)] {
+        let previous_floor = display.view_floor();
         let progress = display.view_progress();
         let landing = display.begin_switch(destination.into(), direct).unwrap();
         let switch = display.show_switch(landing);
         assert_eq!(display.shown_id(), destination);
         assert_eq!(display.last_direct_epoch(), direct - 1);
-        display.confirm_switch(switch, direct);
-        display.reset_switch_admission();
-        assert!(!install(&mut display, view(Some("wrong"), 9), &sidebar));
+        let confirmed = display.confirm_switch(switch, direct);
         assert_eq!(display.last_direct_epoch(), direct);
+        assert_eq!(display.view_floor(), previous_floor, "confirming the attachment does not reset admission yet");
+        display.finish_switch(confirmed);
+        assert!(!install(&mut display, view(Some("wrong"), 9), &sidebar));
         assert_eq!(display.view_floor(), 0);
         assert_eq!(display.snapshot().raw(), &old);
         assert_eq!(progress.same_channel(&display.view_progress()), same_channel);
@@ -104,6 +118,86 @@ fn same_id_switch_keeps_progress_and_cross_id_switch_rebinds_it() {
     }
     assert!(install(&mut display, view(Some("destination"), 1), &sidebar));
     assert_eq!(*display.view_progress().borrow(), 1);
+}
+
+#[test]
+fn theme_confirmation_requires_a_current_check_for_the_live_shown_attachment() {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (ctl, mut events, mut peer) = rt.block_on(crate::workspace::tests::test_control_peer());
+    let connection = ctl.connection();
+    let mut control = ControlState::opening("/lab/display.sock".into());
+    let bootstrap = control.begin_bootstrap(connection);
+    control.install(bootstrap, ctl.clone());
+    let sidebar = SidebarState::default();
+    for (epoch, session, destroyed, checking, retry, reply, live, send, confirmed) in [
+        (connection + 1, "shown", false, true, false, false, true, false, false),
+        (connection, "other", false, true, false, true, true, false, false),
+        (connection, "shown", true, true, false, true, true, false, false),
+        (connection, "shown", false, false, false, true, true, false, false),
+        (connection, "shown", false, true, false, false, true, false, false),
+        (connection, "shown", false, true, true, false, true, true, false),
+        (connection, "shown", false, true, false, true, true, true, true),
+        (connection, "shown", false, true, true, true, false, false, false),
+    ] {
+        let gate = Attachments::new(ctl.clone(), connection, if reply { session } else { "elsewhere" }.into());
+        let check = rt.block_on(async {
+            let answer = async {
+                if !reply {
+                    return;
+                }
+                let request = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                let request: Value = serde_json::from_str(&request).unwrap();
+                assert_eq!(request["method"], "session.view");
+                assert_eq!(request["payload"]["session_id"], session);
+                let response =
+                    json!({"type":"response", "id":request["id"], "seq":2, "payload":view(Some(session), 3)});
+                peer.send(Message::text(response.to_string())).await.unwrap();
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(gate.confirm_shown(epoch, session.into()), answer).0
+            })
+            .await
+            .unwrap()
+        });
+        assert_eq!(check.succeeded(), reply);
+        if !live {
+            // The GUI has yet to handle Lost, but this queued result already belongs to a down socket.
+            rt.block_on(async {
+                peer.get_mut().shutdown().await.unwrap();
+                let lost = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap();
+                assert!(matches!(lost, Some(rex_core::control::Event::Lost(_))));
+            });
+            assert_eq!(control.accepted_epoch(), epoch);
+            assert!(!ctl.is_up());
+        }
+        let mut display = Displayed::default();
+        let landing = display.begin_bootstrap("shown".into(), 0);
+        display.finish_bootstrap(landing, || {});
+        assert!(install(&mut display, view(Some("shown"), 4), &sidebar));
+        if destroyed {
+            assert!(display.mark_destroyed("shown"));
+        }
+        let mut delivery =
+            if checking { ThemeDelivery::Checking { requested_again: retry } } else { ThemeDelivery::Suspended };
+        let accepted = display.confirm_theme_check(&control, &mut delivery, check);
+        assert_eq!(accepted.is_some(), send);
+        assert_eq!(display.last_direct_epoch(), if confirmed { connection } else { 0 });
+        assert_eq!(display.was_destroyed(), destroyed);
+        match (checking, live && epoch == connection && session == "shown" && !destroyed, confirmed) {
+            (false, _, _) => assert!(matches!(delivery, ThemeDelivery::Suspended)),
+            (true, false, _) => {
+                assert!(matches!(delivery, ThemeDelivery::Checking { requested_again } if requested_again == retry))
+            }
+            (true, true, false) => assert!(matches!(delivery, ThemeDelivery::Unanswered)),
+            (true, true, true) => {
+                assert!(matches!(delivery, ThemeDelivery::Attached(_)));
+                let stale = accepted.unwrap().into_view().unwrap();
+                assert!(!install(&mut display, stale, &sidebar));
+                assert_eq!(display.last_direct_epoch(), connection);
+            }
+        }
+        assert_eq!(display.snapshot().revision(), 4);
+    }
 }
 
 #[test]
@@ -120,7 +214,9 @@ fn recovery_proof_and_view_admission_have_independent_outcomes() {
         let bootstrap = display.begin_bootstrap("shown".into(), 1);
         display.finish_bootstrap(bootstrap, || {});
         assert!(install(&mut display, view(Some("shown"), 4), &sidebar));
-        display.on_accepted_back(true);
+        let mut control = ControlState::opening("/lab/display.sock".into());
+        let _ = control.begin_bootstrap(1);
+        assert!(display.begin_back(control.replay_test_back(true)).is_none());
         assert_eq!(
             display.recover_current(2, false, lease, read.is_some()),
             Ok(if lease == ShownLease::Confirmed { RecoveredDisplay::Attached } else { RecoveredDisplay::Unconfirmed }),
@@ -174,7 +270,8 @@ fn a_probe_can_finish_but_not_destroy_the_session_landed_after_it_started() {
     assert_eq!(display.begin_missing_probe(&missing, false).as_deref(), Some("shown"));
     let landing = display.begin_switch("next".into(), 1).unwrap();
     let switch = display.show_switch(landing);
-    display.confirm_switch(switch, 1);
+    let confirmed = display.confirm_switch(switch, 1);
+    display.finish_switch(confirmed);
     assert_eq!(display.resolve_missing_probe("shown", true, true, false), None);
     assert!(!display.was_destroyed());
     assert_eq!(display.shown_id(), "next");
@@ -236,7 +333,8 @@ fn only_a_new_attach_can_recover_after_a_second_destroy() {
     display.begin_same_id_attach("shown", 3);
     let landing = display.begin_switch("shown".into(), 3).unwrap();
     let shown = display.show_switch(landing);
-    display.confirm_switch(shown, 3);
+    let confirmed = display.confirm_switch(shown, 3);
+    display.finish_switch(confirmed);
     assert!(!display.blocks_tab_pick());
     assert_eq!(display.last_direct_epoch(), 3);
 }

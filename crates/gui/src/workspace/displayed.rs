@@ -1,5 +1,7 @@
 //! What the window shows and the last direct evidence for that attachment.
 //! Neither the picture nor its admission floor grants a lease or selects a destination.
+//! Back and switch landings carry proof between their steps so the root can order its effects
+//! without resetting view admission on its own.
 
 use rex_core::{
     session,
@@ -8,7 +10,14 @@ use rex_core::{
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{attachments::ShownLease, sidebar::SidebarState};
+use super::{
+    appearance::ThemeDelivery,
+    control_state::{AcceptedBack, ControlState},
+};
+use crate::{
+    attachments::{ShownCheck, ShownLease},
+    sidebar::SidebarState,
+};
 
 pub(super) struct Displayed {
     session_id: String,
@@ -59,6 +68,14 @@ impl SwitchDisplay {
 /// The outgoing sidebar refresh sees the new ID before direct evidence is published.
 #[must_use]
 pub(super) struct ShownSwitch(());
+
+/// The first incoming view needs a fresh floor, after the outgoing UI has been retired.
+#[must_use]
+pub(super) struct ConfirmedSwitch(());
+
+/// The progress watch is rebound before fresh-client UI cleanup resets admission.
+#[must_use]
+pub(super) struct FreshDisplayBack(());
 
 /// Admission and installation happen on the same GUI turn, with effects on either side.
 pub(super) struct AdmittedView(Value);
@@ -137,18 +154,37 @@ impl Displayed {
         self.revision = 0;
     }
 
-    pub(super) fn on_accepted_back(&mut self, continuous: bool) {
+    pub(super) fn begin_back(&mut self, back: AcceptedBack) -> Option<FreshDisplayBack> {
+        let continuous = back.continuous();
         self.paste_view = watch::Sender::new(if continuous { self.revision } else { 0 });
+        (!continuous).then_some(FreshDisplayBack(()))
     }
 
-    pub(super) fn reset_fresh_client_admission(&mut self) {
+    pub(super) fn finish_fresh_back(&mut self, _: FreshDisplayBack) {
         self.revision = 0;
         self.view_revisions = Announced::default();
     }
 
-    /// Record direct evidence already matched to the shown session and current control.
-    pub(super) fn confirm_direct(&mut self, connection: u64) {
-        self.attachment_connection = connection;
+    /// A successful direct check confirms the attachment even if view admission later rejects
+    /// its snapshot. A returned check calls for another theme send, even if unanswered.
+    pub(super) fn confirm_theme_check(
+        &mut self,
+        control: &ControlState,
+        delivery: &mut ThemeDelivery,
+        check: ShownCheck,
+    ) -> Option<ShownCheck> {
+        let (connection, session) = check.target();
+        if !control.is_current(connection)
+            || self.shown_id() != session
+            || self.destroyed
+            || !delivery.checked(check.succeeded())
+        {
+            return None;
+        }
+        if check.succeeded() {
+            self.attachment_connection = connection;
+        }
+        Some(check)
     }
 
     pub(super) fn announce(&mut self, session: &str, revision: u64) {
@@ -268,11 +304,11 @@ impl Displayed {
             self.destroyed = false;
             self.restore = RestoreAttach::Idle;
             self.probing = None;
-            self.confirm_direct(connection);
+            self.attachment_connection = connection;
             return Ok(RecoveredDisplay::Restored);
         }
         if attached {
-            self.confirm_direct(connection);
+            self.attachment_connection = connection;
             Ok(RecoveredDisplay::Attached)
         } else {
             Ok(RecoveredDisplay::Unconfirmed)
@@ -301,11 +337,12 @@ impl Displayed {
         ShownSwitch(())
     }
 
-    pub(super) fn confirm_switch(&mut self, _: ShownSwitch, connection: u64) {
+    pub(super) fn confirm_switch(&mut self, _: ShownSwitch, connection: u64) -> ConfirmedSwitch {
         self.attachment_connection = connection;
+        ConfirmedSwitch(())
     }
 
-    pub(super) fn reset_switch_admission(&mut self) {
+    pub(super) fn finish_switch(&mut self, _: ConfirmedSwitch) {
         self.revision = 0;
     }
 

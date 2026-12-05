@@ -21,7 +21,7 @@ use crate::{
         Command, ordered_queue,
         tests::{
             TestPeer, install_test_terminal_peer, show_test_snapshot, with_test_clipboard_workspace,
-            with_test_clipboard_workspace_configured, with_test_workspace,
+            with_test_clipboard_workspace_configured_at, with_test_workspace,
         },
         tiled_drag::protocol::MethodCache,
     },
@@ -254,18 +254,15 @@ fn commands_in_a_presenter_and_pointer_events_after_retirement_do_not_reach_main
 fn unpresented_suspended_and_retired_panes_do_not_forward_loopback_links() {
     use crate::links::OPEN_LOG_ENV;
 
-    with_test_clipboard_workspace_configured(
+    with_test_clipboard_workspace_configured_at(
         module_path!(),
         "unpresented_suspended_and_retired_panes_do_not_forward_loopback_links",
+        "https://fixture.invalid",
         |child, home| {
             child.env(OPEN_LOG_ENV, home.join("open.log"));
         },
         |main, app| {
-            let mut stages = app.update(|cx| {
-                main.update(cx, |ws, _, _| crate::workspace::tests::point_test_root_at(ws, "https://fixture.invalid"))
-                    .unwrap();
-                Stages::new(main, Scope::Tab("main".into()), cx)
-            });
+            let mut stages = app.update(|cx| Stages::new(main, Scope::Tab("main".into()), cx));
             app.update(|cx| {
                 let at = stages.ws.update(cx, |ws, _| {
                     for block in ["right", "other-pane"] {

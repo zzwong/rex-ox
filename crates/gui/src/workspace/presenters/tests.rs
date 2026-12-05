@@ -340,7 +340,8 @@ fn fresh_client_and_committed_switch_retire_every_assignment() {
             assert!(presenters.presents(&identity, display.snapshot(), None, Presenter::Window(float), "float"));
             let switch = display.show_switch(landing);
             assert_eq!(display.shown_id(), "destination");
-            display.confirm_switch(switch, 1);
+            let confirmed = display.confirm_switch(switch, 1);
+            display.finish_switch(confirmed);
             presenters.on_shown_session_changed()
         };
         assert_eq!(retired, [whole_tab, float]);
