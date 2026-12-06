@@ -863,8 +863,8 @@ impl Workspace {
                 if self.double_click(&format!("header:{block}")) {
                     self.command_on(&block, Command::RenamePane, window, cx);
                 } else if self.settings.toolbar_layout.has_sidebar() {
-                    // The headers reach the top of the window there, so their
-                    // empty space moves it as the old title row did.
+                    // With the sidebar layout the pane headers are the top
+                    // edge of the window, so their empty space drags it.
                     self.surface.header_press = Some(ev.position);
                 }
             }
