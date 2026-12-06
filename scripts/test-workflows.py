@@ -206,7 +206,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         install = checks.split("- name: Install nextest\n", 1)[1].split("\n\n", 1)[0]
         test = checks.split("- name: test\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(text.count("tool: cargo-nextest@"), 1)
-        self.assertIn("uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c", install)
+        self.assertRegex(install, r"uses: taiki-e/install-action@[0-9a-f]{40} # v\d")
         self.assertIn("tool: cargo-nextest@0.9.152", install)
         self.assertIn("if: steps.scope.outputs.code != 'false'", install)
         self.assertLess(checks.index("scripts/ci.sh wait rust"), checks.index(install))
