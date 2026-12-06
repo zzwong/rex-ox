@@ -10,10 +10,8 @@ use crate::{
 
 use super::{
     Drag, EmptyPreedit, TypedBy, Workspace, drag_geometry, mouse_reports, pane_gestures,
-    presenter_window::DropSizeHold,
-    presenters::{Scope, Token},
-    shell_creation::MainTabCreation,
-    terminal_keys, tiled_drag, window_resize,
+    presenter_window::DropSizeHold, presenters::Token, shell_creation::MainTabCreation, terminal_keys, tiled_drag,
+    window_resize,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,7 +40,6 @@ impl SurfaceKey {
 /// Stage state for one window. The workspace owns the session and its terminal streams.
 pub struct Surface {
     pub(crate) key: SurfaceKey,
-    pub(crate) scope: Option<Scope>,
 
     // Layout and motion
     pub placement: Placement,
@@ -168,7 +165,6 @@ impl Surface {
     pub fn new(focus: FocusHandle, window: &Window) -> Self {
         Self {
             key: SurfaceKey::Main,
-            scope: None,
             images: HashMap::new(),
             images_due: None,
             resize_preview_due: None,
@@ -261,12 +257,11 @@ impl Workspace {
     }
 
     pub(crate) fn park_surface(&mut self, token: Token, focus: FocusHandle, window: &Window) -> Option<SurfaceKey> {
-        let scope = self.presenters.scope(token)?.clone();
+        self.presenters.scope(token)?;
         let key = SurfaceKey::Presenter(token);
         assert!(!self.has_surface(key));
         let mut surface = Surface::new(focus, window);
         surface.key = key;
-        surface.scope = Some(scope);
         self.parked_surfaces.insert(key, surface);
         self.refresh_parked_frames();
         Some(key)

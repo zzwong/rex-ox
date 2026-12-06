@@ -1545,7 +1545,17 @@ Repeat both pins on both backends. X11 needs a compositing window manager that a
 
 The driver first runs with only the workspace, then repeats with the presenter enabled. It checks restore, title-bar close, minimum frame and controls, session switch, connection loss and resume through the relay, a fresh client after a private server restart, workspace close, and warm and cold relaunch. X11 must raise both independent windows on warm relaunch. A Wayland launch token activates one surface, so the GNOME report records `compositor-limited` if the workspace raises without its presenter; in either case, relaunch must not create another client.
 
-The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
+The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Compare grids from presenter runs at matched native geometry, not to the one-window baseline while a presenter is open. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
+
+Use `--case reconnect-tab` and `--case reconnect-float` with the same pins
+and backends for the live Back checks. Each trial keeps the server and PTYs
+running. After relay loss it checks that suspension accepts no input.
+Continuous Back must preserve the client and window and deliver fresh paint
+and input in the presenter. The second outage changes the suspended window's
+size and waits for Rex to expire the client. Fresh Back must retire the
+presenter, size only the current Main stage and deliver fresh paint and input
+there, without replaying the suspended input or size. The report includes the
+native geometry, WELCOME, paint ID, PTY samples and exact resize requests.
 
 ### Check live output in two windows
 
@@ -1597,11 +1607,13 @@ Use `--clip` on X11 to record the return.
 ### Restore a floating pane from the shelf
 
 Use `--case shelf` with the same marker build and server pins. The driver opens
-its focused floating pane with **Ctrl+Shift+F10**, hovers over its shelf capsule
-for **Restore to This Window**, then clicks it. The floating card must return
-at its previous bounds. The driver compares the server view, clients,
-attachments, terminal streams and PTY grid, and types into the returned pane to
-check its program is still running. It saves the card, the capsule and the
+its focused floating pane with **Ctrl+Shift+F10**, deliberately resizes its
+window, then clicks its shelf capsule for **Restore to This Window**. The
+three phases audit no resize or ownership request on open, one resize for the
+new presenting grid, and the ordered view read followed by one return resize.
+The card must return at its previous bounds. The driver checks window-local
+paint, server view, clients, attachments, terminal streams and PTY grids, and
+types into the returned pane to check its program is still running. It saves the card, the capsule and the
 hover tooltip. On X11, add `--clip` to save the interaction. Use
 `--case shelf-before` with a baseline build to capture the baseline without
 the capsule.

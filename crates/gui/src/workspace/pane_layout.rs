@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::float_shelf::{self, Lent, Tab, Target};
 
 use super::{
-    Surface, Workspace,
+    Surface, SurfaceKey, Workspace,
     presenters::{ResolvedScope, Scope, layer_contains},
 };
 
@@ -51,20 +51,29 @@ impl Workspace {
     }
 
     pub(super) fn stage_tab_entry_in<'v>(&self, view: SessionView<'v>) -> Option<(usize, rex_core::view::Window<'v>)> {
-        let id = match &self.surface.scope {
-            None => self.surface.selected_tab_in(view)?,
-            Some(Scope::Tab(tab) | Scope::Layer { tab, .. }) => tab,
+        let id = match self.surface.key {
+            SurfaceKey::Main => self.surface.selected_tab_in(view)?,
+            SurfaceKey::Presenter(token) => match self.presenters.scope(token)? {
+                Scope::Tab(tab) | Scope::Layer { tab, .. } => tab,
+            },
         };
         view.windows().enumerate().find(|(_, tab)| tab.id() == Some(id))
     }
 
+    fn stage_presenter_scope(&self) -> Option<&Scope> {
+        match self.surface.key {
+            SurfaceKey::Main => None,
+            SurfaceKey::Presenter(token) => self.presenters.scope(token),
+        }
+    }
+
     pub(crate) fn is_layer_stage(&self) -> bool {
-        matches!(self.surface.scope, Some(Scope::Layer { .. }))
+        matches!(self.stage_presenter_scope(), Some(Scope::Layer { .. }))
     }
 
     pub(crate) fn stage_layer(&self) -> Option<(&str, &serde_json::Value)> {
         let view = self.snapshot();
-        let ResolvedScope::Layer { layer, layout, .. } = self.surface.scope.as_ref()?.resolve_in(view)? else {
+        let ResolvedScope::Layer { layer, layout, .. } = self.stage_presenter_scope()?.resolve_in(view)? else {
             return None;
         };
         Some((layer, layout))
@@ -82,7 +91,7 @@ impl Workspace {
     }
 
     pub(super) fn stage_focus_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
-        if let Some(scope @ Scope::Layer { .. }) = self.surface.scope.as_ref() {
+        if let Some(scope @ Scope::Layer { .. }) = self.stage_presenter_scope() {
             let ResolvedScope::Layer { layout, .. } = scope.resolve_in(view)? else { return None };
             if let Some(choice) = &self.surface.presenter_pane_focus {
                 let block = choice.block();
@@ -158,12 +167,12 @@ impl Workspace {
     }
 
     pub(crate) fn stage_shelf_tab(&self, tab: &str) -> Option<Tab> {
-        match self.surface.scope {
-            None => self.shelf_tab().filter(|_| self.main_tab_id() == Some(tab)).cloned(),
-            Some(Scope::Tab(_)) => {
-                Some(crate::float_shelf::Tab::new(self.forward_connection()?, self.endpoint(), self.shown_id(), tab))
-            }
-            Some(Scope::Layer { .. }) => None,
+        match self.surface.key {
+            SurfaceKey::Main => self.shelf_tab().filter(|_| self.main_tab_id() == Some(tab)).cloned(),
+            SurfaceKey::Presenter(token) => match self.presenters.scope(token)? {
+                Scope::Tab(_) => Some(Tab::new(self.forward_connection()?, self.endpoint(), self.shown_id(), tab)),
+                Scope::Layer { .. } => None,
+            },
         }
     }
 

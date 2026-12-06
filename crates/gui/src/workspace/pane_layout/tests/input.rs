@@ -157,6 +157,11 @@ fn view_focus_clears_parked_preedit_but_preserves_pinned_main() {
             incoming["active_window_id"] = json!("other");
             incoming["windows"][0]["focused_block_id"] = json!("right");
             incoming["windows"][1]["focused_block_id"] = json!("other-next");
+            ws.with_surface(key, |ws| {
+                assert_eq!(ws.stage_focus_in(rex_core::view::SessionView::of(&incoming)), Some("other-next"));
+                assert_eq!(ws.stage_focused_block(), Some("other-pane"));
+            })
+            .unwrap();
             ws.on_view(incoming);
 
             assert_eq!(ws.snapshot().revision(), 2);

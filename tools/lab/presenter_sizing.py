@@ -7,7 +7,7 @@ import time
 
 from ownership_fixture import Fixture
 from ownership_probe import ProbeFailure, View, require, single_block
-from presenter_window import LABELS, OPEN_LAYER, RESTORE, WAIT, KeysLab, LiveLab, emit, marker_windows
+from presenter_window import LABELS, OPEN_LAYER, RESTORE, WAIT, KeysLab, LiveLab, PresenterLab, emit, marker_windows
 from resume_audit import block_tag
 
 
@@ -34,6 +34,7 @@ def exact_requests(actual, expected):
 
 class SizingLab(LiveLab):
     request_audit = "--audit-ownership"
+    window_of_presenter = PresenterLab.pane_window
 
     def __init__(self, lab, args, enabled, stack):
         super().__init__(lab, args, enabled, stack)
@@ -267,7 +268,9 @@ class SizingLab(LiveLab):
         self.resize_each("T", self.presenter, self.surface, (810, 158, 540, 288), kernel, extra=("S",))
         self.marker("T", self.surface)
         self.capture("01-presented-tab")
-        self.resize_each("U", self.workspace, main, (43, 129, 721, 511), kernel, extra=("F",))
+        # Xfwm clamps both the initial size and a smaller target to Main's minimum.
+        main_size = (721, 511) if self.wayland else (810, 615)
+        self.resize_each("U", self.workspace, main, (43, 129, *main_size), kernel, extra=("F",))
         self.capture("02-unequal-grids")
         index = len(self.requests())
         self.focus(self.workspace)

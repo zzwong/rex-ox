@@ -96,8 +96,13 @@ mirror, its painted frame, and local resize preview. Drawing, **Find**, and
 copy mode borrow it through
 [`PresentedTerm`](../crates/gui/src/term/presentation.rs), which exposes
 named edits but can't feed output, replace the mirror, or change its
-follower. The stage's [`Surface`](../crates/gui/src/stage/surface.rs) keeps
-painted grids and interaction state. The window owns the image atlas and
+follower. Each stage's [`Surface`](../crates/gui/src/stage/surface.rs) keeps
+painted grids and interaction state; its `SurfaceKey` identifies Main or a
+presenter token. [`Presenters`](../crates/gui/src/workspace/presenters.rs)
+alone owns each token's tab or layer assignment, which the stage resolves
+against the admitted view. A suspended presenter keeps its assignment
+without accepting input; a revoked token has no target even while its
+native window is closing. The window owns the image atlas and
 [releases textures during painting](../crates/gui/src/stage/paint.rs) as
 mirrors stop being drawn.
 

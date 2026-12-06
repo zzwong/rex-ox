@@ -4,11 +4,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from ownership_audit import OwnershipAudit
+from ownership_fixture import grid_marker
 from ownership_probe import ProbeFailure
 from presenter_public import PublicTabLab
+from presenter_reconnect import input_targets
 from presenter_sizing import exact_requests, resize_requests
 from presenter_window import (LiveLab, PaneWindowLab, PresenterLab, check_bytes, compare, has_addressed_split,
                               layout_panes, marker_windows, palette_frames, paste_race_suffix, raised_windows, read_frames)
+from resume_audit import block_tag
 from smoke import Rect
 from terminal_bench import Events
 
@@ -63,6 +67,27 @@ class PresenterWindowTests(unittest.TestCase):
                 compare(baseline, {"open": dict(resources, **{field: extra})})
         with self.assertRaisesRegex(ProbeFailure, "same checkpoints"):
             compare(baseline, {})
+
+    def test_compares_resources_but_not_grids_from_different_windows(self):
+        baseline = {"open": {"streams": 1, "grid": [85, 21]}}
+        presented = {"open": {"streams": 1, "grid": [61, 4], "presenter_geometry": [530, 180]}}
+        compare(baseline, presented)
+        presented["open"]["streams"] = 2
+        with self.assertRaisesRegex(ProbeFailure, "one-window baseline"):
+            compare(baseline, presented)
+
+    def test_reconnect_audit_distinguishes_addressed_and_unaddressed_input(self):
+        audit = OwnershipAudit(1)
+        addressed = {"type": "request", "method": "client.key", "payload": {"block_id": "pane-1", "key": "j"}}
+        focused = dict(addressed, payload={"key": "k"})
+        wire = "\n".join("conn 1 control up " + audit(request, True) for request in (addressed, focused))
+        self.assertEqual(input_targets(wire), [block_tag("pane-1"), "-"])
+        self.assertNotIn("key=j", wire)
+
+    def test_grid_marker_fits_a_two_row_presenter(self):
+        self.assertEqual(grid_marker(56, 2, 10000025),
+                         b"\x1b[2J\x1b[1;4HRXBENCH\x1b[2;1H\x1b[2K\x1b[9999;9999H\x1b[1A\x1b[45D10000025\x1b[H")
+        self.assertIn(b"\x1b[3;4HRXBENCH\x1b[23;1H\x1b[2K\x1b[9999;9999H\x1b[20A", grid_marker(90, 23, 10000024))
 
     def test_split_window_checks_walk_the_current_tree_in_paint_order(self):
         def leaf(block):

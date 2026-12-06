@@ -191,7 +191,6 @@ fn explicit_stage_scope() {
             })
             .unwrap();
         let check_stage = |ws: &Workspace, tab: &str, pane: &str| {
-            assert_eq!(ws.snapshot().active_window_id(), Some("main"));
             assert_eq!(ws.main_tab_id(), Some("main"));
             assert_eq!(ws.surface.stage_window.as_deref(), Some(tab));
             assert_eq!(ws.stage_focused_block(), Some(pane));
@@ -206,13 +205,23 @@ fn explicit_stage_scope() {
         let second = second_stage(&workspace, cx);
         let scope = Scope::Tab("other".into());
         let tab = park(second, scope.clone(), cx);
+        workspace.update(cx, |ws, _| {
+            ws.choose_main_tab("main");
+            let mut peer_focused = view();
+            peer_focused["revision"] = json!(2);
+            peer_focused["active_window_id"] = json!("other");
+            ws.on_view(peer_focused);
+        });
+        draw(main, cx);
         draw_second(second, cx);
         workspace.update(cx, |ws, _| {
+            assert_eq!(ws.snapshot().active_window_id(), Some("other"));
             ws.with_surface(tab, |ws| check_stage(ws, "other", "other-pane")).unwrap();
             assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
+            assert_eq!(ws.stage_focused_block(), Some("left"));
 
             let mut removed = view();
-            removed["revision"] = json!(2);
+            removed["revision"] = json!(3);
             removed["windows"].as_array_mut().unwrap().pop();
             ws.with_surface(tab, |ws| {
                 let incoming = SessionView::of(&removed);
@@ -221,7 +230,7 @@ fn explicit_stage_scope() {
             })
             .unwrap();
             ws.on_view(removed);
-            assert_eq!(ws.snapshot().revision(), 2);
+            assert_eq!(ws.snapshot().revision(), 3);
             assert!(ws.presented_tab("other").is_none(), "the view did not retire the assignment");
             assert!(!ws.has_surface(tab), "the retired key was still accepted");
             let identity = Identity::new(ws.incarnation(), ws.endpoint(), ws.shown_id());
@@ -247,11 +256,36 @@ fn explicit_stage_scope() {
         draw(main, cx);
         draw_second(second, cx);
         workspace.update(cx, |ws, _| {
-            ws.with_surface(layer, |ws| check_stage(ws, "main", "far")).unwrap();
+            ws.with_surface(layer, |ws| {
+                check_stage(ws, "main", "far");
+                assert_eq!(ws.stage_layer().map(|(id, _)| id), Some("lent"));
+                let SurfaceKey::Presenter(token) = layer else { unreachable!() };
+                assert_eq!(ws.presenters.on_window_closed_or_restored(token), [token]);
+                assert!(ws.stage_tab().is_none());
+                assert!(ws.stage_layer().is_none());
+                assert!(ws.stage_focused_block().is_none());
+            })
+            .unwrap();
             assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
             assert_eq!(ws.stage_focused_block(), Some("left"));
         });
+
+        let replacement = park(second, layer_scope(), cx);
+        assert_ne!(replacement, layer);
+        second
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |ws, _| {
+                    assert!(ws.with_surface_in(layer, window, |_, _| ()).is_none());
+                    ws.with_surface_in(replacement, window, |ws, _| {
+                        ws.surface.initial_layer_pane = Some("far".into());
+                        assert_eq!(ws.stage_focused_block(), Some("far"));
+                    })
+                    .unwrap();
+                });
+            })
+            .unwrap();
         retire(&workspace, layer, cx);
+        retire(&workspace, replacement, cx);
     });
 }
 
@@ -288,8 +322,14 @@ fn shelf_press_on_a_background_stage_uses_its_tab() {
                 let corner = ws.settings.minimized_float_corner;
                 let [slot] = ws.surface.float_shelf.slots() else { panic!("expected one minimized card") };
                 assert_eq!(slot.target, Target::Layer("card".into()));
-                assert!(ws.valid_shelf_press(&Press::new(stage_tab, slot, slot.bounds.center(), corner)));
+                let press = Press::new(stage_tab, slot, slot.bounds.center(), corner);
+                assert!(ws.valid_shelf_press(&press));
                 assert!(!ws.valid_shelf_press(&Press::new(accepted, slot, slot.bounds.center(), corner)));
+
+                let SurfaceKey::Presenter(token) = key else { unreachable!() };
+                assert_eq!(ws.presenters.on_window_closed_or_restored(token), [token]);
+                assert!(ws.stage_shelf_tab("other").is_none());
+                assert!(!ws.valid_shelf_press(&press));
             })
             .unwrap();
         });

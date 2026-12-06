@@ -78,8 +78,8 @@ class OwnershipAudit:
                 if method == "session.move_block":
                     line += " anchor=" + block_tag(payload.get("anchor_block_id"))
                 return line
-            if method == "session.focus_block":
-                return f"request session.focus_block block={block_tag(payload.get('block_id'))}"
+            if method in ("client.key", "session.focus_block"):
+                return f"request {method} block={block_tag(payload.get('block_id'))}"
             if method == "session.new_split":
                 anchor = block_tag(payload.get("anchor_id"))
                 axis = payload.get("direction")

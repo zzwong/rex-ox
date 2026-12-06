@@ -661,21 +661,19 @@ impl Workspace {
         let connection = self.accepted_epoch();
         if self.presenters.is_active() && self.last_direct_epoch() == connection && identity.matches_view(view) {
             for surface in self.parked_surfaces.values_mut().chain(std::iter::once(&mut self.surface)) {
-                if let (SurfaceKey::Presenter(token), Some(scope @ Scope::Layer { .. })) =
-                    (surface.key, surface.scope.as_ref())
-                {
-                    if !self.presenters.is_active() || self.presenters.scope(token) != Some(scope) {
-                        continue;
-                    }
-                    let Some(ResolvedScope::Layer { layout, .. }) = scope.resolve_in(view) else { continue };
-                    // A pane returning to the layer does not renew the opening choice.
-                    surface.initial_layer_pane.take_if(|block| !layer_contains(layout, block));
-                    if surface
-                        .presenter_pane_focus
-                        .as_ref()
-                        .is_some_and(|choice| !layer_contains(layout, choice.block()))
-                    {
-                        continue;
+                if let SurfaceKey::Presenter(token) = surface.key {
+                    let Some(scope) = self.presenters.scope(token) else { continue };
+                    if let Scope::Layer { .. } = scope {
+                        let Some(ResolvedScope::Layer { layout, .. }) = scope.resolve_in(view) else { continue };
+                        // A pane returning to the layer does not renew the opening choice.
+                        surface.initial_layer_pane.take_if(|block| !layer_contains(layout, block));
+                        if surface
+                            .presenter_pane_focus
+                            .as_ref()
+                            .is_some_and(|choice| !layer_contains(layout, choice.block()))
+                        {
+                            continue;
+                        }
                     }
                 }
                 if let Some(choice) = &mut surface.presenter_pane_focus {
@@ -1444,8 +1442,9 @@ impl Workspace {
             return false;
         }
         // The first offer now belongs to ordinary sizing, not to the window handoff.
-        if let Some(ResolvedScope::Layer { layout, .. }) =
-            self.surface.scope.as_ref().and_then(|scope| scope.resolve_in(self.displayed.snapshot()))
+        if let SurfaceKey::Presenter(token) = self.surface.key
+            && let Some(ResolvedScope::Layer { layout, .. }) =
+                self.presenters.scope(token).and_then(|scope| scope.resolve_in(self.displayed.snapshot()))
         {
             visit_leaves(layout, &mut |block| self.terminals.finish_size_handoff(block));
         }

@@ -344,6 +344,7 @@ fn continuous_resume_waits_for_a_complete_admitted_view() {
         let float = presenters.assign(layer(), identity.clone(), display.snapshot()).unwrap();
         let child = Presenter::Window(float);
         assert_eq!(presenters.on_connection_lost(), []);
+        assert_eq!(presenters.scope(float), Some(&layer()));
         assert!(!presenters.presents(&identity, display.snapshot(), Some("alpha"), child, "float"));
         assert_eq!(presenters.lent_layers(&identity, display.snapshot(), "alpha"), HashSet::from(["card"]));
         assert!(presenters.presented_blocks(&identity, display.snapshot(), Some("alpha")).is_empty());
@@ -357,7 +358,8 @@ fn continuous_resume_waits_for_a_complete_admitted_view() {
         display.install(late, |_| {});
         assert_eq!(presenters.on_view_admitted(&identity, &display, |_| {}), []);
         assert_eq!(presenters.on_same_client_resumed(), []);
-        assert!(!presenters.presents(&identity, display.snapshot(), None, child, "float"));
+        assert_eq!(presenters.scope(float), Some(&layer()));
+        assert!(!presenters.presents(&identity, SessionView::of(&view()), Some("alpha"), child, "float"));
         let stale = json!({"session_id": "shown", "revision": 7, "windows": []});
         assert_eq!(admit(&mut display, &mut presenters, &identity, stale), None);
         assert!(!presenters.presents(&identity, display.snapshot(), None, child, "float"));
@@ -372,6 +374,7 @@ fn continuous_resume_waits_for_a_complete_admitted_view() {
         }
         let expected = if still_floating { vec![] } else { vec![float] };
         assert_eq!(admit(&mut display, &mut presenters, &identity, complete), Some(expected));
+        assert_eq!(presenters.scope(float).cloned(), still_floating.then(layer));
         assert!(presenters.presents(&identity, display.snapshot(), None, Presenter::Window(whole_tab), "one"));
         assert_eq!(presenters.presents(&identity, display.snapshot(), None, child, "float"), still_floating);
     }

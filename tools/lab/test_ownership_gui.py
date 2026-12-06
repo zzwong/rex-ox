@@ -102,11 +102,18 @@ class WorkspaceTests(unittest.TestCase):
         grid = Path(os.environ.get("REX_LAB_GRID_BIN", default))
         if not grid.is_file() and "REX_LAB_GRID_BIN" not in os.environ:
             self.skipTest("build the lab_grid example for the grid marker control")
-        payload = base64.b64encode(grid_marker(72, 19, 10000001))
-        for cols, rows in ((72, 19), (71, 19), (73, 19), (72, 18), (72, 20)):
-            with self.subTest(cols=cols, rows=rows):
-                result = subprocess.run([grid, "silent", str(cols), str(rows)], input=b"feed " + payload + b"\ngrid\n",
-                                        capture_output=True, timeout=5, check=True)
-                screen = json.loads(result.stdout.splitlines()[-1])["cells"]
-                painted = any("RXBENCH10000001" in "".join(row) for row in screen)
-                self.assertEqual(painted, (cols, rows) == (72, 19))
+        for expected, mirrors in (
+            ((72, 19), ((72, 19), (71, 19), (73, 19), (72, 18), (72, 20), (72, 1))),
+            ((56, 1), ((56, 1), (56, 2))),
+            ((56, 2), ((56, 2), (56, 1), (56, 3))),
+            ((56, 3), ((56, 3), (56, 2), (56, 4))),
+        ):
+            payload = base64.b64encode(grid_marker(*expected, 10000001))
+            for cols, rows in mirrors:
+                with self.subTest(expected=expected, cols=cols, rows=rows):
+                    result = subprocess.run([grid, "silent", str(cols), str(rows)],
+                                            input=b"feed " + payload + b"\ngrid\n",
+                                            capture_output=True, timeout=5, check=True)
+                    screen = json.loads(result.stdout.splitlines()[-1])["cells"]
+                    painted = any("RXBENCH10000001" in "".join(row) for row in screen)
+                    self.assertEqual(painted, (cols, rows) == expected)

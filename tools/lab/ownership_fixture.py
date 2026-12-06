@@ -58,11 +58,15 @@ def read_record(path):
 
 
 def grid_marker(columns, rows, token):
-    # Place the suffix relative to the bottom-right cell. It adjoins the
-    # prefix at (3, 4) only when the mirror agrees with both PTY dimensions.
-    if columns < 20 or rows < 4:
+    # The bottom-right-relative suffix checks both dimensions, but cursor
+    # movement clamps. Clear the expected bottom row so a shorter mirror
+    # cannot join the suffix to a prefix that also clamped to its last row.
+    if columns < 20 or rows < 1:
         raise ValueError("grid too small for the paint marker")
-    return (f"\x1b[2J\x1b[3;4HRXBENCH\x1b[9999;9999H\x1b[{rows - 3}A"
+    row = max(1, min(3, rows - 1))
+    erase = f"\x1b[{rows};1H\x1b[2K" if rows > 1 else ""
+    up = f"\x1b[{rows - row}A" if rows > row else ""
+    return (f"\x1b[2J\x1b[{row};4HRXBENCH{erase}\x1b[9999;9999H{up}"
             f"\x1b[{columns - 11}D{token:08d}\x1b[H").encode("ascii")
 
 

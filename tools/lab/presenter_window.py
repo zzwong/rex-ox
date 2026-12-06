@@ -30,6 +30,7 @@ from ownership_fixture import Fixture, POLL, publish, read_record
 from ownership_gui import GuiLab, fresh_lab
 from ownership_probe import ControlPeer, ProbeFailure, dedicated_server, require, single_block, View
 from retention_soak import RelayConnections
+from resume_audit import block_tag
 from smoke import BoundsFile, Failed
 from xtest import INT, XID
 from terminal_bench import BenchError, Events
@@ -79,8 +80,14 @@ def marker_windows(events, token, start):
 
 def compare(baseline, presented):
     require(baseline.keys() == presented.keys(), "the two runs did not reach the same checkpoints")
-    for case in baseline:
-        require(baseline[case] == presented[case], f"{case}: one-window baseline {baseline[case]} != {presented[case]}")
+    for case, before in baseline.items():
+        after = presented[case]
+        if "presenter_geometry" in after:
+            # These grids belong to different native windows. Compare them
+            # between presenter runs at the same geometry, not to Main here.
+            before = {key: value for key, value in before.items() if key != "grid"}
+            after = {key: value for key, value in after.items() if key not in {"grid", "presenter_geometry"}}
+        require(before == after, f"{case}: one-window baseline {before} != {after}")
 
 
 def raised_windows(stack, cover, group):
@@ -188,8 +195,8 @@ class PresenterLab(Trial):
         if previous is not None:
             require((identity == previous) == (handshake == "resumed"), "connection identity did not match WELCOME")
         self.identity = identity
+        emit("welcome", mode=self.mode, handshake=handshake, revision=welcomes[-1][1], workspace=self.workspace)
         self.stage_sample(label, blank)
-        emit("welcome", mode=self.mode, handshake=handshake, revision=welcomes[-1][1])
 
     def attached(self, session):
         return {r["client_id"] for r in self.peer.call("session.list_clients", session_id=session)["clients"] or []
@@ -210,7 +217,8 @@ class PresenterLab(Trial):
             result = self.paint(label)
             self.workspace_paint_id = result[1]
             return result
-        self.bounds.wait("blank stage without terminal controls", lambda b: "presented-close-tab" in b and header not in b)
+        main = BoundsFile(self.bounds.path, window=self.workspace_paint_id)
+        main.wait("blank stage without terminal controls", lambda b: "presented-close-tab" in b and header not in b)
         start = time.monotonic_ns()
         fixture = self.fixtures_by_name[label]
         sample = fixture.sample(time.monotonic() + WAIT, self.lab.check_interrupt, action="paint")
@@ -281,6 +289,8 @@ class PresenterLab(Trial):
             self.wait(lambda: View.read(self.peer, self.sessions[label]).owners == {self.blocks[label]: self.identity},
                       "the active workspace to own the PTY")
             snap.update(grid=list(grid), owner="workspace")
+            if self.presenter:
+                snap["presenter_geometry"] = list(self.rect(self.presenter)[2:])
         else:
             gpui_id = None
         self.samples[case] = snap
@@ -328,6 +338,12 @@ class PresenterLab(Trial):
     def window_of_presenter(self):
         windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[2].startswith("Presenter — ")]
         require(len(windows) <= 1, "more than one presenter in the shell trial")
+        return windows[0] if windows else None
+
+    def pane_window(self):
+        # Pane windows have pane titles, not the tab presenter's title prefix.
+        windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[0] != self.workspace]
+        require(len(windows) <= 1, "more than one pane window")
         return windows[0] if windows else None
 
     def retired(self):
@@ -1002,7 +1018,30 @@ new GLib.MainLoop(null, false).run();"""
 
 
 class ShelfLab(KeysLab):
-    request_audit = "--audit-requests"
+    request_audit = "--audit-size-requests"
+    window_of_presenter = PresenterLab.pane_window
+
+    def workspace_start(self, label=None):
+        super().workspace_start(label)
+        self.main_surface = self.wait(lambda: next((wid for _, role, wid, _ in
+            read_frames(self.trace.read_text()) if role == "workspace"), None), "main paint ID")
+        self.bounds = BoundsFile(self.bounds.path, window=self.main_surface)
+
+    def fresh_float_paint(self, window, token):
+        start = time.monotonic_ns()
+        publish(self.inputs["F"].request.with_suffix(".paint"), [token])
+        seen = self.wait(lambda: marker_windows(self.events, token, start), "fresh float marker")
+        require(seen == {window}, "float marker painted in the wrong window")
+
+    def shelf_phase(self, phase, before, expected, grid, state):
+        require(self.wait_grid() == grid, f"{phase}: wrong float PTY grid")
+        require(self.shelf_state() == state, f"{phase}: server state or streams changed")
+        wire = self.audit.read_text()
+        actual = re.findall(r"\brequest-name (.+)$", wire[before:], re.M)
+        actual = [line.replace(f"block={block_tag(self.panes['F'])}", "pane=F") for line in actual]
+        require(actual == expected, f"{phase}: expected {expected}; saw {actual}")
+        emit(phase, status="pass", requests=actual, grid=grid)
+        return len(wire)
 
     def fixtures(self):
         super().fixtures()
@@ -1019,8 +1058,15 @@ class ShelfLab(KeysLab):
 
     def run_shelf(self):
         self.workspace_start(LABELS[0])
-        self.move_resize(self.workspace, 45, 115, 730, 530)
+        self.move_resize(self.workspace, 45, 115, 780, 580)
         self.workspace_ready(LABELS[0])
+        def main_size():
+            if self.wayland:
+                return self.wid_eval(self.workspace, "[w.get_frame_rect().width,w.get_frame_rect().height]")
+            return self.display.window_size(self.workspace)
+
+        self.wait(lambda: tuple(main_size()) == (780, 580), "fixed Main geometry")
+        self.wait_grid("T")
         self.peer.call("session.focus_block", session_id=self.sid, block_id=self.panes["F"])
         self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["F"], "focused float")
         reply = self.peer.call("session.view", session_id=self.sid)
@@ -1034,12 +1080,15 @@ class ShelfLab(KeysLab):
         old_card = self.bounds.wait_for(card)
         self.capture("card-before")
         original = self.shelf_state()
-        before = self.audit.stat().st_size
+        before = len(self.audit.read_text())
         record = self.start_clip() if self.args.clip and not self.wayland else None
         self.open(OPEN_LAYER)
-        self.move_resize(self.presenter, 820, 135, 530, 180)
+        presenter = BoundsFile(self.bounds.path, window=self.surface)
+        pane = "pane-cell:" + self.panes["F"]
+        presenter.wait_for(pane)
         self.focus(self.workspace)
         self.bounds.wait_gone(card)
+        self.bounds.wait_gone(pane)
         if self.args.case == "shelf-before":
             require(capsule not in self.bounds.read(), "the baseline already draws a capsule")
             self.capture("loan-before")
@@ -1048,7 +1097,27 @@ class ShelfLab(KeysLab):
             emit("missing-capsule", status="reproduced")
             return
         self.bounds.wait_for(capsule)
-        require(self.shelf_state() == original, "lending changed server state or streams")
+        self.fresh_float_paint(self.surface, 87000001)
+        before = self.shelf_phase("shelf-open", before, [], grid, original)
+
+        from presenter_sizing import LAYOUT
+
+        def resized_layout(since):
+            for line in reversed(self.trace.read_text().splitlines()):
+                if (m := LAYOUT.fullmatch(line)) and int(m[1]) >= since and (int(m[2]), m[3]) == (
+                        self.surface, self.panes["F"]):
+                    target = int(m[4]), int(m[5])
+                    if target != grid:
+                        return target
+
+        def resize_request(size):
+            return f"block.method/resize pane=F grid={size[0]}x{size[1]}"
+
+        start = time.monotonic_ns()
+        self.move_resize(self.presenter, 820, 135, 530, 245)
+        resized = self.wait(lambda: resized_layout(start), "new float layout in the pane window")
+        self.fresh_float_paint(self.surface, 87000002)
+        before = self.shelf_phase("shelf-resize", before, [resize_request(resized)], resized, original)
         self.capture("loan-after")
         x, y, _, _ = self.rect(self.workspace)
         tx, ty = self.bounds.wait_for(capsule).center
@@ -1056,6 +1125,7 @@ class ShelfLab(KeysLab):
         self.display.run([f"move:{x + tx - 10},{y + ty}", f"move:{x + tx},{y + ty}"])
         self.bounds.wait_for("lent-float-tooltip")
         self.capture("tooltip-after")
+        admissions = self.trace.read_text().count(f" post-restore-admitted {self.main_surface}\n")
         if self.args.shelf_overflow:
             self.open_shelf_overflow("overflow-after")
             self.click(self.workspace, "palette-row-0")
@@ -1063,27 +1133,24 @@ class ShelfLab(KeysLab):
             self.click(self.workspace, capsule)
         self.retired()
         self.bounds.wait_gone(capsule)
-        self.bounds.wait_for(card)
-        try:
-            self.wait(lambda: self.bounds.read().get(card) == old_card, "float to return at its original bounds")
-        except BenchError:
-            emit("card-bounds", before=str(old_card), after=str(self.bounds.read().get(card)))
-            raise
-        require(self.shelf_state() == original, "restoring changed server state or streams")
-        requests = re.findall(r"\brequest-name (\S+)", self.audit.read_text()[before:])
-        # Opening a picker refreshes the session list, even before a row is selected.
-        inventory_reads = requests.count("session.list") if self.args.shelf_overflow else 0
-        require(len(requests) == inventory_reads, f"open or restore sent unexpected requests: {requests}")
+        self.bounds.wait_for(pane)
+        self.wait(lambda: self.bounds.read().get(card) == old_card, "float to return at its original bounds")
+        self.wait(lambda: self.trace.read_text().count(f" post-restore-admitted {self.main_surface}\n") > admissions,
+                  "Main to admit the ordered Restore view")
+        self.fresh_float_paint(self.main_surface, 87000003)
+        # The picker refreshes inventory; the Restore view fences subsequent input.
+        expected = ["session.list"] if self.args.shelf_overflow else []
+        self.shelf_phase("shelf-restore", before, [*expected, "session.view", resize_request(grid)], grid, original)
         self.capture("card-restored")
-        require(self.sample()["F"].grid == grid, "restoring changed the float PTY grid")
         if record:
             child, clip = record
             require(child.wait(timeout=WAIT) == 0, "X11 recording did not complete")
             self.lab.forget("record", child.pid)
             shutil.copyfile(clip, self.args.out / "show-and-restore.mp4")
+        require(self.focused() == self.workspace, "Restore did not leave Main focused")
         self.display.run(["text:restored"])
         self.delivery("returned-pane-keeps-its-program", F=b"restored")
-        emit("capsule-restore", status="pass", requests=len(requests), inventory_reads=inventory_reads, grid=list(grid),
+        emit("capsule-restore", status="pass", grid=list(grid),
              desktop="native-wayland" if self.wayland else "x11", streams=len(self.panes),
              connected_guis=1, direct_gui_attachments=1, same_server_view=True, same_card=True,
              overflow=self.args.shelf_overflow)
@@ -1093,17 +1160,17 @@ class ShelfLab(KeysLab):
         self.bounds.wait_for("palette-row-0")
         self.capture(shot)
 
-    def wait_grid(self):
+    def wait_grid(self, pane="F"):
         previous, since = None, 0
 
         def settled():
             nonlocal previous, since
-            grid = self.sample()["F"].grid
+            grid = self.sample()[pane].grid
             if grid != previous:
                 previous, since = grid, time.monotonic()
             return time.monotonic() - since > 0.6 and grid
 
-        return self.wait(settled, "float PTY grid to settle")
+        return self.wait(settled, f"{pane} PTY grid to settle")
 
     def shelf_state(self):
         return (self.peer.call("session.view", session_id=self.sid), self.attached(self.sid), self.gui_clients(),
@@ -1145,10 +1212,7 @@ class PaneWindowLab(KeysLab):
         # The same pane cell ID is reported in both windows as the pane changes surfaces.
         self.bounds = BoundsFile(self.bounds.path, window=self.workspace_surface)
 
-    def window_of_presenter(self):
-        windows = [row[0] for row in self.windows() if row[1] == self.child.pid and row[0] != self.workspace]
-        require(len(windows) <= 1, "more than one pane window")
-        return windows[0] if windows else None
+    window_of_presenter = PresenterLab.pane_window
 
     def at(self, wid, rect, button, *, left=False):
         x, y, _, _ = self.rect(wid)
@@ -3293,7 +3357,8 @@ def trial(args, enabled):
         path.parent.mkdir(parents=True, exist_ok=True)
         settings = {"onboarded": True, "color_scheme": "light", "pane_headers": "always"}
         pointer = args.case.startswith("pointer")
-        if args.case in {"live", "live-before", "sizing"} or pointer:
+        reconnect = args.case in {"reconnect-tab", "reconnect-float"}
+        if args.case in {"live", "live-before", "sizing"} or pointer or reconnect:
             settings.update(blink_speed="off", toolbar_layout="above")
         if pointer:
             settings.update(copy_on_select=True, smooth_scrolling=False, link_handling="ctrl_click")
@@ -3327,7 +3392,7 @@ def trial(args, enabled):
         path.write_text(json.dumps(settings))
         shelf = args.case in {"shelf", "shelf-before"}
         live = args.case in {"live", "live-before", "sizing"}
-        keys = args.case != "lifetime" and not live
+        keys = args.case != "lifetime" and not (live or reconnect)
         driver = {"main-tab": MainTabLab, "main-new-tab": MainTabLab, "main-close-others": MainTabLab,
                   "main-close-panes": MainTabLab, "shelf": ShelfLab, "shelf-before": ShelfLab, "lifetime": PresenterLab,
                   "live": LiveLab, "live-before": LiveLab, "commands": CommandsLab,
@@ -3335,11 +3400,16 @@ def trial(args, enabled):
         if args.case == "sizing":
             from presenter_sizing import SizingLab
             driver["sizing"] = SizingLab
+        if reconnect:
+            from presenter_reconnect import ReconnectLab
+            driver[args.case] = ReconnectLab
         if public:
             from presenter_public import PublicTabLab
             driver[args.case] = PublicTabLab
         cls = SplitPaneWindowLab if split_window else PointerLab if pointer else driver.get(args.case, KeysLab)
         app = cls(lab, args, enabled, stack)
+        if shelf:
+            app.env["REX_LAB_PRESENTER_SIZES"] = "1"
         if split_window:
             app.env["REX_LAB_PRESENTER"] = str(int(args.case == "split-pane-window"))
         if public and enabled and args.case != "public-close-session-main":
@@ -3354,7 +3424,7 @@ def trial(args, enabled):
                                         f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
             app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
             native_chrome = args.case == "split-pane-window" and not args.split_regression
-            if not keys or public or native_chrome or args.case in {"pane-window", "pane-window-lifetime"}:
+            if not keys or shelf or public or native_chrome or args.case in {"pane-window", "pane-window-lifetime"}:
                 wm = lab.spawn("wm", [args.wm], app.env)
                 lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
                          "X11 window manager advertising client-side decorations", wm)
@@ -3378,6 +3448,8 @@ def trial(args, enabled):
             return app.run_lifetime()
         if live:
             return app.run_live()
+        if reconnect:
+            return app.run_reconnect()
         if shelf:
             return app.run_shelf()
         if pointer:
@@ -3410,7 +3482,8 @@ def main():
     parser.add_argument("--sidebar", action="store_true", help="choose the main tab from the sidebar instead of the toolbar")
     parser.add_argument("--case", choices=("lifetime", "keys", "keys-before", "shelf", "shelf-before", "main-tab",
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
-                                           "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
+                                           "sizing", "reconnect-tab", "reconnect-float", "pointer", "pointer-before",
+                                           "pointer-ordinary", "pointer-animation",
                                            "pointer-release", "pointer-repeat", "commands", "public", "public-before",
                                            "public-close-session-main",
                                            "pane-window", "pane-window-lifetime", "split-pane-window", "split-pane-window-before",
