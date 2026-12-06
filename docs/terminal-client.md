@@ -609,19 +609,20 @@ The full interactive checks cover attach, ASCII and modified keys, Ctrl+Z
 reaching the pane, bracketed paste, resize, red and two-cell text, pane mouse
 click and wheel, and drag selection. The client restores the outer shell
 on suspend and detach. After `fg`, a fresh key reaches the pane. Detach
-leaves the Rex session running. The last column records differences and
-whether copy reached the OS clipboard.
+leaves the Rex session running. Ctrl+Z reaching the pane and suspending the
+client are separate checks. The last column records differences and whether
+copy reached the OS clipboard.
 
 | Host path | Version and `TERM` seen by rex-tui | Rex API | Active Kitty flags / synchronized output | Other observations |
 | --- | --- | --- | --- | --- |
-| Ghostty, X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | `31` / supported | US and German key positions. Drag selection and pane OSC 52 reach the clipboard. The lab disables Ghostty's Ctrl+Enter fullscreen binding. |
+| Ghostty, X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | `31` / supported | US and German key positions. Drag selection and pane OSC 52 reach the clipboard. At r30, a desktop dark-to-light notification reaches the client. The lab disables Ghostty's Ctrl+Enter fullscreen binding. |
 | Ghostty → tmux | 1.4.0-1.fc44 / 3.8, `tmux-256color` | r27 | No Kitty reply / supported | Legacy keys. tmux's default settings leave the X11 clipboard unchanged. |
 | Ghostty → tmux → tmux | 1.4.0-1.fc44 / 3.8 / 3.8, `tmux-256color` | r25 | No Kitty reply / supported | Same input and clipboard limits as one tmux layer. |
 | xterm, X11 | XTerm(411), `xterm-256color` | r30 | No Kitty reply / unsupported | Legacy keys by default. With `modifyOtherKeys: 2`, Ctrl+Enter and Ctrl+Tab stay distinct. Drag selection and pane OSC 52 write to xterm; the default X11 clipboard stays unchanged. |
 | Kitty, X11 | 0.47.1, `xterm-kitty` | r30 | `31` / supported | Drag selection and pane OSC 52 reach the clipboard. No Ctrl+Tab press reached the client. |
 | Alacritty, X11 | 0.17.0, `alacritty` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane OSC 52 reach the clipboard. |
-| WezTerm, X11 | 20240203-110809-5046fc22, `xterm-256color` | r30 | `31` / supported | With software rendering and `enable_kitty_keyboard = true`. Drag selection reaches the clipboard. One pane OSC 52 copy left it unchanged; a repeat with the same text for both copy paths reached the clipboard from both. Ctrl+Tab sends a release but no press to rex-tui. |
-| foot, Sway Wayland | 1.27.0, `foot` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane copies reach the clipboard with `wl-copy` available. With `wl-copy` bypassed, the OSC 52 writes alone did not change the clipboard. |
+| WezTerm, X11 | 20240203-110809-5046fc22, `xterm-256color` | r30 | `31` / supported | With software rendering and `enable_kitty_keyboard = true`. Drag selection reaches the clipboard. One pane OSC 52 copy left it unchanged; a repeat with the same text for both copy paths reached the clipboard from both. Ctrl+Tab sends a release but no press to rex-tui. An explicit background change produced no live scheme report. |
+| foot, Sway Wayland | 1.27.0, `foot` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane copies reach the clipboard with `wl-copy` available. With `wl-copy` bypassed, the OSC 52 writes alone did not change the clipboard. An explicit background change produced no live scheme report. |
 | Kitty → GNU screen, X11 | 0.47.1 / 5.0.1, `screen` | r20, r24, r25, r27, r30 | No Kitty reply / no reply | Legacy keys. At r30, Ctrl+Tab produced no bytes at Kitty's PTY. On attach and resume, rex-tui waits at most 100 ms after device attributes for the background before continuing to paint. If it still needs the background, it accepts a complete reply that reaches the main input loop within one second of the startup query. An active color refresh collects replies as usual. No focus reports reach the client and OSC 52 writes do not change the clipboard. |
 | Kitty → Zellij, X11 | 0.47.1 / 0.46.1, `xterm-kitty` | r30 | `1` / supported | Zellij reports only disambiguation in the active flags and sends legacy text and repeats. Ctrl+Tab produced no bytes at Kitty's PTY. Drag selection and pane OSC 52 reach the clipboard. |
 | foot → loopback SSH | foot 1.28.0 / OpenSSH 10.6p1, `foot` | r27 | Requested `31`; active flags not measured | ASCII input, output, color replies, and detach. This is an SSH terminal hop on one machine, not a remote Rex endpoint. |
@@ -652,12 +653,49 @@ trip. Kitty → Zellij passed the same check. GNU screen returned `#252932`
 on attach and resume but did not report the background change. In foot
 1.28.0 → tmux 3.8 on GNOME Wayland at r27, startup color replies vary; the
 client attaches even without them.
-Ghostty at r30 reports a live dark-to-light theme switch without a focus
-change. After an open script question closes, the pane reports `#ffffff`.
-An explicit background change did not produce a live scheme report in the
-foot 1.27.0 or WezTerm checks. Live desktop theme notifications on hosts other
-than Ghostty, SSH to another machine, physical input devices, IMEs and
-other layouts are untested.
+In the Ghostty desktop theme check at r30, the pane reports `#ffffff` after an
+open script question closes, without a focus change. The additional checks
+below use a Ghostty config reload and a foot theme switch, not desktop theme
+notifications. Live desktop
+theme notifications on hosts other than Ghostty, SSH to another machine,
+physical input devices, IMEs and other layouts are untested.
+
+#### Additional input and live-theme checks
+
+On stable 1.0.1 at r30, a byte-recording pane requested Kitty event reports.
+The X11 checks used XTEST on Xvfb; the foot check used a virtual keyboard on
+headless Sway. The active flags below were queried while rex-tui was attached,
+not inferred from its request. A live result means a mode 2031 notification,
+a new color query and the changed background reaching the pane without a
+focus round trip.
+
+| Host | `TERM` / active flags | Runtime change | Live result / pane background |
+| --- | --- | --- | --- |
+| Ghostty 1.4.0+omarchy.1, X11 | `xterm-ghostty` / `31` | Reload private config with Ctrl+Shift+comma | Yes; `#252932` → `#eeeeee`. Ctrl+Enter fullscreen binding disabled. |
+| Kitty 0.51.1, X11 | `xterm-kitty` / `31` | OSC 11 background change | No scheme report; host changed to `#eeeeee`, pane remained at `#252932` during observation. |
+| Alacritty 0.17.0, X11 | `alacritty` / `31` | Automatic private config reload | No scheme report; host changed to `#eeeeee`, pane remained at `#252932` during observation. |
+| WezTerm 20240203-110809-5046fc22, X11 | `xterm-256color` / `31` | Automatic private config reload | No scheme report; host changed to `#eeeeee`, pane remained at `#252932` during observation. Software rendering and Kitty keyboard enabled. |
+| xterm 413, X11 | `xterm-256color` / no reply | OSC 11 background change | No scheme report; host changed to `#eeeeee`, pane remained at `#252932` during observation. `modifyOtherKeys: 2`. |
+| foot 1.28.0, Sway Wayland | `foot` / `31` | SIGUSR2 switches configured dark/light themes | Yes; `#252932` → `#f1f2f3`. |
+
+On these six direct hosts, Ctrl+Z reached the pane. A separate SIGTSTP to
+rex-tui stopped it; the shell's terminal settings matched their pre-attach
+value, and a fresh key reached the pane after `fg`. In all these checks the
+shell ran inside a PTY recorder; its outermost PTY stayed raw. There is no
+local rex-tui suspend key binding. On Alacritty 0.17.0 → tmux 3.8,
+`TERM=tmux-256color`, Ctrl+Z also reached the pane and the same signal/`fg`
+check passed. tmux used legacy input; Ctrl+Tab and modified Enter arrived
+without modifiers. The tmux-side active flags were not measured, and live
+theme changes were not tested.
+
+Ctrl+Enter, Shift+Enter, Alt+A and F1/F5/F12 reached the pane on all six
+direct hosts; Ctrl+Tab reached it on Alacritty, xterm and foot. Ghostty and
+Kitty's default Ctrl+Tab bindings intercepted it. WezTerm sent a Tab release
+but no press to the client. Kitty sent Shift+Enter's press but no Enter
+release in these XTEST checks; the missing release was already absent at the
+host PTY. A clipboard paste containing `界🙂` reached each pane; the host
+sent bracketed-paste markers. This checks bytes, not rendered cell geometry.
+The xterm and tmux paths do not report key releases.
 
 With WezTerm's `enable_kitty_keyboard` option unset at r24, ASCII input and
 detach work without a Kitty reply. At r27, Kitty 0.51.1 and WezTerm with
