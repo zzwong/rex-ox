@@ -1,9 +1,14 @@
 //! Reads session inventories and tracks their events for the clients and attachment preflight.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use crate::control::{self, Control, OneShotError, ProbeError};
+use crate::control::{
+    self, Control, OneShotError, ProbeError,
+    dropped::{DroppedState, SnapshotRecovery},
+};
 
 use super::SOURCE_READ_TIMEOUT;
 
@@ -80,6 +85,14 @@ pub async fn bootstrap_on_connection(ctl: &Control, connection: u64) -> Result<(
     Ok((entries(&r["attach_all"]["sessions"]), seq))
 }
 
+/// Subscribes to session inventory without requesting terminal events for
+/// other sessions. Like `bootstrap`, this must be the first request.
+pub async fn bootstrap_session_list(ctl: &Control, connection: u64) -> Result<(Vec<SessionEntry>, u64)> {
+    let args = json!({"event_scope": "session", "attach_session_ids": []});
+    let (reply, seq) = ctl.call_seq_on_connection(connection, "session.bootstrap", args).await?;
+    Ok((entries(&reply["attach_all"]["sessions"]), seq))
+}
+
 /// The inventory, watermark and process identity from the same pinned reply.
 pub async fn bootstrap_inventory(
     ctl: &Control,
@@ -115,6 +128,14 @@ pub async fn attach_all_on_connection(ctl: &Control, connection: u64) -> Result<
     Ok((entries(&r["sessions"]), seq))
 }
 
+/// Only a complete inventory can establish that a detached block is gone.
+pub fn listed_block_ids(reply: &Value) -> Option<HashSet<&str>> {
+    if reply["truncated"] == true {
+        return None;
+    }
+    reply["blocks"].as_array()?.iter().map(|row| row["block_id"].as_str().filter(|id| !id.is_empty())).collect()
+}
+
 pub(super) fn entries(list: &Value) -> Vec<SessionEntry> {
     list.as_array().into_iter().flatten().filter_map(entry).collect()
 }
@@ -134,6 +155,19 @@ pub(super) fn entry(s: &Value) -> Option<SessionEntry> {
         id: s["session_id"].as_str()?.to_owned(),
         label: s["label"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+impl SnapshotRecovery {
+    pub fn note_session_list(&mut self, seq: u64, event: &Value) {
+        if SessionList::tracks(event) {
+            self.observe(seq);
+        } else if matches!(
+            DroppedState::from_event(event),
+            Some(DroppedState::Sessions | DroppedState::SessionLabel(_))
+        ) {
+            self.invalidate(seq);
+        }
+    }
 }
 
 /// The server's sessions in `session.list` order, kept current from a
@@ -183,7 +217,7 @@ impl SessionList {
 
     /// Applies a server event. Returns whether the entries changed.
     pub fn apply(&mut self, seq: u64, ev: &Value) -> bool {
-        if !Self::concerns(ev) {
+        if !Self::tracks(ev) {
             return false;
         }
         if !self.loaded {
@@ -252,11 +286,25 @@ impl SessionList {
         self.entries.get(at).or_else(|| self.entries.last())
     }
 
-    fn concerns(ev: &Value) -> bool {
+    pub fn tracks(ev: &Value) -> bool {
         match ev["type"].as_str() {
             Some("session_created" | "session_destroyed" | "session_moved") => true,
             Some("session_event") => ev["payload"]["event"]["type"] == "session_label_changed",
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_block_lists_can_retire_missing_forwards() {
+        assert!(listed_block_ids(&json!({})).is_none());
+        assert!(listed_block_ids(&json!({"blocks":[],"truncated":true})).is_none());
+        assert!(listed_block_ids(&json!({"blocks":[{}]})).is_none());
+        assert_eq!(listed_block_ids(&json!({"blocks":[]})), Some(HashSet::new()));
+        assert_eq!(listed_block_ids(&json!({"blocks":[{"block_id":"forward"}]})), Some(HashSet::from(["forward"])));
     }
 }

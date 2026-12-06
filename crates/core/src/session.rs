@@ -23,8 +23,8 @@ use create::{CreateSession, NewWindow, is_create_unconfirmed};
 pub use list::bootstrap_inventory;
 pub use list::{
     SessionEntry, SessionList, attach_all, attach_all_on_connection, bootstrap, bootstrap_on_connection,
-    checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection, list_sessions_seq, probe_sessions,
-    probe_sessions_detailed, reconcile_session_list,
+    bootstrap_session_list, checked_list_sessions_on_connection, list_sessions, list_sessions_on_connection,
+    list_sessions_seq, listed_block_ids, probe_sessions, probe_sessions_detailed, reconcile_session_list,
 };
 pub use server::{
     ServerListener, ServerStatus, ServerVersion, ServerWhoami, TailscaleHttps, TailscaleHttpsState, TailscaleState,

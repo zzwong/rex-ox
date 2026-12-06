@@ -9,7 +9,10 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::workspace::{
     Command,
-    tests::{TestPeer, connect_test_peer, install_test_terminal_control, test_workspace_root_at, with_test_workspace},
+    tests::{
+        TestPeer, connect_test_peer, deliver_test_event, install_test_terminal_control, test_workspace_root_at,
+        with_test_workspace,
+    },
 };
 
 const PORTS: &str = "com.superlogical.terminal.ports";
@@ -185,6 +188,68 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
                 peer.event(ws, "b2", 3, snapshot(&sockets));
                 ws.sync_forward_picker(cx);
                 assert!(ws.palette.is_none());
+                peer.assert_read_only(ws);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn dropped_ports_hint_repairs_only_the_matching_picker() {
+    with_test_workspace(module_path!(), "dropped_ports_hint_repairs_only_the_matching_picker", |template, app| {
+        let (workspace, mut peer) = Fixture::open(&template, app);
+        workspace
+            .update(app, |ws, window, cx| {
+                open(ws, "b1", window, cx);
+                let first = peer.request();
+                peer.response(ws, &first, 1, snapshot(&[("127.0.0.1", 4242)]));
+                ws.sync_forward_picker(cx);
+                let old = chosen(ws).unwrap();
+                let connection = peer.ctl.connection();
+                let hint = |connection, seq, session, block| Event::Server {
+                    connection,
+                    seq,
+                    received_at: std::time::Instant::now(),
+                    event: json!({"type":"event_dropped", "payload":{
+                        "event_type":"block_event", "creator_name":"com.superlogical.terminal",
+                        "session_id": session, "block_id": block, "block_event_name":"ports_changed"
+                    }}),
+                };
+                for event in [
+                    hint(connection + 1, 3, "fixture", "b1"),
+                    hint(connection, 3, "other", "b1"),
+                    hint(connection, 3, "fixture", "b2"),
+                    hint(connection, 1, "fixture", "b1"),
+                ] {
+                    deliver_test_event(ws, event, window, cx);
+                }
+                assert_eq!(destination(ws, &old), Some(("127.0.0.1".into(), 4242)));
+                peer.assert_read_only(ws);
+
+                ws.palette_accept(window, cx);
+                deliver_test_event(ws, hint(connection, 3, "fixture", "b1"), window, cx);
+                assert_eq!(destination(ws, &old), None, "a painted row becomes stale before the read completes");
+                ws.run_pending(window, cx);
+                assert!(ws.palette.is_some(), "a queued Enter cannot start a forward from a stale row");
+                assert_eq!(ws.forward_picker().unwrap().list.message(), Some("Reading listeners…"));
+                let repair = peer.request();
+                assert_eq!(repair["payload"], first["payload"]);
+                peer.event(ws, "b1", 2, snapshot(&[("127.0.0.1", 4242)]));
+                assert!(ws.forward_picker().unwrap().list.hints.is_empty());
+                peer.event(ws, "b1", 5, snapshot(&[("127.0.0.1", 4545)]));
+                peer.response(ws, &repair, 4, snapshot(&[("127.0.0.1", 4343)]));
+                assert_eq!(ws.forward_picker().unwrap().rows("")[0].title, "Forward 127.0.0.1:4545");
+
+                deliver_test_event(ws, hint(connection, 6, "fixture", "b1"), window, cx);
+                let older = peer.request();
+                deliver_test_event(ws, hint(connection, 7, "fixture", "b1"), window, cx);
+                let repair = peer.request();
+                peer.response(ws, &older, 6, snapshot(&[("127.0.0.1", 4242)]));
+                assert!(ws.forward_picker().unwrap().list.hints.is_empty());
+                peer.response(ws, &repair, 7, snapshot(&[("127.0.0.1", 4343)]));
+                assert_eq!(ws.forward_picker().unwrap().rows("")[0].title, "Forward 127.0.0.1:4343");
+                ws.dismiss_palette(window, cx);
+                deliver_test_event(ws, hint(connection, 8, "fixture", "b1"), window, cx);
                 peer.assert_read_only(ws);
             })
             .unwrap();

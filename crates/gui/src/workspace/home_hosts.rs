@@ -29,6 +29,12 @@ impl Workspace {
     fn start_home_sync(&mut self, resolution: Option<rex_core::hosts::HomeResolution>) {
         self.home_sync_seq += 1;
         let seq = self.home_sync_seq;
+        // Home may be read on a different socket from the event source.
+        // Order invalidations with a local generation, not either socket's seq.
+        self.home_sync_repair.invalidate(seq);
+        if !self.home_sync_repair.begin() {
+            return;
+        }
         if matches!(self.home_sync.status, crate::home_sync::HomeSyncStatus::Idle) {
             self.home_sync.status = crate::home_sync::HomeSyncStatus::Syncing;
         }
@@ -105,17 +111,21 @@ impl Workspace {
 
     pub(super) fn on_home_hosts_changed(&mut self, ev: &Value, cx: &mut Context<Self>) {
         if let Some(hash) = rex_core::hosts::parse_hosts_changed(ev) {
-            let matches_home = self
-                .home_sync
-                .home_endpoint
-                .as_deref()
-                .is_some_and(|ep| rex_core::server::same_server(self.endpoint(), ep))
-                && self.home_sync.home_hash.as_deref() != Some(hash.as_str());
-            let matches_local = rex_core::server::same_server(self.endpoint(), &self.local_server)
-                && self.home_sync.local_hash.as_deref() != Some(hash.as_str());
-            if matches_home || matches_local || self.home_sync.home_endpoint.is_none() {
-                self.sync_home_hosts(true, cx);
-            }
+            self.invalidate_home_hosts(Some(&hash), cx);
+        }
+    }
+
+    pub(super) fn invalidate_home_hosts(&mut self, hash: Option<&str>, cx: &mut Context<Self>) {
+        let matches_home = self
+            .home_sync
+            .home_endpoint
+            .as_deref()
+            .is_some_and(|ep| rex_core::server::same_server(self.endpoint(), ep))
+            && hash.is_none_or(|hash| self.home_sync.home_hash.as_deref() != Some(hash));
+        let matches_local = rex_core::server::same_server(self.endpoint(), &self.local_server)
+            && hash.is_none_or(|hash| self.home_sync.local_hash.as_deref() != Some(hash));
+        if matches_home || matches_local || self.home_sync.home_endpoint.is_none() {
+            self.sync_home_hosts(true, cx);
         }
     }
 }

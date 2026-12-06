@@ -253,6 +253,29 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn recover_forward_hints(
+        &mut self,
+        connection: u64,
+        seq: u64,
+        session: &str,
+        block: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.forward_picker().and_then(|p| p.target.as_ref()) else { return };
+        if connection != target.connection.generation
+            || session != target.session
+            || block != target.block
+            || !self.forward_target_current(target)
+        {
+            return;
+        }
+        let picker = self.forward_picker_mut().unwrap();
+        if picker.dropped(seq) {
+            let input = picker.stamp.input;
+            self.refresh_forward_hints(input, cx);
+        }
+    }
+
     pub(crate) fn sync_forward_picker(&mut self, cx: &App) {
         let Some(picker) = self.forward_picker() else { return };
         let lost = picker.target.as_ref().is_some_and(|t| !self.forward_target_current(t));

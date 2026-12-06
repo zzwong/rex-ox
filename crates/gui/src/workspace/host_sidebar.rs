@@ -992,10 +992,10 @@ impl Workspace {
 
     pub fn refresh_sessions(&self) {
         let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, epoch) = (self.msg_tx.clone(), self.sessions.epoch());
+        let (tx, epoch, connection) = (self.msg_tx.clone(), self.sessions.epoch(), self.accepted_epoch());
         self.rt.spawn(async move {
             let list_at = Instant::now();
-            if let Ok((list, seq)) = session::list_sessions_seq(&ctl).await {
+            if let Ok((list, seq)) = session::list_sessions_on_connection(&ctl, connection).await {
                 let _ = tx.send(Msg::Sessions(list, seq, epoch, list_at));
             }
         });

@@ -824,6 +824,24 @@ impl Activity {
         }
     }
 
+    pub(crate) fn repair_front(&mut self, session: &str, block: &str, sample: &Value, seq: u64) {
+        if self.closed.contains_key(block) {
+            return;
+        }
+        let t = self.terminals.entry(block.to_owned()).or_default();
+        if !title_sample_is_new(t.titles.process_seq, seq, false) {
+            return;
+        }
+        t.session = session.to_owned();
+        t.front = program::front(sample);
+        t.cwd = session_cwd(sample);
+        t.front_live = true;
+        if let Some(home) = sample["home"].as_str() {
+            t.home = Some(home.into());
+        }
+        t.titles.update_process(sample, seq, false);
+    }
+
     /// Applies a `process_changed` event. It names the processes and their
     /// directories, but not the host's home, which the full read gives.
     pub fn apply_front(&mut self, session: &str, block: &str, payload: &Value, seq: u64) {
@@ -831,6 +849,9 @@ impl Activity {
             return;
         }
         let t = self.terminals.entry(block.to_owned()).or_default();
+        if !title_sample_is_new(t.titles.process_seq, seq, true) {
+            return;
+        }
         t.session = session.to_owned();
         t.titles.update_process(payload, seq, true);
         t.front_live = true;

@@ -226,6 +226,7 @@ mod tests {
             platform: "linux_amd64".to_owned(),
             commit: "8d139115".to_owned(),
             api_revision: 25,
+            api_min_revision: 0,
         }
     }
 

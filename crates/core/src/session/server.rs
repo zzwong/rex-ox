@@ -12,6 +12,7 @@ pub struct ServerVersion {
     pub platform: String,
     pub commit: String,
     pub api_revision: u64,
+    pub api_min_revision: u64,
 }
 
 impl ServerVersion {
@@ -22,6 +23,7 @@ impl ServerVersion {
             platform: text("platform"),
             commit: text("commit"),
             api_revision: v["api_revision"].as_u64().unwrap_or_default(),
+            api_min_revision: v["api_min_revision"].as_u64().unwrap_or_default(),
         }
     }
 }

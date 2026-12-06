@@ -10,13 +10,16 @@ fn server_version_reads_the_fields() {
         "commit": "8d139115",
         "built_at": "2026-11-26T04:25:30Z",
         "dirty": false,
-        "api_revision": 25
+        "api_revision": 25,
+        "api_min_revision": 21
     });
     let v = ServerVersion::parse(&reply);
     assert_eq!(v.rex_version, "0.1.0-snapshot.2683");
     assert_eq!(v.platform, "linux_amd64");
     assert_eq!(v.commit, "8d139115");
     assert_eq!(v.api_revision, 25);
+    assert_eq!(v.api_min_revision, 21);
+    assert_eq!(ServerVersion::parse(&json!({"api_revision":25})).api_min_revision, 0);
     assert_eq!(ServerVersion::parse(&json!({})), ServerVersion::default());
 }
 

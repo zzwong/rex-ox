@@ -340,7 +340,11 @@ impl fmt::Display for MalformedCreateReply {
 impl std::error::Error for MalformedCreateReply {}
 
 pub fn is_create_unconfirmed(err: &anyhow::Error) -> bool {
-    control::is_outcome_unknown(err) || err.is::<MalformedCreateReply>()
+    creation_unconfirmed(err) || err.is::<MalformedCreateReply>()
+}
+
+fn creation_unconfirmed(err: &anyhow::Error) -> bool {
+    control::is_outcome_unknown(err) || control::rpc_error_kind(err) == Some(control::RpcKind::TimedOut)
 }
 
 #[derive(Debug)]
@@ -388,9 +392,11 @@ impl<T: Create> Creation<T> {
         let CreateAction { ctl, connection, key } = self.action;
         let reply = ctl.request_creation(connection, T::METHOD, self.input.body(), key);
         async move {
-            reply.await.map_err(|e| {
-                if control::is_outcome_unknown(&e) { e.context(CreateReplyUnconfirmed(T::METHOD)) } else { e }
-            })
+            reply.await.map_err(
+                |e| {
+                    if creation_unconfirmed(&e) { e.context(CreateReplyUnconfirmed(T::METHOD)) } else { e }
+                },
+            )
         }
     }
 

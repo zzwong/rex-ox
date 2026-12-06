@@ -118,6 +118,12 @@ launch is source only; older entries describe development before that launch.
   If an unrecognized action reaches rex-gui, it returns `not_supported`
   even when Remote Control is off.
 - See why a script shortcut or answer failed. In rex-gui, the question keeps the submitted text and highlighted choice unchanged while sending. You can edit and resubmit a rejected answer while its question is still open.
+- Oversized **Rex API** requests no longer disconnect the workspace. Failed replies show a plain-language summary and selectable server error details with sensitive messages redacted.
+- Both clients reread state when Rex reports a missed update. In rex-tui,
+  **Switch session**, **Saved hosts**, and **Activity** stay current while open.
+  In rex-gui, **Forward Port** refreshes the matching pane's listener
+  suggestions without starting a forward. Tailscale notifications resume
+  after the next valid status update if the refresh fails.
 - Press Escape while dragging a floating pane by its header to return it to its starting position. Neither Escape nor the rest of the cancelled drag reaches a terminal.
 - Pane apps in rex-tui can read the host background color when GNU screen returns it after the first paint on attach or resume.
 - rex-tui preserves typed keys and pastes while the outer terminal negotiates colors on attach or resume. Fragmented terminal replies stay out of the pane.

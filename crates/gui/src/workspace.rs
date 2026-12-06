@@ -109,6 +109,7 @@ mod remote_control;
 pub(crate) mod resume_card;
 mod script_actions;
 pub(crate) use script_actions::ActionOrigin;
+mod dropped_events;
 pub(crate) mod script_questions;
 mod session_activity;
 pub use session_activity::TerminalSample;
@@ -212,6 +213,7 @@ pub enum Msg {
     /// Every session, as read at an event `seq` on the connection of a
     /// `SessionList` epoch.
     Sessions(Vec<SessionEntry>, u64, u64, Instant),
+    Repaired(dropped_events::Repaired),
     TabTransferred {
         stamp: transfer_tab::Stamp,
         outcome: transfer_tab::Outcome,
@@ -464,6 +466,7 @@ pub struct Workspace {
     badge_list_at: Option<Instant>,
     badge_views: HashMap<String, Instant>,
     pub sessions: session::SessionList,
+    repairs: dropped_events::Repairs,
     /// How far each session's row has grown in, 0 to 1, as sessions come
     /// and go or move.
     pub session_rows: HashMap<String, Spring>,
@@ -616,6 +619,7 @@ pub struct Workspace {
     switches: SwitchState,
     pub home_sync: crate::home_sync::HomeSyncState,
     home_sync_seq: u64,
+    home_sync_repair: control::dropped::SnapshotRecovery,
     pub started_via_cli_server: bool,
     pub activity_panel: Option<crate::activity_panel::ActivityPanel>,
     /// The sidebar shows the Activity list in the place of its sessions.
@@ -1215,6 +1219,7 @@ impl Workspace {
             badge_list_at: None,
             badge_views: HashMap::new(),
             sessions: Default::default(),
+            repairs: Default::default(),
             session_rows: HashMap::new(),
             session_folds: HashMap::new(),
             leaving: Vec::new(),
@@ -1324,6 +1329,7 @@ impl Workspace {
             switches: SwitchState::default(),
             home_sync: crate::home_sync::HomeSyncState::default(),
             home_sync_seq: 0,
+            home_sync_repair: Default::default(),
             started_via_cli_server,
             activity_panel: None,
             activity_sidebar: false,
@@ -1362,7 +1368,8 @@ impl Workspace {
         let origin = cx.entity_id();
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
-                let is_keymap = matches!(msg, Msg::Keymap { .. });
+                let is_keymap =
+                    matches!(&msg, Msg::Keymap { .. }) || matches!(&msg, Msg::Repaired(reply) if reply.is_keymap());
                 let apply = |ws: &mut Self, cx: &mut Context<Self>| {
                     let front_changed =
                         matches!(msg, Msg::TabOrderView { .. } | Msg::Activity { .. } | Msg::SessionActivity { .. });
@@ -1720,6 +1727,7 @@ impl Workspace {
                 self.redraw_entered_stage(cx);
                 return;
             }
+            Msg::Repaired(repair) => self.finish_dropped_read(repair, cx),
             Msg::TabTransferred { stamp, outcome } => self.tab_transferred(stamp, outcome, cx),
             Msg::DirectTabReorderSettled => {}
             Msg::TabReordered { control_id, connection, session, token, result } => {
@@ -2141,7 +2149,8 @@ impl Workspace {
                 self.on_passive_home_resolved(seq, resolution);
             }
             Msg::HomeSynced { seq, report } => {
-                if seq != self.home_sync_seq {
+                if !self.home_sync_repair.finish(Some(seq)) {
+                    self.sync_home_hosts(true, cx);
                     return;
                 }
                 if !crate::home_sync::HOST_WRITES.admits(report.write_gen) {
@@ -2185,7 +2194,11 @@ impl Workspace {
                         drop(ctl.request_on_connection(connection, "client.reply", reply));
                     }
                 }
+                Some("event_dropped") => self.recover_dropped_event(connection, seq, &event, cx),
                 _ => {
+                    if self.current_control(connection) {
+                        self.note_repair_event(seq, &event);
+                    }
                     self.forward_port_event(connection, seq, &event);
                     self.on_server_event(seq, &event, (connection, received_at, window), cx);
                 }

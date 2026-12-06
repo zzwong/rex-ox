@@ -320,6 +320,41 @@ async fn an_uncertain_detached_create_only_reads_the_inventory() {
 }
 
 #[tokio::test]
+async fn server_timeout_leaves_creation_unconfirmed_without_losing_the_reply() {
+    let (endpoint, peer) = serve_revision(26, |mut ws| async move {
+        let create = next_request(&mut ws).await;
+        assert_eq!(create["method"], "session.create");
+        ws.send(Message::text(
+            json!({"type":"response", "id":create["id"],
+            "error":{"code":"timeout", "status":504, "message":"fixture time limit"}})
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let read = next_request(&mut ws).await;
+        assert_eq!(read["method"], "session.list");
+        answer(&mut ws, &read, json!({"sessions":[]})).await;
+        until_closed(ws).await;
+    })
+    .await;
+    let (ctl, _) = connect_for_creation_tests(&endpoint, 26).await;
+    let error = ctl
+        .prepare_creation(ctl.connection())
+        .unwrap()
+        .with(CreateSession { label: Some("Lab Alpha".into()), initial_windows: None })
+        .send()
+        .await
+        .unwrap_err();
+    assert!(is_create_unconfirmed(&error));
+    assert_eq!(unconfirmed_create_method(&error), Some("session.create"));
+    assert_eq!(control::rpc_error_status(&error), Some(504));
+    assert!(!control::is_outcome_unknown(&error));
+    ctl.call("session.list", json!({})).await.unwrap();
+    ctl.close();
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_sent_keyed_create_is_not_replayed_when_control_reconnects() {
     timeout(Duration::from_secs(4), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

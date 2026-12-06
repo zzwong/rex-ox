@@ -14,7 +14,7 @@ use std::{
 };
 
 use gpui_kit::{
-    base::TextView,
+    base::{TextSelectionLayer, TextView},
     component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
     prelude::*,
     *,
@@ -426,6 +426,17 @@ impl DiagnosticsWindow {
                 at,
                 started.elapsed(),
                 "Device pairing isn't available here. Use the Rex command line on the server to manage devices.",
+            );
+            cx.notify();
+            return;
+        }
+        if method == "session.bootstrap" {
+            // The console uses the workspace's connection, which is already set up.
+            self.selection.log.error(
+                &method,
+                at,
+                started.elapsed(),
+                "This request needs a new connection. Use the Rex command line to send it.",
             );
             cx.notify();
             return;
@@ -1037,22 +1048,26 @@ impl DiagnosticsWindow {
                         )
                         .child(div().text_size(px(10.5)).text_color(color(theme.muted)).child(call.elapsed_label())),
                 );
-            entry = if call.outcome == Outcome::Reply {
-                entry.child(
+            let selectable = if call.outcome == Outcome::Reply {
+                Some(call.text.as_str())
+            } else {
+                entry = entry.child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(call.text.clone()));
+                call.details.as_deref()
+            };
+            if let Some(text) = selectable {
+                entry = entry.child(
                     TextView::markdown(
                         ElementId::Name(SharedString::from(format!(
                             "diag-api-reply-{}-{}",
                             call.method,
                             call.at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
                         ))),
-                        model::fenced_code(&call.text),
+                        model::fenced_code(text),
                     )
                     .selectable(true)
                     .text_size(px(11.5)),
-                )
-            } else {
-                entry.child(div().text_size(px(11.5)).text_color(color(theme.muted)).child(call.text.clone()))
-            };
+                );
+            }
             log = log.child(entry);
         }
 
@@ -1121,7 +1136,7 @@ fn server_facts(
     clients: anyhow::Result<Value>,
 ) -> ServerFacts {
     let mut facts = ServerFacts::default();
-    if let Some(info) = info {
+    if let Some(info) = info.filter(|info| info.server_range_reported) {
         facts.offered_min = Some(info.server_min_revision);
         facts.offered_max = Some(info.server_max_revision);
     }
@@ -1144,8 +1159,16 @@ fn server_facts(
         facts.version = Some(version.rex_version);
         facts.commit = Some(version.commit);
         facts.platform = Some(version.platform);
-        if version.api_revision > 0 {
+        if version.api_revision > 0 && version.api_min_revision <= version.api_revision {
+            // A reply without a minimum leaves the floor reported by WELCOME or `server.status` in place.
+            let floor = match version.api_min_revision {
+                0 => facts.offered_min.filter(|min| *min <= version.api_revision).unwrap_or(0),
+                min => min,
+            };
+            facts.offered_min = Some(floor);
             facts.offered_max = Some(version.api_revision);
+        } else if version.api_min_revision > 0 && facts.offered_max.is_none() {
+            facts.offered_min = Some(version.api_min_revision);
         }
     }
     if let Ok(clients) = clients {
@@ -1195,6 +1218,7 @@ impl Render for DiagnosticsWindow {
             .text_color(color(theme.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
+            .child(TextSelectionLayer)
             .child(self.render_sidebar(&theme, left_buttons, window, cx))
             .child(
                 div()
@@ -1477,6 +1501,65 @@ mod tests {
         assert_eq!(facts.offered(), "r0–r31");
         assert_eq!(facts.sessions, Some(2));
         assert_eq!(facts.clients, Some(3));
+    }
+
+    #[::core::prelude::v1::test]
+    fn server_page_reads_the_build_range_from_version_alone() {
+        let failed = || Err(anyhow::anyhow!("fixture read failed"));
+        let version = json!({"api_min_revision": 21, "api_revision": 31});
+        let facts = server_facts(None, failed(), Ok(version), failed());
+        assert_eq!(facts.offered(), "r21–r31");
+    }
+
+    #[::core::prelude::v1::test]
+    fn server_page_keeps_the_status_floor_when_version_omits_it() {
+        let status = json!({"api_min_revision": 21, "api_revision": 31});
+        let version = json!({"api_revision": 31});
+        let facts = server_facts(None, Ok(status), Ok(version), Err(anyhow::anyhow!("fixture read failed")));
+        assert_eq!(facts.offered(), "r21–r31");
+    }
+
+    #[::core::prelude::v1::test]
+    fn api_send_never_dispatches_bootstrap_on_the_workspace() {
+        use crate::workspace::tests::{install_test_terminal_peer, with_test_workspace};
+        use futures::StreamExt as _;
+
+        with_test_workspace(module_path!(), "api_send_never_dispatches_bootstrap_on_the_workspace", |ws, cx| {
+            let (rt, mut peer) = ws.update(cx, |ws, _, _| install_test_terminal_peer(ws)).unwrap();
+            ws.update(cx, |ws, window, cx| ws.command_in(crate::workspace::Command::Diagnostics, window, cx)).unwrap();
+            let diag = cx.windows().iter().find_map(|w| w.downcast::<DiagnosticsWindow>()).unwrap();
+            diag.update(cx, |diag, window, cx| {
+                let ticket = diag.selection.ticket().unwrap();
+                diag.api.method_input.update(cx, |input, cx| input.set_value("session.bootstrap", window, cx));
+                diag.api.payload_input.update(cx, |input, cx| {
+                    input.set_value(r#"{"event_scope":"all","attach_session_ids":[]}"#, window, cx)
+                });
+                diag.send(ticket, window, cx);
+                diag.load_methods(cx);
+            })
+            .unwrap();
+            rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while let Some(Ok(message)) = peer.next().await {
+                        let Ok(request) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
+                            continue;
+                        };
+                        assert_ne!(request["method"], "session.bootstrap");
+                        if request["method"] == "help.all" {
+                            return;
+                        }
+                    }
+                    panic!("fixture disconnected before the ordinary request");
+                })
+                .await
+                .unwrap();
+            });
+            diag.update(cx, |diag, _, _| {
+                assert_eq!(diag.selection.log.calls.len(), 1);
+                assert_eq!(diag.selection.log.calls[0].outcome, Outcome::Error);
+            })
+            .unwrap();
+        });
     }
 
     #[::core::prelude::v1::test]

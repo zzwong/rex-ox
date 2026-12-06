@@ -239,9 +239,52 @@ impl Selection {
             Err(err) if control::is_outcome_unknown(&err) => {
                 self.log.unanswered(&method, at, elapsed, NoReply::Dropped)
             }
-            Err(err) => self.log.error(&method, at, elapsed, format!("{err:#}")),
+            Err(err) => self.log.failed_call(&method, at, elapsed, &err),
         }
     }
+}
+
+fn call_error_message(error: &anyhow::Error) -> String {
+    use control::RpcKind;
+    if let Some(error) = error.downcast_ref::<control::RequestTooLarge>() {
+        return error.to_string();
+    }
+    match control::rpc_error_kind(error) {
+        Some(RpcKind::InvalidRequest) => "Rex rejected the request. Check the arguments and try again.",
+        Some(RpcKind::PermissionDenied) => {
+            "Rex didn't allow the request. Check your access or connect directly to the server."
+        }
+        Some(RpcKind::Refused) => "The other client declined the request. Check with the person using it.",
+        Some(RpcKind::NotFound) => "Rex couldn't find the requested item. Check that it still exists.",
+        Some(RpcKind::Unavailable) => "This request isn't available. Choose a different request or update Rex.",
+        Some(RpcKind::Conflict) => {
+            "Rex couldn't make the change in the current state. Check the workspace before trying again."
+        }
+        Some(RpcKind::TooLarge) => "Rex couldn't handle that much data. Ask for less data or send a smaller change.",
+        Some(RpcKind::TimedOut) => {
+            "Rex ran out of time. Some changes may have happened. Check the workspace before trying again."
+        }
+        Some(RpcKind::Other) => "Rex couldn't complete the request. Check the workspace before trying again.",
+        None => "Couldn't send the request. Check that the workspace is still connected.",
+    }
+    .to_owned()
+}
+
+fn call_error_details(method: &str, error: &anyhow::Error) -> Option<String> {
+    let (code, status, message) = control::rpc_error_details(error)?;
+    // Status can carry pairing data. An unstructured error may echo it
+    // without the field names we can strip from a successful reply.
+    let message = if matches!(method, "server.status" | "session.bootstrap")
+        || manages_device_pairing(method)
+        || message.to_ascii_lowercase().contains("pairing")
+        || message.contains("://")
+    {
+        "[redacted]"
+    } else {
+        message
+    };
+    let detail = serde_json::json!({"code": code, "status": status, "message": message});
+    serde_json::to_string_pretty(&detail).ok()
 }
 
 // The history is also the source for the selectable reply text.
@@ -337,8 +380,9 @@ pub struct Call {
     pub method: String,
     pub elapsed: Duration,
     pub outcome: Outcome,
-    /// The reply pretty-printed, or the error's message.
+    /// The pretty-printed reply or a plain-language summary.
     pub text: String,
+    pub details: Option<String>,
 }
 
 impl Call {
@@ -388,11 +432,29 @@ impl CallLog {
 
     pub fn reply(&mut self, method: &str, at: SystemTime, elapsed: Duration, reply: &Value) {
         let text = serde_json::to_string_pretty(reply).unwrap_or_else(|_| reply.to_string());
-        self.push(Call { at, method: method.to_owned(), elapsed, outcome: Outcome::Reply, text });
+        self.push(Call { at, method: method.to_owned(), elapsed, outcome: Outcome::Reply, text, details: None });
     }
 
     pub fn error(&mut self, method: &str, at: SystemTime, elapsed: Duration, message: impl Into<String>) {
-        self.push(Call { at, method: method.to_owned(), elapsed, outcome: Outcome::Error, text: message.into() });
+        self.push(Call {
+            at,
+            method: method.to_owned(),
+            elapsed,
+            outcome: Outcome::Error,
+            text: message.into(),
+            details: None,
+        });
+    }
+
+    fn failed_call(&mut self, method: &str, at: SystemTime, elapsed: Duration, error: &anyhow::Error) {
+        self.push(Call {
+            at,
+            method: method.to_owned(),
+            elapsed,
+            outcome: Outcome::Error,
+            text: call_error_message(error),
+            details: call_error_details(method, error),
+        });
     }
 
     fn unanswered(&mut self, method: &str, at: SystemTime, elapsed: Duration, reason: NoReply) {
@@ -400,7 +462,14 @@ impl CallLog {
             NoReply::Deadline => "No reply before the deadline. It is not sent again.",
             NoReply::Dropped => "Outcome unknown: the connection dropped before a reply. It is not sent again.",
         };
-        self.push(Call { at, method: method.to_owned(), elapsed, outcome: Outcome::Unanswered, text: text.to_owned() });
+        self.push(Call {
+            at,
+            method: method.to_owned(),
+            elapsed,
+            outcome: Outcome::Unanswered,
+            text: text.to_owned(),
+            details: None,
+        });
     }
 
     pub fn clear(&mut self) {
@@ -697,11 +766,98 @@ mod tests {
         selection.finish_call(timed_out, Err(control::Unanswered { waited: Duration::from_secs(15) }.into()));
         assert_eq!(selection.log.calls.len(), 2);
         assert_eq!(selection.log.calls[1].outcome, Outcome::Error);
-        assert_eq!(selection.log.calls[1].text, "not_found: no such method");
+        assert_eq!(
+            selection.log.calls[1].text,
+            "Couldn't send the request. Check that the workspace is still connected."
+        );
         assert_eq!(selection.log.calls[0].outcome, Outcome::Unanswered);
         assert_eq!(selection.log.calls[0].text, "No reply before the deadline. It is not sent again.");
+        assert!(selection.log.calls.iter().all(|entry| entry.details.is_none()));
         selection.log.clear();
         assert!(selection.log.calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn received_refusal_keeps_diagnostic_details_beside_the_summary() {
+        use crate::workspace::tests::connect_test_peer;
+        use futures::{SinkExt, StreamExt};
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (ctl, _events, mut peer) = connect_test_peer(&listener).await;
+        let mut selection = Selection::default();
+        selection.select(Some(target(1, 11, 1, 1)));
+        let ticket = selection.ticket().unwrap();
+        for (method, code, status, message, expected_message, summary) in [
+            (
+                "com.superlogical.terminal.ports",
+                "bad_request",
+                Some(400),
+                "missing block_id",
+                "missing block_id",
+                "Rex rejected the request. Check the arguments and try again.",
+            ),
+            (
+                "client.action",
+                "internal",
+                Some(403),
+                "action requires a direct client",
+                "action requires a direct client",
+                "Rex didn't allow the request. Check your access or connect directly to the server.",
+            ),
+            (
+                "server.status",
+                "internal",
+                None,
+                "couldn't verify 987654",
+                "[redacted]",
+                "Rex couldn't complete the request. Check the workspace before trying again.",
+            ),
+            (
+                "fixture.method",
+                "forbidden",
+                Some(403),
+                "unexpected https://example.invalid/invite?token=synthetic",
+                "[redacted]",
+                "Rex didn't allow the request. Check your access or connect directly to the server.",
+            ),
+            (
+                "fixture.method",
+                "bad_request",
+                Some(400),
+                "Pairing code 987654 expired",
+                "[redacted]",
+                "Rex rejected the request. Check the arguments and try again.",
+            ),
+        ] {
+            let call = selection.start_call(ticket, method, Instant::now()).unwrap();
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::join!(ctl.call(method, json!({})), async {
+                    let request: Value =
+                        serde_json::from_str(peer.next().await.unwrap().unwrap().into_text().unwrap().as_str())
+                            .unwrap();
+                    let mut error = json!({"code": code, "message": message});
+                    if let Some(status) = status {
+                        error["status"] = json!(status);
+                    }
+                    let response = json!({"type":"response", "seq":1, "id":request["id"], "error":error});
+                    peer.send(Message::text(response.to_string())).await.unwrap();
+                })
+            })
+            .await
+            .unwrap();
+            selection.finish_call(call, result);
+            let entry = &selection.log.calls[0];
+            assert_eq!(entry.outcome, Outcome::Error);
+            assert_eq!(entry.text, summary);
+            assert_eq!(
+                serde_json::from_str::<Value>(entry.details.as_deref().unwrap()).unwrap(),
+                json!({"code":code, "status":status, "message":expected_message})
+            );
+        }
+        let history = format!("{:?}", selection.log);
+        assert!(!history.contains("987654") && !history.contains("token=synthetic"));
     }
 
     #[::core::prelude::v1::test]

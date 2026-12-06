@@ -174,9 +174,12 @@ impl Workspace {
     }
 
     pub(super) fn load_activity(&self, block: &str) {
+        self.read_terminal_activity(self.accepted_epoch(), self.shown_id(), block);
+    }
+
+    pub(super) fn read_terminal_activity(&self, connection: u64, session: &str, block: &str) {
         let Some(ctl) = self.installed_control().cloned() else { return };
-        let (tx, session, block) = (self.msg_tx.clone(), self.shown_id().to_owned(), block.to_owned());
-        let connection = self.accepted_epoch();
+        let (tx, session, block) = (self.msg_tx.clone(), session.to_owned(), block.to_owned());
         self.rt.spawn(async move {
             tokio::join!(
                 async {

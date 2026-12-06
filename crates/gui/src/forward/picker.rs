@@ -202,9 +202,12 @@ impl Picker {
         self.read = None;
         // A read overlapping an event only supersedes it if Rex's sequence
         // proves the read is newer. A late error doesn't undo a snapshot.
-        if self.stamp == request || seq.is_some_and(|seq| seq > self.seq) {
-            self.seq = seq.unwrap_or(self.seq);
+        let seq = seq.unwrap_or(self.seq);
+        if seq > self.seq || (seq == self.seq && self.stamp == request) {
+            self.seq = seq;
             self.replace(list);
+        } else if self.stamp == request {
+            self.replace(PortList::with_status(Status::Failed));
         }
     }
 
@@ -214,6 +217,17 @@ impl Picker {
             self.seq = seq;
             self.replace(PortList::parse(payload));
         }
+    }
+
+    pub fn dropped(&mut self, seq: u64) -> bool {
+        if seq <= self.seq {
+            return false;
+        }
+        // A read already in flight may describe the listeners before the gap.
+        self.seq = seq;
+        self.read = None;
+        self.replace(PortList::with_status(Status::Reading));
+        true
     }
 
     pub fn invalidate(&mut self) {

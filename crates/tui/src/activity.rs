@@ -37,6 +37,7 @@ struct BlockStatus {
     records: HashMap<String, Report>,
     pending: Option<u64>,
     sampled_through: u64,
+    repair: rex_core::control::dropped::SnapshotRecovery,
     // A later event owns its record even if a pending read finishes after it.
     changes: HashMap<String, u64>,
 }
@@ -75,11 +76,33 @@ impl Activity {
             block.records.retain(|_, report| report.seen);
             block.sampled_through = 0;
             block.changes.clear();
+            block.repair = Default::default();
+            block.repair.invalidate(0);
+            let _ = block.repair.begin();
             self.next_read += 1;
             block.pending = Some(self.next_read);
             reads.push((id.to_owned(), self.next_read));
         }
         reads
+    }
+
+    pub(crate) fn refresh(&mut self, id: &str, seq: u64) -> Option<u64> {
+        let block = self.blocks.get_mut(id)?.as_mut()?;
+        if seq != 0 && seq <= block.sampled_through {
+            return None;
+        }
+        block.repair.invalidate(seq);
+        self.retry(id)
+    }
+
+    pub(crate) fn retry(&mut self, id: &str) -> Option<u64> {
+        let block = self.blocks.get_mut(id)?.as_mut()?;
+        if !block.repair.begin() {
+            return None;
+        }
+        self.next_read += 1;
+        block.pending = Some(self.next_read);
+        Some(self.next_read)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -98,6 +121,9 @@ impl Activity {
             return false;
         }
         block.pending = None;
+        if !block.repair.finish(sample.as_ref().map(|(_, seq)| *seq)) {
+            return false;
+        }
         let changes = std::mem::take(&mut block.changes);
         let Some((sample, seq)) = sample else { return false };
         let live = |id: &str| changes.get(id).is_some_and(|&event| seq == 0 || event == 0 || event > seq);

@@ -45,6 +45,23 @@ fn names(model: &Model, session: &str) -> Vec<Option<String>> {
 }
 
 #[test]
+fn a_dropped_resume_event_revokes_the_snapshot_and_pending_inspection() {
+    let model = Model::default();
+    model.connect(1, 24);
+    let frames = captured();
+    assert!(observe(&model, 1, &frames[1]));
+    let inspection = model.inspect(SESSION, BLOCK);
+    assert!(inspection.is_current());
+    let dropped = json!({"type":"event", "seq":9, "payload":{"type":"event_dropped", "payload":{
+        "event_type":"block_event", "session_id":SESSION, "block_id":BLOCK,
+        "creator_name":"com.superlogical.terminal", "block_event_name":"program_resume_changed", "size":70000
+    }}});
+    assert!(!observe(&model, 1, &dropped));
+    assert!(!inspection.is_current());
+    assert_eq!(model.state(SESSION, BLOCK), State::Unknown);
+}
+
+#[test]
 fn replacement_is_atomic_and_unfamiliar_reasons_do_not_retain_text() {
     let model = Model::default();
     model.connect(1, 24);

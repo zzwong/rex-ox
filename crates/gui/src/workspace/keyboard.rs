@@ -127,12 +127,7 @@ impl Workspace {
         }
         self.keymap_request += 1;
         let request = self.keymap_request;
-        let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
-        if revision < rex_core::open_request::MIN_REVISION
-            && let Some(actions) = req["actions"].as_array_mut()
-        {
-            actions.retain(|action| action["name"] != rex_core::open_request::ACTION);
-        }
+        let req = self.keymap_registration(revision);
         let tx = self.msg_tx.clone();
         let incarnation = self.incarnation();
         self.rt.spawn(async move {
@@ -149,6 +144,16 @@ impl Workspace {
                 });
             }
         });
+    }
+
+    pub(super) fn keymap_registration(&self, revision: u64) -> Value {
+        let mut req = crate::actions::keymap_request(&self.actions, &self.settings.shortcuts);
+        if revision < rex_core::open_request::MIN_REVISION
+            && let Some(actions) = req["actions"].as_array_mut()
+        {
+            actions.retain(|action| action["name"] != rex_core::open_request::ACTION);
+        }
+        req
     }
 
     pub(super) fn take_keymap(&mut self, v: &Value) {
@@ -222,6 +227,9 @@ impl Workspace {
     }
 
     pub(super) fn on_keymap_changed(&mut self, ev: &Value) {
+        if self.repairing_keymap() {
+            return;
+        }
         let hash = ev["payload"]["hash"].as_str();
         // Returning to the displayed hash still supersedes any outstanding reply.
         if self.keymap_stamp != Some((self.accepted_epoch(), self.keymap_request))

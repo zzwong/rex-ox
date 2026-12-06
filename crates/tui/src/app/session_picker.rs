@@ -9,7 +9,10 @@ use std::{
 use anyhow::{Result, ensure};
 use crossterm::{event::KeyCode, style::Color};
 use rex_core::{
-    control::{Control, Event},
+    control::{
+        Control, Event,
+        dropped::{DroppedState, SnapshotRecovery, TerminalState},
+    },
     program::Process,
     session::{self, SessionEntry, SessionList},
     view::{Announced, SessionView},
@@ -203,6 +206,7 @@ fn short(id: &str) -> &str {
 
 struct Catalog {
     revision: u64,
+    watermark: u64,
     rows: Vec<Row>,
     terminals: Vec<String>,
 }
@@ -233,7 +237,7 @@ impl Catalog {
                 rows.push(Row::new(target, name, parent.clone()));
             }
         }
-        Self { revision: view.revision(), rows, terminals }
+        Self { revision: view.revision(), watermark: 0, rows, terminals }
     }
 
     fn add_programs(&mut self, programs: &mut HashMap<String, Vec<String>>) {
@@ -251,6 +255,7 @@ impl Catalog {
 }
 
 type ListReply = oneshot::Receiver<Result<(Vec<SessionEntry>, Option<Observed>)>>;
+type InventoryReply = oneshot::Receiver<Result<(Vec<SessionEntry>, u64)>>;
 
 struct Observed {
     reader: Arc<Reader>,
@@ -267,8 +272,11 @@ struct Inventory {
     connection: u64,
     events: mpsc::UnboundedReceiver<Event>,
     list: SessionList,
+    repair: SnapshotRecovery,
+    pending_list: Option<InventoryReply>,
     searchable: HashSet<String>,
     announced: Announced,
+    view_repairs: HashMap<String, SnapshotRecovery>,
 }
 
 impl Inventory {
@@ -276,7 +284,16 @@ impl Inventory {
         let searchable = sessions.iter().map(|entry| entry.id.clone()).collect();
         let mut list = SessionList::default();
         list.load(sessions, seq, list.epoch());
-        Self { connection, events, list, searchable, announced: Announced::default() }
+        Self {
+            connection,
+            events,
+            list,
+            searchable,
+            announced: Announced::default(),
+            repair: SnapshotRecovery::new(seq),
+            pending_list: None,
+            view_repairs: HashMap::new(),
+        }
     }
 
     fn poll(&mut self) -> InventoryStatus {
@@ -291,9 +308,41 @@ impl Inventory {
             if connection != self.connection {
                 continue;
             }
+            self.repair.note_session_list(seq, &event);
+            changed |= self.list.apply(seq, &event);
             let payload = &event["payload"];
+            if let Some(
+                DroppedState::View(id)
+                | DroppedState::SessionLabel(id)
+                | DroppedState::Terminal { session: id, field: TerminalState::Process, .. },
+            ) = DroppedState::from_event(&event)
+                && self.searchable.contains(id)
+            {
+                self.view_repairs.entry(id.to_owned()).or_default().invalidate(seq);
+            }
+            if let Some(id) = payload["session_id"].as_str()
+                && (event["type"] == "session_destroyed"
+                    || (event["type"] == "session_event"
+                        && matches!(
+                            payload["event"]["type"].as_str(),
+                            Some(
+                                "session_view_changed"
+                                    | "window_label_changed"
+                                    | "session_label_changed"
+                                    | "block_closed"
+                            )
+                        )))
+                && let Some(repair) = self.view_repairs.get_mut(id)
+            {
+                repair.invalidate(seq);
+            } else if let Some(id) = payload["session_id"].as_str()
+                && payload["event"]["type"] == "block_event"
+                && payload["event"]["payload"]["name"] == "process_changed"
+                && let Some(read) = self.view_repairs.get_mut(id).filter(|read| read.is_reading())
+            {
+                read.observe(seq);
+            }
             match event["type"].as_str() {
-                Some("session_created" | "session_destroyed") => changed |= self.list.apply(seq, &event),
                 Some("session_event") if payload["event"]["type"] == "session_view_changed" => {
                     if let Some(id) = payload["session_id"].as_str()
                         && let Some(revision) = payload["event"]["payload"]["revision"].as_u64()
@@ -304,7 +353,38 @@ impl Inventory {
                 _ => {}
             }
         }
+        if let Some(reply) = &mut self.pending_list {
+            let read = match reply.try_recv() {
+                Ok(result) => Some(result.ok()),
+                Err(oneshot::error::TryRecvError::Closed) => Some(None),
+                Err(oneshot::error::TryRecvError::Empty) => None,
+            };
+            if let Some(read) = read {
+                self.pending_list = None;
+                if self.repair.finish(read.as_ref().map(|(_, seq)| *seq))
+                    && let Some((sessions, seq)) = read
+                {
+                    changed |= self.list.load(sessions, seq, self.list.epoch());
+                }
+            }
+        }
         if changed { InventoryStatus::Updated(self.list.entries.clone()) } else { InventoryStatus::Unchanged }
+    }
+
+    fn repair(&mut self, reader: &Reader) {
+        if !self.repair.begin() {
+            return;
+        }
+        let (ctl, connection) = (reader.ctl.clone(), reader.connection);
+        let (mut tx, rx) = oneshot::channel();
+        self.pending_list = Some(rx);
+        tokio::spawn(async move {
+            let read = session::list_sessions_on_connection(&ctl, connection);
+            tokio::select! {
+                _ = tx.closed() => {},
+                result = read => { let _ = tx.send(result); }
+            }
+        });
     }
 }
 
@@ -417,6 +497,11 @@ impl Picker {
 
     pub fn stop_search(&mut self, current: &str) {
         self.search = None;
+        if let Some(observed) = &mut self.observed {
+            for read in observed.inventory.view_repairs.values_mut() {
+                read.cancel();
+            }
+        }
         self.selected = self
             .session_rows
             .iter()
@@ -568,6 +653,7 @@ impl Picker {
             let status = if !reader.ctl.is_up() || reader.ctl.connection() != reader.connection {
                 InventoryStatus::Disconnected
             } else {
+                observed.inventory.repair(reader);
                 status
             };
             changed |= self.accept_inventory(status, current);
@@ -576,6 +662,12 @@ impl Picker {
             && let Some(search) = &mut self.search
         {
             changed |= search.poll(&self.sessions, current, view, announced, self.observed.as_ref());
+            if let Some(observed) = &mut self.observed {
+                changed |= search.repair_views(&self.sessions, announced, observed);
+            }
+            if changed {
+                self.unpaint();
+            }
         }
         changed
     }
@@ -598,6 +690,7 @@ impl Picker {
                 self.selected = None;
                 if let Some(search) = &mut self.search {
                     search.worker.abort_all();
+                    search.view_reads.abort_all();
                     search.updates = None;
                     search.catalogs.clear();
                 }
@@ -738,13 +831,14 @@ struct Search {
     local: Option<LocalRows>,
     updates: Option<mpsc::UnboundedReceiver<Update>>,
     worker: JoinSet<()>,
+    view_reads: JoinSet<(String, Option<Catalog>, bool)>,
     started: bool,
     partial: bool,
 }
 
 enum Update {
     View(String, Catalog),
-    Programs(String, u64, HashMap<String, Vec<String>>),
+    Programs(String, u64, u64, HashMap<String, Vec<String>>),
     Partial,
 }
 
@@ -776,7 +870,10 @@ impl Search {
         }
         if let Some(view) = view.filter(|view| {
             !announced.newer_than(current, view.revision())
-                && !observed.is_some_and(|o| o.inventory.announced.newer_than(current, view.revision()))
+                && !observed.is_some_and(|o| {
+                    o.inventory.announced.newer_than(current, view.revision())
+                        || o.inventory.view_repairs.contains_key(current)
+                })
         }) && let Some(entry) = sessions.iter().find(|s| s.id == current)
             && !self.catalogs.get(current).is_some_and(|catalog| catalog.revision >= view.revision())
         {
@@ -791,7 +888,7 @@ impl Search {
                     .iter()
                     .filter(|s| observed.inventory.searchable.contains(&s.id))
                     .map(|s| {
-                        let known = self.catalogs.get(&s.id).map(|c| (c.revision, c.terminals.clone()));
+                        let known = self.catalogs.get(&s.id).map(|c| (c.revision, c.watermark, c.terminals.clone()));
                         ScanSession { entry: s.clone(), known }
                     })
                     .collect();
@@ -806,12 +903,61 @@ impl Search {
         let observer_announced = observed.map(|o| &o.inventory.announced);
         while let Some(updates) = &mut self.updates {
             match updates.try_recv() {
+                Ok(Update::View(id, catalog))
+                    if observed.is_some_and(|o| {
+                        o.inventory.view_repairs.get(&id).is_some_and(|read| catalog.watermark < read.floor())
+                    }) => {}
                 Ok(update) => changed |= self.apply(update, sessions, announced, observer_announced),
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     self.updates = None;
                     changed = true;
                 }
+            }
+        }
+        changed
+    }
+
+    fn repair_views(&mut self, sessions: &[SessionEntry], announced: &Announced, observed: &mut Observed) -> bool {
+        if !self.started {
+            return false;
+        }
+        let repairs = &mut observed.inventory.view_repairs;
+        let mut changed = false;
+        while let Some(reply) = self.view_reads.try_join_next() {
+            let Ok((id, sample, partial)) = reply else { continue };
+            let Some(read) = repairs.get_mut(&id) else { continue };
+            if read.finish(sample.as_ref().map(|catalog| catalog.watermark))
+                && let Some(catalog) = sample
+            {
+                changed |=
+                    self.apply(Update::View(id, catalog), sessions, announced, Some(&observed.inventory.announced));
+                self.partial |= partial;
+            }
+        }
+        for (id, read) in repairs {
+            if self.catalogs.get(id).is_some_and(|catalog| catalog.watermark < read.floor()) {
+                self.catalogs.remove(id);
+                changed = true;
+            }
+            if self.view_reads.is_empty()
+                && let Some(entry) = sessions.iter().find(|entry| &entry.id == id)
+                && read.begin()
+            {
+                let entry = entry.clone();
+                let reader = observed.reader.clone();
+                let floor = read.floor();
+                self.view_reads.spawn(async move {
+                    let mut catalog = read_catalog(&reader, &entry).await;
+                    let mut partial = false;
+                    if let Some(catalog) = catalog.as_mut().filter(|catalog| catalog.watermark >= floor) {
+                        let (mut programs, incomplete) =
+                            read_programs(&reader, &entry.id, catalog.terminals.clone(), catalog.watermark).await;
+                        catalog.add_programs(&mut programs);
+                        partial = incomplete;
+                    }
+                    (entry.id, catalog, partial)
+                });
             }
         }
         changed
@@ -829,14 +975,20 @@ impl Search {
                 if !sessions.iter().any(|s| s.id == id)
                     || announced.newer_than(&id, catalog.revision)
                     || observer_announced.is_some_and(|a| a.newer_than(&id, catalog.revision))
-                    || self.catalogs.get(&id).is_some_and(|known| known.revision >= catalog.revision)
+                    || self
+                        .catalogs
+                        .get(&id)
+                        .is_some_and(|known| (known.revision, known.watermark) >= (catalog.revision, catalog.watermark))
                 {
                     return false;
                 }
                 self.catalogs.insert(id, catalog);
             }
-            Update::Programs(id, revision, mut programs) => {
-                let Some(catalog) = self.catalogs.get_mut(&id).filter(|c| c.revision == revision) else { return false };
+            Update::Programs(id, revision, seq, mut programs) => {
+                let Some(catalog) = self.catalogs.get_mut(&id).filter(|c| (c.revision, c.watermark) == (revision, seq))
+                else {
+                    return false;
+                };
                 catalog.add_programs(&mut programs);
             }
             Update::Partial => self.partial = true,
@@ -847,78 +999,90 @@ impl Search {
 
 struct ScanSession {
     entry: SessionEntry,
-    known: Option<(u64, Vec<String>)>,
+    known: Option<(u64, u64, Vec<String>)>,
 }
 
-async fn scan(reader: Arc<Reader>, sessions: Vec<ScanSession>, tx: mpsc::UnboundedSender<Update>) {
-    let (ctl, connection) = (&reader.ctl, reader.connection);
-    for ScanSession { entry, known } in sessions {
-        if !ctl.is_up() {
-            let _ = tx.send(Update::Partial);
-            break;
-        }
-        let (revision, blocks) = match known {
-            Some(known) => known,
-            None => {
-                let view = ctl
+async fn read_catalog(reader: &Reader, entry: &SessionEntry) -> Option<Catalog> {
+    let (view, seq) = reader
+        .ctl
+        .call_seq_on_connection_within(reader.connection, "session.view", json!({"session_id": entry.id}), READ_WITHIN)
+        .await
+        .ok()?;
+    let view = session::unwrap_view(view);
+    let view = SessionView::of(&view);
+    if view.session_id() != Some(&entry.id) {
+        return None;
+    }
+    let mut catalog = Catalog::new(entry, view);
+    catalog.watermark = seq;
+    Some(catalog)
+}
+
+async fn read_programs(
+    reader: &Reader,
+    session: &str,
+    blocks: Vec<String>,
+    floor: u64,
+) -> (HashMap<String, Vec<String>>, bool) {
+    let mut reads = JoinSet::new();
+    let mut blocks = blocks.into_iter();
+    let mut programs = HashMap::new();
+    let mut partial = false;
+    loop {
+        for block in blocks.by_ref().take(PROCESS_READS - reads.len()) {
+            let (ctl, connection, id) = (reader.ctl.clone(), reader.connection, session.to_owned());
+            reads.spawn(async move {
+                let result = ctl
                     .call_seq_on_connection_within(
                         connection,
-                        "session.view",
-                        json!({"session_id": entry.id}),
+                        "com.superlogical.terminal.process",
+                        json!({"session_id": id, "block_id": block, "args": {}}),
                         READ_WITHIN,
                     )
                     .await;
-                let Ok((view, _)) = view else {
+                (block, result)
+            });
+        }
+        let Some(Ok((block, result))) = reads.join_next().await else { break };
+        match result {
+            Ok((sample, seq)) if seq >= floor => {
+                if let Some(process) =
+                    Process::parse(&sample["foreground"]).or_else(|| Process::parse(&sample["child"]))
+                {
+                    programs.insert(block, program_names(&process));
+                }
+            }
+            _ => partial = true,
+        }
+    }
+    (programs, partial)
+}
+
+async fn scan(reader: Arc<Reader>, sessions: Vec<ScanSession>, tx: mpsc::UnboundedSender<Update>) {
+    for ScanSession { entry, known } in sessions {
+        if !reader.ctl.is_up() {
+            let _ = tx.send(Update::Partial);
+            break;
+        }
+        let (revision, watermark, blocks) = match known {
+            Some(known) => known,
+            None => {
+                let Some(catalog) = read_catalog(&reader, &entry).await else {
                     let _ = tx.send(Update::Partial);
                     continue;
                 };
-                let view = session::unwrap_view(view);
-                let view = SessionView::of(&view);
-                if view.session_id() != Some(&entry.id) {
-                    let _ = tx.send(Update::Partial);
-                    continue;
-                }
-                let catalog = Catalog::new(&entry, view);
-                let known = (catalog.revision, catalog.terminals.clone());
+                let known = (catalog.revision, catalog.watermark, catalog.terminals.clone());
                 if tx.send(Update::View(entry.id.clone(), catalog)).is_err() {
                     return;
                 }
                 known
             }
         };
-        let mut reads = JoinSet::new();
-        let mut blocks = blocks.into_iter();
-        let mut programs = HashMap::new();
-        loop {
-            for block in blocks.by_ref().take(PROCESS_READS - reads.len()) {
-                let (ctl, id) = (ctl.clone(), entry.id.clone());
-                reads.spawn(async move {
-                    let result = ctl
-                        .call_seq_on_connection_within(
-                            connection,
-                            "com.superlogical.terminal.process",
-                            json!({"session_id": id, "block_id": block, "args": {}}),
-                            READ_WITHIN,
-                        )
-                        .await;
-                    (block, result)
-                });
-            }
-            let Some(Ok((block, result))) = reads.join_next().await else { break };
-            match result {
-                Ok((sample, _)) => {
-                    if let Some(process) =
-                        Process::parse(&sample["foreground"]).or_else(|| Process::parse(&sample["child"]))
-                    {
-                        programs.insert(block, program_names(&process));
-                    }
-                }
-                Err(_) => {
-                    let _ = tx.send(Update::Partial);
-                }
-            }
+        let (programs, partial) = read_programs(&reader, &entry.id, blocks, watermark).await;
+        if partial {
+            let _ = tx.send(Update::Partial);
         }
-        if tx.send(Update::Programs(entry.id, revision, programs)).is_err() {
+        if tx.send(Update::Programs(entry.id, revision, watermark, programs)).is_err() {
             return;
         }
     }
@@ -1134,6 +1298,142 @@ mod tests {
         picker.move_selection(KeyCode::Home);
         draw(&mut picker);
         assert_eq!(picker.chosen().unwrap().target.session, a.id);
+    }
+
+    #[tokio::test]
+    async fn open_picker_repairs_dropped_inventory_without_rolling_back_live_rows() {
+        use crate::app::test_peer::Peer;
+        use tokio::time;
+
+        time::timeout(Duration::from_secs(3), async {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) =
+                tokio::join!(Control::connect_session_picker_observer(&endpoint), Peer::accept(&listener, 30, false),);
+            let (ctl, events) = connected.unwrap();
+            let reader = Arc::new(Reader { connection: ctl.connection(), ctl });
+            let current = session("session-01", "Lab Current");
+            let inventory = Inventory::new(reader.connection, events, vec![current.clone()], 10);
+            let mut picker = Picker::new(1, 1);
+            picker.set_sessions(vec![current], "session-01");
+            picker.observed = Some(Observed { inventory, reader });
+            let poll = |picker: &mut Picker| picker.poll("session-01", None, &Announced::default());
+            for seq in [11, 12] {
+                peer.send(json!({"type":"event", "seq":seq, "payload":{"type":"event_dropped", "payload":{
+                    "event_type":"session_created"
+                }}}))
+                .await;
+            }
+            let read = loop {
+                poll(&mut picker);
+                if let Ok(read) = time::timeout(Duration::from_millis(20), peer.next()).await {
+                    break read;
+                }
+            };
+            assert_eq!(read["method"], "session.list");
+            peer.send(json!({"type":"event", "seq":13, "payload":{"type":"session_created", "payload":{
+                "session":{"session_id":"session-03","label":"Lab Live"}
+            }}}))
+            .await;
+            while !frame_text(&draw(&mut picker)).contains("Lab Live") {
+                poll(&mut picker);
+                time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(time::timeout(Duration::from_millis(30), peer.next()).await.is_err());
+            peer.send(json!({"type":"response","id":read["id"],"seq":12,"payload":{"sessions":[
+                {"session_id":"session-01","label":"Lab Current"},
+                {"session_id":"session-02","label":"Lab Withheld"}
+            ]}}))
+            .await;
+            let followup = loop {
+                poll(&mut picker);
+                assert!(frame_text(&draw(&mut picker)).contains("Lab Live"));
+                if let Ok(read) = time::timeout(Duration::from_millis(20), peer.next()).await {
+                    break read;
+                }
+            };
+            assert_eq!(followup["method"], "session.list");
+            peer.send(json!({"type":"response","id":followup["id"],"seq":13,"payload":{"sessions":[
+                {"session_id":"session-01","label":"Lab Current"},
+                {"session_id":"session-02","label":"Lab Withheld"},
+                {"session_id":"session-03","label":"Lab Live"}
+            ]}}))
+            .await;
+            loop {
+                poll(&mut picker);
+                let grid = frame_text(&draw(&mut picker));
+                assert!(grid.contains("Lab Live"));
+                if grid.contains("Lab Withheld") {
+                    break;
+                }
+                time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(time::timeout(Duration::from_millis(30), peer.next()).await.is_err());
+        })
+        .await
+        .expect("open picker did not repair its inventory");
+    }
+
+    #[tokio::test]
+    async fn open_target_search_repairs_a_dropped_view_without_showing_a_stale_read() {
+        use crate::app::test_peer::Peer;
+        use tokio::time;
+        time::timeout(Duration::from_secs(3), async {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) =
+                tokio::join!(Control::connect_session_picker_observer(&endpoint), Peer::accept(&listener, 30, false),);
+            let (ctl, events) = connected.unwrap();
+            let reader = Arc::new(Reader { connection: ctl.connection(), ctl });
+            let entry = session("session-02", "Lab Peer");
+            let inventory = Inventory::new(reader.connection, events, vec![entry.clone()], 10);
+            let mut picker = Picker::new(1, 1);
+            picker.set_sessions(vec![entry.clone()], "session-01");
+            picker.observed = Some(Observed { inventory, reader });
+            picker.start_search();
+            picker.paste("window");
+            let search = picker.search.as_mut().unwrap();
+            search.started = true;
+            search.catalogs.insert(entry.id.clone(), Catalog::new(&entry, SessionView::of(&view(&entry.id, 8))));
+            let poll = |picker: &mut Picker| picker.poll("session-01", None, &Announced::default());
+            let dropped_view = |seq| {
+                json!({"type":"event","seq":seq,"payload":{
+                    "type":"event_dropped","payload":{"event_type":"session_view_changed","session_id":entry.id}
+                }})
+            };
+            let sample = |request: &Value, seq, rev, title: &str| {
+                let mut view = view(&entry.id, rev);
+                view["windows"][0]["label"] = title.into();
+                view["windows"][0]["layers"] = json!([]);
+                json!({"type":"response","id":request["id"],"seq":seq,"payload":{"view":view}})
+            };
+            peer.send(dropped_view(11)).await;
+            let read = loop {
+                poll(&mut picker);
+                if let Ok(read) = time::timeout(Duration::from_millis(20), peer.next()).await {
+                    break read;
+                }
+            };
+            assert_eq!(read["method"], "session.view");
+            assert_eq!(read["payload"]["session_id"], entry.id);
+            peer.send(dropped_view(12)).await;
+            peer.send(sample(&read, 11, 9, "Lab Stale Window")).await;
+            let read = loop {
+                poll(&mut picker);
+                assert!(!frame_text(&draw(&mut picker)).contains("Lab Stale Window"));
+                if let Ok(read) = time::timeout(Duration::from_millis(20), peer.next()).await {
+                    break read;
+                }
+            };
+            peer.send(sample(&read, 12, 10, "Lab New Window")).await;
+            loop {
+                poll(&mut picker);
+                if frame_text(&draw(&mut picker)).contains("Lab New Window") {
+                    break;
+                }
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("open search did not repair its view");
     }
 
     #[test]

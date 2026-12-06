@@ -832,6 +832,15 @@ pub(super) async fn reconnect_test_peer(listener: &tokio::net::TcpListener, ctl:
     peer
 }
 
+pub(crate) fn deliver_test_event(
+    ws: &mut Workspace,
+    event: control::Event,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    ws.on_event(event, window, cx);
+}
+
 pub(crate) async fn connect_test_peer(
     listener: &tokio::net::TcpListener,
 ) -> (Control, mpsc::UnboundedReceiver<control::Event>, TestPeer) {

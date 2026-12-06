@@ -218,6 +218,10 @@ impl Drop for Forward {
 }
 
 impl Forward {
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
     pub fn activate(&mut self) {
         if let Some(activate) = self.activate.take() {
             let _ = activate.send(());

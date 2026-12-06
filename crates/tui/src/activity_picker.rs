@@ -1,9 +1,6 @@
 //! A host-local activity inventory for the session picker.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::Result;
 use crossterm::{
@@ -305,6 +302,8 @@ impl Picker {
 
 #[derive(Default)]
 struct Catalog {
+    listed_through: u64,
+    viewed_through: BTreeMap<String, u64>,
     panes: BTreeMap<Target, Row>,
     partial: bool,
 }
@@ -378,35 +377,67 @@ async fn observe(server: String, current: String, tx: watch::Sender<Snapshot>) {
     }
 }
 
+#[derive(Default)]
 struct Refresh {
-    inventory: bool,
-    status: BTreeSet<Target>,
+    inventory: Option<u64>,
+    status: BTreeMap<Target, u64>,
 }
 
 impl Refresh {
     fn note(&mut self, catalog: &mut Catalog, seq: u64, event: &Value) -> bool {
+        use rex_core::control::dropped::{DroppedState, TerminalState};
+        let newer = |watermark| seq == 0 || seq > watermark;
+        let view_newer = |id| newer(catalog.viewed_through.get(id).copied().unwrap_or(catalog.listed_through));
+        let list_newer = newer(catalog.listed_through);
+        let mut inventory = || self.inventory = Some(seq.max(self.inventory.unwrap_or_default()));
+        match DroppedState::from_event(event) {
+            Some(DroppedState::Sessions | DroppedState::SessionLabel(_)) if list_newer => {
+                inventory();
+                return false;
+            }
+            Some(DroppedState::View(id)) if view_newer(id) => {
+                inventory();
+                return false;
+            }
+            Some(DroppedState::Terminal { session, block, field: TerminalState::Status }) => {
+                let target = Target { session: session.into(), block: block.into() };
+                if catalog.panes.get(&target).is_some_and(|row| newer(row.sampled_through)) {
+                    self.status.insert(target, seq);
+                }
+                return false;
+            }
+            _ => {}
+        }
         let payload = &event["payload"];
+        if event["type"] == "session_created" && list_newer {
+            inventory();
+            return false;
+        }
         let Some(id) = payload["session_id"].as_str() else { return false };
         match event["type"].as_str() {
-            Some("session_destroyed" | "session_moved") => {
-                self.inventory = true;
+            Some("session_destroyed") if list_newer => {
+                inventory();
                 catalog.panes.retain(|target, _| target.session != id);
                 true
             }
-            Some("session_created") => {
-                self.inventory = true;
+            Some("session_moved") if list_newer => {
+                inventory();
                 false
             }
             Some("session_event") => {
                 let inner = &payload["event"];
                 let fields = &inner["payload"];
                 match inner["type"].as_str() {
-                    Some("session_label_changed" | "session_view_changed") => {
-                        self.inventory = true;
+                    Some("session_label_changed") if list_newer => {
+                        inventory();
                         false
                     }
-                    Some("block_closed") => {
-                        self.inventory = true;
+                    Some("session_view_changed") if view_newer(id) => {
+                        inventory();
+                        false
+                    }
+                    Some("block_closed") if view_newer(id) => {
+                        inventory();
                         fields["block_id"].as_str().is_some_and(|block| {
                             catalog.panes.remove(&Target { session: id.into(), block: block.into() }).is_some()
                         })
@@ -420,7 +451,7 @@ impl Refresh {
                         if let Some(block) = fields["block_id"].as_str() {
                             let target = Target { session: id.into(), block: block.into() };
                             if catalog.panes.get(&target).is_some_and(|row| seq == 0 || seq > row.sampled_through) {
-                                self.status.insert(target);
+                                self.status.insert(target, seq);
                             }
                         }
                         false
@@ -440,9 +471,9 @@ async fn watch_host(
     tx: &watch::Sender<Snapshot>,
 ) -> Result<()> {
     let connection = ctl.connection();
-    let (sessions, _) = time::timeout(READ_WITHIN, session::bootstrap_on_connection(ctl, connection)).await??;
-    let mut catalog = inventory(ctl, connection, sessions, current).await;
-    let mut refresh = Refresh { inventory: false, status: BTreeSet::new() };
+    let initial = time::timeout(READ_WITHIN, session::bootstrap_on_connection(ctl, connection)).await??;
+    let mut catalog = inventory(ctl, connection, initial, current).await;
+    let mut refresh = Refresh::default();
     let mut tick = time::interval(Duration::from_millis(300));
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut publish = true;
@@ -463,11 +494,13 @@ async fn watch_host(
                 publish |= refresh.note(&mut catalog, seq, &event);
             }
             _ = tick.tick() => {
-                if std::mem::take(&mut refresh.inventory) {
-                    let (sessions, _) =
-                        time::timeout(READ_WITHIN, session::list_sessions_on_connection(ctl, connection)).await??;
-                    catalog = inventory(ctl, connection, sessions, current).await;
-                    refresh.status.clear();
+                if let Some(floor) = refresh.inventory.take() {
+                    let list = time::timeout(READ_WITHIN, session::list_sessions_on_connection(ctl, connection)).await??;
+                    if list.1 >= floor.max(catalog.listed_through) {
+                        catalog = inventory(ctl, connection, list, current).await;
+                    } else {
+                        catalog.partial = true;
+                    }
                     publish = true;
                 } else if !refresh.status.is_empty() {
                     sample_status(ctl, connection, &mut catalog, std::mem::take(&mut refresh.status)).await;
@@ -478,8 +511,13 @@ async fn watch_host(
     }
 }
 
-async fn inventory(ctl: &Control, connection: u64, mut sessions: Vec<SessionEntry>, current: &str) -> Catalog {
-    let mut catalog = Catalog { partial: sessions.len() > SESSIONS, ..Catalog::default() };
+async fn inventory(
+    ctl: &Control,
+    connection: u64,
+    (mut sessions, seq): (Vec<SessionEntry>, u64),
+    current: &str,
+) -> Catalog {
+    let mut catalog = Catalog { listed_through: seq, partial: sessions.len() > SESSIONS, ..Catalog::default() };
     // Read the current session first so large hosts still include its activity.
     if let Some(i) = sessions.iter().position(|s| s.id == current) {
         sessions[..=i].rotate_right(1);
@@ -491,10 +529,11 @@ async fn inventory(ctl: &Control, connection: u64, mut sessions: Vec<SessionEntr
         }
         let args = json!({"session_id":id});
         match ctl.call_seq_on_connection_within(connection, "session.view", args, READ_WITHIN).await {
-            Ok((view, _)) => {
+            Ok((view, seq)) => {
                 let view = session::unwrap_view(view);
                 if SessionView::of(&view).session_id() == Some(&id) {
                     catalog.add_view(&id, &label, &view);
+                    catalog.viewed_through.insert(id, seq);
                 } else {
                     catalog.partial = true;
                 }
@@ -507,7 +546,7 @@ async fn inventory(ctl: &Control, connection: u64, mut sessions: Vec<SessionEntr
             }
         }
     }
-    let targets: Vec<_> = catalog.panes.keys().cloned().collect();
+    let targets: Vec<_> = catalog.panes.keys().map(|target| (target.clone(), 0)).collect();
     sample_status(ctl, connection, &mut catalog, targets).await;
     catalog
 }
@@ -516,26 +555,29 @@ async fn sample_status(
     ctl: &Control,
     connection: u64,
     catalog: &mut Catalog,
-    targets: impl IntoIterator<Item = Target>,
+    targets: impl IntoIterator<Item = (Target, u64)>,
 ) {
-    let mut targets = targets.into_iter();
+    let mut targets = targets
+        .into_iter()
+        .filter(|(target, floor)| {
+            catalog.panes.get(target).is_some_and(|row| *floor == 0 || *floor > row.sampled_through)
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
     let mut reads = JoinSet::new();
     loop {
-        for target in targets.by_ref().take(IN_FLIGHT - reads.len()) {
+        for (target, floor) in targets.by_ref().take(IN_FLIGHT - reads.len()) {
             let ctl = ctl.clone();
             reads.spawn(async move {
                 let sample = activity::read_status(&ctl, connection, &target.session, &target.block, READ_WITHIN).await;
-                (target, sample)
+                (target, floor, sample)
             });
         }
-        let Some(Ok((target, sample))) = reads.join_next().await else { break };
+        let Some(Ok((target, floor, sample))) = reads.join_next().await else { break };
         if let Some(row) = catalog.panes.get_mut(&target) {
             match sample {
-                Some((sample, seq)) => row.with_status(&sample, seq),
-                None => {
-                    row.status = Status::default();
-                    catalog.partial = true;
-                }
+                Some((sample, seq)) if seq >= floor.max(row.sampled_through) => row.with_status(&sample, seq),
+                _ => catalog.partial = true,
             }
         }
     }
@@ -680,7 +722,7 @@ mod tests {
         let (_, chosen) = picker.chosen().unwrap();
         assert_eq!((chosen.target.session.as_str(), chosen.target.block.as_str()), ("b", "02"));
 
-        let mut refresh = Refresh { inventory: false, status: BTreeSet::new() };
+        let mut refresh = Refresh::default();
         assert!(refresh.note(
             &mut catalog,
             8,
@@ -699,6 +741,53 @@ mod tests {
         picker.draw(&mut frame, area, Some(1), "a");
         assert_eq!(picker.chosen().unwrap().1.target.session, "d");
         ctl.close();
+    }
+
+    #[tokio::test]
+    async fn activity_keeps_rows_when_queued_removal_precedes_the_repair_snapshot() {
+        use serde_json::json;
+        time::timeout(Duration::from_secs(4), async {
+            let (listener, endpoint) = Peer::listen().await;
+            let (connected, mut peer) =
+                tokio::join!(Control::connect_activity_observer(&endpoint), Peer::accept(&listener, 30, false));
+            let (ctl, events) = connected.unwrap();
+            let (tx, mut updates) = watch::channel(Snapshot::Loading);
+            let worker = tokio::spawn(async move { watch_host(&ctl, events, "s", &tx).await });
+            let session = json!({"session_id":"s", "label":"Lab Session"});
+            let view = json!({"session_id":"s", "revision":2,"windows":[{"layers":[{"blocks":[
+                {"block_id":"b", "flavor":"com.superlogical.terminal.shell"}
+            ]}]}]});
+            let status = json!({"records":[{"app":"Lab App", "state":"working"}]});
+            let respond = |id: Value, seq, payload| json!({"type":"response","id":id,"seq":seq,"payload":payload});
+            let boot = peer.next().await;
+            peer.send(respond(boot["id"].clone(), 1, json!({"attach_all":{"sessions":[session.clone()]}}))).await;
+            let request = peer.next().await;
+            peer.send(respond(request["id"].clone(), 1, view.clone())).await;
+            let request = peer.next().await;
+            peer.send(respond(request["id"].clone(), 1, status.clone())).await;
+            updates.changed().await.unwrap();
+            peer.send(json!({"type":"event","seq":2,"payload":{"type":"event_dropped","payload":{
+                "event_type":"session_view_changed","session_id":"s"
+            }}}))
+            .await;
+            let request = peer.next().await;
+            assert_eq!(request["method"], "session.list");
+            peer.send(
+                json!({"type":"event","seq":3,"payload":{"type":"session_destroyed","payload":{"session_id":"s"}}}),
+            )
+            .await;
+            peer.send(respond(request["id"].clone(), 4, json!({"sessions":[session]}))).await;
+            let request = peer.next().await;
+            peer.send(respond(request["id"].clone(), 4, view)).await;
+            let request = peer.next().await;
+            peer.send(respond(request["id"].clone(), 4, status)).await;
+            updates.changed().await.unwrap();
+            assert!(matches!(&*updates.borrow(), Snapshot::Ready {rows,..} if rows.len() == 1));
+            assert!(time::timeout(Duration::from_millis(350), peer.next()).await.is_err());
+            worker.abort();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

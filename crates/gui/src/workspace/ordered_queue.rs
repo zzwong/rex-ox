@@ -808,6 +808,10 @@ pub(super) async fn run_ordered(
         };
         let msg = match result {
             Err(e) if control::is_unanswered(&e) => stall.toast(&method, &e).map(Msg::Status),
+            Err(e) if method == "client.action" && control::rpc_error_kind(&e) == Some(control::RpcKind::TimedOut) => {
+                stall.clear();
+                Some(Msg::Status("Rex ran out of time. Check for changes before trying again.".into()))
+            }
             Err(e) if report_error => {
                 stall.clear();
                 Some(Msg::Status(format!("{method}: {e:#}")))

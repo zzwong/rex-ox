@@ -472,6 +472,7 @@ pub enum HostsError {
     UserInfoRejected,
     BadRequest(String),
     TooLarge,
+    ServerTimedOut,
     Connect(ProbeError),
     /// The request went out but its answer never came, so it may have taken
     /// effect and must not be sent again.
@@ -491,6 +492,7 @@ impl HostsError {
             Self::UserInfoRejected => "The home host list can't store a user name; put it in ~/.ssh/config.".to_owned(),
             Self::BadRequest(msg) => msg.clone(),
             Self::TooLarge => "The host entry is too large for the home host list.".to_owned(),
+            Self::ServerTimedOut => "Rex ran out of time. Check the host list before trying again.".to_owned(),
             Self::Connect(err) | Self::Unanswered(err) => err.label().to_owned(),
             Self::UnconfirmedWrite { .. } => "The server did not confirm the host change.".to_owned(),
             Self::MalformedPayload => "The server returned an unreadable host list response.".to_owned(),
@@ -532,7 +534,7 @@ fn sanitize_bad_request_message(msg: &str) -> HostsError {
     HostsError::BadRequest("The server rejected the host entry.".to_owned())
 }
 
-fn map_rpc_error(code: &str, message: &str) -> HostsError {
+fn map_rpc_error(code: &str, message: &str, status: Option<u16>) -> HostsError {
     match code {
         "not_supported" | "method_not_found" | "unknown_method" => HostsError::Unsupported,
         "conflict" => HostsError::Conflict(sanitize_conflict_message(message)),
@@ -541,13 +543,22 @@ fn map_rpc_error(code: &str, message: &str) -> HostsError {
         "unauthenticated" | "unauthorized" | "forbidden" | "auth_required" => {
             HostsError::Connect(ProbeError::AuthRequired)
         }
-        _ => HostsError::BadRequest("The server couldn't update the host list.".to_owned()),
+        _ => match control::RpcKind::classify(code, status) {
+            control::RpcKind::PermissionDenied => HostsError::Connect(ProbeError::AuthRequired),
+            control::RpcKind::TooLarge => HostsError::TooLarge,
+            control::RpcKind::TimedOut => HostsError::ServerTimedOut,
+            control::RpcKind::Conflict => {
+                HostsError::Conflict("Check the current host list before trying again.".to_owned())
+            }
+            _ => HostsError::BadRequest("The server couldn't update the host list.".to_owned()),
+        },
     }
 }
 
 fn map_one_shot_error(err: OneShotError) -> HostsError {
     match err {
-        OneShotError::Rpc { code, message } => map_rpc_error(&code, &message),
+        OneShotError::Rpc { code, message, status } => map_rpc_error(&code, &message, status),
+        OneShotError::TooLarge(_) => HostsError::TooLarge,
         OneShotError::Probe(probe) | OneShotError::BareHost { reason: probe, .. } => HostsError::Connect(probe),
         OneShotError::Unanswered(probe) => HostsError::Unanswered(probe),
     }
@@ -555,7 +566,9 @@ fn map_one_shot_error(err: OneShotError) -> HostsError {
 
 fn map_ctl_error(err: anyhow::Error) -> HostsError {
     if let Some((code, msg)) = control::rpc_error(&err) {
-        map_rpc_error(code, msg)
+        map_rpc_error(code, msg, control::rpc_error_status(&err))
+    } else if err.is::<control::RequestTooLarge>() {
+        HostsError::TooLarge
     } else if control::is_unanswered(&err) {
         HostsError::Unanswered(control::classify_probe_error(&err))
     } else {
@@ -625,7 +638,7 @@ async fn write_endpoint<T>(
         .map_err(map_one_shot_error)
         .and_then(|(_, payload)| parse(&payload))
     {
-        Err(HostsError::Unanswered(_) | HostsError::MalformedPayload) => {
+        Err(HostsError::Unanswered(_) | HostsError::MalformedPayload | HostsError::ServerTimedOut) => {
             let fresh_list = list_endpoint(server, name, label, timeout).await.ok().map(Box::new);
             Err(HostsError::UnconfirmedWrite { fresh_list })
         }

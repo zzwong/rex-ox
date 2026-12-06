@@ -293,12 +293,20 @@ impl Model {
         let fields = &event["payload"];
         let (session, change) = match event["type"].as_str() {
             Some("session_destroyed") => (fields["session_id"].as_str(), Change::SessionDestroyed),
+            Some("event_dropped")
+                if fields["event_type"] == "block_event"
+                    && fields["creator_name"] == "com.superlogical.terminal"
+                    && fields["block_event_name"] == "program_resume_changed" =>
+            {
+                // The detailed read is reserved for deliberate inspection.
+                (fields["session_id"].as_str(), Change::InvalidateBlock(fields["block_id"].as_str()))
+            }
             Some("session_event") => {
                 let session = fields["session_id"].as_str();
                 let inner = &fields["event"];
                 let block = &inner["payload"];
                 let change = match inner["type"].as_str() {
-                    Some("block_closed") => Change::BlockClosed(block["block_id"].as_str()),
+                    Some("block_closed") => Change::InvalidateBlock(block["block_id"].as_str()),
                     Some("block_event") if block["name"] == "program_resume_changed" => {
                         match block["creator_name"].as_str() {
                             Some("com.superlogical.terminal") => {
@@ -348,7 +356,7 @@ impl Model {
                     live.remove_block(session, block);
                 }
             }
-            Change::BlockClosed(block) => {
+            Change::InvalidateBlock(block) => {
                 let Some(block) = block.filter(|id| valid_id(id, "block:")) else { return };
                 live.invalidate(session, Some(block));
                 live.remove_block(session, block);
@@ -377,7 +385,7 @@ fn valid_id(id: &str, prefix: &str) -> bool {
 
 enum Change<'a> {
     Snapshot(&'a Value),
-    BlockClosed(Option<&'a str>),
+    InvalidateBlock(Option<&'a str>),
     SessionDestroyed,
 }
 

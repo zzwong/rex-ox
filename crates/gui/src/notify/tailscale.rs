@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use rex_core::{
-    control::{Control, Event},
+    control::{
+        Control, Event,
+        dropped::{DroppedState, SnapshotRecovery},
+    },
     server,
     session::{ServerStatus, TailscaleState, TailscaleStatus},
 };
@@ -126,9 +129,33 @@ async fn watch_connection(
         return;
     }
     let Ok((snapshot, seq)) = ctl.call_seq("server.status", json!({})).await else { return };
-    let mut transitions = Transitions::baseline(ServerStatus::parse(&snapshot), seq);
-    while let Some(Event::Server { seq, event, .. }) = events.recv().await {
-        if let Some(attention) = transitions.as_mut().and_then(|state| state.event(seq, &event))
+    let mut transitions =
+        Transitions::baseline(ServerStatus::parse(&snapshot), seq).unwrap_or(Transitions { seq, previous: None });
+    let mut recovery = SnapshotRecovery::new(seq);
+    while let Some(Event::Server { connection, seq, event, .. }) = events.recv().await {
+        if DroppedState::from_event(&event) == Some(DroppedState::Tailscale) {
+            recovery.invalidate(seq);
+            if recovery.begin() {
+                // Without a usable snapshot, the first valid event after the gap
+                // sets a baseline. It isn't evidence that attention just changed.
+                let baseline = ctl
+                    .call_seq_on_connection(connection, "server.status", json!({}))
+                    .await
+                    .ok()
+                    .and_then(|(status, watermark)| Transitions::baseline(ServerStatus::parse(&status), watermark))
+                    .filter(|state| state.previous.is_some());
+                transitions = if recovery.finish(baseline.as_ref().map(|state| state.seq)) {
+                    baseline.expect("accepted status snapshot")
+                } else {
+                    Transitions { seq: transitions.seq.max(seq), previous: None }
+                };
+            }
+            continue;
+        }
+        if event["type"] == "tailscale_status_changed" {
+            recovery.observe(seq);
+        }
+        if let Some(attention) = transitions.event(seq, &event)
             && let Some(notice) = attention.notification(*prefs.borrow())
         {
             let _ = notices.send(notice);
@@ -205,6 +232,71 @@ mod tests {
             assert_eq!(t.event(1, &change(approval.clone())), None);
             assert_eq!(t.event(2, &change(json!({"state": "disabled"}))), None);
             assert_eq!(t.event(3, &change(approval.clone())), Some(Attention::Approval));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_status_repair_allows_a_silent_baseline_on_the_same_connection() {
+        use crate::workspace::tests::accept_test_peer;
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        for repair in [
+            json!({"error": {"code": "internal", "status": 500, "message": "fixture"}}),
+            json!({"payload": {"tailscale": {"state": "needs_login"}}}),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (_prefs, prefs) = watch::channel(Preferences::from(&Settings::default()));
+            let (notices, mut received) = mpsc::unbounded_channel::<NotificationRequest>();
+            let exercise = async {
+                let mut peer = accept_test_peer(&listener, false).await;
+                for (method, seq, mut reply) in [
+                    ("session.attach_all", 1, json!({"payload": {}})),
+                    (
+                        "server.status",
+                        2,
+                        json!({"payload": {
+                            "instance_id":"fixture", "tailscale":{"state":"disabled"}
+                        }}),
+                    ),
+                    ("server.status", 4, repair),
+                ] {
+                    if seq == 4 {
+                        let hint = json!({"type":"event", "seq":3, "payload":{
+                            "type":"event_dropped", "payload":{"event_type":"tailscale_status_changed"}
+                        }});
+                        peer.send(Message::text(hint.to_string())).await.unwrap();
+                    }
+                    let wire = peer.next().await.unwrap().unwrap().into_text().unwrap();
+                    let request: Value = serde_json::from_str(wire.as_str()).unwrap();
+                    assert_eq!(request["method"], method);
+                    reply["type"] = json!("response");
+                    reply["id"] = request["id"].clone();
+                    reply["seq"] = json!(seq);
+                    peer.send(Message::text(reply.to_string())).await.unwrap();
+                }
+                for (seq, status) in [
+                    (5, json!({"state":"unknown"})),
+                    (6, json!({"state":"needs_login"})),
+                    (7, json!({"state":"needs_login"})),
+                    (8, json!({"state":"needs_machine_approval"})),
+                    (9, json!({"state":"disabled", "error":"fixture failure"})),
+                ] {
+                    let wire = json!({"type":"event", "seq":seq, "payload":change(status)});
+                    peer.send(Message::text(wire.to_string())).await.unwrap();
+                }
+                assert_eq!(received.recv().await.unwrap().summary, "Tailscale device approval required");
+                assert_eq!(received.recv().await.unwrap().summary, "Tailscale connection failed");
+            };
+            tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    () = watch_connection(&endpoint, &prefs, &notices) => panic!("observer disconnected"),
+                    () = exercise => {},
+                }
+            })
+            .await
+            .expect("notifications recovered on the original connection");
         }
     }
 

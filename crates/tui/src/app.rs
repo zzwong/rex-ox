@@ -61,6 +61,7 @@ mod clipboard;
 mod closing;
 mod display_fence;
 mod display_text;
+mod dropped_events;
 mod floats;
 mod forwarding;
 mod navigation;
@@ -127,6 +128,7 @@ enum AppMsg {
         session_id: String,
         view: Option<Value>,
     },
+    Repaired(dropped_events::Repaired),
     ClosedStreamView {
         connection: u64,
         block: String,
@@ -301,6 +303,7 @@ struct App {
     launch_server: String,
     host_name: Option<String>,
     host_picker: Option<HostPicker>,
+    repairs: dropped_events::Repairs,
     retired: RetiredControls,
     tasks: JoinSet<()>,
     attachment: AcceptedAttachment,
@@ -804,6 +807,7 @@ impl App {
             launch_server: attachment.endpoint().to_owned(),
             host_name: None,
             host_picker: None,
+            repairs: Default::default(),
             retired: RetiredControls::default(),
             tasks: JoinSet::new(),
             attachment,
@@ -2228,9 +2232,13 @@ impl App {
                 | AppMsg::SplitDone(_)
                 | AppMsg::ShellCreated(_)
                 | AppMsg::Ports(_)
+                | AppMsg::Repaired(_)
         ) && let Some(reason) = self.drain_control(events)
         {
             return Some(reason);
+        }
+        if let AppMsg::Repaired(repaired) = msg {
+            return self.finish_repair(repaired);
         }
         self.on_msg(msg);
         None
@@ -2239,6 +2247,7 @@ impl App {
     fn on_msg(&mut self, msg: AppMsg) {
         self.check_resume();
         match msg {
+            AppMsg::Repaired(_) => {}
             AppMsg::CloseFinished { connection, action, reply } => self.finish_close(connection, action, reply),
             AppMsg::FloatDone(reply) => self.float_done(reply),
             AppMsg::Navigation(reply) => self.on_navigation(reply),
@@ -2283,6 +2292,9 @@ impl App {
             AppMsg::ProgramStatus { connection, block, read, sample } => {
                 if self.accepts(connection) {
                     self.dirty |= self.activity.sample(&block, read, sample);
+                    if let Some(next) = self.activity.retry(&block) {
+                        self.read_activity_status(connection, block, next);
+                    }
                 }
             }
             AppMsg::PointerFocus(reply) => self.pointer_focus_replied(reply),
@@ -2475,7 +2487,11 @@ impl App {
         if !self.accepts(connection) {
             return None;
         }
+        if ev["type"] != "event_dropped" {
+            self.note_repair_event(connection, seq, ev);
+        }
         match ev["type"].as_str() {
+            Some("event_dropped") => self.recover_dropped_event(connection, seq, ev),
             // A timed-out attach can join after an inventory has already reported it absent.
             Some("session_event") if ev["payload"]["event"]["type"] == "client_connected" => {
                 let event = &ev["payload"]["event"]["payload"];
@@ -2697,13 +2713,17 @@ impl App {
 
     fn sync_activity(&mut self, connection: u64, recovered: bool) {
         for (block, read) in self.activity.sync(self.attachment.view(), recovered) {
-            let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
-            let session = self.attachment.session().to_owned();
-            self.tasks.spawn(async move {
-                let sample = activity::read_status(&ctl, connection, &session, &block, Duration::from_secs(15)).await;
-                let _ = tx.send(AppMsg::ProgramStatus { connection, block, read, sample });
-            });
+            self.read_activity_status(connection, block, read);
         }
+    }
+
+    fn read_activity_status(&mut self, connection: u64, block: String, read: u64) {
+        let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
+        let session = self.attachment.session().to_owned();
+        self.tasks.spawn(async move {
+            let sample = activity::read_status(&ctl, connection, &session, &block, Duration::from_secs(15)).await;
+            let _ = tx.send(AppMsg::ProgramStatus { connection, block, read, sample });
+        });
     }
 
     fn blocks(&self) -> impl Iterator<Item = &Value> {
@@ -4734,8 +4754,12 @@ mod tests {
             let (reply, mut peer_b) = tokio::join!(HostPicker::next(&mut picker), async {
                 let mut peer = Peer::accept(&listener_b, 27, false).await;
                 let request = peer.next().await;
-                assert_eq!(request["method"], "session.list");
-                peer.answer(&request, json!({"sessions":[{"session_id":"same-session", "label":"Fixture"}]})).await;
+                assert_eq!(request["method"], "session.bootstrap");
+                peer.answer(
+                    &request,
+                    json!({"attach_all":{"sessions":[{"session_id":"same-session", "label":"Fixture"}]}}),
+                )
+                .await;
                 peer
             });
             let active = picker.as_mut().unwrap();

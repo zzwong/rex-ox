@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
@@ -108,6 +108,68 @@ impl fmt::Display for CertificateProblem {
 struct RpcFailure {
     code: String,
     message: String,
+    status: Option<u16>,
+}
+
+impl RpcFailure {
+    fn parse(error: &Value) -> Self {
+        Self {
+            code: error["code"].as_str().unwrap_or("error").to_owned(),
+            message: error["message"].as_str().unwrap_or_default().to_owned(),
+            status: error["status"].as_u64().and_then(|n| u16::try_from(n).ok()),
+        }
+    }
+
+    fn kind(&self) -> RpcKind {
+        RpcKind::classify(&self.code, self.status)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcKind {
+    InvalidRequest,
+    PermissionDenied,
+    Refused,
+    NotFound,
+    Unavailable,
+    Conflict,
+    TooLarge,
+    TimedOut,
+    Other,
+}
+
+impl RpcKind {
+    pub fn classify(code: &str, status: Option<u16>) -> Self {
+        match code {
+            "bad_request" | "invalid_params" | "invalid_argument" => Self::InvalidRequest,
+            "unauthenticated" | "unauthorized" | "forbidden" | "auth_required" => Self::PermissionDenied,
+            "refused" => Self::Refused,
+            "not_found" | "session_not_found" | "block_not_found" => Self::NotFound,
+            "method_not_found" | "unknown_method" | "not_supported" | "unsupported" | "unsupported_method"
+            | "revision_too_low" => Self::Unavailable,
+            "conflict" | "client_unavailable" => Self::Conflict,
+            "too_large" => Self::TooLarge,
+            "timeout" => Self::TimedOut,
+            // `internal` also wraps errors that do not have a more specific code.
+            _ => match status {
+                Some(400) => Self::InvalidRequest,
+                Some(401 | 403 | 407) => Self::PermissionDenied,
+                Some(404) => Self::NotFound,
+                Some(409) => Self::Conflict,
+                Some(413) => Self::TooLarge,
+                Some(504) => Self::TimedOut,
+                _ => Self::Other,
+            },
+        }
+    }
+
+    fn probe_error(self) -> ProbeError {
+        match self {
+            Self::PermissionDenied => ProbeError::AuthRequired,
+            Self::TimedOut => ProbeError::TimedOut,
+            _ => ProbeError::Unavailable,
+        }
+    }
 }
 
 impl std::fmt::Display for RpcFailure {
@@ -120,9 +182,20 @@ impl std::error::Error for RpcFailure {}
 
 struct CreationRefused(RpcFailure);
 
+impl CreationRefused {
+    fn safe_code(&self) -> &str {
+        match self.0.code.as_str() {
+            code @ ("bad_request" | "not_found" | "session_not_found" | "block_not_found" | "conflict"
+            | "unauthenticated" | "unauthorized" | "forbidden" | "auth_required" | "revision_too_low"
+            | "unsupported_method") => code,
+            _ => "refused",
+        }
+    }
+}
+
 impl fmt::Display for CreationRefused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: Rex refused the creation", self.0.code)
+        write!(f, "{}: Rex refused the creation", self.safe_code())
     }
 }
 
@@ -137,7 +210,7 @@ impl std::error::Error for CreationRefused {}
 /// For an on-screen creation error only. Rex may echo command arguments in this text.
 /// Ordinary error formatting deliberately omits it.
 pub fn creation_refusal(err: &anyhow::Error) -> Option<(&str, &str)> {
-    err.chain().find_map(|e| e.downcast_ref::<CreationRefused>().map(|e| (e.0.code.as_str(), e.0.message.as_str())))
+    err.chain().find_map(|e| e.downcast_ref::<CreationRefused>().map(|e| (e.safe_code(), e.0.message.as_str())))
 }
 
 /// Like [`creation_refusal`], without the RPC code.
@@ -200,8 +273,26 @@ impl fmt::Display for NotSubmitted {
 impl std::error::Error for NotSubmitted {}
 
 pub(crate) fn is_not_submitted(err: &anyhow::Error) -> bool {
-    err.chain().any(|cause| cause.is::<NotSubmitted>())
+    err.chain().any(|cause| cause.is::<NotSubmitted>() || cause.is::<RequestTooLarge>())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestTooLarge {
+    pub bytes: usize,
+    pub limit: usize,
+}
+
+impl fmt::Display for RequestTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Request not sent: it is too large ({} bytes; limit {}). Send less data and try again.",
+            self.bytes, self.limit
+        )
+    }
+}
+
+impl std::error::Error for RequestTooLarge {}
 
 pub fn classify_probe_error(err: &anyhow::Error) -> ProbeError {
     for cause in err.chain() {
@@ -233,10 +324,7 @@ pub fn classify_probe_error(err: &anyhow::Error) -> ProbeError {
             return ProbeError::Incompatible;
         }
         if let Some(rpc) = rpc_failure(cause) {
-            return match rpc.code.as_str() {
-                "unauthenticated" | "unauthorized" | "forbidden" | "auth_required" => ProbeError::AuthRequired,
-                _ => ProbeError::Unavailable,
-            };
+            return rpc.kind().probe_error();
         }
         if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
             return classify_rustls_error(tls);
@@ -316,7 +404,29 @@ fn classify_rustls_error(err: &rustls::Error) -> ProbeError {
 
 /// Returns the server's RPC error code when `err` came from an RPC error response.
 pub fn rpc_error_code(err: &anyhow::Error) -> Option<&str> {
-    err.chain().find_map(|cause| rpc_failure(cause).map(|rpc| rpc.code.as_str()))
+    err.chain().find_map(|cause| {
+        cause
+            .downcast_ref::<RpcFailure>()
+            .map(|rpc| rpc.code.as_str())
+            .or_else(|| cause.downcast_ref::<CreationRefused>().map(CreationRefused::safe_code))
+    })
+}
+
+/// Returns the status sent in an error response. Older servers may leave it out.
+pub fn rpc_error_status(err: &anyhow::Error) -> Option<u16> {
+    err.chain().find_map(rpc_failure)?.status
+}
+
+/// The received RPC code, optional status and server message, for diagnostics.
+/// The message can contain private data. Redact it before retaining or displaying it.
+pub fn rpc_error_details(err: &anyhow::Error) -> Option<(&str, Option<u16>, &str)> {
+    let rpc = err.chain().find_map(rpc_failure)?;
+    Some((&rpc.code, rpc.status, &rpc.message))
+}
+
+/// Classifies a received error without treating a server timeout as a lost reply.
+pub fn rpc_error_kind(err: &anyhow::Error) -> Option<RpcKind> {
+    err.chain().find_map(rpc_failure).map(RpcFailure::kind)
 }
 
 /// Whether the server reports an unknown RPC method, not a contextual refusal.
@@ -345,7 +455,9 @@ pub enum OneShotError {
     Rpc {
         code: String,
         message: String,
+        status: Option<u16>,
     },
+    TooLarge(RequestTooLarge),
     /// The connection failed before the request went out.
     Probe(ProbeError),
     /// The connection failed during bare-host resolution, with a safe UI message.
@@ -368,7 +480,8 @@ impl OneShotError {
 
     pub fn into_probe_error(self) -> ProbeError {
         match self {
-            Self::Rpc { code, message } => classify_probe_error(&anyhow!(RpcFailure { code, message })),
+            Self::Rpc { code, status, .. } => RpcKind::classify(&code, status).probe_error(),
+            Self::TooLarge(_) => ProbeError::Unavailable,
             Self::Probe(reason) | Self::Unanswered(reason) | Self::BareHost { reason, .. } => reason,
         }
     }
@@ -377,8 +490,9 @@ impl OneShotError {
 impl std::fmt::Display for OneShotError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rpc { code, message } if message.is_empty() => write!(f, "RPC error ({code})"),
-            Self::Rpc { code, message } => write!(f, "{code}: {message}"),
+            Self::Rpc { code, message, .. } if message.is_empty() => write!(f, "RPC error ({code})"),
+            Self::Rpc { code, message, .. } => write!(f, "{code}: {message}"),
+            Self::TooLarge(err) => err.fmt(f),
             Self::Probe(err) | Self::Unanswered(err) => err.fmt(f),
             Self::BareHost { message, .. } => f.write_str(message),
         }
@@ -386,6 +500,8 @@ impl std::fmt::Display for OneShotError {
 }
 
 impl std::error::Error for OneShotError {}
+
+pub mod dropped;
 
 pub const CONTROL_SUBPROTOCOL: &str = "rex.control.v1";
 /// Oldest and newest revision whose control and terminal behavior we support.
@@ -523,12 +639,12 @@ struct PendingReply {
     answer: oneshot::Sender<Result<Reply>>,
     // A generation-bound request still in the queue cannot be written after
     // that generation ends. Once a write begins, losing its reply is ambiguous.
-    pinned_and_unsent: bool,
+    unsent: bool,
 }
 
 impl PendingReply {
     fn disconnect(self) {
-        if self.pinned_and_unsent {
+        if self.unsent {
             let _ = self.answer.send(Err(NotSubmitted("connection changed before the request was sent".into()).into()));
         }
     }
@@ -568,7 +684,7 @@ impl Drop for Waiter {
 }
 
 enum Outgoing {
-    Request { id: String, message: Message, connection: Option<u64>, dispatched: Option<oneshot::Sender<()>> },
+    Request { id: String, message: Message, connection: u64, dispatched: Option<oneshot::Sender<()>> },
     Close,
 }
 
@@ -932,16 +1048,9 @@ impl Control {
             Ok(self.request_on_connection(connection, method, payload))
         })();
         async move {
-            reply?.await.map_err(|error| {
-                let Some((code, message)) = rpc_error(&error) else { return error };
-                // Even an unfamiliar code can contain arbitrary server text.
-                let code = match code {
-                    "bad_request" | "not_found" | "session_not_found" | "block_not_found" | "conflict"
-                    | "unauthenticated" | "unauthorized" | "forbidden" | "auth_required" | "revision_too_low"
-                    | "unsupported_method" => code,
-                    _ => "refused",
-                };
-                CreationRefused(RpcFailure { code: code.to_owned(), message: message.to_owned() }).into()
+            reply?.await.map_err(|error| match error.downcast::<RpcFailure>() {
+                Ok(failure) => CreationRefused(failure).into(),
+                Err(error) => error,
             })
         }
     }
@@ -1060,25 +1169,24 @@ impl Control {
     ) -> Result<String> {
         // A request queued while disconnected would run after the client
         // has read the state again, against a state it never saw.
-        if !self.is_up() {
-            return Err(NotSubmitted(format!("{method}: not connected to the Rex server")).into());
-        }
-        if connection.is_some_and(|expected| expected != self.connection()) {
-            return Err(NotSubmitted(format!("{method}: connection changed")).into());
-        }
+        let (connection, limit) = {
+            // Reconnect publishes the generation and its limit while `up` is false.
+            let up = self.up.borrow();
+            if !*up {
+                return Err(NotSubmitted(format!("{method}: not connected to the Rex server")).into());
+            }
+            let current = self.connection();
+            if connection.is_some_and(|expected| expected != current) {
+                return Err(NotSubmitted(format!("{method}: connection changed")).into());
+            }
+            (current, self.info.borrow().max_message_bytes)
+        };
         let id = format!("req-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let message = encode_request(&id, method, payload, limit)?;
         if let Some(tx) = waiter {
-            self.pending
-                .lock()
-                .unwrap()
-                .insert(id.clone(), PendingReply { answer: tx, pinned_and_unsent: connection.is_some() });
+            self.pending.lock().unwrap().insert(id.clone(), PendingReply { answer: tx, unsent: true });
         }
-        let msg = json!({"type": "request", "id": id, "method": method, "payload": payload});
-        if self
-            .out
-            .send(Outgoing::Request { id: id.clone(), message: Message::text(msg.to_string()), connection, dispatched })
-            .is_err()
-        {
+        if self.out.send(Outgoing::Request { id: id.clone(), message, connection, dispatched }).is_err() {
             self.pending.lock().unwrap().remove(&id);
             return Err(NotSubmitted("control connection closed".into()).into());
         }
@@ -1096,6 +1204,15 @@ impl Control {
     pub async fn wait_closed(&self) {
         self.out.closed().await;
     }
+}
+
+fn encode_request(id: &str, method: &str, payload: Value, limit: usize) -> Result<Message, RequestTooLarge> {
+    let text = json!({"type": "request", "id": id, "method": method, "payload": payload}).to_string();
+    let bytes = text.len();
+    if bytes > limit {
+        return Err(RequestTooLarge { bytes, limit });
+    }
+    Ok(Message::text(text))
 }
 
 /// Runs one request over `handshake` without starting a reconnect supervisor
@@ -1117,8 +1234,15 @@ pub async fn one_shot_call_detailed(
             .await
             .map_err(|_| OneShotError::Probe(ProbeError::TimedOut))?
             .map_err(OneShotError::from_handshake)?;
-    let req = json!({"type": "request", "id": "req-1", "method": method, "payload": payload});
-    tokio::time::timeout_at(deadline, ws.feed(Message::text(req.to_string())))
+    let request = match encode_request("req-1", method, payload, welcome.info.max_message_bytes) {
+        Ok(request) => request,
+        Err(error) => {
+            let _ = tokio::time::timeout_at(deadline.min(Instant::now() + Duration::from_millis(150)), ws.close(None))
+                .await;
+            return Err(OneShotError::TooLarge(error));
+        }
+    };
+    tokio::time::timeout_at(deadline, ws.feed(request))
         .await
         .map_err(|_| OneShotError::Probe(ProbeError::TimedOut))?
         .map_err(|e| OneShotError::Probe(classify_established_probe_error(e)))?;
@@ -1132,10 +1256,8 @@ pub async fn one_shot_call_detailed(
                     let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                     if v["type"].as_str() == Some("response") && v["id"].as_str() == Some("req-1") {
                         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
-                            break Err(OneShotError::Rpc {
-                                code: err["code"].as_str().unwrap_or("error").to_owned(),
-                                message: err["message"].as_str().unwrap_or_default().to_owned(),
-                            });
+                            let RpcFailure { code, message, status } = RpcFailure::parse(err);
+                            break Err(OneShotError::Rpc { code, message, status });
                         }
                         break Ok(v["payload"].clone());
                     }
@@ -1484,14 +1606,14 @@ impl Supervisor {
                         return Ended::Closed;
                     }
                     Some(Outgoing::Request { id, message, connection: expected, dispatched }) => {
-                        // `start` can race reconnect after checking the generation.
-                        if expected.is_some_and(|expected| expected != connection) {
+                        // The byte limit was checked for this generation, which can change before dispatch.
+                        if expected != connection {
                             if let Some(pending) = self.pending.lock().unwrap().remove(&id) {
                                 pending.disconnect();
                             }
                         } else {
-                            if expected.is_some() && let Some(pending) = self.pending.lock().unwrap().get_mut(&id) {
-                                pending.pinned_and_unsent = false;
+                            if let Some(pending) = self.pending.lock().unwrap().get_mut(&id) {
+                                pending.unsent = false;
                             }
                             if let Err(e) = sink.send(message).await {
                                 return Ended::Dropped(e.to_string());
@@ -1534,10 +1656,7 @@ impl Supervisor {
                 let waiter = self.pending.lock().unwrap().remove(id);
                 if let Some(w) = waiter {
                     let r = match v.get("error").filter(|e| !e.is_null()) {
-                        Some(err) => Err(anyhow!(RpcFailure {
-                            code: err["code"].as_str().unwrap_or("error").to_owned(),
-                            message: err["message"].as_str().unwrap_or_default().to_owned(),
-                        })),
+                        Some(err) => Err(RpcFailure::parse(err).into()),
                         None => Ok((v["payload"].clone(), v["seq"].as_u64().unwrap_or(0))),
                     };
                     let _ = w.answer.send(r);
@@ -1635,6 +1754,7 @@ fn backoff(attempt: u32) -> Duration {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use anyhow::anyhow;
     use tokio_tungstenite::tungstenite::{
         handshake::server::{ErrorResponse, Request, Response},
         protocol::frame::coding::CloseCode,
@@ -2150,12 +2270,12 @@ pub(crate) mod tests {
             // Simulate a send racing reconnect after the caller-side generation check.
             let (answer, discarded) = oneshot::channel();
             let (sent, receipt) = oneshot::channel();
-            ctl.pending.lock().unwrap().insert("stale".into(), PendingReply { answer, pinned_and_unsent: true });
+            ctl.pending.lock().unwrap().insert("stale".into(), PendingReply { answer, unsent: true });
             ctl.out
                 .send(Outgoing::Request {
                     id: "stale".into(),
                     message: Message::text(r#"{"type":"request","id":"stale","method":"fixture.stale"}"#),
-                    connection: Some(first),
+                    connection: first,
                     dispatched: Some(sent),
                 })
                 .unwrap();
@@ -2229,6 +2349,112 @@ pub(crate) mod tests {
             serve(ws).await;
         });
         (endpoint, peer)
+    }
+
+    #[test]
+    fn request_limit_is_inclusive_and_counts_json_escapes() {
+        let payload = json!({"text":"\"\né"});
+        let message = encode_request("req-10", "fixture", payload.clone(), usize::MAX).unwrap();
+        let bytes = message.len();
+        assert_eq!(encode_request("req-10", "fixture", payload.clone(), bytes).unwrap(), message);
+        assert_eq!(
+            encode_request("req-10", "fixture", payload, bytes - 1).unwrap_err(),
+            RequestTooLarge { bytes, limit: bytes - 1 }
+        );
+    }
+
+    #[test]
+    fn rpc_status_is_a_fallback_not_an_override() {
+        for (code, status, kind) in [
+            ("not_found", Some(403), RpcKind::NotFound),
+            ("conflict", None, RpcKind::Conflict),
+            ("refused", Some(403), RpcKind::Refused),
+            ("internal", Some(403), RpcKind::PermissionDenied),
+            ("internal", Some(500), RpcKind::Other),
+            ("future", Some(404), RpcKind::NotFound),
+            ("future", Some(413), RpcKind::TooLarge),
+            ("future", None, RpcKind::Other),
+            ("timeout", None, RpcKind::TimedOut),
+        ] {
+            let error = anyhow!(RpcFailure::parse(&json!({"code":code,"status":status})));
+            assert_eq!(rpc_error_status(&error), status);
+            assert_eq!(rpc_error_kind(&error), Some(kind));
+            assert!(!is_method_missing(&error));
+            assert!(!is_outcome_unknown(&error));
+        }
+        assert_eq!(rpc_error_status(&anyhow!(RpcFailure::parse(&json!({"status":"403"})))), None);
+    }
+
+    #[tokio::test]
+    async fn oversized_requests_stay_off_the_wire() {
+        for one_shot in [false, true] {
+            let (endpoint, peer) = serve_one(move |mut ws| async move {
+                if one_shot {
+                    assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+                } else {
+                    let request = next_request(&mut ws).await;
+                    assert_eq!(request["method"], "server.version");
+                    answer(&mut ws, &request, json!({"rex_version":"fixture"})).await;
+                }
+            })
+            .await;
+            // A UTF-8 character occupies more than one byte in the encoded request.
+            let payload = json!({"label": "é".repeat(524_288)});
+            if one_shot {
+                let err = one_shot_call_detailed(
+                    &endpoint,
+                    "fixture",
+                    None,
+                    "session.create",
+                    payload,
+                    Duration::from_secs(2),
+                )
+                .await
+                .unwrap_err();
+                assert!(err.to_string().contains("too large"), "{err}");
+            } else {
+                let (ctl, _) = Control::connect(&endpoint).await.unwrap();
+                ctl.send("session.create", payload.clone());
+                let err = ctl.call("session.create", payload).await.unwrap_err();
+                assert!(is_not_submitted(&err), "{err}");
+                assert!(!is_outcome_unknown(&err));
+                assert_eq!(ctl.call("server.version", json!({})).await.unwrap()["rex_version"], "fixture");
+            }
+            peer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_error_status_classifies_unspecified_codes() {
+        for one_shot in [false, true] {
+            let (endpoint, peer) = serve_one(|mut ws| async move {
+                let req = next_request(&mut ws).await;
+                ws.send(Message::text(
+                    json!({"type":"response", "id":req["id"],
+                    "error":{"code":"internal", "status":403, "message":"fixture detail"}})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+                let _ = ws.next().await;
+            })
+            .await;
+            let kind = if one_shot {
+                one_shot_call_detailed(&endpoint, "fixture", None, "server.status", json!({}), Duration::from_secs(2))
+                    .await
+                    .unwrap_err()
+                    .into_probe_error()
+            } else {
+                let (ctl, _) = Control::connect(&endpoint).await.unwrap();
+                let err = ctl.call("server.status", json!({})).await.unwrap_err();
+                assert_eq!(rpc_error_code(&err), Some("internal"));
+                assert!(!is_unanswered(&err));
+                ctl.close();
+                classify_probe_error(&err)
+            };
+            assert_eq!(kind, ProbeError::AuthRequired);
+            peer.await.unwrap();
+        }
     }
 
     pub(crate) async fn next_request(ws: &mut PeerWs) -> Value {

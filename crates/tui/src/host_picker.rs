@@ -10,8 +10,11 @@ use crossterm::{
     style::Color,
 };
 use rex_core::{
-    control::{self, Control, Event, ProbeError},
-    session::{SessionEntry, attach_on_connection, list_sessions_on_connection, read_exact_host_view},
+    control::{self, Control, Event, ProbeError, dropped::SnapshotRecovery},
+    session::{
+        SessionEntry, SessionList, attach_on_connection, bootstrap_session_list, list_sessions_on_connection,
+        read_exact_host_view,
+    },
     ssh::{SshError, SshProblem},
 };
 use tokio::sync::mpsc;
@@ -96,10 +99,55 @@ pub struct Destination {
     pub early_events: Vec<Event>,
 }
 
+type InventoryRead = Pin<Box<dyn Future<Output = anyhow::Result<(Vec<SessionEntry>, u64)>> + Send>>;
+
+pub struct Inventory {
+    list: SessionList,
+    repair: SnapshotRecovery,
+    pending: Option<InventoryRead>,
+}
+
+impl Inventory {
+    fn new(entries: Vec<SessionEntry>, seq: u64) -> Self {
+        let mut list = SessionList::default();
+        list.load(entries, seq, list.epoch());
+        Self { list, repair: SnapshotRecovery::new(seq), pending: None }
+    }
+
+    async fn changed(&mut self, candidate: &mut Candidate) -> bool {
+        let connection = candidate.connection;
+        let (ctl, events) = candidate.transport.as_mut().unwrap();
+        loop {
+            if self.repair.begin() {
+                let ctl = ctl.clone();
+                self.pending = Some(Box::pin(async move { list_sessions_on_connection(&ctl, connection).await }));
+            }
+            tokio::select! {
+                biased;
+                event = events.recv() => {
+                    let Some(Event::Server { connection: source, seq, event, .. }) = event else { return false };
+                    if source == connection {
+                        self.repair.note_session_list(seq, &event);
+                        if self.list.apply(seq, &event) {
+                            return true;
+                        }
+                    }
+                }
+                reply = async { match &mut self.pending { Some(read) => read.await.ok(), None => pending().await } } => {
+                    self.pending = None;
+                    if self.repair.finish(reply.as_ref().map(|(_, seq)| *seq)) && let Some((entries, seq)) = reply {
+                        return self.list.load(entries, seq, self.list.epoch());
+                    }
+                }
+            }
+        }
+    }
+}
+
 enum Page {
     Hosts,
     Loading,
-    Sessions { list: Vec<SessionEntry>, selected: usize, candidate: Candidate },
+    Sessions { inventory: Box<Inventory>, selected: usize, candidate: Candidate },
     Opening,
     Recovery(String),
     InvalidAddress(rex_core::server::AddressRefusal),
@@ -113,7 +161,8 @@ pub enum Step {
 }
 
 pub enum Reply {
-    Sessions(Candidate, Vec<SessionEntry>),
+    Sessions(Candidate, Inventory),
+    InventoryChanged,
     Attached(Candidate, String, serde_json::Value),
     Failed(String),
 }
@@ -161,11 +210,14 @@ impl HostPicker {
             if let Some(work) = &mut picker.work {
                 return work.await;
             }
-            if let Page::Sessions { candidate, .. } = &mut picker.page {
-                let (_, events) = candidate.transport.as_mut().unwrap();
-                // Nothing on this host is shown yet. Consume events so they
-                // cannot accumulate while the user studies the inventory.
-                while let Some(Event::Server { .. }) = events.recv().await {}
+            if let Page::Sessions { candidate, inventory, selected } = &mut picker.page {
+                let selected_id = inventory.list.entries.get(*selected).map(|entry| entry.id.clone());
+                if inventory.changed(candidate).await {
+                    *selected = selected_id
+                        .and_then(|id| inventory.list.position(&id))
+                        .unwrap_or_else(|| (*selected).min(inventory.list.entries.len().saturating_sub(1)));
+                    return Reply::InventoryChanged;
+                }
                 return Reply::Failed("Connection lost".into());
             }
         }
@@ -176,7 +228,10 @@ impl HostPicker {
         self.work = None;
         self.painted = false;
         self.page = match reply {
-            Reply::Sessions(candidate, list) => Page::Sessions { list, selected: 0, candidate },
+            Reply::Sessions(candidate, inventory) => {
+                Page::Sessions { inventory: Box::new(inventory), selected: 0, candidate }
+            }
+            Reply::InventoryChanged => return None,
             Reply::Attached(mut candidate, session_id, view) => match candidate.confirm(&session_id) {
                 Ok(early_events) => {
                     return Some(Destination {
@@ -222,7 +277,8 @@ impl HostPicker {
                     self.load_sessions();
                 }
             }
-            Page::Sessions { list, selected, .. } => {
+            Page::Sessions { inventory, selected, .. } => {
+                let list = &inventory.list.entries;
                 move_selection(selected, list.len(), key.code);
                 if key.code == KeyCode::Enter
                     && let Some(session) = list.get(*selected)
@@ -296,18 +352,21 @@ impl HostPicker {
                     format!("{}{attached}  {}{resolved}", host.name, safe_text(&host.address))
                 },
             ),
-            Page::Sessions { list, selected, .. } if !list.is_empty() => draw_rows(
-                frame,
-                area,
-                &format!("{} sessions", host.name),
-                "enter switch · esc hosts",
-                *selected,
-                list.len(),
-                |i| {
-                    let session = &list[i];
-                    format!("{}  {}", safe_text(&session.label), safe_text(&session.id))
-                },
-            ),
+            Page::Sessions { inventory, selected, .. } if !inventory.list.entries.is_empty() => {
+                let list = &inventory.list.entries;
+                draw_rows(
+                    frame,
+                    area,
+                    &format!("{} sessions", host.name),
+                    "enter switch · esc hosts",
+                    *selected,
+                    list.len(),
+                    |i| {
+                        let session = &list[i];
+                        format!("{}  {}", safe_text(&session.label), safe_text(&session.id))
+                    },
+                );
+            }
             Page::Sessions { .. } => draw_notice(frame, area, &host.name, "No sessions on this host", "esc hosts"),
             Page::Loading => draw_notice(frame, area, &host.name, "Loading sessions…", "esc cancel"),
             Page::Opening => draw_notice(frame, area, &host.name, "Opening selected session…", "esc cancel"),
@@ -339,11 +398,8 @@ async fn load_sessions(address: String, retired: RetiredControls) -> Reply {
     };
     let connection = transport.0.connection();
     let candidate = Candidate { transport: Some(transport), connection, retired };
-    match list_sessions_on_connection(candidate.ctl(), connection).await {
-        Ok((mut list, _)) => {
-            list.retain(|session| !session.id.is_empty());
-            Reply::Sessions(candidate, list)
-        }
+    match bootstrap_session_list(candidate.ctl(), connection).await {
+        Ok((list, seq)) => Reply::Sessions(candidate, Inventory::new(list, seq)),
         Err(error) => {
             let kind = control::classify_probe_error(&error);
             Reply::Failed(if kind == ProbeError::Unavailable { "Could not list sessions" } else { kind.label() }.into())
@@ -518,13 +574,13 @@ mod tests {
         let (reply, mut peer) = tokio::join!(HostPicker::next(&mut picker), async {
             let mut peer = Peer::accept(&listener, 27, false).await;
             let request = peer.next().await;
-            assert_eq!(request["method"], "session.list");
+            assert_eq!(request["method"], "session.bootstrap");
             peer.answer(
                 &request,
-                json!({"sessions":[
+                json!({"attach_all":{"sessions":[
                     {"session_id":"other","label":"Work"},
                     {"session_id":"exact","label":"Work"}
-                ]}),
+                ]}}),
             )
             .await;
             peer
@@ -545,6 +601,46 @@ mod tests {
         assert_eq!(attach["method"], "session.attach");
         assert_eq!(attach["payload"]["session_id"], "exact");
         (picker, peer, attach)
+    }
+
+    #[tokio::test]
+    async fn open_host_inventory_repairs_a_dropped_session() {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (listener, address) = Peer::listen().await;
+            let mut picker = Some(HostPicker::with_fixture_hosts(
+                vec![Host { id: "remote".into(), name: "Lab Remote".into(), address }],
+                RetiredControls::default(),
+            ));
+            picker.as_mut().unwrap().load_sessions();
+            let (reply, mut peer) = tokio::join!(HostPicker::next(&mut picker), async {
+                let mut peer = Peer::accept(&listener, 27, false).await;
+                let request = peer.next().await;
+                peer.answer(&request, json!({"sessions":[], "attach_all":{"sessions":[]}})).await;
+                peer
+            });
+            picker.as_mut().unwrap().complete(reply);
+            let (reply, ()) = tokio::join!(HostPicker::next(&mut picker), async {
+                peer.send(json!({"type":"event","seq":5,"payload":{"type":"event_dropped","payload":{
+                    "event_type":"session_created"
+                }}}))
+                .await;
+                let repair = peer.next().await;
+                assert_eq!(repair["method"], "session.list");
+                peer.send(json!({"type":"response","id":repair["id"],"seq":5,"payload":{"sessions":[
+                    {"session_id":"opened","label":"Lab Withheld"}
+                ]}}))
+                .await;
+            });
+            let picker = picker.as_mut().unwrap();
+            picker.complete(reply);
+            let mut frame = Frame::new(80, 14);
+            picker.draw(&mut frame, Rect { x: 0, y: 0, w: 80, h: 14 }, "/fixture/launch.sock", None);
+            assert!((0..14).any(|y| {
+                (0..80).map(|x| frame.get(x, y).unwrap().text.as_str()).collect::<String>().contains("Lab Withheld")
+            }));
+        })
+        .await
+        .expect("open host inventory did not recover");
     }
 
     #[tokio::test]

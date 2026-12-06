@@ -229,7 +229,7 @@ impl SettingsWindow {
         }
         self.server_state.busy = None;
         // The status reply can predate a Tailscale event delivered on the workspace connection.
-        if result.is_ok() && self.server_state.tailscale_events != tailscale_events {
+        if self.server_state.tailscale_events != tailscale_events {
             self.check_server_status(cx);
             return;
         }
@@ -280,6 +280,13 @@ impl SettingsWindow {
                 }
             }
         }));
+    }
+
+    pub(crate) fn invalidate_tailscale_status(&mut self, endpoint: &str, cx: &mut Context<Self>) {
+        if server::same_server(&self.server.local_endpoint, endpoint) {
+            self.server_state.tailscale_events += 1;
+            self.maybe_refresh_server_status(cx);
+        }
     }
 
     pub fn apply_tailscale_status(&mut self, endpoint: &str, ts: TailscaleStatus, cx: &mut Context<Self>) {
@@ -374,6 +381,7 @@ impl SettingsWindow {
             ServerAction::Stop => "Stopping…",
             _ => "Updating Tailscale…",
         });
+        let tailscale_events = self.server_state.tailscale_events;
         self.server_state.last_error = None;
         let background = cx.background_executor().clone();
         cx.notify();
@@ -445,7 +453,9 @@ impl SettingsWindow {
                         sw.toast("Stop requested. Refresh to check server status.", cx);
                     }
                     Ok(ServerOpResult::Updated { toast, info }) => {
-                        sw.apply_live_server_info(*info, cx);
+                        if sw.server_state.tailscale_events == tailscale_events {
+                            sw.apply_live_server_info(*info, cx);
+                        }
                         sw.toast(toast, cx);
                     }
                     Err(err) => {
@@ -462,7 +472,10 @@ impl SettingsWindow {
                         sw.toast("Server action failed", cx);
                     }
                 }
-                if sw.modal == Some(Modal::Pair) && !matches!(sw.server_state.load, ServerLiveLoad::Unchecked) {
+                if !matches!(action, ServerAction::Stop)
+                    && (sw.server_state.tailscale_events != tailscale_events || sw.modal == Some(Modal::Pair))
+                    && !matches!(sw.server_state.load, ServerLiveLoad::Unchecked)
+                {
                     // Recheck the current state without clearing an action error or retrying the action.
                     sw.check_server_status(cx);
                 }

@@ -18,7 +18,7 @@ use rex_core::{
 };
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Notify, Semaphore, SemaphorePermit, watch},
+    sync::{Notify, Semaphore, SemaphorePermit, mpsc, watch},
     time::{self, Instant as Tick, MissedTickBehavior},
 };
 
@@ -225,11 +225,13 @@ struct Publisher {
     baseline_at: Option<Instant>,
     tx: watch::Sender<Option<Observation>>,
     sampled: HashMap<TerminalKey, Sampled>,
+    list_seq: u64,
+    view_seq: HashMap<String, u64>,
 }
 
 impl Publisher {
     fn new(snapshot: Arc<HostSnapshot>, tx: watch::Sender<Option<Observation>>) -> Self {
-        Self { snapshot, baseline_at: None, tx, sampled: HashMap::new() }
+        Self { snapshot, baseline_at: None, tx, sampled: HashMap::new(), list_seq: 0, view_seq: HashMap::new() }
     }
 
     fn apply_events(&mut self, events: HashMap<TerminalKey, TerminalEvents>) {
@@ -244,8 +246,12 @@ impl Publisher {
             if terminal_title(state, session, block).is_none() {
                 continue;
             }
-            let sampled = self.sampled.get(&key);
-            events.apply(state, session, block, sampled);
+            let sampled = self.sampled.entry(key.clone()).or_default();
+            let watermark = events.watermark();
+            events.apply(state, session, block, Some(sampled));
+            sampled.records = sampled.records.max(watermark.records);
+            sampled.process = sampled.process.max(watermark.process);
+            sampled.title = sampled.title.max(watermark.title);
             changed |= previous.activity.terminals.get(block) != state.activity.terminals.get(block);
         }
         if changed {
@@ -509,6 +515,7 @@ async fn observe_ssh<T>(
 
 #[derive(Default)]
 struct Refresh {
+    min_seq: u64,
     inventory: bool,
     all: bool,
     views: HashSet<String>,
@@ -538,6 +545,25 @@ impl Refresh {
         let payload = &event["payload"];
         match event["type"].as_str() {
             Some("session_created" | "session_destroyed" | "session_moved") => self.inventory = true,
+            Some("event_dropped") => {
+                use control::dropped::{DroppedState, TerminalState};
+                match DroppedState::from_event(event) {
+                    Some(DroppedState::Sessions | DroppedState::SessionLabel(_)) => self.inventory = true,
+                    Some(DroppedState::View(session)) => {
+                        self.views.insert(session.to_owned());
+                    }
+                    Some(DroppedState::Terminal { session, block, field }) => {
+                        let fields = self.terminals.entry((session.to_owned(), block.to_owned())).or_default();
+                        match field {
+                            TerminalState::Status => fields.records = true,
+                            TerminalState::Process => fields.process = true,
+                            TerminalState::Title => fields.title = true,
+                        }
+                    }
+                    _ => return,
+                }
+                self.min_seq = self.min_seq.max(seq);
+            }
             Some("session_event") => {
                 let Some(session) = payload["session_id"].as_str() else { return };
                 let inner = &payload["event"];
@@ -662,6 +688,14 @@ impl TerminalEvents {
             _ => unreachable!(),
         }
         None
+    }
+
+    fn watermark(&self) -> Sampled {
+        Sampled {
+            records: self.records.values().map(|e| e.progress.as_ref().unwrap_or(&e.entry).0).max().unwrap_or_default(),
+            process: self.process.as_ref().map_or(0, |(seq, _)| *seq),
+            title: self.title.as_ref().map_or(0, |(seq, _)| *seq),
+        }
     }
 
     fn apply(self, state: &mut HostSnapshot, session: &str, block: &str, sampled: Option<&Sampled>) {
@@ -809,15 +843,17 @@ async fn observe_target(
         () = subscription.reserve(&HANDSHAKES) => {}
     }
     subscription.attempted_at = Some(recovery_hint::generation());
-    let budget = rex_core::server::with_bare_host_probe_time(target, CONNECT_WITHIN);
-    let (ctl, mut events) = tokio::select! {
+    let requested_at = Instant::now();
+    if !publisher.snapshot.has_list {
+        publisher.publish(vec![HostRead::AwaitingFirstList(true)]);
+    }
+    let (control, mut events, (list, seq), mut pending) = tokio::select! {
         biased;
         () = &mut revoked => return Err(ProbeError::Unavailable),
-        result = time::timeout(budget, Control::connect_observer(target, "rex-gui-sidebar")) =>
-            result.map_err(|_| ProbeError::TimedOut)?.map_err(|e| classify_probe_error(&e))?,
+        result = subscribe(target) => result?,
     };
-    let control = ReadControl(ctl);
     let ctl = &control.0;
+    let sessions = parse_sessions(&list)?;
     // Like the workspace's direct connection, the observer uses Control's
     // projection. Never seed it from another connection's sidebar baseline.
     let snapshot = Arc::make_mut(&mut publisher.snapshot);
@@ -828,12 +864,13 @@ async fn observe_target(
     snapshot.activity.invalidate_badge_status();
     snapshot.activity.rebase_titles();
     publisher.sampled.clear();
-    publisher.broadcast();
+    publisher.list_seq = seq;
+    publisher.view_seq.clear();
     let epoch = ctl.connection();
     let connection = || (ctl.connection() == epoch).then(|| ctl.is_up()).ok_or(ProbeError::Unavailable);
-    let mut pending = Refresh::default();
-    let mut refresh = Refresh::full();
-    let mut initial = true;
+    require_live(connection()?)?;
+    publish_subscription(address, subscription, publisher, sessions, requested_at);
+    let mut refresh = Refresh { inventory: false, ..Refresh::full() };
     let interval = |period| {
         let mut ticks = time::interval_at(Tick::now() + period, period);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -843,14 +880,8 @@ async fn observe_target(
     let mut attention = interval(ATTENTION_REFRESH);
     loop {
         let result = {
-            let read = read_host(
-                |method, payload| call(ctl, epoch, method, payload),
-                connection,
-                address,
-                initial.then_some(&mut *subscription),
-                &mut refresh,
-                publisher,
-            );
+            let read =
+                read_host(|method, payload| call(ctl, epoch, method, payload), connection, &mut refresh, publisher);
             tokio::pin!(read);
             loop {
                 tokio::select! {
@@ -876,8 +907,6 @@ async fn observe_target(
             }
             return Err(error);
         }
-        initial = false;
-
         let mut coalesce = None;
         refresh = loop {
             if !pending.is_empty() && coalesce.is_none() {
@@ -895,7 +924,7 @@ async fn observe_target(
                 _ = safety.tick() => {
                     // The full read covers queued reads; keep the event payloads it can't carry.
                     pending.clear_reads();
-                    break Refresh::full();
+                    break Refresh { min_seq: std::mem::take(&mut pending.min_seq), ..Refresh::full() };
                 }
                 _ = attention.tick() => publisher.publish(vec![HostRead::Attention(Arc::new(Store::for_sidebar(address)))]),
                 event = events.recv() => {
@@ -979,8 +1008,6 @@ where
 async fn read_host<R, F>(
     rpc: R,
     connection: impl Fn() -> Result<bool, ProbeError>,
-    address: &str,
-    subscription: Option<&mut InitialSubscription<'_>>,
     refresh: &mut Refresh,
     publisher: &mut Publisher,
 ) -> Result<(), ProbeError>
@@ -989,38 +1016,28 @@ where
     F: Future<Output = Result<Reply, ProbeError>>,
 {
     require_live(connection()?)?;
+    let min_seq = refresh.min_seq;
+    let rpc = move |method, args| async move {
+        let reply = rpc(method, args).await?;
+        (reply.1 >= min_seq).then_some(reply).ok_or(ProbeError::Unavailable)
+    };
     if refresh.inventory {
         let requested_at = Instant::now();
-        let list = if subscription.is_some() {
-            // A reconnect keeps its failure label until the list succeeds.
-            if !publisher.snapshot.has_list {
-                publisher.publish(vec![HostRead::AwaitingFirstList(true)]);
-            }
-            // Needed for session.view on r9; 'all' is also needed for block_events.
-            // This subscribes the client without joining a session or owning a pane.
-            rpc("session.attach_all", json!({"event_scope": "all"})).await.and_then(|(v, _)| parse_sessions(&v))
-        } else {
-            read_with_retry(&connection, true, || async {
-                rpc("session.list", json!({})).await.and_then(|(v, _)| parse_sessions(&v))
-            })
-            .await
-        };
+        let list = read_with_retry(&connection, true, || async {
+            rpc("session.list", json!({})).await.and_then(|(v, seq)| Ok((parse_sessions(&v)?, seq)))
+        })
+        .await;
         require_live(connection()?)?;
-        match list {
-            Ok(sessions) => {
-                refresh.views.extend(
-                    sessions.iter().filter(|s| !publisher.snapshot.tabs.contains_key(&s.id)).map(|s| s.id.clone()),
-                );
-                let mut reads = vec![HostRead::Sessions(sessions), HostRead::ListSampleAt(requested_at)];
-                if let Some(subscription) = subscription {
-                    subscription.ready();
-                    reads.push(HostRead::Attention(Arc::new(Store::for_sidebar(address))));
-                    reads.push(HostRead::Status(HostStatus::Connected, None));
-                }
-                publisher.publish(reads);
-            }
-            Err(error) if subscription.is_some() => return Err(error),
-            Err(_) => {} // A missed sample doesn't invalidate the inventory while the connection is live.
+        // A missed sample doesn't invalidate the inventory while the connection is live.
+        if let Ok((sessions, seq)) = list
+            && seq >= publisher.list_seq
+        {
+            publisher.list_seq = seq;
+            publisher.view_seq.retain(|id, _| sessions.iter().any(|entry| &entry.id == id));
+            refresh
+                .views
+                .extend(sessions.iter().filter(|s| !publisher.snapshot.tabs.contains_key(&s.id)).map(|s| s.id.clone()));
+            publisher.publish(vec![HostRead::Sessions(sessions), HostRead::ListSampleAt(requested_at)]);
         }
     }
     let ids = publisher
@@ -1058,7 +1075,7 @@ where
     let mut views = stream::iter(ids)
         .map(|id| async move {
             let result = read_with_retry(connection, !full, || async {
-                rpc("session.view", json!({"session_id": id})).await.and_then(|(v, _)| parse_view(&id, v))
+                rpc("session.view", json!({"session_id": id})).await.and_then(|(v, seq)| Ok((parse_view(&id, v)?, seq)))
             })
             .await;
             (id, result)
@@ -1070,14 +1087,19 @@ where
         let reads = batch
             .into_iter()
             .filter_map(|(id, result)| {
-                if let Ok(view) = &result {
+                if let Ok((view, seq)) = &result {
+                    let previous = publisher.view_seq.entry(id.clone()).or_default();
+                    if *seq < *previous {
+                        return None;
+                    }
+                    *previous = *seq;
                     hydrate_view(&publisher.snapshot, &id, view, full, &mut terminals);
                 } else if !up {
                     // Don't turn a lost response into a row error. Successful replies still
                     // belong to this epoch and can be shown as stale after the disconnect.
                     return None;
                 }
-                Some(HostRead::View(id, result))
+                Some(HostRead::View(id, result.map(|(view, _)| view)))
             })
             .collect();
         publisher.publish(reads);
@@ -1102,19 +1124,22 @@ where
         let up = connection()?;
         let reads = batch
             .into_iter()
-            .filter(|t| t.records.is_some() || t.process.is_some() || t.title.is_some())
-            .map(|t| {
+            .filter_map(|mut t| {
                 let sampled = publisher.sampled.entry((t.session.clone(), t.block.clone())).or_default();
                 for (field, seq) in [
-                    (&t.records, &mut sampled.records),
-                    (&t.process, &mut sampled.process),
-                    (&t.title, &mut sampled.title),
+                    (&mut t.records, &mut sampled.records),
+                    (&mut t.process, &mut sampled.process),
+                    (&mut t.title, &mut sampled.title),
                 ] {
                     if let Some((_, at)) = field {
-                        *seq = (*seq).max(*at);
+                        if *at < *seq {
+                            *field = None;
+                        } else {
+                            *seq = *at;
+                        }
                     }
                 }
-                HostRead::Terminal(t)
+                (t.records.is_some() || t.process.is_some() || t.title.is_some()).then_some(HostRead::Terminal(t))
             })
             .collect();
         publisher.publish(reads);
@@ -1181,21 +1206,69 @@ fn terminal_title(snapshot: &HostSnapshot, session: &str, block: &str) -> Option
 }
 
 async fn call(ctl: &Control, epoch: u64, method: &'static str, payload: Value) -> Result<Reply, ProbeError> {
-    let reply = ctl.call_seq_on_connection_within(epoch, method, payload, ANSWER_WITHIN).await;
-    if method == "session.attach_all" && reply.as_ref().is_err_and(control::is_method_unavailable) {
-        // A refusal rules out a subscription already in progress.
-        let (reply, seq) = ctl
-            .call_seq_on_connection_within(
-                epoch,
-                "session.bootstrap",
-                json!({"event_scope": "all", "attach_session_ids": []}),
-                ANSWER_WITHIN,
-            )
+    ctl.call_seq_on_connection_within(epoch, method, payload, ANSWER_WITHIN).await.map_err(|e| classify_probe_error(&e))
+}
+
+fn publish_subscription(
+    address: &str,
+    subscription: &mut InitialSubscription<'_>,
+    publisher: &mut Publisher,
+    sessions: Vec<SessionEntry>,
+    requested_at: Instant,
+) {
+    subscription.ready();
+    publisher.publish(vec![
+        HostRead::Sessions(sessions),
+        HostRead::ListSampleAt(requested_at),
+        HostRead::Attention(Arc::new(Store::for_sidebar(address))),
+        HostRead::Status(HostStatus::Connected, None),
+    ]);
+}
+
+async fn subscribe(target: &str) -> Result<(ReadControl, mpsc::UnboundedReceiver<Event>, Reply, Refresh), ProbeError> {
+    let budget = rex_core::server::with_bare_host_probe_time(target, CONNECT_WITHIN);
+    for bootstrap in [false, true] {
+        let (ctl, mut events) = time::timeout(budget, Control::connect_observer(target, "rex-gui-sidebar"))
             .await
+            .map_err(|_| ProbeError::TimedOut)?
             .map_err(|e| classify_probe_error(&e))?;
-        return Ok((reply["attach_all"].clone(), seq));
+        let control = ReadControl(ctl);
+        // Both methods subscribe without joining any session or owning a pane.
+        let (method, payload) = if bootstrap {
+            ("session.bootstrap", json!({"event_scope": "all", "attach_session_ids": []}))
+        } else {
+            ("session.attach_all", json!({"event_scope": "all"}))
+        };
+        let mut pending = Refresh::default();
+        let ctl = &control.0;
+        let reply = {
+            let reply = ctl.call_seq_on_connection_within(ctl.connection(), method, payload, ANSWER_WITHIN);
+            tokio::pin!(reply);
+            loop {
+                // The bootstrap must go out even before a refusal of a directed request.
+                tokio::select! {
+                    biased;
+                    result = &mut reply => break result,
+                    event = events.recv() => handle_event(ctl, event, &mut pending)?,
+                }
+            }
+        };
+        match reply {
+            Ok((mut payload, seq)) => {
+                if bootstrap {
+                    payload = payload.get_mut("attach_all").ok_or(ProbeError::Unavailable)?.take();
+                }
+                return Ok((control, events, (payload, seq), pending));
+            }
+            Err(error) if !bootstrap && control::is_method_unavailable(&error) => {
+                // Only an explicit refusal allows a fallback, and bootstrap must be first.
+                ctl.close();
+                let _ = time::timeout(Duration::from_millis(200), ctl.wait_closed()).await;
+            }
+            Err(error) => return Err(classify_probe_error(&error)),
+        }
     }
-    reply.map_err(|e| classify_probe_error(&e))
+    unreachable!("the second subscription can't fall back")
 }
 
 fn parse_sessions(list: &Value) -> Result<Vec<SessionEntry>, ProbeError> {
@@ -1635,7 +1708,7 @@ mod tests {
                     other => panic!("unexpected RPC {other}"),
                 }
             };
-            read_host(rpc, || Ok(true), "example.test", None, &mut Refresh::full(), &mut publisher).await.unwrap();
+            read_host(rpc, || Ok(true), &mut Refresh::full(), &mut publisher).await.unwrap();
             let last = feed.borrow().clone().unwrap();
             assert_eq!(last.snapshot.status, HostStatus::Connected);
             assert_eq!(last.snapshot.cached_sessions(), Some(entries.as_slice()));
@@ -1759,36 +1832,14 @@ mod tests {
         let (tx, rx) = watch::channel(None);
         let status = HostStatus::Offline(ProbeError::ConnectionRefused);
         let mut publisher = Publisher::new(Arc::new(HostSnapshot { status, ..Default::default() }), tx);
-        let (release, reply) = tokio::sync::oneshot::channel();
-        let reply = Mutex::new(Some(reply));
+        publisher.publish(vec![HostRead::AwaitingFirstList(true)]);
         {
-            let mut refresh = Refresh::full();
-            let read = read_host(
-                |method, payload| {
-                    let reply = reply.lock().unwrap().take().unwrap();
-                    async move {
-                        assert_eq!(method, "session.attach_all");
-                        assert_eq!(payload, json!({"event_scope": "all"}));
-                        Ok((reply.await.unwrap(), 1))
-                    }
-                },
-                || Ok(true),
-                "example.test",
-                Some(&mut setup),
-                &mut refresh,
-                &mut publisher,
-            );
-            tokio::pin!(read);
-            assert!(futures::poll!(&mut read).is_pending());
-            {
-                let current = rx.borrow();
-                let snapshot = &current.as_ref().unwrap().snapshot;
-                assert_eq!(snapshot.status, status);
-                assert!(snapshot.awaiting_first_list);
-            }
-            release.send(json!({"sessions": []})).unwrap();
-            read.await.unwrap();
+            let current = rx.borrow();
+            let snapshot = &current.as_ref().unwrap().snapshot;
+            assert_eq!(snapshot.status, status);
+            assert!(snapshot.awaiting_first_list);
         }
+        publish_subscription("example.test", &mut setup, &mut publisher, vec![], Instant::now());
         let current = rx.borrow();
         let snapshot = &current.as_ref().unwrap().snapshot;
         assert!(!snapshot.awaiting_first_list);
@@ -1810,18 +1861,15 @@ mod tests {
         setup.reserve(&queue).await;
         let (tx, _rx) = watch::channel(None);
         let mut publisher = Publisher::new(Arc::default(), tx);
-        let mut refresh = Refresh::full();
+        let sessions = vec![SessionEntry { id: "s".into(), label: "Work".into() }];
+        publish_subscription("example.test", &mut setup, &mut publisher, sessions, Instant::now());
+        let mut refresh = Refresh { inventory: false, ..Refresh::full() };
         let read = read_host(
             |method, _| async move {
-                match method {
-                    "session.attach_all" => Ok((json!({"sessions":[{"session_id":"s","label":"Work"}]}), 1)),
-                    "session.view" => pending().await,
-                    _ => panic!("unexpected RPC {method}"),
-                }
+                assert_eq!(method, "session.view");
+                pending().await
             },
             || Ok(true),
-            "example.test",
-            Some(&mut setup),
             &mut refresh,
             &mut publisher,
         );
@@ -1903,7 +1951,7 @@ mod tests {
             async { Ok((json!({"title": "OSC title"}), 3)) }
         };
         let mut publisher = fixture_publisher();
-        read_host(rpc, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(rpc, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(calls.get(), 1);
         assert_eq!(publisher.snapshot.activity.title("b"), Some("OSC title"));
 
@@ -1951,7 +1999,7 @@ mod tests {
         assert_eq!(burst.records.len(), 3);
         assert!(refresh.terminals.is_empty());
         let no_reads = |method, payload| async move { panic!("unexpected {method} {payload}") };
-        read_host(no_reads, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         let t = &publisher.snapshot.activity.terminals["b"];
         assert_eq!(t.records.keys().map(String::as_str).collect::<Vec<_>>(), ["", "keep", "unmentioned"]);
         assert_eq!(t.records["keep"].progress, Some(99));
@@ -1962,7 +2010,7 @@ mod tests {
         let mut refresh = Refresh::default();
         refresh.note(205, &block_event("title_changed", json!({"title": ""})));
         refresh.note(206, &block_event("process_changed", json!({"foreground": null})));
-        read_host(no_reads, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(publisher.snapshot.activity.sampled_title("b"), Some(""));
         assert!(publisher.snapshot.activity.terminals["b"].front.is_empty());
     }
@@ -1977,12 +2025,12 @@ mod tests {
         let mut refresh = Refresh::default();
         refresh
             .note(1, &block_event("program_status_changed", json!({"record": {"state": "working", "app": "cargo"}})));
-        read_host(no_reads, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(publisher.snapshot.activity.state("b"), Some(State::Working));
 
         let mut refresh = Refresh::default();
         refresh.note(2, &block_event("program_status_removed", json!({"ids": [""], "reason": "foreground"})));
-        read_host(no_reads, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(publisher.snapshot.activity.state("b"), Some(State::Done));
 
         // A repair sample can't list the finish, and doesn't take it away.
@@ -1999,7 +2047,7 @@ mod tests {
         // A clear is the server tidying up, and takes the mark with it.
         let mut refresh = Refresh::default();
         refresh.note(3, &block_event("program_status_removed", json!({"ids": [""], "reason": "clear"})));
-        read_host(no_reads, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(publisher.snapshot.activity.state("b"), None);
     }
 
@@ -2029,7 +2077,7 @@ mod tests {
         };
         let mut pending = Refresh::default();
         {
-            let read = read_host(rpc, || Ok(true), "example.test", None, &mut sample, &mut publisher);
+            let read = read_host(rpc, || Ok(true), &mut sample, &mut publisher);
             tokio::pin!(read);
             assert!(futures::poll!(&mut read).is_pending());
             pending.note(4, &block_event("program_status_removed", json!({"ids": ["removed"]})));
@@ -2043,7 +2091,7 @@ mod tests {
             read.await.unwrap();
         }
         let no_reads = |method, payload| async move { panic!("unexpected {method} {payload}") };
-        read_host(no_reads, || Ok(true), "example.test", None, &mut pending, &mut publisher).await.unwrap();
+        read_host(no_reads, || Ok(true), &mut pending, &mut publisher).await.unwrap();
         let t = &publisher.snapshot.activity.terminals["b"];
         assert_eq!(t.records.keys().map(String::as_str).collect::<Vec<_>>(), ["added", "unsignalled"]);
         assert_eq!(t.front[0].name, "zsh");
@@ -2053,7 +2101,7 @@ mod tests {
         let mut sample = Refresh::default();
         sample.terminals.insert(("s".into(), "b".into()), TerminalFields::ALL);
         let rpc = |_, _| async { Ok((json!({"records": [], "foreground": null, "title": "Repaired"}), 9)) };
-        read_host(rpc, || Ok(true), "example.test", None, &mut sample, &mut publisher).await.unwrap();
+        read_host(rpc, || Ok(true), &mut sample, &mut publisher).await.unwrap();
         let t = &publisher.snapshot.activity.terminals["b"];
         assert!(t.records.is_empty() && t.front.is_empty());
         assert_eq!(publisher.snapshot.activity.title("b"), Some("Repaired"));
@@ -2070,7 +2118,7 @@ mod tests {
             Err(ProbeError::TimedOut)
         };
         {
-            let read = read_host(rpc, || Ok(true), "example.test", None, &mut refresh, &mut publisher);
+            let read = read_host(rpc, || Ok(true), &mut refresh, &mut publisher);
             tokio::pin!(read);
             assert!(futures::poll!(&mut read).is_pending());
         }
@@ -2107,7 +2155,7 @@ mod tests {
             };
             async move { result.map(|v| (v, 5)) }
         };
-        read_host(rpc, || Ok(true), "example.test", None, &mut refresh, &mut publisher).await.unwrap();
+        read_host(rpc, || Ok(true), &mut refresh, &mut publisher).await.unwrap();
         assert_eq!(publisher.snapshot.sessions[0].label, "New");
         // The malformed title reply was not worth asking for again.
         assert_eq!(publisher.snapshot.activity.title("b"), None);
@@ -2141,27 +2189,6 @@ mod tests {
             assert_eq!(read.await, Err(ProbeError::Unavailable));
             assert_eq!(calls.get(), 1);
         }
-        let mut publisher = fixture_publisher();
-        let calls = Cell::new(0);
-        let rpc = |method, payload: Value| {
-            assert_eq!(method, "session.attach_all");
-            assert_eq!(payload["event_scope"], "all");
-            calls.set(calls.get() + 1);
-            async { Err(ProbeError::TimedOut) }
-        };
-        assert_eq!(
-            read_host(
-                rpc,
-                || Ok(true),
-                "example.test",
-                Some(&mut InitialSubscription::default()),
-                &mut Refresh::full(),
-                &mut publisher
-            )
-            .await,
-            Err(ProbeError::TimedOut)
-        );
-        assert_eq!(calls.get(), 1);
     }
 
     #[tokio::test]
@@ -2213,6 +2240,20 @@ mod tests {
             ws.send(Message::text(json!({"type":"response", "id":initial["id"], "error":{"code":code}}).to_string()))
                 .await
                 .unwrap();
+            assert!(
+                matches!(ws.next().await, Some(Ok(Message::Close(_)))),
+                "refused subscription must close before bootstrap"
+            );
+            let (stream, _) = listener.accept().await.unwrap();
+            #[allow(clippy::result_large_err)]
+            let mut ws = accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                response.headers_mut().insert("Sec-WebSocket-Protocol", "rex.control.v1".parse().unwrap());
+                Ok(response)
+            })
+            .await
+            .unwrap();
+            assert_eq!(read(ws.next().await.unwrap())["client"]["kind"], "other");
+            ws.send(Message::text(r#"{"type":"welcome","protocol":"rex.control.v1","api_revision":24,"limits":{"max_message_bytes":65536}}"#)).await.unwrap();
             let fallback = read(ws.next().await.unwrap());
             assert_eq!(fallback["method"], "session.bootstrap");
             assert_eq!(fallback["payload"], json!({"event_scope":"all", "attach_session_ids":[]}));
@@ -2223,24 +2264,43 @@ mod tests {
             ))
             .await
             .unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
         };
         let observe = async {
-            let (ctl, _events) = Control::connect_observer(&endpoint, "fixture").await.unwrap();
-            let result = call(&ctl, ctl.connection(), "session.attach_all", json!({"event_scope":"all"})).await;
+            let result = subscribe(&endpoint).await;
             if refusal.is_some() {
-                let (list, seq) = result.unwrap();
+                let (_ctl, _events, (list, seq), _) = result.unwrap();
                 assert_eq!(parse_sessions(&list).unwrap(), [SessionEntry { id: "s".into(), label: "Fixture".into() }]);
                 assert_eq!(seq, 7);
             } else {
-                assert_eq!(result, Err(ProbeError::TimedOut));
+                assert!(matches!(result, Err(ProbeError::TimedOut)));
             }
-            ctl.close();
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(peer, observe);
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn dropped_terminal_event_schedules_a_read_without_fabricating_activity() {
+        let mut refresh = Refresh::default();
+        for name in ["desktop_notification", "program_status_changed"] {
+            refresh.note(
+                7,
+                &json!({"type": "event_dropped", "payload": {
+                    "event_type": "block_event", "session_id": "s", "block_id": "b",
+                    "creator_name": "com.superlogical.terminal", "block_event_name": name, "size": 1049000,
+                }}),
+            );
+            assert!(refresh.activity.is_empty());
+            assert!(refresh.views.is_empty() && !refresh.inventory);
+            assert_eq!(
+                refresh.terminals.values().filter(|f| f.records).count(),
+                usize::from(name == "program_status_changed")
+            );
+        }
     }
 
     #[tokio::test]

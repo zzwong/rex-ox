@@ -329,6 +329,15 @@ impl App {
         });
     }
 
+    pub(super) fn forward_blocks(&self, session: &str) -> Vec<String> {
+        self.forwarding
+            .active
+            .iter()
+            .filter(|f| f.tunnel.session() == session)
+            .map(|f| f.tunnel.block.clone())
+            .collect()
+    }
+
     pub(super) fn forward_block_closed(&mut self, block: &str) {
         self.open_tunnel_block_closed(block);
         if let Some(index) = self.forwarding.active.iter().position(|f| f.tunnel.block == block) {
