@@ -74,6 +74,12 @@ def rust_paths(source, text):
             ):
                 yield "../assets/glyphs/"
                 continue
+            # The build script renders only from scripts/ inputs, which take the full scope.
+            if (source == "crates/gui/src/updates/install.rs"
+                    and tokens[start:start + 11] == ["concat", "!", "(", "env", "!", "(", '"OUT_DIR"', ")", ",",
+                                                    '"/install-status.py"', ")"]
+                    and tokens[start + 11] == end):
+                continue
             tail = tokens[start + 1:start + 3]
             if tail[0] != end and tail != [",", end]:
                 yield None

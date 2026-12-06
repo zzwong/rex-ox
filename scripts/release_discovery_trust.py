@@ -140,9 +140,9 @@ def _x509_reader():
     return x509
 
 
-def require_discovery_prerequisites():
+def require_discovery_prerequisites(*, search_path=None):
     """Check local dependencies without running Cosign or writing a snapshot."""
-    _check_cosign()
+    _check_cosign(search_path=search_path)
     _x509_reader()
 
 

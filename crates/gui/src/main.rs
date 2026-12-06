@@ -95,6 +95,7 @@ mod toolbar_menu;
 mod tooltip;
 mod trusted_links;
 mod typeset;
+mod updates;
 mod window_open;
 mod workspace;
 

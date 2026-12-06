@@ -92,7 +92,7 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
         policy.write_bytes(canonical(dict(PROFILE, trusted_root_sha256=sha256(root.read_bytes()).hexdigest(), **changes)))
         return policy, root
 
-    def render(self, policy, root, name="sigstore.sh", *, enroll=False, discovery=None):
+    def render(self, policy, root, name="sigstore.sh", *, enroll=False, discovery=None, status_helper=None):
         output = self.f.root / name
         flags = ["--enroll-test-tarball"] if enroll else []
         if discovery is not None:
@@ -101,6 +101,8 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
             discovery_root.write_bytes(discovery.trusted_root)
             flags.extend(["--discovery-policy", discovery_policy, "--discovery-trusted-root", discovery_root,
                           "--approved-discovery-sha256", discovery.approved_policy_sha256])
+        if status_helper is not None:
+            flags.extend(["--test-status-helper", status_helper])
         result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", *flags,
                                  "--sigstore-policy", policy, "--trusted-root", root, output],
                                 env=self.env, capture_output=True, text=True)
@@ -216,6 +218,55 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
                                             discovery_trust=PRODUCTION_DISCOVERY_TRUST)["capabilities"]["update"])
         self.assertEqual(self.f.requests(), requests)
         self.assertEqual(self.f.tree(), before)
+
+    def test_rendered_status_builds_do_not_take_authority_from_the_launch_environment(self):
+        policy, root = self.policy(tags={TAG: COMMIT})
+        helper = self.f.root / "fixture-status.py"
+        installer = self.render(policy, root, enroll=True, discovery=self.discovery_trust(), status_helper=helper)
+        manifest, proof, archive = self.release()
+        result = self.run_install(installer, TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.f.assert_requests(manifest.name, proof.name, archive.name)
+        (self.f.tools / "rex-gui").write_text("decoy")
+        (self.f.tools / "rex-gui").chmod(0o700)
+        renderer = SCRIPTS / "release_status_bundle.py"
+        production = subprocess.check_output([sys.executable, "-I", "-B", renderer])
+        env = {"HOME": "/", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
+               "REX_OX_STATUS_LAUNCH_PATH": str(self.f.tools), "REX_OX_TEST_STATUS_HELPER": str(helper),
+               "REX_OX_SIGSTORE_POLICY": str(policy), "REX_OX_DISCOVERY_POLICY": str(self.f.root / "discovery.json"),
+               "PYTHONPATH": str(self.f.tools), "XDG_DATA_HOME": str(self.f.root / "decoy data")}
+        requests, tree = self.f.requests(), self.f.tree()
+        with (self.f.bin / "rex-gui").open("rb") as image:
+            fd = image.fileno()
+            args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(fd)]
+            def inspect(code):
+                return json.loads(subprocess.check_output(args, input=code, pass_fds=(fd,), env=env, timeout=12))
+
+            proved = inspect(helper.read_bytes())
+            refused = inspect(production)
+            self.assertEqual(refused["reason"], "discovery_not_approved", refused)
+            self.assertFalse(refused["capabilities"]["update"])
+            self.assertEqual(refused["identity"], proved["identity"])
+            self.assertTrue(proved["capabilities"]["update"], proved)
+            self.assertEqual(proved["recovery"], "verified")
+            self.assertTrue(proved["path_shadowed"])
+            self.assertEqual(proved["running_version"], TAG[1:])
+            self.assertEqual(proved["selected_version"], TAG[1:])
+            stat = os.fstat(fd)
+            identity = proved["identity"]
+            self.assertEqual(identity["running"], {"device": stat.st_dev, "inode": stat.st_ino})
+            self.assertEqual(identity["object"], identity["selected_object"])
+            self.assertEqual(identity["effective_floor"], {
+                "version": TAG[1:], "commit": COMMIT, "arch": ARCH,
+                "manifest_sha256": sha256(manifest.read_bytes()).hexdigest(),
+                "archive_sha256": sha256(archive.read_bytes()).hexdigest(),
+            })
+            wrong_cli = subprocess.run([*args, "--test-status-helper", helper], input=production, pass_fds=(fd,),
+                                       env=env, capture_output=True, timeout=12)
+            self.assertNotEqual(wrong_cli.returncode, 0)
+            self.assertFalse(wrong_cli.stdout)
+        self.assertEqual(self.f.requests(), requests)
+        self.assertEqual(self.f.tree(), tree)
 
     def test_install_uses_checked_cosign_after_path_replacement(self):
         installer = self.render(*self.policy())
@@ -436,10 +487,22 @@ def offline_suite():
     # The fresh mount root gives the sandbox user ownership of the install's
     # parent directories. Only the test scratch is writable on the host.
     with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+        dpkg = Path("/var/lib/dpkg")
+        # A foreign dpkg executable may be installed without a populated database.
+        if Path("/usr/bin/dpkg-query").exists() and (
+                not (dpkg / "status").is_file() or not (dpkg / "status").stat().st_size):
+            dpkg = Path(tmp) / "dpkg"
+            (dpkg / "info").mkdir(parents=True)
+            (dpkg / "status").write_text("Package: lab-example\nStatus: install ok installed\nArchitecture: all\n"
+                                         "Version: 1\nMaintainer: Lab <lab@example.invalid>\n"
+                                         "Description: Synthetic package\n")
+            (dpkg / "info/lab-example.list").write_text("/lab-example\n")
         result = subprocess.run(
             [bwrap, "--unshare-net", "--die-with-parent", "--tmpfs", "/", "--ro-bind", "/usr", "/usr",
              "--ro-bind", "/etc", "/etc", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-             "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc",
+             "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp",
+             "--ro-bind-try", dpkg, "/var/lib/dpkg", "--ro-bind-try", "/var/lib/rpm", "/var/lib/rpm",
+             "--ro-bind-try", "/var/lib/pacman", "/var/lib/pacman",
              "--ro-bind", SCRIPTS, "/scripts", "--ro-bind", SCRIPTS.parent / "packaging", "/packaging",
              "--ro-bind", SCRIPTS.parent / "LICENSE", "/LICENSE", "--ro-bind", Path(cosign).resolve(), "/tools/cosign",
              "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",

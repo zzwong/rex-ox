@@ -324,6 +324,10 @@ def enroll_fixture(args, roots):
 
 
 def main(args):
+    if args[:2] == ["--status", "--exe-fd"]:
+        load_embedded("release_discovery_trust")
+        load_embedded("release_install_status").embedded_main(args[1:], trusted_files)
+        return
     roots = ownership.install_roots("tarball")
     if RESCUE is not None:
         enroll_fixture(args, roots)

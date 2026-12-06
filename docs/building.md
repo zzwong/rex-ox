@@ -16,7 +16,7 @@ if you are already in a root shell, such as in a container.
 
 ```sh
 sudo apt-get update
-sudo apt-get install build-essential clang cmake pkg-config git curl ca-certificates xz-utils \
+sudo apt-get install build-essential clang cmake pkg-config git curl ca-certificates xz-utils python3 \
     libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
     libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev \
     libssl-dev libzstd-dev libvulkan-dev libegl1 mesa-vulkan-drivers
@@ -25,12 +25,13 @@ sudo apt-get install build-essential clang cmake pkg-config git curl ca-certific
 **Fedora 44**
 
 ```sh
-sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config git curl ca-certificates tar xz \
+sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config git curl ca-certificates tar xz python3 \
     fontconfig-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
     libX11-devel libXcursor-devel libXi-devel libxcb-devel \
     openssl-devel libzstd-devel vulkan-loader-devel libglvnd-egl mesa-vulkan-drivers
 ```
 
+The GUI build uses Python 3.11 or newer to package the local install checker.
 Install [rustup](https://rustup.rs/) and put its `cargo` on your `PATH`.
 In the checkout, `rustup toolchain install --component clippy --component rustfmt`
 installs the Rust version pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
@@ -362,6 +363,11 @@ and receipts are still in place.
 
 ### Check the copy you opened
 
+Open **About Rex** and look under **How to update**. Rex checks the copy you
+opened, even if your shell finds a different copy first. This does not check
+for a newer version or change the install. If Rex cannot identify the copy,
+use the same installer or package manager you used to install it.
+
 From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
 process in your namespace. Run this as the same user:
 
@@ -377,13 +383,15 @@ reopen Rex. The report uses `null` for versions it cannot establish. A
 `path_shadowed` warning does not change the ownership of the running copy.
 
 The helper reads local files and checks the configured system package
-databases. If a package database is unavailable, it cannot rule out package
-ownership. It checks Nix output registration through the local Nix daemon.
+databases. It queries RPM through Bubblewrap with read-only mounts and no
+network. If Bubblewrap cannot run or a package database cannot answer a
+read-only query, Rex cannot rule out package ownership. It checks Nix output
+registration through the local Nix daemon.
 
 Do not use this command to inspect a Flatpak process from the host. The
-helper checks its own sandbox identity. A future app integration must run
-the helper inside the launching sandbox and must not fall back to host
-inspection.
+helper checks its own sandbox identity. The app must run the helper inside
+the launching sandbox; it never retries on the host. If the app cannot run
+the system Python interpreter, **About Rex** shows general update guidance.
 
 `pending: busy` means an installer holds a bin or data root lock. The
 helper does not detect a source rebuild that holds only the HOME lock.
@@ -393,9 +401,21 @@ installer has replaced the old entrypoints.
 The report's `identity` describes the files the helper checked. An intact
 v1 tarball receipt cannot tell you whether the original bytes were signed.
 For a completed [enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
-`identity.enrollment` shows its recorded origin. `capabilities.recover` is
-true only after the helper checks both roots, the selected files, and the
-pinned recovery script. The helper does not run recovery.
+`identity.enrollment` shows its recorded origin. The identity is a snapshot
+for comparison. It does not grant permission to change the install.
+
+`recovery: verified` means the helper checked both roots and the recovery
+script against its build inputs. `capabilities.recover` is true only when
+there is also an interrupted operation the verified script can finish with
+`--recover`. If a cancellation is already recorded, that command completes
+the cancellation. If the prepared files are missing or changed, Rex offers
+`--rollback` instead. If the selected release needs confirmation and the
+previous release is missing or changed, Rex offers `--confirm` without
+`--rollback`. **About Rex** shows commands only after verifying the script
+and install paths. If it cannot verify the script, use the original
+trusted installer with the original `REX_OX_BIN` and `XDG_DATA_HOME`. A first
+install has no previous release to roll back to. If a rollback rename is
+refused, see `--previous-bin` below.
 
 A fixture checker built with matching bootstrap and discovery inputs can
 report `capabilities.update: true` for a current, confirmed install with a
@@ -403,7 +423,16 @@ valid policy and the local verification tools. This permits a check. It
 says nothing about whether a newer release exists. The helper reports the
 effective floor in `identity.effective_floor`, including after cancellation
 or rollback. The command above has no trusted discovery inputs and keeps
-update capability false. Status makes no release requests.
+update capability false. Status makes no release requests. **About Rex**
+does not offer update checks or run recovery commands.
+
+To build a private test GUI, pass `--test-status-helper` with an absolute
+output path when rendering the enrolled fixture installer. Use the same
+approved bootstrap and discovery inputs for both. Set
+`REX_OX_TEST_STATUS_HELPER` to that output path when building `rex-gui` with
+the dev profile. Do not distribute this fixture binary. The build rejects
+these inputs in release profiles. The running GUI does not read trust
+inputs from settings, arguments, or environment variables.
 
 ### Rehearse a signed tarball update
 

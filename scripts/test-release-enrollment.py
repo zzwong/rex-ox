@@ -268,6 +268,153 @@ class EnrollmentTests(unittest.TestCase):
             return self.status(release, bootstrap_policy_sha256=sha256(self.trust.read_bytes()).hexdigest(),
                                discovery_trust=trust)
 
+    def test_verified_recovery_is_not_an_action_on_an_idle_install(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        self.install()
+        status = self.fixture_status(trust)
+        self.assertEqual(status["recovery"], "verified")
+        self.assertEqual(status["capabilities"], {"recover": False, "update": True})
+
+    def test_status_reports_applicable_offline_actions_and_retains_the_floor(self):
+        trust, managed = self.bound_install()
+        with managed.open():
+            busy = self.fixture_status(trust)
+        self.assertEqual((busy["reason"], busy["pending"], busy["identity"]), ("install_busy", "busy", None))
+        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        requests, before = self.f.requests(), self.f.tree()
+        interrupted = self.fixture_status(trust)
+        self.assertEqual(interrupted["reason"], "interrupted_install")
+        self.assertEqual(interrupted["actions"], ["--recover", "--rollback"])
+        self.assertEqual(interrupted["capabilities"], {"recover": True, "update": False})
+        self.assertEqual(interrupted["running_version"], interrupted["selected_version"])
+        self.assertEqual(self.f.requests(), requests)
+        self.assertEqual(self.f.tree(), before)
+        self.run_offline("--recover")
+        unconfirmed = self.fixture_status(trust)
+        self.assertEqual(unconfirmed["reason"], "unconfirmed_generation")
+        self.assertEqual(unconfirmed["recovery"], "verified")
+        self.assertEqual(unconfirmed["actions"], ["--confirm", "--rollback"])
+        self.assertEqual(unconfirmed["capabilities"], {"recover": False, "update": False})
+        self.run_offline("--rollback")
+        status = self.fixture_status(trust)
+        self.assertEqual(status["selected_version"], GEN["A"])
+        self.assertEqual(status["identity"]["effective_floor"]["commit"], admitted["commit"])
+        self.assertEqual(status["identity"]["effective_floor"]["archive_sha256"], admitted["tarball_sha256"])
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+        current = self.store / "current"
+        replacement = self.store / "replacement"
+        replacement.symlink_to(current.readlink())
+        replacement.replace(current)
+        changed = self.fixture_status(trust)
+        self.assertEqual(changed["selected_version"], status["selected_version"])
+        self.assertEqual(changed["identity"]["selected_object"], status["identity"]["selected_object"])
+        self.assertNotEqual(changed["identity"]["selector"], status["identity"]["selector"])
+        self.assertEqual(changed["identity"]["effective_floor"], status["identity"]["effective_floor"])
+
+    def test_unconfirmed_status_only_offers_confirm_when_undo_payload_is_damaged(self):
+        trust, managed = self.bound_install()
+        previous, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover", "--confirm")
+        self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--recover")
+        self.assertEqual(self.fixture_status(trust)["actions"], ["--confirm", "--rollback"])
+
+        previous_client = self.store / f"object-{previous['object']}" / "bin/rex-tui"
+        with self.subTest("package-owned"), patch.object(install_status.PackageQueries, "owner",
+                                                        side_effect=lambda path: "pacman" if path == previous_client else None):
+            status = self.fixture_status(trust)
+            self.assertEqual(status["reason"], "mixed_ownership")
+            self.assertEqual(status["actions"], [])
+
+        with self.subTest("missing client"):
+            self.remove_target_client(previous)
+            requests, before = self.f.requests(), self.f.tree()
+            status = self.fixture_status(trust)
+            self.assertEqual(self.f.requests(), requests)
+            self.assertEqual(self.f.tree(), before)
+            self.assertEqual((status["reason"], status["pending"], status["recovery"]),
+                             ("unconfirmed_generation", "unconfirmed", "verified"))
+            self.assertEqual(status["actions"], ["--confirm"])
+            self.assertEqual(status["capabilities"], {"recover": False, "update": False})
+            self.assertIn("earlier release is missing or changed", status["guidance"])
+            self.run_offline("--confirm")
+            self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["C"])
+
+    def test_status_distinguishes_cancellation_from_activation(self):
+        trust, managed = self.bound_install()
+        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.env.update(REX_TEST_STEP="after:replace:cancelled:1", REX_TEST_FAULT="kill")
+        result = self.f.run_installer("--rollback", installer=self.injected)
+        self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
+        self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+        # Recovery finishes the cancellation even if the discarded payload is gone.
+        self.remove_target_client(admitted)
+        status = self.assert_interrupted_status(trust, ["--recover"], True)
+        self.assertIn("finish cancelling", status["guidance"])
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+        self.run_offline("--recover")
+        self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+
+    def test_status_only_offers_rollback_of_damaged_incoming_payload(self):
+        trust, managed = self.bound_install()
+        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.remove_target_client(admitted)
+        status = self.assert_interrupted_status(trust, ["--rollback"], False)
+        self.assertIn("prepared release is missing or changed", status["guidance"])
+        self.run_offline("--rollback")
+        self.assertEqual(self.fixture_status(trust)["selected_version"], GEN["A"])
+
+    def remove_target_client(self, admitted):
+        client = self.store / f"object-{admitted['object']}" / "bin/rex-tui"
+        client.parent.chmod(0o700)
+        client.unlink()
+        client.parent.chmod(0o500)
+
+    def assert_interrupted_status(self, trust, actions, recover):
+        requests, before = self.f.requests(), self.f.tree()
+        status = self.fixture_status(trust)
+        self.assertEqual(self.f.requests(), requests)
+        self.assertEqual(self.f.tree(), before)
+        self.assertEqual((status["reason"], status["pending"], status["recovery"]),
+                         ("interrupted_install", "interrupted", "verified"))
+        self.assertEqual(status["actions"], actions)
+        self.assertEqual(status["capabilities"], {"recover": recover, "update": False})
+        return status
+
+    def test_status_never_recommends_an_unverified_recovery_script(self):
+        trust, _ = self.bound_install()
+        record = self.record.read_bytes()
+        rescue = self.rescue.read_bytes()
+        for failure, reason in (("truncated", "invalid_enrollment"), ("root", "invalid_enrollment"),
+                                ("abi", "unsupported_recovery"), ("missing", "rescue_unverified"),
+                                ("rewritten hash", "rescue_unverified")):
+            with self.subTest(failure=failure):
+                document = json.loads(record)
+                if failure == "root":
+                    document["roots"]["bin"]["ino"] += 1
+                elif failure == "abi":
+                    document["recovery"]["abi"] += 1
+                elif failure == "missing":
+                    self.rescue.unlink()
+                elif failure == "rewritten hash":
+                    self.rescue.chmod(0o700)
+                    self.rescue.write_bytes(b"changed")
+                    self.rescue.chmod(0o500)
+                    document["recovery"]["sha256"] = sha256(b"changed").hexdigest()
+                self.record.chmod(0o600)
+                self.record.write_bytes(b"{" if failure == "truncated" else receipt_bytes(document))
+                self.record.chmod(0o400)
+                status = self.fixture_status(trust)
+                self.assertEqual(status["reason"], reason, status)
+                self.assertEqual(status["capabilities"], {"update": False, "recover": False})
+                self.assertEqual(status["recovery"], "unverified")
+                self.assertEqual(status["actions"], [])
+                self.assertIn("original trusted installer", status["guidance"])
+                if failure == "missing":
+                    self.rescue.write_bytes(rescue)
+                    self.rescue.chmod(0o500)
+
     def test_discovery_is_bound_from_independent_build_input(self):
         trust, flags = self.discovery_inputs()
         bad = self.render_bound([*flags[:-1], sha256(self.trust.read_bytes()).hexdigest()], check=False)
@@ -284,6 +431,10 @@ class EnrollmentTests(unittest.TestCase):
         wrong = replace(trust, policy=other, approved_policy_sha256=sha256(other).hexdigest())
         self.assertFalse(self.fixture_status(wrong)["capabilities"]["update"])
         self.assertFalse(self.status(discovery_trust=trust, bootstrap_policy_sha256="f" * 64)["capabilities"]["update"])
+        wrong_tag = self.status(discovery_trust=trust, bootstrap_policy_sha256=record["bootstrap"]["sha256"],
+                                bootstrap_tags={TAG: "f" * 40})
+        self.assertEqual(wrong_tag["reason"], "discovery_not_approved")
+        self.assertFalse(wrong_tag["capabilities"]["update"])
         status = self.status(discovery_trust=trust, bootstrap_policy_sha256=record["bootstrap"]["sha256"])
         self.assertFalse(status["capabilities"]["update"])
         self.assertIn("Cosign", status["guidance"])
@@ -302,7 +453,9 @@ class EnrollmentTests(unittest.TestCase):
     def test_null_discovery_stays_ineligible_with_approved_check_inputs(self):
         self.install()
         trust, _ = self.discovery_inputs()
-        self.assertEqual(self.fixture_status(trust)["capabilities"], {"recover": True, "update": False})
+        status = self.fixture_status(trust)
+        self.assertEqual(status["recovery"], "verified")
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False})
 
     def test_original_installer_must_match_prepared_discovery_binding(self):
         unbound = self.installer
@@ -467,7 +620,7 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(status["capabilities"], {"recover": False, "update": False}, status)
         release = DiscoveredRelease(f"v{GEN['C']}", GEN["COMMIT"], ARCH, "a" * 64, "unused", "b" * 64,
                                     "2.17", discovery_policy_identity(trust))
-        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "enrollment evidence does not match"):
+        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "could not verify the install records"):
             self.fixture_status(trust, release)
         self.assertEqual(self.referenced_state(), before)
 
@@ -605,11 +758,13 @@ class EnrollmentTests(unittest.TestCase):
         self.journal_fixture_update(managed, GEN["C"], trust)
         self.run_offline("--recover", "--confirm")
         status = self.fixture_status(trust)
-        self.assertEqual(status["capabilities"], {"recover": True, "update": True}, status)
+        self.assertEqual(status["recovery"], "verified")
+        self.assertEqual(status["capabilities"], {"recover": False, "update": True}, status)
         with managed.open():
             undo = managed.view(managed.current())["undo"]
         admission = self.store / enrollment.admission_name(b["object"])
-        for owned in (admission, self.store / enrollment.floor_binding(b)[0],
+        for owned in (self.f.data / GEN["install_status"].ownership.ICONS[0],
+                      admission, self.store / enrollment.floor_binding(b)[0],
                       self.store / f"object-{b['object']}" / ".files.json",
                       self.store / f"view-{undo}" / "receipt.json", self.store / f"view-{undo}" / "payload",
                       self.store / f"ready-{undo}"):
@@ -760,7 +915,8 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         status = self.fixture_status(trust)
         self.assertEqual(status["selected_version"], GEN["A"], status)
-        self.assertEqual(status["capabilities"], {"update": True, "recover": True}, status)
+        self.assertEqual(status["recovery"], "verified")
+        self.assertEqual(status["capabilities"], {"update": True, "recover": False}, status)
         self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
 
     def test_current_floor_evidence_is_required_even_with_a_higher_cancelled_floor(self):
@@ -827,7 +983,8 @@ class EnrollmentTests(unittest.TestCase):
     def assert_complete(self):
         status = self.status()
         self.assertEqual(status["reason"], "fixture_enrollment", status)
-        self.assertEqual(status["capabilities"], {"update": False, "recover": True})
+        self.assertEqual(status["recovery"], "verified")
+        self.assertEqual(status["capabilities"], {"update": False, "recover": False})
         self.assertEqual(status["pending"], "none")
         self.assertFalse(self.prep.exists())
         self.assertFalse((self.store / "transaction.json").exists())
@@ -995,7 +1152,12 @@ class EnrollmentTests(unittest.TestCase):
         status = self.fixture_status(trust)
         if status is not None and (self.prep.exists() or not self.record.exists()):
             self.assertFalse(status["capabilities"]["update"])
-            self.assertFalse(status["capabilities"]["recover"])
+            if status["capabilities"]["recover"]:
+                self.assertEqual(status["recovery"], "verified")
+                self.assertEqual(status["actions"], ["--recover"])
+                self.assertIn("There is no earlier release", status["guidance"])
+            else:
+                self.assertEqual(status["actions"], [])
             if self.prep.exists():
                 self.assertEqual(status["pending"], "interrupted", status)
         requests = self.f.requests()

@@ -40,6 +40,7 @@ skrifa = "0.44"
 rex-core.workspace = true
 roxmltree = "0.21"
 rustix = { version = "1", features = ["fs", "net", "process", "time"] }
+serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"
 shlex = "2.0.1"

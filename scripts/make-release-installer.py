@@ -8,9 +8,10 @@ import sys
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
-from recovery_release import RECOVERY_MODULES, module_sources, recovery_bytes, render
+from recovery_release import recovery_bytes, render
 from release_discovery_trust import DiscoveryTrust, discovery_policy_identity
 from release_ownership import receipt_bytes
+from release_status_bundle import status_program, status_sources
 from release_verify import read_sigstore_trust, sigstore_policy
 
 
@@ -24,6 +25,7 @@ def main():
     parser.add_argument("--discovery-policy", type=Path, help="reviewed fixture discovery policy to embed")
     parser.add_argument("--discovery-trusted-root", type=Path, help="local root pinned by the fixture discovery policy")
     parser.add_argument("--approved-discovery-sha256", help="independently approved fixture discovery policy digest")
+    parser.add_argument("--test-status-helper", type=Path, help="render the same fixture inputs for a private GUI build")
     args = parser.parse_args()
     if (bool(args.sigstore_policy) != bool(args.trusted_root)
             or bool(args.allowed_signers) == bool(args.sigstore_policy)):
@@ -33,6 +35,8 @@ def main():
     discovery = (args.discovery_policy, args.discovery_trusted_root, args.approved_discovery_sha256)
     if any(value is not None for value in discovery) and (not all(discovery) or not args.enroll_test_tarball):
         parser.error("Supply all three discovery inputs, and only for test enrollment.")
+    if args.test_status_helper and not all(discovery):
+        parser.error("The test GUI helper requires test enrollment and all discovery inputs.")
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
@@ -49,16 +53,18 @@ def main():
                                                                        args.approved_discovery_sha256))
                     sources.update({"discovery-identity.json": receipt_bytes(vars(identity)),
                                     "discovery-policy.json": discovery_policy, "discovery-root.json": discovery_root})
-                    sources.update(module_sources(("release_discovery_trust",)))
         else:
             signers = args.allowed_signers.read_bytes()
             if not signers.strip():
                 raise ValueError("Supply a nonempty trusted signer list.")
             sources = {"allowed-signers-v1": signers}
-        sources.update(module_sources((*RECOVERY_MODULES, "release_verify")))
+        sources.update(status_sources(sources))
         installer = render((SCRIPTS / "install-release.in.sh").read_bytes(), sources)
         with args.output.open("xb") as output:
             output.write(installer)
+        if args.test_status_helper:
+            with args.test_status_helper.open("xb") as output:
+                output.write(status_program(sources))
     except (OSError, ValueError) as error:
         sys.exit(f"make-release-installer: {error}")
 

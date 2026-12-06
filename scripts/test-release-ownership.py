@@ -7,7 +7,10 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
+import signal
+import shutil
 import socket
 import struct
 import subprocess
@@ -362,7 +365,7 @@ class RunningInstallTests(unittest.TestCase):
             executable = command[0]
             self.assertEqual(Path(executable).parent, self.tools)
             self.assertIn(Path(executable).name, {cmd[0] for _, cmd in ownership.PACKAGE_QUERIES}
-                          | {"pacman-conf", "nix-store"})
+                          | {"pacman-conf", "nix-store", "bwrap"})
             self.assertEqual(kwargs["env"], {"HOME": "/", "PATH": str(self.tools), "LC_ALL": "C"})
             return popen(command, *args, **kwargs)
 
@@ -403,7 +406,11 @@ class RunningInstallTests(unittest.TestCase):
                 f'if [ "$3" = {shlex.quote(str(owned))} ]; then {line}; exit 0; fi\n'
                 f'echo "{not_owned}" >&2\nexit 1\n')
         if manager == "rpm":
-            body = f'if [ "$1" = --eval ]; then printf "%s\\nsqlite\\n" {db}; exit 0; fi\n' + body
+            self.write(self.tools / "bwrap", b'#!/bin/sh\nset -eu\n'
+                       b'[ "$1 $2 $3 $4 $5 $6" = "--die-with-parent --ro-bind / / --unshare-net --" ]\n'
+                       b'shift 6\nexec "$@"\n', 0o755)
+            body = ('[ "$1" = --noplugins ]\nshift\n'
+                    f'if [ "$1" = --eval ]; then printf "%s\\nsqlite\\n" {db}; exit 0; fi\n' + body)
         if manager == "pacman":
             self.write(self.tools / "pacman-conf", f'#!/bin/sh\n[ "$1" = DBPath ] && printf "%s/\\n" {db}\n'.encode(), 0o755)
         self.write(self.database(manager), b"synthetic database\n")
@@ -442,6 +449,110 @@ class RunningInstallTests(unittest.TestCase):
                 self.check(manager, "package_manager", path=package_exe)
                 stub.unlink()
                 self.database(manager).unlink()
+
+    def test_rpm_status_does_not_query_without_read_only_mounts(self):
+        self.write(self.exe, b"package executable", 0o755)
+        self.stub("rpm", self.exe)
+        (self.tools / "bwrap").unlink()
+        self.check("unknown", "package_database_unavailable", no_queries=True)
+
+    def test_rpm_status_never_writes_to_the_database(self):
+        import release_install_status as status
+
+        tools = {name: shutil.which(name, path=ownership.SYSTEM_TOOL_PATH) for name in ("rpm", "rpmbuild", "bwrap")}
+        if not all(tools.values()):
+            self.skipTest("requires RPM, rpmbuild and Bubblewrap")
+        env = {"HOME": str(self.home), "PATH": ownership.SYSTEM_TOOL_PATH, "LC_ALL": "C", "TMPDIR": str(self.root)}
+        probe = subprocess.run([tools["bwrap"], "--ro-bind", "/", "/", "--unshare-net", "--", "/usr/bin/true"],
+                               env=env, capture_output=True)
+        if probe.returncode:
+            self.skipTest("requires Bubblewrap mount and network namespaces")
+        spec, build = self.root / "owner.spec", self.root / "build"
+        spec.write_text("""Name: rex-lab-owner
+Version: 1
+Release: 1
+Summary: Synthetic RPM owner
+License: MIT
+BuildArch: noarch
+%description
+Synthetic RPM owner
+%install
+mkdir -p %{buildroot}/usr/bin
+touch %{buildroot}/usr/bin/rex-gui
+%files
+/usr/bin/rex-gui
+""")
+        subprocess.run([tools["rpmbuild"], "--define", f"_topdir {build}", "-bb", spec],
+                       env=env, capture_output=True, check=True)
+        database = self.active_db["rpm"]
+        database.mkdir()
+        subprocess.run([tools["rpm"], "--noplugins", "--dbpath", database, "-i", "--justdb", "--nodeps",
+                        "--noscripts", next(build.glob("RPMS/noarch/*.rpm"))], env=env, capture_output=True, check=True)
+        if not (database / "rpmdb.sqlite").is_file():
+            self.skipTest("requires a SQLite RPM database")
+        (database / ".rpm.lock").unlink(missing_ok=True)
+        unowned = self.root / "unowned"
+        self.write(unowned, b"synthetic unowned file")
+        with patch.object(status.shutil, "which", side_effect=lambda name, **_: tools.get(name)), \
+                patch.object(status, "PACKAGE_DATABASES", self.databases), \
+                patch.object(status, "configured_database", return_value=[str(database), "sqlite"]):
+            for mode in (0o700, 0o500):
+                with self.subTest(mode=oct(mode)):
+                    database.chmod(mode)
+                    try:
+                        before = self.snapshot()
+                        queries = status.PackageQueries()
+                        self.assertEqual(queries.owner(Path("/usr/bin/rex-gui")), "rpm")
+                        self.assertIsNone(queries.owner(unowned))
+                        self.assertEqual(self.snapshot(), before)
+                    finally:
+                        database.chmod(0o700)
+            # Some RPM/SQLite versions require these files before opening a WAL database.
+            # Regardless of whether the query can answer, it must not recreate them.
+            for name in ("rpmdb.sqlite-wal", "rpmdb.sqlite-shm"):
+                (database / name).unlink(missing_ok=True)
+            before = self.snapshot()
+            try:
+                self.assertEqual(status.PackageQueries().owner(Path("/usr/bin/rex-gui")), "rpm")
+            except status.Refusal as error:
+                self.assertEqual(error.reason, "package_database_unavailable")
+            self.assertEqual(self.snapshot(), before)
+
+    def test_rpm_query_child_exits_on_inner_timeout(self):
+        import release_install_status as status
+
+        bwrap = shutil.which("bwrap", path=ownership.SYSTEM_TOOL_PATH)
+        if not bwrap:
+            self.skipTest("requires Bubblewrap")
+        env = {"HOME": "/", "PATH": ownership.SYSTEM_TOOL_PATH, "LC_ALL": "C"}
+        probe = subprocess.run([bwrap, "--ro-bind", "/", "/", "--unshare-net", "--", "/usr/bin/true"],
+                               env=env, capture_output=True, timeout=3)
+        if probe.returncode:
+            self.skipTest("requires Bubblewrap mount and network namespaces")
+
+        # Print the fixture's PID before blocking; do not spawn another process.
+        rpm = self.tools / "rpm"
+        self.write(rpm, b"#!/usr/bin/python3 -I\nimport os, time\nprint(os.getpid(), flush=True)\ntime.sleep(15)\n", 0o755)
+        with patch.object(status, "PACKAGE_TOOL_PATH", ownership.SYSTEM_TOOL_PATH), \
+                self.assertRaises(subprocess.TimeoutExpired) as timed_out:
+            status.run_tool(*status.rpm_query(rpm), "-qf", "--", self.exe, tool_path=status.PACKAGE_TOOL_PATH)
+        pid = int(timed_out.exception.stdout or b"")
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return
+        try:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            if not poller.poll(1000):
+                # Clean up the fixture even when the assertion fails on a live child.
+                cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                if os.fsencode(rpm) in cmdline:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    poller.poll(1000)
+                self.fail("RPM query child survived the inner timeout")
+        finally:
+            os.close(fd)
 
     def test_package_owned_data_and_unavailable_database_block_receipt(self):
         self.populate("tarball")

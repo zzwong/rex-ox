@@ -21,7 +21,6 @@ import release_enrollment as enrollment
 import release_generations as generations
 import release_ownership as ownership
 import release_payload as payload
-from recovery_release import recovery_bytes
 
 
 FLATPAK_INFO = Path("/.flatpak-info")
@@ -38,11 +37,16 @@ DATABASE_FILES = {"dpkg": ("status",), "rpm": tuple(RPM_DATABASE_FILES.values())
                   "pacman": ("local/ALPM_DB_VERSION",)}
 GUIDANCE = {
     "architecture_mismatch": "Use an installation built for this machine's architecture.",
-    "fixture_enrollment": "Use recovery-v1.sh in the release store, or the original trusted installer. Updates are not enabled.",
-    "fixture_discovery_ready": "This fixture can check for a newer authenticated release.",
-    "install_busy": "Wait for the installer to finish, then check again.",
-    "interrupted_install": "Use the original trusted installer to check or recover this installation offline.",
-    "invalid_enrollment": enrollment.BLOCKED,
+    "fixture_enrollment": "Update checks are not enabled. Use the original trusted installer with your install paths.",
+    "fixture_discovery_ready": "This copy is ready for update checks. This window does not check for updates.",
+    "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
+    "install_busy": "Wait for the installer to finish, then reopen this window.",
+    "interrupted_install": ("The install did not finish. Use the original trusted installer with your install paths to "
+                            "recover offline, or roll back if there is an earlier release."),
+    "invalid_enrollment": "Rex could not verify the install records. Use the original trusted installer with your install paths.",
+    "rescue_unverified": "The recovery script is missing or changed. Use the original trusted installer with your install paths.",
+    "unsupported_recovery": "This copy uses an unsupported recovery format. Use the original trusted installer with your install paths.",
+    "missing_receipt": "Rex could not identify this copy. Update it the same way you installed it.",
     "mixed_ownership": "Check which package owns these files. Do not install over them.",
     "nix_registration_unavailable": "Check this output through your local Nix installation.",
     "package_database_unavailable": "Check the local package database before changing these files.",
@@ -50,8 +54,8 @@ GUIDANCE = {
     "selector_changed": "The selected release changed during inspection. Check again.",
     "source_rebuild": "Rebuild from source with scripts/install-local.sh and the original install roots.",
     "stale_running_generation": "Open Rex Ox again to run the selected release.",
-    "unconfirmed_generation": "Open both clients, then use the original trusted installer to confirm or roll back.",
-    "unenrolled_generation": "Use the original trusted installer. These local records do not prove update enrollment.",
+    "unconfirmed_generation": "Try both clients, then use the original trusted installer to confirm or roll back.",
+    "unenrolled_generation": "This copy is not set up for update checks. Use the original trusted installer.",
     "unverified_provenance": "Use a trusted installer with empty roots, or back up the files before migrating.",
 }
 
@@ -141,8 +145,19 @@ def run_tool(executable, *args, tool_path):
     return subprocess.run([executable, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=3)
 
 
-def configured_database(executable, *args):
-    result = run_tool(executable, *args, tool_path=PACKAGE_TOOL_PATH)
+def rpm_query(executable):
+    # Ownership is in the RPM database, not in the installed file's stat data.
+    # Even -qf can write a lock or SQLite sidecars. Protect all database paths,
+    # including custom paths and symlink targets, with read-only mounts.
+    bwrap = shutil.which("bwrap", path=PACKAGE_TOOL_PATH)
+    if not bwrap:
+        raise Refusal("package_database_unavailable")
+    # The inner query timeout kills Bubblewrap, so tie RPM's lifetime to it.
+    return (bwrap, "--die-with-parent", "--ro-bind", "/", "/", "--unshare-net", "--", executable, "--noplugins")
+
+
+def configured_database(command, *args):
+    result = run_tool(*command, *args, tool_path=PACKAGE_TOOL_PATH)
     if result.returncode or result.stderr:
         raise Refusal("package_database_unavailable")
     text = os.fsdecode(result.stdout).removesuffix("\n")
@@ -159,12 +174,12 @@ def database_present(path):
     return True
 
 
-def database_options(manager, executable, roots, pacman_conf):
+def database_options(manager, command, roots, pacman_conf):
     if manager == "dpkg":
         root = roots[0]
         option, name = "--admindir", "status"
     elif manager == "rpm":
-        values = configured_database(executable, "--eval", "%{_dbpath}\n%{_db_backend}")
+        values = configured_database(command, "--eval", "%{_dbpath}\n%{_db_backend}")
         if len(values) != 2 or values[1] not in RPM_DATABASE_FILES:
             raise Refusal("package_database_unavailable")
         root = Path(values[0])
@@ -172,7 +187,7 @@ def database_options(manager, executable, roots, pacman_conf):
     else:
         if not pacman_conf:
             raise Refusal("package_database_unavailable")
-        values = configured_database(pacman_conf, "DBPath")
+        values = configured_database((pacman_conf,), "DBPath")
         if len(values) != 1:
             raise Refusal("package_database_unavailable")
         root = Path(values[0])
@@ -199,10 +214,11 @@ class PackageQueries:
                     if conf or any(database_present(root / name) for root in roots for name in DATABASE_FILES[manager]):
                         raise Refusal("package_database_unavailable")
                     continue
-                options = database_options(manager, executable, roots, conf)
+                command = rpm_query(executable) if manager == "rpm" else (executable,)
+                options = database_options(manager, command, roots, conf)
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise Refusal("package_database_unavailable") from error
-            self.commands.append((manager, (executable, *options, flag, "--")))
+            self.commands.append((manager, (*command, *options, flag, "--")))
 
     def owner(self, path):
         if path not in self.owners:
@@ -329,13 +345,78 @@ def selector_identity(install):
     return {**file_id(info), "view": install.current()}
 
 
+def recovery_record(record, install, digest):
+    if not isinstance(record, dict):
+        raise Refusal("invalid_enrollment")
+    rescue = record.get("recovery")
+    if type(rescue) is dict and type(rescue.get("abi")) is int and rescue["abi"] != enrollment.ABI:
+        raise Refusal("unsupported_recovery")
+    try:
+        enrollment.check_rescue(install, digest)
+    except ValueError as error:
+        raise Refusal("rescue_unverified") from error
+
+
+def inspect_preparation(install, prep, selector, plan, digest):
+    # This mirrors the read-only preconditions of first-install recovery, without publishing anything.
+    target = selector["view"]
+    if (prep.keys() != {"schema", "target", "admission", "enrollment"} or type(prep["schema"]) is not int
+            or prep["schema"] != 1 or prep["target"] != target):
+        raise ValueError(enrollment.BLOCKED)
+    record, admitted = prep["enrollment"], prep["admission"]
+    recovery_record(record, install, digest)
+    enrollment.validate_record(install, record, admitted, digest)
+    enrollment.validate_prepared_view(install, target, admitted)
+    if plan is not None and not generations.same_record(plan, {
+            "target": target, "base": None, "bootstrap": None, "old": None, "install": install.marker}):
+        raise ValueError(enrollment.BLOCKED)
+    published = enrollment.check_record(install, enrollment.ENROLLMENT, record, missing=True)
+    if published and plan is not None:
+        raise ValueError(enrollment.BLOCKED)
+    enrollment.require_reservation(install, target, ready=False)
+    enrollment.check_record(install, enrollment.admission_name(admitted["object"]), admitted)
+    enrollment.check_record(install, *enrollment.floor_binding(admitted))
+    return record, admitted, published
+
+
+def intact_view_payload(install, key, queries, arch):
+    try:
+        view = install.view(key)
+        obj = install.selected(view)
+        if view["arch"] != arch:
+            return False
+        root = install.store / f"object-{view['object']}"
+        check_clients(root / "bin", arch, generation=True)
+    except (OSError, ValueError):
+        return False
+    queries.require_unowned(root / name for name in obj["files"])
+    return True
+
+
+def enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch):
+    if prep is not None:
+        return ["--recover"], "The first install did not finish. Run the recovery command. There is no earlier release."
+    target = plan["target"]
+    if install.pointer(generations.CANCELLED) == target:
+        return ["--recover"], "Run the recovery command to finish cancelling the update and keep the earlier release."
+    if selector["view"] != target and not intact_view_payload(install, target, queries, arch):
+        return ["--rollback"], "The prepared release is missing or changed. Roll back to keep the earlier release."
+    if selector["view"] == target and not intact_view_payload(install, view["undo"], queries, arch):
+        return ["--recover"], "Run the recovery command to finish the update. The earlier release is missing or changed."
+    return ["--recover", "--rollback"], "The update did not finish. Recover to finish it, or roll back to use the earlier release."
+
+
 def inspect_generation(status, path, info, install, key, queries, arch, bootstrap_policy_sha256, discovery_trust,
-                       release):
+                       release, rescue_digest, bootstrap_tags, launch_path):
     ownership.require_destinations("tarball", install.bin, install.data)
     with install.open(lock=False):
         plan = install.plan()
-        preparing = enrollment.read_optional(install, enrollment.PREPARATION) is not None
-        interrupted = plan is not None or preparing
+        try:
+            prep = enrollment.read_optional(install, enrollment.PREPARATION)
+        except (OSError, ValueError, RecursionError) as error:
+            status["pending"] = "interrupted"
+            raise Refusal("invalid_enrollment") from error
+        interrupted = plan is not None or prep is not None
         if interrupted:
             status["pending"] = "interrupted"
         selector = selector_identity(install)
@@ -358,54 +439,85 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
             check_clients(root / "bin", arch, generation=True)
             paths.extend(root / member for member in obj["files"])
         queries.require_unowned(paths)
-        identity = {"object": key, "selector": selector}
+        identity = {"object": key, "selected_object": view["object"], "selector": selector}
         reason = ("interrupted_install" if interrupted else "stale_running_generation" if view["object"] != key else
                   "unconfirmed_generation" if view["confirm"] else "unenrolled_generation")
-        referenced = None
         update = False
-        if not preparing and install.enrollment_reserved():
-            digest = hashlib.sha256(recovery_bytes()).hexdigest()
+        recovery, commands = "unverified", []
+        if install.enrollment_reserved():
             try:
-                record, initial = enrollment.validate_initial(install, digest)
-                referenced = enrollment.validate_referenced_views(install, record, selector["view"], plan)
+                if prep is not None:
+                    record, initial, published = inspect_preparation(install, prep, selector, plan, rescue_digest)
+                    admitted = floor = initial
+                    evidence = {enrollment.PREPARATION, "current", f"view-{selector['view']}/receipt.json",
+                                f"view-{selector['view']}/payload"}
+                    if published:
+                        evidence.add(enrollment.ENROLLMENT)
+                    if plan is not None:
+                        evidence.add(generations.PLAN)
+                else:
+                    recovery_record(enrollment.read_optional(install, enrollment.ENROLLMENT), install, rescue_digest)
+                    record, initial = enrollment.validate_initial(install, rescue_digest)
+                    referenced = enrollment.validate_referenced_views(install, record, selector["view"], plan)
+                    admitted = referenced.selected
+                    bound = install.replay_floor(view["floor"], arch)
+                    floor = enrollment.read_floor(install, bound, arch, record)
+                    if not generations.same_record(floor, referenced.effective_floor):
+                        raise ValueError(enrollment.BLOCKED)
+                    evidence = referenced.evidence | {enrollment.ENROLLMENT}
+            except Refusal:
+                raise
             except (OSError, ValueError, RecursionError) as error:
                 raise Refusal("invalid_enrollment") from error
             key_initial = initial["object"]
             root = f"object-{key_initial}"
-            evidence = referenced.evidence | {
-                enrollment.ENROLLMENT, enrollment.RESCUE, enrollment.admission_name(key_initial),
+            evidence |= {
+                enrollment.RESCUE, enrollment.admission_name(key_initial),
                 enrollment.floor_binding(initial)[0], f"{root}/.files.json", *(f"{root}/{name}" for name in payload.FILES),
             }
             queries.require_unowned(install.store / name for name in sorted(evidence))
-        if reason == "unenrolled_generation" and referenced is not None:
-            admitted, floor = referenced.selected, referenced.effective_floor
             identity.update(enrollment=record, enrollment_sha256=enrollment.record_digest(record),
                             selected_admission_sha256=enrollment.record_digest(admitted), effective_floor={
                                 "version": floor["tag"][1:], "arch": floor["arch"], "commit": floor["commit"],
                                 "archive_sha256": floor["tarball_sha256"], "manifest_sha256": floor["manifest_sha256"],
                             })
-            reason = "fixture_enrollment"
-            if record["discovery"] is not None and discovery_trust is not None:
-                try:
-                    if record["bootstrap"]["sha256"] != bootstrap_policy_sha256:
-                        raise ValueError("The enrollment does not match the approved bootstrap policy.")
-                    policy = require_policy_binding(record, discovery_trust)
-                    from release_discovery_trust import require_discovery_prerequisites
-                    require_discovery_prerequisites()
-                except ValueError as error:
-                    reason = "discovery_unavailable"
-                    status["guidance"] = str(error)
+            recovery = "verified"
+            if interrupted:
+                commands, status["guidance"] = enrollment_recovery_actions(install, plan, prep, selector, view, queries, arch)
+            elif view["confirm"] is not None:
+                commands = ["--confirm"]
+                guidance = "Reopen Rex to try the selected release. " if reason == "stale_running_generation" else ""
+                if intact_view_payload(install, view["undo"], queries, arch):
+                    commands.append("--rollback")
+                    guidance += "Try both clients, then run the confirm command or roll back."
                 else:
-                    if release is not None:
-                        require_newer_release(install, record, identity["effective_floor"], release, policy)
-                    reason, update = "fixture_discovery_ready", True
+                    guidance += ("Try both clients, then run the confirm command. "
+                                 "The earlier release is missing or changed, so you cannot roll back.")
+                status["guidance"] = guidance
+            if reason == "unenrolled_generation":
+                reason = "fixture_enrollment"
+                if record["discovery"] is not None:
+                    if (discovery_trust is None or record["bootstrap"]["sha256"] != bootstrap_policy_sha256
+                            or (bootstrap_tags is not None and bootstrap_tags.get(initial["tag"]) != initial["commit"])):
+                        reason = "discovery_not_approved"
+                    else:
+                        try:
+                            policy = require_policy_binding(record, discovery_trust)
+                            from release_discovery_trust import require_discovery_prerequisites
+                            require_discovery_prerequisites(search_path=launch_path)
+                        except ValueError as error:
+                            reason = "discovery_unavailable"
+                            status["guidance"] = str(error)
+                        else:
+                            if release is not None:
+                                require_newer_release(install, record, identity["effective_floor"], release, policy)
+                            reason, update = "fixture_discovery_ready", True
         if not same_file(path, info):
             raise Refusal("running_image_unavailable")
-        if selector_identity(install) != selector:
+        if not same_file(install.store, os.fstat(install.fd)) or selector_identity(install) != selector:
             raise Refusal("selector_changed")
-        if "enrollment" in identity:
-            status["recovery"] = "verified"
-            status["capabilities"] = {"recover": True, "update": update}
+        status.update(recovery=recovery, actions=commands,
+                      capabilities={"recover": "--recover" in commands, "update": update})
         status.update(kind="generation", reason=reason, running_version=running["version"],
                       selected_version=selected["version"], pending=pending)
         return identity
@@ -416,7 +528,7 @@ def require_policy_binding(record, trust):
 
     identity = discovery_policy_identity(trust)
     if not generations.same_record(record["discovery"], vars(identity)):
-        raise ValueError("The approved update policy does not match this enrollment.")
+        raise ValueError("This copy does not match the approved update policy. Use the original trusted installer.")
     return identity
 
 
@@ -446,17 +558,18 @@ def require_newer_release(install, record, floor, release, policy):
         raise DiscoveryRefusal("This release has conflicting signed details in a reserved admission.")
 
 
-def path_shadowed(bin_dir):
+def path_shadowed(bin_dir, search_path):
     try:
         return any(not same_file(Path(found), (bin_dir / name).stat(), follow=True)
-                   for name in ownership.CLIENTS if (found := shutil.which(name)) is not None)
+                   for name in ownership.CLIENTS if (found := shutil.which(name, path=search_path)) is not None)
     except OSError:
         return None
 
 
-def inspect(fd, *, arch=None, bootstrap_policy_sha256=None, discovery_trust=None):
+def inspect(fd, *, arch=None, bootstrap_policy_sha256=None, discovery_trust=None, rescue_digest=None,
+            bootstrap_tags=None, launch_path=None):
     # The caller may supply independent build inputs, never settings or feed data.
-    return _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, None)
+    return _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, None, rescue_digest, bootstrap_tags, launch_path)
 
 
 def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_trust):
@@ -465,16 +578,17 @@ def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_
 
     if not isinstance(release, DiscoveredRelease):
         raise DiscoveryRefusal("Authenticate this release before checking its replay floor.")
-    status = _inspect(fd, None, bootstrap_policy_sha256, discovery_trust, release)
+    status = _inspect(fd, None, bootstrap_policy_sha256, discovery_trust, release, None, None, None)
     if status["capabilities"]["update"] is not True:
         raise DiscoveryRefusal(status["guidance"])
     return status["identity"]
 
 
-def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release):
-    status = {"schema": 1, "kind": "unknown", "reason": "invalid_install", "guidance": ownership.MIGRATION,
+def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue_digest, bootstrap_tags, launch_path):
+    status = {"schema": 1, "kind": "unknown", "reason": "invalid_install",
+              "guidance": "Rex could not verify these install files. Back them up or reinstall in a different location.",
               "running_version": None, "selected_version": None, "pending": "unknown", "recovery": "unverified",
-              "identity": None, "path_shadowed": None, "capabilities": {"update": False, "recover": False}}
+              "identity": None, "path_shadowed": None, "actions": [], "capabilities": {"update": False, "recover": False}}
     sandbox = flatpak_status()
     if sandbox:
         kind, reason = sandbox
@@ -525,13 +639,25 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release):
             if key:
                 if not generations.same_record(marker, install.marker):
                     raise ValueError("Invalid generation marker.")
+                digest = rescue_digest
+                if digest is None:
+                    from recovery_release import recovery_bytes
+                    digest = hashlib.sha256(recovery_bytes()).hexdigest()
                 identity = inspect_generation(status, path, info, install, key, queries, arch,
-                                              bootstrap_policy_sha256, discovery_trust, release)
+                                              bootstrap_policy_sha256, discovery_trust, release, digest, bootstrap_tags,
+                                              launch_path)
             else:
                 identity = inspect_regular(status, path, info, install, marker, queries, arch)
-        status["identity"] = {"bin": str(bin_dir), "data": str(data_dir), "roots": roots,
-                              "running": file_id(info), **identity}
-        status["path_shadowed"] = path_shadowed(bin_dir)
+            try:
+                current_roots = {name: file_id(root.stat(follow_symlinks=False))
+                                 for name, root in (("bin", bin_dir), ("data", data_dir))}
+            except OSError as error:
+                raise Refusal("selector_changed") from error
+            if current_roots != roots:
+                raise Refusal("selector_changed")
+            status["identity"] = {"bin": str(bin_dir), "data": str(data_dir), "roots": roots,
+                                  "running": file_id(info), **identity}
+        status["path_shadowed"] = path_shadowed(bin_dir, launch_path)
     except Refusal as error:
         status["reason"] = error.reason
         if error.reason == "install_busy":
@@ -540,20 +666,45 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release):
         raise
     except (OSError, ValueError, RecursionError):
         pass
+    if status["identity"] is None:
+        status.update(running_version=None, selected_version=None, recovery="unverified", actions=[],
+                      capabilities={"update": False, "recover": False})
     if status["reason"] == "invalid_install" and status["pending"] == "interrupted":
         status["guidance"] = GUIDANCE["interrupted_install"]
-    else:
+    elif not status["actions"]:
         status["guidance"] = GUIDANCE.get(status["reason"], status["guidance"])
     return status
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_fd(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--exe-fd", type=int, required=True, help="inherited executable descriptor (3 or higher)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.exe_fd < 3:
         parser.error("--exe-fd must be at least 3")
-    print(json.dumps(inspect(args.exe_fd), sort_keys=True))
+    return args.exe_fd
+
+
+def embedded_main(argv, trusted_files):
+    from release_discovery_trust import DiscoveryTrust
+
+    fd = parse_fd(argv)
+    os.set_inheritable(fd, False)
+    policy = trusted_files.get("sigstore-policy-v1.json")
+    binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
+    inputs = {}
+    if policy is not None and binding is not None:
+        inputs = {"bootstrap_policy_sha256": hashlib.sha256(policy).hexdigest(),
+                  "bootstrap_tags": json.loads(policy)["tags"],
+                  "discovery_trust": DiscoveryTrust(binding["profile"], trusted_files["discovery-policy.json"],
+                                                    trusted_files["discovery-root.json"], binding["policy_sha256"])}
+    report = inspect(fd, rescue_digest=trusted_files["rescue-sha256"].decode("ascii"),
+                     launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"), **inputs)
+    print(json.dumps(report, sort_keys=True))
+
+
+def main():
+    print(json.dumps(inspect(parse_fd(None)), sort_keys=True))
 
 
 if __name__ == "__main__":

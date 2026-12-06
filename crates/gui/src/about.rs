@@ -1,5 +1,4 @@
-//! The About Rex window: the versions Settings > Developer reports, in a
-//! window of its own, with a link to the project changelog.
+//! The About Rex window: versions, local update guidance and the project changelog.
 
 use std::time::{Duration, Instant};
 
@@ -12,6 +11,7 @@ use crate::{
     links,
     settings_window::kit::{self, ButtonStyle},
     theme::{Theme, color},
+    updates,
     workspace::{EditorThemePreview, write_explicit_clipboard},
 };
 
@@ -20,8 +20,8 @@ pub(crate) const CHANGELOG_LABEL: &str = "Project changelog";
 
 /// The window, shadow included: the frame gives 20 px a side to the drop
 /// shadow, leaving this for what it draws.
-const WIDTH: f32 = 400.0;
-const HEIGHT: f32 = 416.0;
+const WIDTH: f32 = 440.0;
+const HEIGHT: f32 = 508.0;
 /// How long the copy confirmation stays under the button.
 const COPIED: Duration = Duration::from_millis(3600);
 
@@ -55,6 +55,14 @@ pub struct AboutWindow {
     /// Which copy button last ran, while its confirmation shows.
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
+    install: InstallGuidance,
+    _install_task: Task<()>,
+}
+
+enum InstallGuidance {
+    Reading,
+    Unavailable,
+    Ready(Box<updates::Status>),
 }
 
 impl AboutWindow {
@@ -62,7 +70,23 @@ impl AboutWindow {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let editor_theme_sub = cx.observe_global::<EditorThemePreview>(|_, cx| cx.notify());
-        Self { report, theme, _editor_theme_sub: editor_theme_sub, copied: None, focus }
+        let task = cx.spawn(async |this, cx| {
+            let status = cx.background_executor().spawn(async { updates::inspect() }).await;
+            let _ = this.update(cx, |about, cx| {
+                about.install =
+                    status.map_or(InstallGuidance::Unavailable, |status| InstallGuidance::Ready(Box::new(status)));
+                cx.notify();
+            });
+        });
+        Self {
+            report,
+            theme,
+            _editor_theme_sub: editor_theme_sub,
+            copied: None,
+            focus,
+            install: InstallGuidance::Reading,
+            _install_task: task,
+        }
     }
 
     pub(crate) fn apply_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
@@ -115,6 +139,38 @@ impl AboutWindow {
             .on_click(cx.listener(|_, _, window, _| window.remove_window()))
             .child(icon(IconName::X).text_color(color(theme.muted)))
             .into_any_element()
+    }
+
+    fn render_install(&self, theme: &Theme) -> impl IntoElement {
+        let text = match &self.install {
+            InstallGuidance::Reading => "Checking how this copy was installed…",
+            InstallGuidance::Unavailable => {
+                "Rex could not identify this copy. Update it the same way you installed it."
+            }
+            InstallGuidance::Ready(status) => status.guidance(),
+        };
+        let mut details = div().flex().flex_col().gap(px(4.0)).child(text.to_owned());
+        if let InstallGuidance::Ready(status) = &self.install {
+            if let Some(version) = status.selected_version() {
+                details = details.child(format!("Selected release: {version}"));
+            }
+            if status.path_shadowed() {
+                details = details.child("Your shell finds a different copy of Rex first.");
+            }
+            for command in status.commands() {
+                details = details.child(div().font_family("monospace").child(command));
+            }
+        }
+        div()
+            .w_full()
+            .mt(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .text_center()
+            .text_size(px(12.0))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("How to update"))
+            .child(details.text_color(color(theme.muted)))
     }
 
     fn render_changelog(&self, theme: &Theme) -> AnyElement {
@@ -193,19 +249,22 @@ impl Render for AboutWindow {
             )
             .child(
                 div()
+                    .id("about-content")
                     .flex_1()
                     .min_h_0()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
                     .gap(px(6.0))
                     .px(px(24.0))
+                    .pt(px(22.0))
                     .pb(px(20.0))
                     .child(img(APP_LOGO).size(px(96.0)))
                     .child(div().mt(px(12.0)).text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child("Rex"))
                     .child(line(version))
                     .child(line(server))
+                    .child(self.render_install(&theme))
                     .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
                     .child(
                         div()

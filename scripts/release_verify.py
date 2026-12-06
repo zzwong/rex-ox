@@ -138,8 +138,8 @@ def sigstore_policy(policy_bytes, root_bytes):
     return policy
 
 
-def _check_cosign(copy=None):
-    path = shutil.which("cosign")
+def _check_cosign(copy=None, *, search_path=None):
+    path = shutil.which("cosign", path=search_path)
     message = f"Release verification needs Cosign {COSIGN_VERSION}. Install the reviewed Linux build before trying again."
     expected = COSIGN_SHA256.get(platform.machine())
     if path is None or expected is None:
