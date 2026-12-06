@@ -590,7 +590,7 @@ fn delayed_presenter_paste(name: &str, loan: bool) {
                         let scope = if loan {
                             layer["kind"] = json!("floating");
                             layer["layer_id"] = json!("float");
-                            Scope::Layer { tab: "w1".into(), layer: "float".into(), block: A.into() }
+                            Scope::Layer { tab: "w1".into(), layer: "float".into() }
                         } else {
                             Scope::Tab("w1".into())
                         };

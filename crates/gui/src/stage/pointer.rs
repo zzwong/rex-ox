@@ -799,15 +799,11 @@ impl Workspace {
                     let header =
                         block.as_ref().filter(|_| action == FloatDrag::Move && on_header.is_some()).map(|block| {
                             let drop = if main
-                                && !self.geometry_previews().contains_key(&Target::Layer(f.layer.clone()))
+                                && resize_enabled
                                 && self.current_header_float(&capture, block).as_ref() == Some(f)
                                 && f_b == f.bounds
                             {
-                                self.settled_float_size(block, f_b, window).map(|size| float_resize::HeaderDrop {
-                                    wire: f.wire_bounds,
-                                    drawn: f_b,
-                                    size,
-                                })
+                                self.settled_float_drop(f, block, window)
                             } else {
                                 None
                             };
@@ -1060,10 +1056,9 @@ impl Workspace {
     fn start_divider_drag(&mut self, divider: Divider, grab: Point<Pixels>, cx: &App) {
         let target = divider.target();
         // The accepted view may have moved the parent since the hitbox was painted.
-        if self.current_divider(&divider, &target).is_none() {
-            return;
-        }
-        let Some(capture) = self.geometry_capture(target, grab, cx) else { return };
+        let Some(current) = self.current_divider(&divider, &target) else { return };
+        let Some(mut capture) = self.geometry_capture(target, grab, cx) else { return };
+        capture.drop_start_ratio = self.holds_drop_size().then_some(current.ratio);
         let inset = header::tiled_inset(self.settings.pane_headers);
         let minimum = self.surface.metrics.as_ref().map_or(60.0, |m| {
             let (width, height) = m.min_pane_size(inset);
@@ -1090,7 +1085,14 @@ impl Workspace {
             }
             Some(Drag::Divider { divider, gap, minimum, .. }) => {
                 if sampled {
-                    divider_geometry(divider, capture.grab, at, *gap, *minimum, true)
+                    let at_grab =
+                        if divider.is_vertical_line() { at.x == capture.grab.x } else { at.y == capture.grab.y };
+                    if let Some(ratio) = capture.drop_start_ratio.filter(|_| at_grab) {
+                        // A round trip must not turn pixel rounding at the grab into sizing intent.
+                        Some(crate::drag_resize::Geometry::Ratio(f64::from(ratio)))
+                    } else {
+                        divider_geometry(divider, capture.grab, at, *gap, *minimum, true)
+                    }
                 } else {
                     // A view can change the ratio without changing the captured parent.
                     let Some(current) = self.current_divider(divider, &divider.target()) else {

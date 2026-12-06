@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from ownership_probe import ProbeFailure
 from presenter_public import PublicTabLab
 from presenter_sizing import exact_requests, resize_requests
-from presenter_window import (LiveLab, PaneWindowLab, PresenterLab, check_bytes, compare, marker_windows, palette_frames,
-                              paste_race_suffix, raised_windows, read_frames)
+from presenter_window import (LiveLab, PaneWindowLab, PresenterLab, check_bytes, compare, has_addressed_split,
+                              layout_panes, marker_windows, palette_frames, paste_race_suffix, raised_windows, read_frames)
 from smoke import Rect
 from terminal_bench import Events
 
@@ -63,6 +63,27 @@ class PresenterWindowTests(unittest.TestCase):
                 compare(baseline, {"open": dict(resources, **{field: extra})})
         with self.assertRaisesRegex(ProbeFailure, "same checkpoints"):
             compare(baseline, {})
+
+    def test_split_window_checks_walk_the_current_tree_in_paint_order(self):
+        def leaf(block):
+            return {"block_id": block}
+        def split(before, after):
+            return {"split": {"before": before, "after": after}}
+        tree = split(leaf("a"), split(leaf("b"), leaf("c")))
+        self.assertEqual(layout_panes(tree), ["a", "b", "c"])
+        tree["split"]["before"] = leaf("swapped")
+        self.assertEqual(layout_panes(tree), ["swapped", "b", "c"])
+
+    def test_split_checks_require_the_anchor_axis_and_side(self):
+        def leaf(block):
+            return {"block_id": block}
+        tree = {"split": {"direction": "horizontal", "before": leaf("peer"), "after": {
+            "split": {"direction": "vertical", "before": leaf("clicked"), "after": leaf("new")},
+        }}}
+        self.assertTrue(has_addressed_split(tree, "clicked", "new", "vertical"))
+        self.assertFalse(has_addressed_split(tree, "clicked", "new", "horizontal"))
+        self.assertFalse(has_addressed_split(tree, "peer", "new", "vertical"))
+        self.assertFalse(has_addressed_split(tree, "new", "clicked", "vertical"))
 
     def test_sizing_checks_do_not_hide_duplicates_or_cross_window_requests(self):
         line = "conn 2 control up request block.method/resize block=tag grid=88x21\n"

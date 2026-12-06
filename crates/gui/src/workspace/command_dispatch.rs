@@ -305,7 +305,7 @@ impl Workspace {
             return;
         }
         match cmd {
-            Command::ShowPaneWindow => self.show_pane_window(self.target_block().as_deref(), window, cx),
+            Command::ShowPaneWindow => self.show_pane_window(self.pane_window_command_block().as_deref(), window, cx),
             Command::Paste
                 if image_paste::use_image_paste(
                     intent,

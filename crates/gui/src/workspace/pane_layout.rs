@@ -1,18 +1,34 @@
 use std::collections::HashSet;
 
 use gpui_kit::{Context, Window};
-use rex_core::{session, view::SessionView};
+use rex_core::{
+    session,
+    view::{SessionView, first_leaf},
+};
 use serde_json::json;
 
 use crate::float_shelf::{self, Lent, Tab, Target};
 
 use super::{
-    Workspace,
-    presenters::{Identity, ResolvedScope, Scope},
+    Surface, Workspace,
+    presenters::{ResolvedScope, Scope, layer_contains},
 };
 
 #[cfg(test)]
 pub(super) mod tests;
+
+impl Surface {
+    pub(super) fn layer_default_pane<'v>(
+        &self,
+        view: SessionView<'v>,
+        layout: &'v serde_json::Value,
+    ) -> Option<&'v str> {
+        self.initial_layer_pane
+            .as_deref()
+            .filter(|block| layer_contains(layout, block))
+            .and_then(|block| view.block(block)?.id())
+    }
+}
 
 impl Workspace {
     pub(crate) fn main_tab_id(&self) -> Option<&str> {
@@ -48,11 +64,10 @@ impl Workspace {
 
     pub(crate) fn stage_layer(&self) -> Option<(&str, &serde_json::Value)> {
         let view = self.snapshot();
-        let ResolvedScope::Layer { tab, layer, .. } = self.surface.scope.as_ref()?.resolve_in(view)? else {
+        let ResolvedScope::Layer { layer, layout, .. } = self.surface.scope.as_ref()?.resolve_in(view)? else {
             return None;
         };
-        let raw = view.window(tab)?.raw()["layers"].as_array()?.iter().find(|l| l["layer_id"] == layer)?;
-        Some((layer, &raw["layout"]))
+        Some((layer, layout))
     }
 
     pub(crate) fn stage_focused_block(&self) -> Option<&str> {
@@ -68,8 +83,12 @@ impl Workspace {
 
     pub(super) fn stage_focus_in<'v>(&self, view: SessionView<'v>) -> Option<&'v str> {
         if let Some(scope @ Scope::Layer { .. }) = self.surface.scope.as_ref() {
-            let ResolvedScope::Layer { block, .. } = scope.resolve_in(view)? else { return None };
-            return Some(block);
+            let ResolvedScope::Layer { layout, .. } = scope.resolve_in(view)? else { return None };
+            if let Some(choice) = &self.surface.presenter_pane_focus {
+                let block = choice.block();
+                return view.block(block).and_then(|pane| pane.id()).filter(|b| layer_contains(layout, b));
+            }
+            return self.surface.layer_default_pane(view, layout);
         }
         self.stage_tab_entry_in(view)?.1.focused_block_id()
     }
@@ -78,18 +97,17 @@ impl Workspace {
         if !self.presenters.has_assignments() {
             return HashSet::new();
         }
-        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
-        self.presenters.lent_layers(&identity, self.snapshot(), tab)
+        self.presenters.lent_layers(&self.presenter_identity(), self.snapshot(), tab)
     }
 
     pub(crate) fn shelf_loans(&self, tab: &str) -> Vec<Lent> {
         if !self.presenters.has_assignments() {
             return Vec::new();
         }
-        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
         self.presenters
-            .lent_layer_windows(&identity, self.snapshot(), tab)
-            .map(|(layer, block, token)| Lent { layer: layer.into(), block: block.into(), token })
+            .pane_windows(&self.presenter_identity(), self.snapshot())
+            .filter(|(_, owner, _, _)| *owner == tab)
+            .map(|(token, _, layer, _)| Lent { layer: layer.into(), token })
             .collect()
     }
 
@@ -108,10 +126,8 @@ impl Workspace {
     }
 
     fn lent_shelf_target_is_live(&self, tab: &str, lent: &Lent) -> bool {
-        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
-        self.presenters.lent_layer_windows(&identity, self.snapshot(), tab).any(|(layer, block, token)| {
-            (layer, block, token) == (lent.layer.as_str(), lent.block.as_str(), lent.token)
-        })
+        matches!(self.presenters.scope(lent.token).and_then(|scope| scope.resolve_in(self.snapshot())),
+            Some(ResolvedScope::Layer { tab: owner, layer, .. }) if owner == tab && layer == lent.layer)
     }
 
     pub(crate) fn restore_lent_float(&mut self, tab: &Tab, lent: Lent, cx: &mut Context<Self>) {
@@ -122,13 +138,21 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn lent_title_block(&self, lent: &Lent) -> Option<&str> {
+        let ResolvedScope::Layer { layer, layout, .. } =
+            self.presenters.scope(lent.token)?.resolve_in(self.snapshot())?
+        else {
+            return None;
+        };
+        (layer == lent.layer).then(|| first_leaf(layout)).flatten()
+    }
+
     pub(crate) fn pane_window_loans(&self) -> Vec<(Tab, Lent)> {
-        let identity = Identity::new(self.incarnation(), self.endpoint(), self.shown_id());
         self.presenters
-            .pane_windows(&identity, self.snapshot())
-            .map(|(token, tab, layer, block)| {
+            .pane_windows(&self.presenter_identity(), self.snapshot())
+            .map(|(token, tab, layer, _)| {
                 let tab = Tab::new(self.accepted_epoch(), self.endpoint(), self.shown_id(), tab);
-                (tab, Lent { layer: layer.into(), block: block.into(), token })
+                (tab, Lent { layer: layer.into(), token })
             })
             .collect()
     }
@@ -199,7 +223,10 @@ impl Workspace {
         let Some(metrics) = &self.surface.metrics else { return true };
         let unzoomed;
         let placement = match self.stage_tab() {
-            Some(w) if w.tiled_zoomed_block_id().is_some() || w.fullscreen_zoomed_block_id().is_some() => {
+            Some(w)
+                if !self.is_layer_stage()
+                    && (w.tiled_zoomed_block_id().is_some() || w.fullscreen_zoomed_block_id().is_some()) =>
+            {
                 unzoomed = crate::split::place_window_unzoomed(w.raw(), self.surface.stage_area, self.gap());
                 &unzoomed
             }

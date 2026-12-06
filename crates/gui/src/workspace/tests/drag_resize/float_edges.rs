@@ -849,17 +849,53 @@ fn a_moving_float_has_no_resize_region_until_it_settles() {
 }
 
 #[test]
+fn each_capsule_restores_only_its_own_layer() {
+    use crate::workspace::presenters::Scope;
+    with_floats("each_capsule_restores_only_its_own_layer", |workspace, cx, _| {
+        workspace
+            .update(cx, |ws, _, cx| {
+                for layer in ["back", "front"] {
+                    ws.open_test_presenter_scope(Scope::Layer { tab: "w".into(), layer: layer.into() }, cx);
+                }
+            })
+            .unwrap();
+        draw(workspace, cx);
+        let capsule = |cx: &App, layer: &str| {
+            workspace.read(cx).unwrap().surface.float_shelf.slots().iter().find_map(|slot| match &slot.target {
+                float_shelf::Target::Lent(loan) if loan.layer == layer => Some(loan.clone()),
+                _ => None,
+            })
+        };
+        let back = capsule(cx, "back").expect("back capsule");
+        assert!(capsule(cx, "front").is_some());
+        let restore = |cx: &mut App, loan: float_shelf::Lent| {
+            workspace
+                .update(cx, |ws, _, cx| {
+                    let tab = ws.shelf_tab().unwrap().clone();
+                    assert!(ws.valid_shelf_target(&tab, &float_shelf::Target::Lent(loan.clone())));
+                    ws.restore_lent_float(&tab, loan, cx);
+                })
+                .unwrap();
+            draw(workspace, cx);
+        };
+        restore(cx, back);
+        assert!(capsule(cx, "back").is_none());
+        let front = capsule(cx, "front").expect("front capsule remains");
+        assert!(workspace.read(cx).unwrap().surface.placement.float_of("back-pane").is_some());
+        restore(cx, front);
+        assert!(capsule(cx, "front").is_none());
+        assert!(workspace.read(cx).unwrap().surface.placement.float_of("front-top").is_some());
+    });
+}
+
+#[test]
 fn a_lent_float_leaves_a_restore_capsule() {
     with_floats("a_lent_float_leaves_a_restore_capsule", |workspace, cx, mut rx| {
         let open = |cx: &mut App| {
             workspace
                 .update(cx, |ws, _, cx| {
                     ws.open_test_presenter_scope(
-                        crate::workspace::presenters::Scope::Layer {
-                            tab: "w".into(),
-                            layer: "back".into(),
-                            block: "back-pane".into(),
-                        },
+                        crate::workspace::presenters::Scope::Layer { tab: "w".into(), layer: "back".into() },
                         cx,
                     );
                 })

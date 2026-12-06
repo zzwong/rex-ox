@@ -4,11 +4,13 @@ use gpui_kit::{App, Bounds, Pixels, Point, Window};
 use rex_core::control;
 use serde_json::Value;
 
-use super::{Drag, Ordered, Workspace};
+use super::{Drag, Ordered, SurfaceKey, Workspace};
 use crate::{
     drag_resize::{DragUpdate, Geometry, Gesture, Preview, Target},
-    split::{Divider, Placement, place_stage_tab, place_window},
+    split::{Divider, Placement, place_stage_layer, place_stage_tab, place_window},
 };
+
+const PANE_WINDOW_RESIZE_NOTICE: &str = "Couldn’t confirm the resize. Check the divider before trying again.";
 
 #[derive(Clone)]
 pub(crate) struct GeometryCapture {
@@ -19,6 +21,7 @@ pub(crate) struct GeometryCapture {
     pub grab: Point<Pixels>,
     pub area: Bounds<Pixels>,
     pub other_button_released: bool,
+    pub drop_start_ratio: Option<f32>,
 }
 
 impl GeometryCapture {
@@ -51,10 +54,24 @@ pub(super) struct Previews {
     snap_once: HashSet<Target>,
 }
 
+fn confirmed_size_intent(preview: &Preview, target: &Target, canonical: &Placement) -> bool {
+    preview.drop_size_intent
+        && !preview.gesture.is_cancelled()
+        && canonical
+            .dividers
+            .iter()
+            .any(|divider| divider.has_target(target) && preview.geometry == Geometry::Ratio(f64::from(divider.ratio)))
+}
+
 impl Workspace {
     fn geometry_tab(&self) -> Option<(u64, &str)> {
         let id = self.stage_tab()?.id()?;
-        let connection = self.stage_shelf_tab(id)?.connection;
+        let connection = if self.is_layer_stage() {
+            self.stage_layer()?;
+            self.presenters.is_active().then(|| self.forward_connection()).flatten()?
+        } else {
+            self.stage_shelf_tab(id)?.connection
+        };
         (!self.was_destroyed() && self.last_direct_epoch() == connection).then_some((connection, id))
     }
 
@@ -75,6 +92,13 @@ impl Workspace {
         if self.surface.stage_frame.is_none() || self.transfer_exit_pending(cx) {
             return None;
         }
+        // Only the pending final can release the drop hold once its ratio is admitted.
+        // Don't let another grab of this divider replace that intent.
+        if self.holds_drop_size()
+            && self.surface.drag_previews.targets.get(&target).is_some_and(|preview| preview.drop_size_intent)
+        {
+            return None;
+        }
         let (generation, window) = self.geometry_tab()?;
         let authoritative = self.snapshot().window(window)?;
         if self.surface.stage_window.as_deref() != Some(window)
@@ -86,10 +110,11 @@ impl Workspace {
             generation,
             window: window.to_owned(),
             target,
-            gesture: Gesture::on_surface(self.surface.key),
+            gesture: Gesture::on_surface(self.surface.key, self.is_layer_stage()),
             grab,
             area: self.surface.stage_area,
             other_button_released: false,
+            drop_start_ratio: None,
         })
     }
 
@@ -102,7 +127,12 @@ impl Workspace {
             && self.surface.stage_area == capture.area
             && (!self.presenters.has_assignments()
                 || (self.surface.stage_window.as_deref() == Some(&capture.window)
-                    && !self.stage_lent_layers(&capture.window).contains(layer.as_str())))
+                    && if self.is_layer_stage() {
+                        matches!(&capture.target, Target::Split { .. })
+                            && self.stage_layer().is_some_and(|(id, _)| id == layer)
+                    } else {
+                        !self.stage_lent_layers(&capture.window).contains(layer.as_str())
+                    }))
     }
 
     pub(crate) fn current_header_float(&self, capture: &GeometryCapture, block: &str) -> Option<crate::split::Float> {
@@ -157,6 +187,13 @@ impl Workspace {
                 .any(|target| placement.target_affects_pane(target, block))
     }
 
+    pub(crate) fn layer_divider_size_pending(&self, placement: &Placement, block: &str) -> bool {
+        // The pointer can pause longer than the resize debounce. Keep the
+        // preview local until the final ratio has made it into an admitted view.
+        self.is_layer_stage()
+            && self.surface.drag_previews.targets.keys().any(|target| placement.target_affects_pane(target, block))
+    }
+
     pub(crate) fn finish_geometry_layout(&mut self) {
         self.surface.drag_previews.snap_once.clear();
         if self.surface.drag_previews.targets.is_empty() {
@@ -188,6 +225,8 @@ impl Workspace {
         let changed = preview.geometry != geometry;
         preview.geometry = geometry;
         preview.released = released;
+        preview.drop_size_intent =
+            released && capture.drop_start_ratio.is_some_and(|start| geometry != Geometry::Ratio(f64::from(start)));
         if preview.should_submit(serial) {
             let sample = preview.submission.as_ref().map_or(1, |last| last.sample + 1);
             let update = DragUpdate {
@@ -290,6 +329,7 @@ impl Workspace {
         }
         let floor = self.view_floor();
         let previews = &mut self.surface.drag_previews;
+        let mut release_drop_hold = false;
         previews.targets.retain(|target, preview| {
             if !canonical.target_visible(target) {
                 if let Some(tx) = &self.ordered_tx {
@@ -302,6 +342,7 @@ impl Workspace {
                 return false;
             }
             if preview.ready(floor) {
+                release_drop_hold |= confirmed_size_intent(preview, target, &canonical);
                 previews.snap_once.insert(target.clone());
                 return false;
             }
@@ -309,6 +350,9 @@ impl Workspace {
         });
         if !current_tab {
             *previews = Previews::default();
+        }
+        if release_drop_hold {
+            self.release_drop_size_hold();
         }
         self.validate_divider_parent();
     }
@@ -327,6 +371,17 @@ impl Workspace {
             if update.session != self.shown_id() || update.generation != self.accepted_epoch() {
                 return false;
             }
+            if self.is_layer_stage() {
+                return view
+                    .window(&update.window)
+                    .is_some_and(|tab| self.geometry_placement(tab, &HashMap::new()).target_visible(&update.target));
+            }
+            let layer = match &update.target {
+                Target::Layer(layer) | Target::Split { layer, .. } => layer,
+            };
+            if self.presenters.has_assignments() && self.stage_lent_layers(&update.window).contains(layer.as_str()) {
+                return false;
+            }
             placements
                 .entry(update.window.clone())
                 .or_insert_with(|| {
@@ -339,6 +394,11 @@ impl Workspace {
     }
 
     fn geometry_placement(&self, tab: rex_core::view::Window<'_>, previews: &HashMap<Target, Preview>) -> Placement {
+        if self.is_layer_stage() {
+            return self.stage_layer().map_or_else(Placement::default, |(layer, layout)| {
+                place_stage_layer(layer, layout, self.surface.stage_area, self.gap(), previews)
+            });
+        }
         let lent = tab.id().map_or_else(HashSet::new, |tab| self.stage_lent_layers(tab));
         place_stage_tab(tab, self.surface.stage_area, self.gap(), previews, &lent, None)
     }
@@ -370,7 +430,13 @@ impl Workspace {
         let floor = self.view_floor();
         let Some(preview) = self.surface.drag_previews.targets.get_mut(target) else { return };
         if preview.ready(floor) {
-            self.surface.drag_previews.targets.remove(target);
+            let preview = self.surface.drag_previews.targets.remove(target).unwrap();
+            if preview.drop_size_intent
+                && let Some(tab) = self.stage_tab()
+                && confirmed_size_intent(&preview, target, &self.geometry_placement(tab, &HashMap::new()))
+            {
+                self.release_drop_size_hold();
+            }
             self.surface.drag_previews.snap_once.insert(target.clone());
             self.validate_divider_parent();
         } else if let Some((sample, _)) = preview.request_read(floor) {
@@ -402,7 +468,20 @@ impl Workspace {
         result: anyhow::Result<u64>,
         unanswered_notice: Option<String>,
     ) {
-        self.with_surface(update.gesture.surface, |ws| {
+        let key = update.gesture.surface;
+        if update.gesture.layer_stage
+            && let SurfaceKey::Presenter(token) = key
+            && !self.has_surface(key)
+            && control_id == self.incarnation()
+            && update.session == self.shown_id()
+            && self.current_control(update.generation)
+            && result.as_ref().is_err_and(control::is_unanswered)
+        {
+            self.pane_window_notice(token, PANE_WINDOW_RESIZE_NOTICE, true);
+            self.refresh_view();
+            return;
+        }
+        self.with_surface(key, |ws| {
             ws.apply_drag_resize_result(control_id, update, result, unanswered_notice);
         });
     }
@@ -439,7 +518,9 @@ impl Workspace {
                     {
                         self.surface.drag = None;
                     }
-                    if let Some(notice) = unanswered_notice {
+                    if self.is_layer_stage() {
+                        self.surface.pane_window_notice = Some(PANE_WINDOW_RESIZE_NOTICE);
+                    } else if let Some(notice) = unanswered_notice {
                         self.toast(notice, true);
                     } else if !unanswered {
                         self.toast(format!("Couldn't resize the pane: {error:#}"), true);
@@ -484,7 +565,11 @@ impl Workspace {
             {
                 ws.surface.drag_previews.targets.remove(&update.target);
                 ws.validate_divider_parent();
-                ws.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
+                if ws.is_layer_stage() {
+                    ws.surface.pane_window_notice = Some(PANE_WINDOW_RESIZE_NOTICE);
+                } else {
+                    ws.toast(format!("Couldn't confirm the pane resize: {failure}"), true);
+                }
             }
         });
     }

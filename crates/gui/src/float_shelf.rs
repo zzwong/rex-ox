@@ -135,7 +135,6 @@ impl FindRestore {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lent {
     pub layer: String,
-    pub block: String,
     // A press belongs to the window it saw, not a newer loan of the same layer.
     pub token: PresenterToken,
 }

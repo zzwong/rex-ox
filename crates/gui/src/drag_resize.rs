@@ -11,6 +11,7 @@ use crate::{float_resize::FloatDrag, split::Divider, workspace::SurfaceKey};
 pub struct Gesture {
     cancelled: Arc<Mutex<bool>>,
     pub(crate) surface: SurfaceKey,
+    pub(crate) layer_stage: bool,
 }
 
 impl Gesture {
@@ -19,8 +20,8 @@ impl Gesture {
         Self::default()
     }
 
-    pub(crate) fn on_surface(surface: SurfaceKey) -> Self {
-        Self { surface, ..Self::default() }
+    pub(crate) fn on_surface(surface: SurfaceKey, layer_stage: bool) -> Self {
+        Self { surface, layer_stage, ..Self::default() }
     }
 
     pub fn cancel(&self) {
@@ -121,12 +122,13 @@ pub struct Preview {
     pub gesture: Gesture,
     pub geometry: Geometry,
     pub released: bool,
+    pub(crate) drop_size_intent: bool,
     pub submission: Option<Submission>,
 }
 
 impl Preview {
     pub fn new(gesture: Gesture, geometry: Geometry) -> Self {
-        Self { gesture, geometry, released: false, submission: None }
+        Self { gesture, geometry, released: false, drop_size_intent: false, submission: None }
     }
 
     /// `serial` is the last enqueue's serial, not the serial of the prospective submission.

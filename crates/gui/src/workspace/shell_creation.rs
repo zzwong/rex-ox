@@ -33,7 +33,7 @@ impl PresenterSplit {
             let answer = self.prepared.request_shell_created();
             Box::pin(async move { Some(answer.await) })
         } else {
-            Box::pin(async { Some(Err(anyhow::anyhow!("The pane is no longer in this tab window."))) })
+            Box::pin(async { Some(Err(anyhow::anyhow!("The pane is no longer in this window."))) })
         };
         let _ = self.reply.send(response);
     }
@@ -293,14 +293,18 @@ impl Workspace {
             return;
         };
         let mut split = NewSplit::new(&target.session, Value::Null, direction, Side::After);
-        split.focus = Some(true);
+        split.focus = Some(!self.is_layer_stage());
         // Rex accepts either anchor_id or window_id, not both. A window-only
         // request would split its focused pane rather than the one we checked.
         split.anchor_id = Some(target.block.clone());
         let preparation = ctl.prepare_creation(target.connection).map(|action| action.with(split));
         let argv = self.startup_argv(self.endpoint());
         let has_command = argv.is_some();
-        let completed = self.expect_tab_window_focus(token, target);
+        let mut completed = self.expect_tab_window_focus(token, target);
+        if self.is_layer_stage() {
+            completed.surface = Some(target.clone());
+            completed.failure_notice = Some("Couldn’t confirm the split. Check the layout before trying again.");
+        }
         let target = target.clone();
         let messages = self.msg_tx.clone();
         let connection = target.connection;

@@ -98,7 +98,7 @@ fn setup_scoped_commands(
 }
 
 fn float_scope() -> Scope {
-    Scope::Layer { tab: "presented".into(), layer: "presented-float".into(), block: TARGET.into() }
+    Scope::Layer { tab: "presented".into(), layer: "presented-float".into() }
 }
 
 fn press(presenter: WindowHandle<PresenterWindow>, cx: &mut App, key: &KeyDownEvent) {
@@ -191,6 +191,8 @@ addressed!(dock_pane, "pane.float", "session.move_block", "block_id", TARGET, So
 addressed!(minimize_pane, "pane.minimize_floating", "session.set_layer_state", "layer_id", "presented-float", Some(true), {"state":"minimized"});
 addressed!(clear_terminal, "pane.clear_terminal", "block.method", "block_id", TARGET, Some(false), {"method":"clear"});
 addressed!(reset_terminal, "pane.reset_terminal", "block.method", "block_id", TARGET, Some(false), {"method":"reset"});
+addressed!(pane_window_split_right, "pane.split.right", "session.new_split", "anchor_id", TARGET, None, {"direction":"horizontal", "focus":false});
+addressed!(pane_window_split_down, "pane.split.down", "session.new_split", "anchor_id", TARGET, None, {"direction":"vertical", "focus":false});
 addressed!(pane_window_dock, "pane.float", "session.move_block", "block_id", TARGET, None, {"anchor_block_id": ALT});
 addressed!(pane_window_minimize, "pane.minimize_floating", "session.set_layer_state", "layer_id", "presented-float", None, {"state":"minimized"});
 addressed!(pane_window_clear, "pane.clear_terminal", "block.method", "block_id", TARGET, None, {"method":"clear"});
@@ -237,10 +239,10 @@ fn minimize_after_peer_split(name: &str, admit: bool) {
         layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"new-peer-pane"}));
         if admit {
             owner
-                .update(cx, |ws, _, _| {
+                .update(cx, |ws, _, cx| {
                     show_test_snapshot(ws, current.clone());
                     ws.presenters_view_installed();
-                    assert!(ws.lent_pane_presenter(TARGET).is_none());
+                    assert_eq!(ws.lent_pane_presenter(TARGET), Some(presenter.read(cx).unwrap().token));
                 })
                 .unwrap();
         }
@@ -252,14 +254,7 @@ fn minimize_after_peer_split(name: &str, admit: bool) {
             next_layout_ready(&mut messages).await
         });
         owner.update(cx, |ws, _, cx| ws.on_msg(ready, cx)).unwrap();
-        rt.block_on(async {
-            if admit {
-                let read = next_routing_request(&mut peer).await;
-                assert_eq!(read["method"], "session.view", "retiring the last assignment only reads back the view");
-                answer_request(&mut peer, &read, current).await;
-            }
-            no_input(&mut peer).await;
-        });
+        rt.block_on(no_input(&mut peer));
     });
 }
 
@@ -435,6 +430,49 @@ fn direction_waits_for_reply_and_admitted_focus() {
         let next = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(next["method"], "session.focus_block");
         assert_eq!(next["payload"]["block_id"], TARGET);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn pane_window_direction_starts_at_server_focus_only_inside_its_layer() {
+    with_presenter_test("pane_window_direction_starts_at_server_focus_only_inside_its_layer", |owner, cx| {
+        let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.focus.left", true, true);
+        let mut messages = owner.update(cx, |ws, _, _| start_ordered_worker(ws, &rt)).unwrap();
+        let right = "right";
+        let mut view = commands_view(true);
+        let float = &mut view["windows"][1]["layers"][1];
+        float["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"block_id": right, "flavor":"com.superlogical.terminal.shell"}));
+        float["layout"] = json!({"split":{"direction":"horizontal", "ratio":0.5,
+            "before":{"block_id":TARGET}, "after":{"block_id":right}}});
+        view["revision"] = json!(2);
+        view["windows"][1]["focused_block_id"] = json!(right);
+        owner.update(cx, |ws, _, _| show_test_snapshot(ws, view.clone())).unwrap();
+        press(presenter, cx, &binding_press());
+        rt.block_on(no_input(&mut peer));
+
+        // Focus in a tiled pane of the same tab is not an origin either.
+        view["active_window_id"] = json!("presented");
+        view["windows"][1]["focused_block_id"] = json!(ALT);
+        view["revision"] = json!(3);
+        owner.update(cx, |ws, _, _| show_test_snapshot(ws, view.clone())).unwrap();
+        press(presenter, cx, &binding_press());
+        rt.block_on(no_input(&mut peer));
+
+        view["windows"][1]["focused_block_id"] = json!(right);
+        view["revision"] = json!(4);
+        owner.update(cx, |ws, _, _| show_test_snapshot(ws, view)).unwrap();
+        press(presenter, cx, &binding_press());
+        let submit = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(submit, Msg::SubmitSurface(_)));
+        owner.update(cx, |ws, _, cx| ws.on_msg(submit, cx)).unwrap();
+        let call = rt.block_on(next_routing_request(&mut peer));
+        assert_eq!(call["method"], "session.focus_block");
+        assert_eq!(call["payload"]["block_id"], TARGET);
     });
 }
 
@@ -995,12 +1033,12 @@ fn pane_window_row_explains_which_panes_cannot_move_out() {
                 float["state"] = json!("normal");
                 float["layout"] = json!({"split":{"before":{"block_id":TARGET},"after":{"block_id":"other"}}});
                 show_test_snapshot(ws, view.clone());
-                assert_eq!(reason(ws, TARGET), "Split float");
+                assert_eq!(reason(ws, TARGET), "Show the floating pane first");
                 view["revision"] = json!(3);
                 view["windows"][1]["layers"][1]["layout"] = json!({"block_id":TARGET});
                 show_test_snapshot(ws, view);
                 let pane = ws.open_test_presenter_scope(float_scope(), cx);
-                assert_eq!(reason(ws, TARGET), "Pane window already open");
+                assert_eq!(ws.pane_window_scope(Some(TARGET)), Ok(float_scope()));
                 ws.restore_presenter(pane.downcast::<PresenterWindow>().unwrap().read(cx).unwrap().token, cx);
                 present(ws, "presented", cx);
                 assert_eq!(reason(ws, TARGET), "Restore the tab first");
@@ -1025,17 +1063,9 @@ fn pane_window_titles_and_restore_are_scoped_to_each_loan() {
                     "blocks":[{"block_id":"other-float-pane","flavor":"com.superlogical.terminal.shell"}]
                 }));
                 show_test_snapshot(ws, view);
-                // Bypass admission to exercise consumers independently of today's one-window cap.
                 let first = ws.open_test_presenter_scope(float_scope(), cx).downcast::<PresenterWindow>().unwrap();
                 let second = ws
-                    .open_test_presenter_scope(
-                        Scope::Layer {
-                            tab: "peer".into(),
-                            layer: "other-float".into(),
-                            block: "other-float-pane".into(),
-                        },
-                        cx,
-                    )
+                    .open_test_presenter_scope(Scope::Layer { tab: "peer".into(), layer: "other-float".into() }, cx)
                     .downcast::<PresenterWindow>()
                     .unwrap();
                 let (first_token, second_token) = (first.read(cx).unwrap().token, second.read(cx).unwrap().token);
@@ -1112,11 +1142,9 @@ fn public_pane_window_menu(revision: &str, test: &str) {
             };
             assert!(ws.context_menu_key(&ev, window, cx));
             assert!(ws.lent_pane_presenter(TARGET).is_some());
-            let (enabled, reason, ..) = menu(ws, "second-pane");
-            assert!(!enabled);
-            assert_eq!(reason, Some("Pane window already open"));
+            assert!(menu(ws, "second-pane").0);
             ws.command_on("second-pane", Command::ShowPaneWindow, window, cx);
-            assert_eq!(ws.presenter_windows.handles.len(), 1);
+            assert_eq!(ws.presenter_windows.handles.len(), 2);
         });
     });
 }
@@ -1172,11 +1200,17 @@ fn public_pane_and_tab_windows_coexist_with_independent_restore_targets() {
 fn pane_window_close_addresses_an_undoable_pane_not_its_tab() {
     with_presenter_test("pane_window_close_addresses_an_undoable_pane_not_its_tab", |owner, cx| {
         let (rt, mut peer, presenter) = setup_scoped_commands(owner, cx, "pane.close", true, true);
+        let mut messages = owner.update(cx, |ws, _, _| start_ordered_worker(ws, &rt)).unwrap();
         press(presenter, cx, &binding_press());
-        rt.block_on(async {
+        let submit = rt.block_on(async {
             let preflight = next_routing_request(&mut peer).await;
             assert_eq!(preflight["method"], "session.attach");
             answer_request(&mut peer, &preflight, json!({"view":commands_view(true)})).await;
+            tokio::time::timeout(std::time::Duration::from_secs(3), messages.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(submit, Msg::SubmitSurface(_)));
+        owner.update(cx, |ws, _, cx| ws.on_msg(submit, cx)).unwrap();
+        rt.block_on(async {
             let call = next_routing_request(&mut peer).await;
             assert_eq!(call["method"], "block.close");
             assert_eq!(call["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable":true}));
@@ -1207,20 +1241,14 @@ fn disallowed_shortcuts(name: &str, loan: bool) {
                     | Command::ResetTerminal
                     | Command::RenamePane
                     | Command::ClosePane
+                    | Command::SplitRight
+                    | Command::SplitDown
+                    | Command::Focus(_)
+                    | Command::FocusNoWrap(_)
                     | Command::FloatPane
                     | Command::MinimizePane
                     | Command::RestoreTabWindow(_)
-            ) || (!loan
-                && matches!(
-                    cmd,
-                    Command::SplitRight
-                        | Command::SplitDown
-                        | Command::Zoom
-                        | Command::Focus(_)
-                        | Command::FocusNoWrap(_)
-                        | Command::CloseCurrentTab
-                        | Command::CloseSession
-                ))
+            ) || (!loan && matches!(cmd, Command::Zoom | Command::CloseCurrentTab | Command::CloseSession))
             {
                 continue;
             }

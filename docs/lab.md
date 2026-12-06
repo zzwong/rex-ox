@@ -1167,19 +1167,73 @@ tools/lab/float_drag_out.py float-x24 --bin target/debug/rex-gui \
 
 Repeat on native Wayland with `--backend gnome`, and on both backends with
 stable 1.0.1 at `--revision 30` without the cap. `--window-state maximized`
-is GNOME-only. `--clip` is X11-only and records passing drag-out,
+uses GNOME by default. For a reproducible managed-X11 row, pass an explicit
+private Xfwm executable as well:
+
+```sh
+tools/lab/float_drag_out.py float-managed-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24 \
+    --xfwm "$PRIVATE_XFWM" --window-state maximized --split
+```
+
+`--xfwm` starts that executable only on the lab's authenticated Xvfb display,
+with a private session bus and private HOME/XDG directories. It needs
+`dbus-daemon`, Xfwm's runtime libraries, configuration service and data files,
+and support for client-side decorations. The path may point to a wrapper that
+makes a private package's libraries, helpers and data files available. The
+driver does not install or download Xfwm. The fixture creates an unnamed
+48-device-pixel top panel with EWMH struts, requires the published work area
+to exclude it, and verifies that the source really is maximized to that area.
+The outside-drop check requires a reachable destination title strip below the
+panel, not an exact placement that a window manager may override. Managed
+rows support `edge`, `return`, `escape`, and `escape-over-tile`; bare X11
+still has no window manager and rejects `--window-state maximized` alone.
+Repeat this row with stable 1.0.1 at r30 without the cap. These checks use only
+private display/server fixtures, never the running desktop or installed server.
+
+`--clip` is X11-only and records passing drag-out,
 out-and-back or Escape cases in `--shots`. Repeat `--case` to select
 individual gestures. `--trace-only` checks a baseline that only moves the
-card; `--split` requires that mode. Use `--undersized --case right` to
-check a card whose held preview grows beyond its settled size.
+card. Add `--split` to test a three-pane card with horizontal and vertical
+splits. The driver checks that the destination fits every original grid and
+that each pane takes only its addressed input even after a peer changes focus.
+Use `--undersized --case right` to check a card whose held preview grows
+beyond its settled size.
+
+Add `--divider-after-drop --split` to compose native drag-out with a divider
+drag in the held pane window, rather than opening the split via its menu:
+
+```sh
+tools/lab/float_drag_out.py float-divider-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24 \
+    --split --case right --divider-after-drop
+```
+
+Repeat on GNOME Wayland and at stable r30. For the maximized Xfwm row use
+`--xfwm "$PRIVATE_XFWM" --window-state maximized --case edge` instead of
+`--case right`. The follow-up requires a passing outside release, cannot be
+combined with `--trace-only` or `--clip`, and runs after the ordinary drag and
+split-input checks. Its relay delays the divider reply for three seconds.
+Drop, held preview, and the interval before confirmation must send no input,
+ownership, or PTY resize requests, even after the independent reader sees
+the new ratio. After confirmation, each changed leaf must receive exactly
+one resize at its final destination grid, with no duplicates, intermediate
+sizes, or requests for the tiled pane. The three-pane fixture requires all
+three grids to change. The presenter and its Restore capsule must remain
+open, attachments and PTY input counters must remain unchanged, and the
+follow-up then clicks Restore. `--shots` also captures the settled divider.
+A timed-out mutation fails the fixture; it is never retried.
 
 This driver checks the release event's own window-local position, not the
 last motion. An inside release commits one bounds update. An outside
-release lends the pane to its own window without a bounds, focus, ownership
-or PTY resize request. The sizing hold ends on Restore or on a fresh-client
-reconnect that retires the window. An automatic return after a settled misfit
-also ends the hold. Main then sizes the pane normally, including claiming it
-if vacant. The outside fixture keeps the owner and Main geometry unchanged
+release lends the card to its own window without a bounds, focus, ownership
+or PTY resize request. The hold applies only in the drag-opened window. A
+client resize edge, a maximize gesture, or a changed and confirmed divider
+drag resumes ordinary sizing there. Restore, including automatic return
+after a settled misfit in any pane, puts the whole card back inline under
+Main's ordinary sizing and ownership rules, including claiming a vacant pane.
+A fresh-client reconnect retires the window. The outside fixture keeps the
+owner and Main geometry unchanged
 and starts with the tiled pane focused; a second client checks the view,
 including its revision, and the driver checks each PTY’s grid and input through
 open and Restore. Escape restores the original card position before the button
@@ -1335,10 +1389,11 @@ of a rebuilt client.
 
 The pane cases need a CSD-capable window manager on private Xvfb (`xfwm4` by
 default, or an executable wrapper passed to `--wm`). They click the actual
-close button rather than substituting a close request. GNOME's private profile
-is configured to show minimize, maximize and close controls. The clipboard-race
-fixture also needs a C compiler, `pkg-config` and GTK 4 development files; it is
-built inside the disposable lab, not installed.
+close button rather than substituting a close request. On GNOME, the private
+Settings portal supplies the minimize, maximize and close button layout and
+needs Python with GObject introspection. The clipboard-race fixture also
+needs a C compiler, `pkg-config` and GTK 4 development files; it is built
+inside the disposable lab, not installed.
 
 The public case checks:
 
@@ -1370,8 +1425,9 @@ The public case checks:
 Add `--clip` on X11 for a silent show/restore recording. Review every retained
 screenshot and the whole recording before sharing them.
 
-The lifetime case checks retirement after peer dock, minimize, split, move,
-close, tab close and session removal; fresh numbered PTY output after both
+The lifetime case checks that a peer’s split stays in the same pane window,
+and checks retirement after peer dock, minimize, move, close, tab close and
+session removal. It checks fresh numbered PTY output after both
 peer and GUI Undo Close; reconnect on the same client; session switching; a
 round trip to a second isolated server; and workspace close/relaunch. It clicks
 the pane-window maximize, unmaximize and minimize controls. It also opens a
@@ -1381,6 +1437,26 @@ by pointer to Minimize in the small float and reveals Dock with the keyboard
 before clicking it in the shortened window. The last-row reveal is captured for both
 short-window arrangements. The second server uses the same dedicated fixture
 build, is configured only in the lab profile, and is torn down with the first.
+
+Use `--case split-pane-window` on the same backends and pins. With two pane
+windows and a tab window open alongside Main, the driver measures exact PTY
+bytes while a peer changes focus and the relay holds replies. It checks the
+focus request targets, settled sizes after a divider drag, the anchor and
+axis of each header split, Close Pane, Float Tab, and each window’s lifetime.
+It saves each capsule and the two capsules together. Use `--split-regression`
+with this case to isolate a peer swap, a queued click or close after a move,
+a retired divider, a same-client resume, or a delayed mutation notice.
+`--split-regression last-pane-close` uses Ctrl+Shift+W in a pane window with
+only one pane left in its session. It checks for one `session.destroy`, no
+`block.close`, and a return to the standby session with only Main open.
+Add `--no-presenter` to run the same check from Main.
+`--split-regression two-resize-notices` holds one divider reply per pane
+window past its deadline. Each window keeps its own warning, Main shows no
+toast, and neither resize is retried.
+
+Use `--case split-pane-window-before` with a build that only opens unsplit
+floats, and run `--case split-pane-window-ordinary` on both builds to compare
+input and sizing without a presenter.
 
 ### Keep the main tab selected while presenting
 

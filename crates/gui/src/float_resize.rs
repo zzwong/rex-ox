@@ -16,10 +16,17 @@ pub struct HeaderDrag {
     pub(crate) preview: Option<[f64; 4]>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct HeaderDrop {
     pub(crate) wire: [f64; 4],
     pub(crate) drawn: Bounds<Pixels>,
+    pub(crate) panes: Vec<DropPane>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct DropPane {
+    pub(crate) block: String,
+    pub(crate) bounds: Bounds<Pixels>,
     pub(crate) size: TerminalSize,
 }
 

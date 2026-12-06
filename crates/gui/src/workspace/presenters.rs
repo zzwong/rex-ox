@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use rex_core::{server::canonical_address, view::SessionView};
+use rex_core::{
+    server::canonical_address,
+    view::{SessionView, first_leaf},
+};
 use serde_json::Value;
 
 use super::displayed::Displayed;
@@ -10,36 +13,34 @@ use super::displayed::Displayed;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scope {
     Tab(String),
-    Layer { tab: String, layer: String, block: String },
+    Layer { tab: String, layer: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedScope<'v> {
     Tab(&'v str),
-    Layer { tab: &'v str, layer: &'v str, block: &'v str },
+    Layer { tab: &'v str, layer: &'v str, layout: &'v Value },
 }
 
 impl Scope {
     pub(crate) fn resolve_in<'v>(&self, view: SessionView<'v>) -> Option<ResolvedScope<'v>> {
         match self {
             Self::Tab(tab) => Some(ResolvedScope::Tab(view.window(tab)?.id()?)),
-            Self::Layer { tab, layer, block } => {
+            Self::Layer { tab, layer } => {
                 let window = view.window(tab)?;
-                if window.fullscreen_zoomed_block_id() == Some(block) {
-                    return None;
-                }
                 let layer = window.raw()["layers"].as_array()?.iter().find(|candidate| {
                     candidate["layer_id"] == *layer
                         && candidate["kind"] == "floating"
                         && candidate["state"] != "minimized"
                 })?;
                 let layout = &layer["layout"];
-                let leaf = layout["block_id"].as_str()?;
-                (leaf == block && layout["split"].is_null()).then_some(ResolvedScope::Layer {
-                    tab: window.id()?,
-                    layer: layer["layer_id"].as_str()?,
-                    block: leaf,
-                })
+                first_leaf(layout)?;
+                if window.fullscreen_zoomed_block_id().is_some_and(|block| layer_contains(layout, block))
+                    || (layout["block_id"].is_string() && !layout["split"].is_null())
+                {
+                    return None;
+                }
+                Some(ResolvedScope::Layer { tab: window.id()?, layer: layer["layer_id"].as_str()?, layout })
             }
         }
     }
@@ -150,13 +151,18 @@ impl Presenters {
         &self,
         identity: &Identity,
         view: SessionView<'v>,
-    ) -> impl Iterator<Item = (Token, &'v str, &'v str, &'v str)> {
+    ) -> impl Iterator<Item = (Token, &'v str, &'v str, &'v Value)> {
         self.in_view(identity, view).filter_map(move |(token, scope)| match scope {
-            ResolvedScope::Layer { tab, layer, block } if identity.matches_view(view) => {
-                Some((token, tab, layer, block))
+            ResolvedScope::Layer { tab, layer, layout } if identity.matches_view(view) => {
+                Some((token, tab, layer, layout))
             }
             _ => None,
         })
+    }
+
+    pub(super) fn pane_window_for(&self, identity: &Identity, view: SessionView<'_>, block: &str) -> Option<Token> {
+        self.pane_windows(identity, view)
+            .find_map(|(token, _, _, layout)| layer_contains(layout, block).then_some(token))
     }
 
     pub(super) fn pane_loan(
@@ -174,31 +180,19 @@ impl Presenters {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|layer| {
-                layer["kind"] == "floating"
-                    && (layer["layout"]["block_id"] == block
-                        || layer["blocks"]
-                            .as_array()
-                            .is_some_and(|blocks| blocks.iter().any(|b| b["block_id"] == block)))
-            })
+            .find(|layer| layer["kind"] == "floating" && layer_contains(&layer["layout"], block))
             .ok_or("Float the pane first")?;
         if layer["state"] == "minimized" {
             return Err("Restore the float first");
         }
-        if layer["layout"]["block_id"] != block || !layer["layout"]["split"].is_null() {
-            return Err("Split float");
-        }
-        if self.has_pane_windows() {
-            return Err("Pane window already open");
-        }
         let layer = layer["layer_id"].as_str().ok_or("This float is no longer open.")?;
-        let scope = Scope::Layer { tab: tab.into(), layer: layer.into(), block: block.into() };
+        let scope = Scope::Layer { tab: tab.into(), layer: layer.into() };
         scope.resolve_in(view).ok_or("Unzoom the pane first")?;
         Ok(scope)
     }
 
     pub(super) fn keeps_main_tab(&self) -> bool {
-        self.assignments.values().any(|a| matches!(a.scope, Scope::Tab(_)))
+        self.has_assignments()
     }
 
     fn in_view<'v>(
@@ -222,9 +216,9 @@ impl Presenters {
         identity: &Identity,
         view: SessionView<'v>,
         tab: &str,
-    ) -> impl Iterator<Item = (&'v str, &'v str, Token)> {
+    ) -> impl Iterator<Item = (&'v str, &'v Value, Token)> {
         self.pane_windows(identity, view)
-            .filter_map(move |(token, owner, layer, block)| (owner == tab).then_some((layer, block, token)))
+            .filter_map(move |(token, owner, layer, layout)| (owner == tab).then_some((layer, layout, token)))
     }
 
     /// Ownership observation includes hidden panes in these scopes. Showing a
@@ -245,9 +239,9 @@ impl Presenters {
                 ResolvedScope::Tab(tab) => {
                     tabs.insert(tab);
                 }
-                ResolvedScope::Layer { block, .. } => {
+                ResolvedScope::Layer { layout, .. } => visit_leaves(layout, &mut |block| {
                     blocks.insert(block);
-                }
+                }),
             }
         }
         blocks.extend(
@@ -273,9 +267,13 @@ impl Presenters {
         let mut loans = HashMap::new();
         for (token, scope) in self.in_view(identity, view) {
             match scope {
-                ResolvedScope::Tab(tab) => tabs.insert(tab, token),
-                ResolvedScope::Layer { block, .. } => loans.insert(block, token),
-            };
+                ResolvedScope::Tab(tab) => {
+                    tabs.insert(tab, token);
+                }
+                ResolvedScope::Layer { layout, .. } => visit_leaves(layout, &mut |block| {
+                    loans.insert(block, token);
+                }),
+            }
         }
         for tab in view.windows() {
             let Some(id) = tab.id() else { continue };
@@ -326,7 +324,12 @@ impl Presenters {
     }
 
     /// Consume only the installed snapshot, not a failed or rejected reply.
-    pub(super) fn on_view_admitted(&mut self, identity: &Identity, displayed: &Displayed) -> Vec<Token> {
+    pub(super) fn on_view_admitted(
+        &mut self,
+        identity: &Identity,
+        displayed: &Displayed,
+        mut before_retire: impl FnMut(Token),
+    ) -> Vec<Token> {
         let view = displayed.snapshot();
         if self.availability == Availability::Suspended || !identity.matches_view(view) {
             return Vec::new();
@@ -335,6 +338,7 @@ impl Presenters {
         self.assignments.retain(|&token, a| {
             let valid = &a.identity == identity && a.scope.resolve_in(view).is_some();
             if !valid {
+                before_retire(token);
                 close.push(token);
             }
             valid
@@ -367,7 +371,16 @@ impl Presenters {
     }
 }
 
-fn visit_leaves<'v>(node: &'v Value, visit: &mut impl FnMut(&'v str)) {
+pub(super) fn layer_contains(node: &Value, block: &str) -> bool {
+    if let Some(leaf) = node["block_id"].as_str() {
+        leaf == block
+    } else {
+        node.get("split")
+            .is_some_and(|split| layer_contains(&split["before"], block) || layer_contains(&split["after"], block))
+    }
+}
+
+pub(super) fn visit_leaves<'v>(node: &'v Value, visit: &mut impl FnMut(&'v str)) {
     if let Some(block) = node["block_id"].as_str() {
         visit(block);
     } else if let Some(split) = node.get("split") {

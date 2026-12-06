@@ -2017,8 +2017,8 @@ fn tiled_header_menu_selects_its_pane_before_dismissal() {
 }
 
 #[test]
-fn split_float_header_menu_selects_its_pane_before_dismissal() {
-    header_menu_focus_case("split_float_header_menu_selects_its_pane_before_dismissal", true, true, false);
+fn split_float_header_menu_offers_pane_window_without_sending_focus() {
+    header_menu_focus_case("split_float_header_menu_offers_pane_window_without_sending_focus", true, true, true);
 }
 
 fn header_menu_focus_case(case: &'static str, floating: bool, split: bool, eligible: bool) {

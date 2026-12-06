@@ -570,10 +570,7 @@ pub(super) mod tests {
                         "blocks": [{"block_id": "focused", "flavor": "fixture.clipboard"}]
                     });
                     crate::workspace::tests::show_test_snapshot(ws, view);
-                    ws.open_test_presenter_scope(
-                        Scope::Layer { tab: "front".into(), layer: "float".into(), block: "focused".into() },
-                        cx,
-                    )
+                    ws.open_test_presenter_scope(Scope::Layer { tab: "front".into(), layer: "float".into() }, cx)
                 });
                 cx.update_window(presenter, |_, window, _| window.activate_window()).unwrap();
                 assert_eq!(cx.active_window(), Some(presenter));

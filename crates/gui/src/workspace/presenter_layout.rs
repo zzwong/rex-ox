@@ -9,26 +9,28 @@ use tokio::sync::{mpsc, oneshot};
 use super::{
     FocusCompletion, Msg, Ordered, Workspace,
     presenter_window::surface_target::SurfaceTarget,
-    presenters::{Scope, Token},
+    presenters::{ResolvedScope, Scope, Token, layer_contains, visit_leaves},
 };
 
 enum Action {
     Dock { anchor: String, tiled: String },
-    Minimize,
+    Minimize { panes: Vec<String> },
 }
 
 impl Action {
     fn method(&self) -> &'static str {
         match self {
             Self::Dock { .. } => "session.move_block",
-            Self::Minimize => "session.set_layer_state",
+            Self::Minimize { .. } => "session.set_layer_state",
         }
     }
 
     fn notice(&self) -> &'static str {
         match self {
             Self::Dock { .. } => "Rex couldn’t confirm Dock Pane. Check the tab before trying again.",
-            Self::Minimize => "Rex couldn’t confirm Minimize Floating Window. Check the tab before trying again.",
+            Self::Minimize { .. } => {
+                "Rex couldn’t confirm Minimize Floating Window. Check the tab before trying again."
+            }
         }
     }
 }
@@ -55,18 +57,17 @@ pub struct Ready {
     submit: oneshot::Sender<Option<Answer>>,
 }
 
-fn contains(layout: &Value, block: &str) -> bool {
-    layout["block_id"] == block
-        || layout
-            .get("split")
-            .is_some_and(|split| contains(&split["before"], block) || contains(&split["after"], block))
+fn card_panes(layout: &Value) -> Vec<&str> {
+    let mut panes = Vec::new();
+    visit_leaves(layout, &mut |block| panes.push(block));
+    panes.sort_unstable();
+    panes
 }
 
 impl Capture {
     fn matches(&self, view: SessionView<'_>) -> bool {
-        if self.scope.resolve_in(view).is_none()
-            || view.window_of(&self.target.block).and_then(|tab| tab.id()) != Some(self.tab.as_str())
-        {
+        let Some(scope) = self.scope.resolve_in(view) else { return false };
+        if view.window_of(&self.target.block).and_then(|tab| tab.id()) != Some(self.tab.as_str()) {
             return false;
         }
         let Some(tab) = view.window(&self.tab) else { return false };
@@ -74,15 +75,16 @@ impl Capture {
         let has_block = |layer: &Value, kind: &str, block: &str| {
             layer["kind"] == kind
                 && matches!(layer["state"].as_str(), None | Some("normal"))
-                && contains(&layer["layout"], block)
+                && layer_contains(&layer["layout"], block)
                 && layer["blocks"]
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|entry| entry["block_id"] == block))
         };
         layers.iter().any(|layer| layer["layer_id"] == self.layer && has_block(layer, "floating", &self.target.block))
             && match &self.action {
-                // Resolving the layer scope above requires that the pane is still alone.
-                Action::Minimize => matches!(self.scope, Scope::Layer { .. }),
+                // Minimize hides the whole card, not panes that joined it after the click.
+                Action::Minimize { panes } => matches!(scope,
+                    ResolvedScope::Layer { layout, .. } if card_panes(layout) == *panes),
                 Action::Dock { anchor, tiled } => {
                     view.window_of(anchor).and_then(|tab| tab.id()) == Some(self.tab.as_str())
                         && layers.iter().any(|layer| layer["layer_id"] == *tiled && has_block(layer, "tiled", anchor))
@@ -96,7 +98,7 @@ impl Capture {
                 "session_id": self.target.session, "block_id": self.target.block, "anchor_block_id": anchor,
                 "direction": "horizontal", "side": "after", "ratio": 0.5,
             }),
-            Action::Minimize => json!({
+            Action::Minimize { .. } => json!({
                 "session_id": self.target.session, "layer_id": self.layer, "state": "minimized",
             }),
         }
@@ -161,7 +163,13 @@ impl Workspace {
     }
 
     pub(super) fn queue_pane_window_minimize(&mut self, token: Token, target: &SurfaceTarget) {
-        self.queue_presenter_layout(token, target, Action::Minimize);
+        let Some(ResolvedScope::Layer { layout, .. }) =
+            self.presenters.scope(token).and_then(|scope| scope.resolve_in(self.snapshot()))
+        else {
+            return;
+        };
+        let panes = card_panes(layout).into_iter().map(str::to_owned).collect();
+        self.queue_presenter_layout(token, target, Action::Minimize { panes });
     }
 
     fn queue_presenter_layout(&mut self, token: Token, target: &SurfaceTarget, action: Action) {

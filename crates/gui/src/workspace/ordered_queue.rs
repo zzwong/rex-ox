@@ -539,6 +539,8 @@ pub(super) async fn run_ordered(
                     v["revision"].as_u64().ok_or_else(|| anyhow::anyhow!("{method}: resize reply has no revision"))
                 });
                 let notice = match &result {
+                    // The pane window records its own warning, independent of Main's toast throttle.
+                    _ if update.gesture.layer_stage => None,
                     Err(error) if control::is_unanswered(error) => {
                         if update.gesture.is_cancelled() {
                             None
@@ -580,11 +582,17 @@ pub(super) async fn run_ordered(
                 ("block.method".to_owned(), result, false)
             }
             Ordered::Focus { connection, method, payload, sent, completed, ignore_missing, error_notice } => {
-                let Some(answer) =
+                let answer = if let Some(target) = completed.as_ref().and_then(|focus| focus.surface.clone()) {
+                    let worker = worker.clone();
+                    target
+                        .submit(&replies, move |_, _| {
+                            FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
+                        })
+                        .await
+                } else {
                     FocusRoute::submit(route, || worker.request_on_connection(connection, method, payload))
-                else {
-                    continue;
                 };
+                let Some(answer) = answer else { continue };
                 let presenter = completed.as_ref().is_some_and(|focus| focus.read.is_some());
                 let failure_notice = completed.as_ref().and_then(|focus| focus.failure_notice);
                 // A script can change focus any time before it finishes running.
@@ -692,6 +700,8 @@ pub(super) async fn run_ordered(
             }
             Ordered::NewShell { connection, session, method, has_command, create, pick, settled, completed } => {
                 let Some(result) = create.await else { continue };
+                let failure_notice = completed.failure_notice;
+                let origin = completed.surface.clone();
                 let revision = result.as_ref().map(|created| created.revision);
                 if matches!(revision, Ok(None)) && completed.read.is_some() {
                     completed.observe(&worker, &replies, false).await;
@@ -703,11 +713,17 @@ pub(super) async fn run_ordered(
                     let _ = replies.send(Msg::MainTabCreated { control_id, connection, navigation, created });
                 }
                 if let Err(error) = result {
-                    let notice = if session::create::is_create_unconfirmed(&error)
-                        && let Some(thing) = super::CreatedThing::for_method(method)
-                    {
+                    let unconfirmed = session::create::is_create_unconfirmed(&error);
+                    let notice = if let (Some(origin), Some(text)) = (origin, failure_notice) {
+                        if unconfirmed {
+                            reconcile_view(&worker, control_id, connection, session, &replies);
+                        }
+                        Msg::PaneWindowNotice { origin, text, fallback: unconfirmed }
+                    } else if unconfirmed && let Some(thing) = super::CreatedThing::for_method(method) {
                         reconcile_view(&worker, control_id, connection, session, &replies);
                         Msg::CreateUnconfirmed { control_id, text: thing.unconfirmed(&error) }
+                    } else if let Some(notice) = failure_notice {
+                        Msg::Status(notice.into())
                     } else {
                         let error = super::shell_creation_error(method, has_command, error);
                         Msg::Status(super::creation_error_toast(&error))

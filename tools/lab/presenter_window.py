@@ -1662,9 +1662,13 @@ class PaneWindowLab(KeysLab):
         split = KeyFixture(self.lab.dir, "Sibling")
         added = single_block(call("session.new_split", anchor_id=self.panes["F"], direction="horizontal", side="after",
                                   layout=split.layout("Sibling", self.lab.home), focus=False))
-        retired("peer-split")
-        self.bounds.wait_for("pane-cell:" + added)
+        self.pane_bounds.wait_for("pane-cell:" + added)
+        require(self.window_of_presenter() == self.presenter, "peer split replaced the pane window")
+        self.bounds.wait_gone("pane-cell:" + added)
         call("block.close", block_id=added)
+        self.pane_bounds.wait_gone("pane-cell:" + added)
+        self.restore("capsule")
+        emit("peer-split", status="pass")
         self.find_card()
 
         self.expose("menu")
@@ -2672,10 +2676,613 @@ class CommandsLab(MainTabLab):
         emit(case, status="pass", requests=dict(self.requests() - start))
 
 
+def layout_panes(node):
+    if "split" in node:
+        return layout_panes(node["split"]["before"]) + layout_panes(node["split"]["after"])
+    return [node["block_id"]]
+
+
+def has_addressed_split(node, anchor, added, direction):
+    if split := node.get("split"):
+        before, after = split["before"], split["after"]
+        return (split["direction"] == direction and before.get("block_id") == anchor and after.get("block_id") == added
+                or has_addressed_split(before, anchor, added, direction)
+                or has_addressed_split(after, anchor, added, direction))
+    return False
+
+
+class SplitPaneWindowLab(PaneWindowLab):
+    def fixtures(self):
+        if self.args.split_regression == "last-pane-close":
+            return self.last_pane_fixtures()
+        self.inputs = {name: KeyFixture(self.lab.dir, name) for name in "TUAVWXY"}
+        self.expected = dict.fromkeys(self.inputs, b"")
+        self.kitty = False
+        def layout(pane):
+            return self.inputs[pane].layout(pane, self.lab.home)
+        def split(a, b):
+            return {"split": {"direction": "horizontal", "ratio": 0.5, "before": layout(a), "after": layout(b)}}
+        seed = self.peer.call("session.create", label=LABELS[0], initial_windows=[
+            {"window_label": name, "layout": node} for name, node in
+            [("U", split("U", "A")), ("T", layout("T")), ("V", layout("V")), ("W", layout("W")), ("S", split("X", "Y"))]
+        ])
+        self.sid = seed["session_id"]
+        self.sessions = {LABELS[0]: self.sid}
+        self.observe_sessions()
+        self.tabs = {key: tab["window_id"] for key, tab in zip("UTVWS", seed["initial_windows"], strict=True)}
+        self.panes = dict(zip("UATVWXY", (block for tab in seed["initial_windows"] for block in tab["block_ids"]), strict=True))
+        self.blocks = {LABELS[0]: self.panes["U"]}
+        self.call("session.focus_block", block_id=self.panes["U"])
+        if self.args.case != "split-pane-window-ordinary":
+            self.first_layer = self.seed_float()
+
+    def call(self, method, **payload):
+        return self.peer.call(method, session_id=self.sid, **payload)
+
+    def layer_of(self, tab, pane):
+        return next((layer for layer in self.tab(tab)["layers"]
+                     if layer.get("layout") is not None and self.panes[pane] in layout_panes(layer["layout"])), None)
+
+    def native_windows(self):
+        return {row[0] for row in self.windows() if row[1] == self.child.pid}
+
+    def open_surface(self, select):
+        old = self.native_windows()
+        after = time.monotonic_ns()
+        select()
+        new = self.wait(lambda: self.native_windows() - old, "one additional desktop window")
+        (wid,) = new
+        self.native(wid)
+        # Older windows can repaint during the open. Only a new paint ID names the new window.
+        frames = lambda: read_frames(self.trace.read_text())
+        seen = {win for ts, role, win, _ in frames() if ts < after and role == "presenter"}
+        surface = self.wait(lambda: {win for ts, role, win, _ in frames() if ts >= after and role == "presenter"} - seen,
+                            "new presenter paint ID")
+        (surface,) = surface
+        return wid, BoundsFile(self.bounds.path, window=surface)
+
+    def open_card(self, layer, pane):
+        before = self.view()
+        self.focus(self.workspace)
+        self.at(self.workspace, self.bounds.wait_for("pane-cell:" + self.panes[pane]), 3)
+        self.bounds.wait_for("show-pane-window")
+        if pane in "AX":
+            self.capture("show-pane-window-" + pane)
+        wid, bounds = self.open_surface(lambda: self.click(self.workspace, "show-pane-window"))
+        self.bounds.wait_for("lent-float:" + layer)
+        self.bounds.wait_gone("float-card:" + layer)
+        after = self.view()
+        require((after.panes, after.active, after.focus) == (before.panes, before.active, before.focus),
+                "opening a window changed the peer's layout or focus")
+        require(self.attached(self.sid) == {self.identity}, "opening added a direct GUI attachment")
+        return wid, bounds
+
+    def pick_tab(self, tab, shown_pane):
+        self.focus(self.workspace)
+        self.click(self.workspace, "pill:" + self.tabs[tab])
+        self.bounds.wait_for("pane-cell:" + self.panes[shown_pane])
+
+    def click_pane(self, wid, bounds, pane):
+        self.focus(wid)
+        self.named_click(wid, bounds, "pane-cell:" + self.panes[pane])
+
+    def drag_divider(self, wid, bounds, pane, dx):
+        self.focus(wid)
+        rect = bounds.wait_for("pane-divider:" + self.panes[pane])
+        x, y, _, _ = self.rect(wid)
+        sx, sy = rect.center
+        self.display.run([f"move:{x + sx},{y + sy}", "sleep:.15", "press:1",
+                          f"move:{x + sx + dx},{y + sy}", "sleep:.65", "release:1"])
+        divider = "pane-divider:" + self.panes[pane]
+        bounds.wait("divider moved", lambda b: divider in b and abs(b[divider].center[0] - sx) > 20)
+
+    def run_ordinary(self):
+        self.start_main()
+        self.click_pane(self.workspace, self.bounds, "A")
+        self.display.run(["text:ordinary-a"])
+        self.delivery("ordinary-a", A=b"ordinary-a")
+        self.drag_divider(self.workspace, self.bounds, "U", 64)
+        self.click_pane(self.workspace, self.bounds, "U")
+        self.display.run(["text:ordinary-u"])
+        self.delivery("ordinary-u", U=b"ordinary-u")
+        require(self.native_windows() == {self.workspace}, "ordinary input opened a second window")
+        emit("ordinary-layout", ratio=self.layer_of("U", "U")["layout"]["split"]["ratio"], status="pass")
+
+    def start_main(self):
+        self.workspace_start(LABELS[0])
+        # Leave room for all five tab pills beside the X11 title buttons and shadows.
+        if not self.wayland and self.args.case == "split-pane-window" and not self.args.split_regression:
+            self.move_resize(self.workspace, 0, 120, 830, 630)
+        else:
+            self.move_resize(self.workspace, 22, 120, 750, 590)
+        self.workspace_ready(LABELS[0])
+
+    def seed_float(self):
+        self.call("session.float_block", block_id=self.panes["A"], bounds=[0.08, 0.08, 0.85, 0.75])
+        layer = self.layer_of("U", "A")["layer_id"]
+        for name, anchor, direction in [("B", "A", "horizontal"), ("C", "B", "vertical")]:
+            self.inputs[name] = KeyFixture(self.lab.dir, name)
+            self.expected[name] = b""
+            self.panes[name] = single_block(self.call("session.new_split", anchor_id=self.panes[anchor],
+                direction=direction, side="after", focus=False, layout=self.inputs[name].layout(name, self.lab.home)))
+        return layer
+
+    def split_float_tab(self):
+        self.pick_tab("V", "V")
+        self.pick_tab("S", "X")
+        self.palette_row("Float Tab")
+        self.bounds.wait_for("pane-cell:" + self.panes["Y"])
+        layer = self.wait(lambda: self.layer_of("V", "X"), "Float Tab built a floating layer")
+        require(layer["kind"] == "floating" and layout_panes(layer["layout"]) == [self.panes[p] for p in "XY"],
+                "Float Tab did not preserve the original split")
+        return layer["layer_id"]
+
+    def race_focus(self, wid, bounds, pane, other, *, tab="U", windows=None):
+        from resume_audit import block_tag
+
+        def check_windows():
+            if windows is not None:
+                require(self.native_windows() == windows, "focus race did not keep all four windows open")
+                self.bounds.wait_for("pane-cell:" + self.panes["U"])
+                self.bounds.wait_gone("pane-cell:" + self.panes["V"])
+
+        check_windows()
+        self.call("session.focus_block", block_id=self.panes[other])
+        time.sleep(.25)
+        tail = self.hold_reply("session.focus_block", 3000)
+        self.click_pane(wid, bounds, pane)
+        self.wait(lambda: "holding the reply to session.focus_block" in tail(), "focus reply held")
+        require(self.view().focus[self.tabs[tab]] == self.panes[pane], "click did not choose its pane on Rex")
+        self.call("session.focus_block", block_id=self.panes[other])
+        require(self.view().focus[self.tabs[tab]] == self.panes[other], "peer did not move focus during the hold")
+        prefix = "four-windows-" if windows is not None else ""
+        self.display.run(["q"])
+        self.delivery(prefix + "held-focus-" + pane)
+        require("released the held reply" not in tail(), "reply arrived before checking held input")
+        self.wait(lambda: "released the held reply" in tail(), "held focus reply released")
+        publish(self.lab.dir / "relay.json", {"hold": None})
+        self.click_pane(wid, bounds, pane)
+        self.wait(lambda: self.view().focus[self.tabs[tab]] == self.panes[pane], "Rex chose the clicked pane again")
+        self.display.run(["sleep:.3", pane.lower()])
+        self.delivery(prefix + "confirmed-focus-" + pane, **{pane: pane.lower().encode()})
+        self.call("session.focus_block", block_id=self.panes[other])
+        self.display.run(["sleep:.3", "1"])
+        self.delivery(prefix + "peer-cannot-retarget-" + pane, **{pane: b"1"})
+        requests = re.findall(r"control up request session\.focus_block block=(\S+)$", tail(), re.M)
+        require(requests == [block_tag(self.panes[pane])] * 2, "focus requests did not name only the clicked pane")
+        check_windows()
+
+    def click_header(self, wid, bounds, pane, button):
+        grid = bounds.wait_for("pane-grid:" + pane)
+        x, y, _, _ = self.rect(wid)
+        self.display.run([f"move:{x + grid.x + 16},{y + grid.y - 10}", "sleep:.2"])
+        self.named_click(wid, bounds, f"pane-{button}:" + pane)
+
+    def split_controls(self, wid, bounds, layer):
+        from resume_audit import block_tag
+
+        anchor = self.panes["A"]
+        for button, axis in (("split-right", "horizontal"), ("split-down", "vertical")):
+            previous = set(layout_panes(self.layer_of("U", "A")["layout"]))
+            start = len(self.audit.read_text())
+            self.focus(wid)
+            self.click_header(wid, bounds, anchor, button)
+            added = self.wait(lambda: set(layout_panes(self.layer_of("U", "A")["layout"])) - previous,
+                              "header split added a pane inside the same layer")
+            (new,) = added
+            bounds.wait_for("pane-cell:" + new)
+            layout = self.layer_of("U", "A")["layout"]
+            require(has_addressed_split(layout, anchor, new, axis), f"Rex did not split the clicked pane on {axis}")
+            requests = re.findall(r"control up request session\.new_split anchor=(\S+) axis=(\S+)$",
+                                  self.audit.read_text()[start:], re.M)
+            require(requests == [(block_tag(anchor), axis)], "header split sent a different anchor or axis")
+            self.capture(button)
+            self.click_header(wid, bounds, new, "close")
+            self.wait(lambda: set(layout_panes(self.layer_of("U", "A")["layout"])) == previous,
+                      "header close removed only the new pane")
+            bounds.wait_gone("pane-cell:" + new)
+        self.capture("close-split-pane")
+        require(self.layer_of("U", "A")["layer_id"] == layer, "header controls changed the floating layer ID")
+        emit("split-and-close-headers", status="pass", splits=2, closes=2)
+
+    def independent_find(self, windows):
+        match = "pane-window-find-match"
+        for wid, bounds, pane, text in windows:
+            self.focus(wid)
+            self.at(wid, bounds.wait_for("pane-cell:" + self.panes[pane]), 3)
+            self.named_click(wid, bounds, "pane-window-menu:2")
+            self.display.run(["sleep:.3", "text:" + text])
+            bounds.wait_for(match)
+        self.capture("independent-find")
+        for wid, bounds, _, _ in windows:
+            require(match in bounds.read(), "another window replaced this Find bar")
+            self.focus(wid)
+            self.display.run(["Escape"])
+            bounds.wait_gone(match)
+        self.delivery("find-keeps-pty-bytes")
+
+    def stage_sample(self, label, blank=False):
+        if self.args.split_regression == "last-pane-close":
+            self.bounds.wait_for("pane-cell:" + self.blocks[label])
+            return self.paint(label)
+        return super().stage_sample(label, blank)
+
+    def last_pane_fixtures(self):
+        self.inputs = {pane: KeyFixture(self.lab.dir, pane) for pane in "TS"}
+        self.kitty = False
+        layout = lambda pane: self.inputs[pane].layout(pane, self.lab.home)
+        tiled = KeyFixture(self.lab.dir, "A").layout("A", self.lab.home)
+        split = {"split": {"direction": "horizontal", "ratio": .5, "before": tiled, "after": layout("T")}}
+        target = self.peer.call("session.create", label=LABELS[0], initial_windows=[{"layout": split}])
+        standby = self.peer.call("session.create", label=LABELS[1], initial_windows=[{"layout": layout("S")}])
+        self.sid = target["session_id"]
+        self.sessions = dict(zip(LABELS, (self.sid, standby["session_id"]), strict=True))
+        tab, = target["initial_windows"]
+        anchor, pane = tab["block_ids"]
+        self.tabs = {"T": tab["window_id"]}
+        self.panes = {"T": pane}
+        self.blocks = dict(zip(LABELS, (pane, single_block(standby["initial_windows"][0])), strict=True))
+        self.observe_sessions()
+        self.call("session.float_block", block_id=pane, bounds=[.1, .1, .8, .8])
+        self.call("block.close", block_id=anchor)
+        self.call("session.focus_block", block_id=pane)
+        layer = self.layer_of("T", "T")
+        require(layer["kind"] == "floating" and self.view().panes == {self.tabs["T"]: {pane}},
+                "fixture must have one tab with only the floating pane")
+        self.first_layer = layer["layer_id"]
+
+    def last_pane_close(self):
+        self.start_main()
+        wid, bounds = self.workspace, self.bounds
+        if self.enabled:
+            wid, bounds = self.open_card(self.first_layer, "T")
+            self.move_resize(wid, 790, 30, 610, 300)
+        self.click_pane(wid, bounds, "T")
+        start = len(self.audit.read_text())
+        self.display.run(["ctrl+shift+w"])
+        close_methods = ("session.destroy", "block.close", "session.close_window")
+
+        def close_requests():
+            tail = self.audit.read_text()[start:]
+            return {method: tail.count(f"control up request {method} session=") for method in close_methods}
+
+        self.wait(lambda: any(close_requests().values()), "Close Pane request")
+        expected = {"session.destroy": 1, "block.close": 0, "session.close_window": 0}
+        require(close_requests() == expected, f"Close Pane chose the wrong RPC: {close_requests()}")
+        sessions = lambda: {s["session_id"] for s in self.peer.call("session.list")["sessions"]}
+        self.wait(lambda: sessions() == {self.sessions[LABELS[1]]}, "only the standby session remains")
+        self.wait(lambda: self.native_windows() == {self.workspace}, "only Main remains")
+        self.bounds.wait_for("pane-cell:" + self.blocks[LABELS[1]])
+        require(close_requests() == expected, "Close Pane sent another mutation")
+        emit("last-pane-close", status="pass", presenter=self.enabled, requests=expected, remaining_sessions=1)
+
+    def two_resize_notices(self, wid, bounds):
+        layout = lambda pane: KeyFixture(self.lab.dir, pane).layout(pane, self.lab.home)
+        second = self.call("session.new_layer", window_id=self.tabs["U"], bounds=[.12, .14, .76, .7], focus=False,
+                           layout={"split": {"direction": "horizontal", "ratio": .5,
+                                             "before": layout("D"), "after": layout("E")}})
+        self.panes["D"] = second["block_ids"][0]
+        other, other_bounds = self.open_card(self.layer_of("U", "D")["layer_id"], "D")
+        self.move_resize(other, 790, 375, 610, 300)
+        notice = "pane-window-notice"
+        for window, stage, pane in ((wid, bounds, "A"), (other, other_bounds, "D")):
+            tail = self.hold_reply("session.resize_pane", 17000)
+            self.drag_divider(window, stage, pane, 65)
+            self.wait(lambda: "holding the reply to session.resize_pane" in tail(), "resize reply held")
+            stage.wait(f"resize warning for pane {pane}", lambda controls: notice in controls, timeout=WAIT)
+            require("toast" not in self.bounds.read(), "pane resize showed a toast in Main")
+            if window == wid:
+                require(notice not in other_bounds.read(), "pane resize warned in a window that did not resize")
+            self.wait(lambda: "released the held reply" in tail(), "resize reply released after the deadline")
+            require(tail().count("control up request session.resize_pane") == 1, "unanswered resize was sent again")
+            publish(self.lab.dir / "relay.json", {"hold": None})
+            self.wait(lambda: "'hold': None" in tail(), "resize hold cleared")
+        require(all(notice in stage.read() for stage in (bounds, other_bounds)), "both pane windows must retain their warning")
+        emit("two-resize-notices", status="pass", warned_windows=2, main_toasts=0, resize_requests=2)
+
+    def run_regression(self):
+        case = self.args.split_regression
+        if case == "last-pane-close":
+            return self.last_pane_close()
+        self.start_main()
+        layer = self.first_layer
+        wid, bounds = self.open_card(layer, "A")
+        self.move_resize(wid, 790, 30, 610, 300)
+        if case == "two-resize-notices":
+            return self.two_resize_notices(wid, bounds)
+        if case == "opening-swap":
+            self.focus(wid)
+            self.display.run(["a"])
+            self.delivery("before-opening-pane-swap", A=b"a")
+            self.call("session.swap_blocks", block_id=self.panes["A"], other_block_id=self.panes["U"])
+            bounds.wait_for("pane-cell:" + self.panes["U"])
+            bounds.wait_gone("pane-cell:" + self.panes["A"])
+            self.bounds.wait_for("pane-cell:" + self.panes["A"])
+            self.display.run(["z"])
+            self.delivery("no-input-after-opening-pane-swap")
+            self.call("session.swap_blocks", block_id=self.panes["A"], other_block_id=self.panes["U"])
+            bounds.wait_for("pane-cell:" + self.panes["A"])
+            self.display.run(["z"])
+            self.delivery("returning-opening-pane-still-needs-a-click")
+            self.click_pane(wid, bounds, "B")
+            self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["B"], "explicit pane choice")
+            self.display.run(["sleep:.3", "b"])
+            self.delivery("explicit-choice-restores-input", B=b"b")
+            return
+        if case == "confirmed-resume":
+            self.click_pane(wid, bounds, "B")
+            self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["B"], "confirmed choice of B")
+            self.display.run(["sleep:.3", "b"])
+            self.delivery("confirmed-before-resume", B=b"b")
+            after = time.monotonic_ns()
+            self.lab.reap("relay")
+            surface = self.wait(lambda: self.read_presenter(after, "reconnecting"), "pane window suspended")
+            self.call("session.focus_block", block_id=self.panes["C"])
+            after = time.monotonic_ns()
+            self.relay_up()
+            resumed = self.wait(lambda: self.read_presenter(after, "ready"), "pane window resumed")
+            require(resumed == surface and wid in self.native_windows() and self.attached(self.sid) == {self.identity},
+                    "did not resume the same window and client")
+            self.focus(wid)
+            self.display.run(["z"])
+            self.delivery("confirmed-after-resume-without-a-click", B=b"z")
+            return
+        if case in {"split-notice", "resize-notice"}:
+            self.focus(wid)
+            method = "session.new_split" if case == "split-notice" else "session.resize_pane"
+            tail = self.hold_reply(method, 17000)
+            if case == "split-notice":
+                self.click_header(wid, bounds, self.panes["A"], "split-right")
+            else:
+                self.drag_divider(wid, bounds, "A", 65)
+            self.wait(lambda: f"holding the reply to {method}" in tail(), "mutation reply held")
+            self.wait(lambda: "released the held reply" in tail(), "mutation reply released after the deadline")
+            bounds.wait_for("pane-window-notice")
+            require("toast" not in self.bounds.read(), "notice appeared in Main instead")
+            emit(case, status="pass")
+            return
+        if case in {"moved-focus", "moved-close"}:
+            self.pick_tab("W", "W")
+            tabwid, tabbounds = self.open_surface(lambda: self.display.run([OPEN]))
+            self.move_resize(tabwid, 790, 610, 610, 210)
+            self.pick_tab("U", "U")
+        self.call("session.focus_block", block_id=self.panes["A"])
+        tail = self.hold_reply("session.focus_block", 4500)
+        self.click_pane(wid, bounds, "C")
+        self.wait(lambda: "holding the reply to session.focus_block" in tail(), "ordered worker is waiting")
+        if case == "retired-divider":
+            ratio = lambda: self.layer_of("U", "A")["layout"]["split"]["ratio"]
+            before = ratio()
+            self.drag_divider(wid, bounds, "A", 65)
+            require(ratio() == before, "resize left the queue before retirement")
+            self.call("session.set_layer_state", layer_id=layer, state="minimized")
+            self.wait(lambda: wid not in self.native_windows(), "minimized window closed")
+            self.call("session.set_layer_state", layer_id=layer, state="normal")
+            self.bounds.wait_for("pane-cell:" + self.panes["A"])
+            require(ratio() == before and "released the held reply" not in tail(), "focus not held through restore")
+            self.wait(lambda: "released the held reply" in tail(), "focus reply released")
+            self.delivery("divider-restore-keeps-bytes")
+            require(ratio() == before, f"retired divider resized the restored card: {before} -> {ratio()}")
+            require("control up request session.resize_pane" not in tail(), "a retired resize reached Rex")
+        else:
+            if case == "moved-focus":
+                self.click_pane(wid, bounds, "B")
+            else:
+                self.click_header(wid, bounds, self.panes["B"], "close")
+            self.call("session.move_block", block_id=self.panes["B"], anchor_block_id=self.panes["W"],
+                      direction="horizontal", side="after", ratio=.5)
+            bounds.wait_gone("pane-cell:" + self.panes["B"])
+            tabbounds.wait_for("pane-cell:" + self.panes["B"])
+            self.call("session.focus_block", block_id=self.panes["W"])
+            require("released the held reply" not in tail(), "focus not held through move")
+            self.wait(lambda: "released the held reply" in tail(), "focus reply released")
+            self.focus(tabwid)
+            self.display.run(["sleep:.5", "z"])
+            require(self.panes["B"] in self.view().panes[self.tabs["W"]], "stale close removed B from the tab window")
+            self.delivery("moved-pane-does-not-steal-input", W=b"z")
+            require(tail().count("control up request session.focus_block") == 1, "a moved pane's click reached Rex")
+            require("control up request block.close" not in tail(), "a moved pane's close reached Rex")
+        emit(case, status="pass")
+
+    def hold_reply(self, method, ms):
+        start = len(self.audit.read_text())
+        hold = {"method": method, "nth": 1, "ms": ms}
+        publish(self.lab.dir / "relay.json", {"hold": hold})
+        tail = lambda: self.audit.read_text()[start:]
+        self.wait(lambda: str(hold) in tail(), "reply delay armed")
+        return tail
+
+    def run_split(self):
+        from presenter_sizing import exact_requests, resize_requests
+        from resume_audit import block_tag
+
+        self.start_main()
+        layer = self.first_layer
+        self.bounds.wait_for("pane-cell:" + self.panes["C"])
+        self.wait(lambda: all(self.view().owners[self.panes[p]] == self.identity for p in "ABC"),
+                  "GUI owns the three PTYs before resize")
+        if self.args.case == "split-pane-window-before":
+            self.at(self.workspace, self.bounds.wait_for("pane-cell:" + self.panes["A"]), 3)
+            self.bounds.wait_for("show-pane-window")
+            self.capture("split-float-menu-before")
+            self.click(self.workspace, "show-pane-window")
+            require(self.native_windows() == {self.workspace}, "the baseline already opens a split float")
+            self.display.run(["Escape"])
+            self.split_float_tab()
+            self.capture("float-tab-before")
+            emit("split-float-not-offered", status="pass")
+            for pane in "BC":
+                self.call("block.close", block_id=self.panes[pane])
+            self.pick_tab("U", "U")
+            self.bounds.wait_for("pane-cell:" + self.panes["A"])
+            wid, bounds = self.open_card(layer, "A")
+            self.move_resize(wid, 790, 30, 610, 300)
+            self.focus(wid)
+            grid = bounds.wait_for("pane-grid:" + self.panes["A"])
+            x, y, _, _ = self.rect(wid)
+            self.display.run([f"move:{x + grid.x + 16},{y + grid.y - 10}"])
+            self.capture("single-pane-header-before")
+            reply = self.call("session.new_layer", window_id=self.tabs["U"], bounds=[.24, .12, .54, .44],
+                              layout=KeyFixture(self.lab.dir, "N").layout("N", self.lab.home), focus=False)
+            self.panes["N"] = single_block(reply)
+            self.focus(self.workspace)
+            self.at(self.workspace, self.bounds.wait_for("pane-cell:" + self.panes["N"]), 3)
+            self.bounds.wait_for("show-pane-window")
+            self.capture("second-pane-window-before")
+            self.click(self.workspace, "show-pane-window")
+            require(self.native_windows() == {self.workspace, wid}, "the baseline already opened a second pane window")
+            emit("second-pane-window-not-offered", status="pass")
+            return
+        wid, bounds = self.open_card(layer, "A")
+        self.move_resize(wid, 790, 30, 610, 300)
+        for pane in "ABC":
+            bounds.wait_for("pane-cell:" + self.panes[pane])
+            self.bounds.wait_gone("pane-cell:" + self.panes[pane])
+        self.capture("split-float-window")
+        for pane, other in zip("ABC", "BCA", strict=True):
+            self.race_focus(wid, bounds, pane, other)
+        self.bounds.wait_for("pane-cell:" + self.panes["U"])
+        self.palette_row("Show Pane in Its Own Window")
+        require(self.native_windows() == {self.workspace, wid}, "an already open layer got a second window")
+        self.wait(lambda: self.focused() == wid, "the existing pane window rose")
+        emit("duplicate-keeps-window", status="pass")
+        if self.args.clip and not self.wayland:
+            record, clip = self.start_clip(seconds=6)
+        else:
+            record = None
+        time.sleep(.6)
+        tags = {block_tag(block): pane for pane, block in self.panes.items()}
+        requests = lambda: resize_requests(self.audit.read_text(), tags)
+        seq = len(requests())
+        grids = {p: s.grid for p, s in self.sample().items()}
+        self.drag_divider(wid, bounds, "A", 65)
+        self.wait(lambda: self.layer_of("U", "A")["layout"]["split"]["ratio"] > .55, "peer sees the new split ratio")
+        def settled():
+            got = {p: s.grid for p, s in self.sample().items()}
+            return got if all(got[p] != grids[p] for p in "ABC") else None
+        changed = self.wait(settled, "all three PTYs resized")
+        require({p for p in grids if grids[p] != changed[p]} == set("ABC"), "divider moved another window's PTY")
+        time.sleep(.6)
+        require(exact_requests(requests()[seq:], {p: changed[p] for p in "ABC"}), "one settled request per pane")
+        self.delivery("settled-divider")
+        emit("divider-requests", status="pass", before={p: grids[p] for p in "ABC"},
+             after={p: changed[p] for p in "ABC"}, count=len(requests()[seq:]))
+        self.capture("divider-after")
+        if record:
+            require(record.wait(timeout=WAIT) == 0, "divider recording failed")
+            self.lab.forget("record", record.pid)
+            shutil.copyfile(clip, self.args.out / "divider-drag.mp4")
+        self.split_controls(wid, bounds, layer)
+        second = self.split_float_tab()
+        self.capture("float-tab-after")
+        wid2, bounds2 = self.open_card(second, "X")
+        self.move_resize(wid2, 790, 340, 610, 250)
+        self.pick_tab("W", "W")
+        tabwid, tabbounds = self.open_surface(lambda: self.palette_row("Show Tab in Its Own Window"))
+        self.move_resize(tabwid, 790, 610, 610, 210)
+        self.pick_tab("U", "U")
+        four = {self.workspace, wid, wid2, tabwid}
+        self.race_focus(wid, bounds, "A", "B", windows=four)
+        self.race_focus(wid2, bounds2, "Y", "X", tab="V", windows=four)
+        tabbounds.wait_for("pane-cell:" + self.panes["W"])
+        self.click_pane(self.workspace, self.bounds, "U")
+        self.wait(lambda: self.view().focus[self.tabs["U"]] == self.panes["U"], "Main deliberately chose U")
+        self.call("session.focus_block", block_id=self.panes["V"])
+        for win, pane in ((tabwid, "W"), (self.workspace, "U")):
+            self.focus(win)
+            self.display.run([pane.lower()])
+            self.delivery("four-windows-" + pane, **{pane: pane.lower().encode()})
+            require(self.view().active == self.tabs["V"], "activating a window changed server focus")
+            self.bounds.wait_for("pane-cell:" + self.panes["U"])
+        self.independent_find([(wid, bounds, "A", "Lab input"), (wid2, bounds2, "Y", "fixture")])
+        self.focus(self.workspace)
+        self.display.run(["ctrl+shift+p"])
+        self.bounds.wait_for("palette")
+        self.display.run(["text:Restore to This Window"])
+        self.bounds.wait_for("palette-row-1")
+        self.capture("two-pane-windows-and-restore-entries")
+        self.display.run(["Escape", "sleep:.25", "Escape"])
+        self.bounds.wait_gone("palette")
+        self.delivery("palette-keeps-pty-bytes")
+        self.bounds.wait_for("lent-float:" + layer)
+        self.capture("first-capsule")
+        self.pick_tab("V", "V")
+        self.bounds.wait_for("lent-float:" + second)
+        self.capture("second-capsule")
+        self.pick_tab("U", "U")
+        self.call("session.swap_blocks", block_id=self.panes["A"], other_block_id=self.panes["U"])
+        bounds.wait_for("pane-cell:" + self.panes["U"])
+        bounds.wait_gone("pane-cell:" + self.panes["A"])
+        self.bounds.wait_for("pane-cell:" + self.panes["A"])
+        self.capture("peer-swap")
+        self.call("session.set_layer_state", layer_id=layer, state="minimized")
+        self.wait(lambda: wid not in self.native_windows(), "minimized layer lost its window")
+        self.bounds.wait_for("minimized-float:" + layer)
+        require(wid2 in self.native_windows(), "minimizing one layer retired both windows")
+        self.capture("peer-minimize")
+        for pane in "XY":
+            self.call("block.close", block_id=self.panes[pane])
+            self.wait(lambda: self.layer_of("V", pane) is None, "peer closed the pane")
+        self.wait(lambda: wid2 not in self.native_windows(), "last pane closed its window")
+        require(tabwid in self.native_windows(), "closing a layer retired the tab window")
+        self.capture("peer-close-layer")
+        emit("independent-layer-lifetime", status="pass")
+        self.restore_capsules(layer, tabwid)
+
+    def restore_capsules(self, layer, tabwid):
+        self.call("session.set_layer_state", layer_id=layer, state="normal")
+        self.bounds.wait_for("pane-cell:" + self.panes["U"])
+        wid, _ = self.open_card(layer, "U")
+        self.move_resize(wid, 790, 30, 610, 300)
+        layout = KeyFixture(self.lab.dir, "N").layout("N", self.lab.home)
+        reply = self.call("session.new_layer", window_id=self.tabs["U"], layout=layout,
+                          bounds=[.24, .12, .54, .44], focus=False)
+        self.panes["N"] = single_block(reply)
+        second = self.layer_of("U", "N")["layer_id"]
+        wid2, _ = self.open_card(second, "N")
+        self.move_resize(wid2, 790, 340, 610, 250)
+        self.focus(self.workspace)
+        self.capture("two-pane-windows-two-capsules")
+        for loan, win, other in [(layer, wid, wid2), (second, wid2, tabwid)]:
+            self.click(self.workspace, "lent-float:" + loan)
+            self.wait(lambda: win not in self.native_windows(), "the named capsule restored its layer")
+            require(other in self.native_windows(), "a capsule closed another window")
+            self.bounds.wait_gone("lent-float:" + loan)
+        self.capture("both-capsules-restored")
+        emit("capsules-restore-independently", status="pass", restored=2)
+        # Reopen both and close Main with all three children visible.
+        self.open_card(layer, "U")
+        self.open_card(second, "N")
+        self.focus(self.workspace)
+        self.click(self.workspace, "close")
+        self.exited()
+        emit("main-close-retires-all", status="pass", children=3)
+
+
+class PaneChromeLab(GuiLab):
+    def __init__(self, name, buttons_left):
+        super().__init__(name)
+        self.buttons_left = buttons_left
+
+    def spawn(self, role, argv, env, **kwargs):
+        if role == "gnome-shell":
+            # Own the Settings portal before Shell can activate the desktop portal.
+            layout = self.dir / "button-layout"
+            layout.write_text("minimize,maximize,close:" if self.buttons_left else ":minimize,maximize,close")
+            portal = super().spawn("portal", [sys.executable, "-I", "-B",
+                                   str(Path(__file__).with_name("titlebar_portal.py")), str(layout)], env)
+            ready = self.dir / "logs/portal.log"
+            self.wait(lambda: ready.exists() and "READY\n" in ready.read_text(), WAIT, "private Settings portal", portal)
+        return super().spawn(role, argv, env, **kwargs)
+
+
 def trial(args, enabled):
-    lab = GuiLab(args.name + ("p" if enabled else "b"))
+    name = args.name + ("p" if enabled else "b")
+    pane_chrome = args.backend == "gnome" and args.case in {"pane-window", "pane-window-lifetime"}
+    lab = PaneChromeLab(name, args.buttons_left) if pane_chrome else GuiLab(name)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lab.interrupt)
+    split_window = args.case.startswith("split-pane-window")
     config = 'rex.bind("F6", "pane.send_key", { key = "j" })\n' if args.case == "pointer-repeat" else None
     with fresh_lab(lab, args.rex, restore=True, config=config), ExitStack() as stack:
         if args.backend == "gnome":
@@ -2690,6 +3297,9 @@ def trial(args, enabled):
             settings.update(blink_speed="off", toolbar_layout="above")
         if pointer:
             settings.update(copy_on_select=True, smooth_scrolling=False, link_handling="ctrl_click")
+        if split_window:
+            settings.update(toolbar_layout="above", blink_speed="off", smooth_terminal_resizing=False,
+                            startup_command="/bin/sh -c 'printf New-pane; sleep 90'")
         if args.case == "commands":
             shortcuts = {"pane.rename": ["Ctrl+Shift+F6"]}
             binding = {"moved-split": ("pane.split_right", "Ctrl+Shift+F4"),
@@ -2728,7 +3338,10 @@ def trial(args, enabled):
         if public:
             from presenter_public import PublicTabLab
             driver[args.case] = PublicTabLab
-        app = (PointerLab if pointer else driver.get(args.case, KeysLab))(lab, args, enabled, stack)
+        cls = SplitPaneWindowLab if split_window else PointerLab if pointer else driver.get(args.case, KeysLab)
+        app = cls(lab, args, enabled, stack)
+        if split_window:
+            app.env["REX_LAB_PRESENTER"] = str(int(args.case == "split-pane-window"))
         if public and enabled:
             app.second_host = second_host
         if args.case == "pointer-animation" and app.wayland:
@@ -2740,15 +3353,12 @@ def trial(args, enabled):
                 bus = lab.spawn("dbus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
                                         f"--address=unix:path={lab.run}/bus"], lab.env(), stdout=output)
             app.env["DBUS_SESSION_BUS_ADDRESS"] = lab.wait(lambda: bus_log.read_text().strip(), WAIT, "private bus", bus)
-            if not keys or public or args.case in {"pane-window", "pane-window-lifetime"}:
+            native_chrome = args.case == "split-pane-window" and not args.split_regression
+            if not keys or public or native_chrome or args.case in {"pane-window", "pane-window-lifetime"}:
                 wm = lab.spawn("wm", [args.wm], app.env)
                 lab.wait(lambda: "_GTK_FRAME_EXTENTS" in app.xprop("-root", "_NET_SUPPORTED"), WAIT,
                          "X11 window manager advertising client-side decorations", wm)
         app.display = stack.enter_context(kit.backend(lab, gnome_timeout=8))
-        if app.wayland and args.case in {"pane-window", "pane-window-lifetime"}:
-            layout = "minimize,maximize,close:" if args.buttons_left else ":minimize,maximize,close"
-            subprocess.run(["gsettings", "set", "org.gnome.desktop.wm.preferences", "button-layout", layout],
-                           env=app.env, check=True, timeout=5)
         if not app.wayland:
             stack.callback(app.display.release_held)
         app.server_peer()
@@ -2758,6 +3368,10 @@ def trial(args, enabled):
         app.relay_up()
         if public:
             return app.run_public()
+        if split_window:
+            if args.split_regression:
+                return app.run_regression()
+            return app.run_ordinary() if args.case == "split-pane-window-ordinary" else app.run_split()
         if args.case == "pane-window":
             return app.run_public()
         if args.case == "pane-window-lifetime":
@@ -2798,21 +3412,29 @@ def main():
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
                                            "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
                                            "pointer-release", "pointer-repeat", "commands", "public", "public-before",
-                                           "pane-window", "pane-window-lifetime"),
+                                           "pane-window", "pane-window-lifetime", "split-pane-window", "split-pane-window-before",
+                                           "split-pane-window-ordinary"),
                         default="lifetime")
     command_modes = parser.add_mutually_exclusive_group()
     command_modes.add_argument("--commands-before", action="store_true", help="reproduce missing presenter commands")
     command_modes.add_argument("--no-presenter", action="store_true", help="run the commands in one ordinary window")
     command_modes.add_argument("--command-regression", choices=("moved-split", "bulk-single-close", "single-tab-f7"),
                                help="check one presenter command regression")
+    parser.add_argument("--split-regression", choices=("opening-swap", "moved-focus", "moved-close",
+                        "retired-divider", "confirmed-resume", "split-notice", "resize-notice", "last-pane-close",
+                        "two-resize-notices"), help="run one split pane-window regression")
     parser.add_argument("--wm", default="xfwm4", help="X11 window manager with CSD support for private Xvfb")
     parser.add_argument("--buttons-left", action="store_true", help="check pane title controls with buttons on the left; "
                         "on X11, also supply a window manager fixture with that layout")
     parser.add_argument("--chrome", choices=("above", "below", "left"), help="check presented tab controls in this layout")
     parser.add_argument("--out", type=lambda p: Path(p).resolve(), required=True, help="fresh evidence directory")
     args = parser.parse_args()
-    if (args.commands_before or args.no_presenter or args.command_regression) and args.case != "commands":
+    if (args.commands_before or args.command_regression) and args.case != "commands":
         parser.error("command modes require --case commands")
+    if args.split_regression and args.case != "split-pane-window":
+        parser.error("--split-regression requires --case split-pane-window")
+    if args.no_presenter and args.case != "commands" and args.split_regression != "last-pane-close":
+        parser.error("--no-presenter requires --case commands or --split-regression last-pane-close")
     if args.chrome and args.case not in {"lifetime", "public", "public-before"}:
         parser.error("--chrome requires a lifetime or public action case")
     if args.case in {"public", "public-before"} and not args.chrome:

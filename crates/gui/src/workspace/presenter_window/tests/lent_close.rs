@@ -34,10 +34,15 @@ fn held_close(name: &str, lost_reply: bool) {
         let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
         let attachments = crate::attachments::Attachments::new(ctl.clone(), ctl.connection(), "fixture".into());
         let worker = rt.spawn(ordered_queue::run_ordered(rx, ctl.clone(), attachments, tx, 1));
-        let held = rt.block_on(async {
+        let submit = rt.block_on(async {
             let attach = next_routing_request(&mut peer).await;
             assert_eq!(attach["method"], "session.attach");
             answer_request(&mut peer, &attach, json!({"view":commands_view(true)})).await;
+            tokio::time::timeout(Duration::from_secs(2), replies.recv()).await.unwrap().unwrap()
+        });
+        assert!(matches!(submit, Msg::SubmitSurface(_)));
+        owner.update(cx, |ws, _, cx| ws.on_msg(submit, cx)).unwrap();
+        let held = rt.block_on(async {
             let close = next_routing_request(&mut peer).await;
             assert_eq!(close["method"], "block.close");
             assert_eq!(close["payload"], json!({"session_id":"fixture", "block_id":TARGET, "undoable":true}));

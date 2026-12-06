@@ -67,7 +67,7 @@ fn install_image(ws: &mut Workspace) {
 }
 
 fn layer_scope() -> Scope {
-    Scope::Layer { tab: "main".into(), layer: "lent".into(), block: "far".into() }
+    Scope::Layer { tab: "main".into(), layer: "lent".into() }
 }
 
 #[test]
@@ -195,7 +195,13 @@ fn explicit_stage_scope() {
             (layer_scope(), Some("main"), Some("far")),
             (Scope::Tab("missing".into()), None, None),
         ] {
-            handle.update(cx, |ws, _, _| ws.surface.scope = Some(scope)).unwrap();
+            handle
+                .update(cx, |ws, _, _| {
+                    ws.surface.initial_layer_pane =
+                        if matches!(scope, Scope::Layer { .. }) { pane.map(str::to_owned) } else { None };
+                    ws.surface.scope = Some(scope);
+                })
+                .unwrap();
             draw(handle, cx);
             let ws = handle.read(cx).unwrap();
             assert_eq!(ws.snapshot().active_window_id(), Some("main"));

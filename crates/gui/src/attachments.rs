@@ -137,6 +137,14 @@ impl Socket {
         self.control.call_on_connection(self.connection, method, payload).await
     }
 
+    pub(crate) fn request(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> impl Future<Output = anyhow::Result<Value>> + Send + use<> {
+        self.control.request_on_connection(self.connection, method, payload)
+    }
+
     pub(crate) fn create(
         &self,
         input: rex_core::session::create::CreateSession,
@@ -440,6 +448,15 @@ impl Transaction<'_> {
 
     pub(crate) async fn close(&mut self, method: &str, session: &str, payload: Value) -> anyhow::Result<Value> {
         let result = self.socket.call(method, payload).await;
+        self.finish_close(method, session, result).await
+    }
+
+    pub(crate) async fn finish_close(
+        &mut self,
+        method: &str,
+        session: &str,
+        result: anyhow::Result<Value>,
+    ) -> anyhow::Result<Value> {
         match &result {
             Err(e) if control::rpc_error_code(e).is_some() => self.release_idle(session).await,
             Ok(_) if method == "session.destroy" => {

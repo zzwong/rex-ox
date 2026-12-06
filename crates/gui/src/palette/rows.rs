@@ -157,10 +157,13 @@ fn shelf_overflow(ws: &Workspace) -> Vec<Item> {
     if let Some(id) = ws.stage_tab().and_then(|w| w.id())
         && let Some(tab) = ws.stage_shelf_tab(id)
     {
-        rows.extend(ws.shelf_loans(id).into_iter().map(|lent| Item {
-            glyph: Glyph::Icon(IconName::ExternalLink),
-            sub: Some(RESTORE_LENT.to_owned()),
-            ..Item::new(&ws.block_presentation(&lent.block).title, Action::RestoreLent(tab.clone(), lent))
+        rows.extend(ws.shelf_loans(id).into_iter().filter_map(|lent| {
+            let title = ws.block_presentation(ws.lent_title_block(&lent)?).title;
+            Some(Item {
+                glyph: Glyph::Icon(IconName::ExternalLink),
+                sub: Some(RESTORE_LENT.to_owned()),
+                ..Item::new(&title, Action::RestoreLent(tab.clone(), lent))
+            })
         }));
     }
     rows.extend(minimized_floats(ws));
@@ -310,13 +313,14 @@ impl Workspace {
                 // out until there is one to name.
                 leave_out_empty_host_rows(&mut items, &self.listed_hosts());
                 let mut floats = minimized_floats(self);
-                for (tab, lent) in self.pane_window_loans() {
-                    floats.push(Item {
+                floats.extend(self.pane_window_loans().into_iter().filter_map(|(tab, lent)| {
+                    let title = self.block_presentation(self.lent_title_block(&lent)?).title;
+                    Some(Item {
                         glyph: Glyph::Icon(IconName::ExternalLink),
-                        sub: Some(self.block_presentation(&lent.block).title),
+                        sub: Some(title),
                         ..Item::new("Restore Pane to This Window", Action::RestoreLent(tab, lent))
-                    });
-                }
+                    })
+                }));
                 insert_after(&mut items, &Action::Run(Command::MinimizeFloats), floats, Group::Pane);
                 insert_after(&mut items, &Action::OpenStep(Mode::Modes), script_rows(self), Group::Keys);
                 let typed_only = items.len();

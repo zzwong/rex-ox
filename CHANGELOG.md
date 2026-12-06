@@ -9,6 +9,7 @@ launch is source only; older entries describe development before that launch.
 
 - Drag a floating pane’s header outside the main window to show the pane in its own window without moving its card.
 - Drag a tab chip or sidebar row outside the window and release to show that tab in its own window without moving it to another session.
+- Open several floating cards in their own windows. Split cards can open from the menu, palette, or a header drag, and keep their pane controls. Resizing a divider in a dragged-out card resumes terminal sizing there.
 - Click a localhost link in a remote terminal to forward the port and open it on this computer.
 - Drop up to 16 files onto a local or remote terminal pane to insert their paths without pressing Enter. Drops that include a folder still ask before copying to a remote pane's folder.
 - Show a tab in its own window from the tab menu or palette, and restore it without moving the tab or closing its programs.

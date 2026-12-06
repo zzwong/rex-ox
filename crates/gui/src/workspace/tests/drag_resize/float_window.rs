@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui_kit::{AnyWindowHandle, Decorations, Keystroke, Tiling, size};
 
 use super::*;
@@ -290,11 +292,15 @@ fn offer_source_size(owner: WindowHandle<Workspace>, cx: &mut App) -> TerminalSi
         .unwrap()
 }
 
-fn install_grid(ws: &mut Workspace, (cols, rows): (u16, u16)) {
+fn install_grid(ws: &mut Workspace, grid: (u16, u16)) {
+    install_pane_grid(ws, "card-pane", grid);
+}
+
+fn install_pane_grid(ws: &mut Workspace, block: &str, (cols, rows): (u16, u16)) {
     let mut pane = rex_core::pane::Pane::new(1).unwrap();
     pane.feed(&test_terminal_snapshot(cols, rows, b"fixture"));
     assert!(pane.ready());
-    ws.terminals.install_fixture("card-pane", pane);
+    ws.terminals.install_fixture(block, pane);
 }
 
 fn other_window(owner: WindowHandle<Workspace>, cx: &App) -> AnyWindowHandle {
@@ -318,21 +324,547 @@ async fn next_foreground_request(peer: &mut TestPeer) -> Value {
     }
 }
 
-fn source_size_payload(size: TerminalSize) -> Value {
-    json!({"session_id":SESSION, "block_id":"card-pane", "method":"resize",
+fn source_size_payload(block: &str, size: TerminalSize) -> Value {
+    json!({"session_id":SESSION, "block_id":block, "method":"resize",
         "args":{"columns":size.grid.0, "rows":size.grid.1, "cell_width_px":size.cell.0, "cell_height_px":size.cell.1}})
 }
 
 async fn expect_source_size(peer: &mut TestPeer, size: TerminalSize) {
     let call = next_foreground_request(peer).await;
     assert_eq!(call["method"], "block.method", "{call}");
-    assert_eq!(call["payload"], source_size_payload(size));
+    assert_eq!(call["payload"], source_size_payload("card-pane", size));
 }
 
 async fn expect_no_requests(peer: &mut TestPeer) {
     if let Ok(call) = tokio::time::timeout(Duration::from_millis(80), next_foreground_request(peer)).await {
         panic!("unexpected request: {call}");
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SplitDrop {
+    MissingLeaf,
+    UnsettledLeaf,
+    ChangedDivider,
+    VacancyAndScale,
+    MisfitLeaf,
+    Inline,
+    MisfitMainSizing,
+    Divider(DividerDrop),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DividerDrop {
+    Changed,
+    RegrabBeforeReply,
+    RoundTrip,
+    Cancelled,
+    Unconfirmed,
+}
+
+const SPLIT_PANES: [&str; 2] = ["card-pane", "second-pane"];
+
+fn split_drop_sizing(name: &str, case: SplitDrop) {
+    use SPLIT_PANES as PANES;
+    with_test_native_input_workspace(module_path!(), name, move |owner, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, _events, mut peer) = rt.block_on(test_control_peer());
+        let connection = ctl.connection();
+        let (tx, mut rx) = ordered_queue::channel();
+        let mut snapshot = view(DropCase::SplitOrdered);
+        let layer = &mut snapshot["windows"][0]["layers"][1];
+        layer["layout"]["split"]["direction"] = json!("vertical");
+        layer["blocks"][1]["owner"] = json!("fixture");
+        let (grab, release, scale, grids) = app.cx.update(|cx| {
+            owner
+                .update(cx, |ws, window, cx| {
+                    ws.settings.toolbar_layout = crate::settings::ToolbarLayout::Above;
+                    ws.settings.pane_headers = crate::settings::HeaderMode::Always;
+                    ws.motion = crate::motion::Style::Off;
+                    ws.surface.focus.focus(window, cx);
+                    mark_test_attached(ws);
+                    ws.rt = rt.handle().clone();
+                    bootstrap_test_control_as(ws, CONTROL_ID, ctl, connection);
+                    ws.ordered_tx = Some(tx);
+                    bootstrap_test_display(ws, SESSION, connection);
+                    ws.on_view(snapshot.clone());
+                })
+                .unwrap();
+            draw(owner, cx);
+            owner
+                .update(cx, |ws, window, cx| {
+                    let p = &ws.surface.placement;
+                    let metrics = ws.surface.metrics.as_ref().unwrap();
+                    let scale = window.scale_factor();
+                    let cell = metrics.device_cell(scale);
+                    let grab = p.float_of(PANES[0]).unwrap().bounds.origin + point(px(40.), px(12.));
+                    let release = point(visible_frame(window).right() + px(2.), grab.y);
+                    let sizes = PANES.map(|block| {
+                        let rect = p.bounds_of(block).unwrap();
+                        let inset = crate::header::pane_inset(p, block, rect, ws.settings.pane_headers);
+                        TerminalSize { grid: metrics.grid_for(rect, inset), cell }
+                    });
+                    for (i, (block, size)) in PANES.into_iter().zip(sizes).enumerate() {
+                        if i == 0 || case != SplitDrop::MissingLeaf {
+                            install_pane_grid(ws, block, size.grid);
+                            ws.want_size(block, size.grid.0, size.grid.1, cell, true, cx);
+                        }
+                    }
+                    (grab, release, scale, sizes)
+                })
+                .unwrap()
+        });
+        rt.block_on(async {
+            let count = if case == SplitDrop::MissingLeaf { 1 } else { 2 };
+            for (block, grid) in PANES.into_iter().zip(grids).take(count) {
+                let call = next_foreground_request(&mut peer).await;
+                assert_eq!(call["method"], "block.method", "{call}");
+                assert_eq!(call["payload"], source_size_payload(block, grid));
+                reply(&mut peer, call["id"].clone(), json!({})).await;
+            }
+        });
+        let unset = matches!(case, SplitDrop::MissingLeaf | SplitDrop::UnsettledLeaf);
+        let window = app.cx.update(|cx| {
+            if case == SplitDrop::Inline {
+                return None;
+            }
+            if case == SplitDrop::UnsettledLeaf {
+                owner
+                    .update(cx, |ws, _, cx| {
+                        let TerminalSize { grid: (cols, rows), cell } = grids[1];
+                        ws.want_size(PANES[1], cols, rows + 1, cell, false, cx);
+                        assert_eq!(ws.terminals.pending_grid(PANES[1]), Some((cols, rows + 1)));
+                        assert!(ws.terminals.has_ready_sized_mirror(PANES[1]));
+                        assert!(ws.terminals.size_is_settled(PANES[0], SurfaceKey::Main, grids[0]));
+                    })
+                    .unwrap();
+            }
+            dispatch(owner.into(), cx, [down(grab), motion(release, Some(MouseButton::Left))]);
+            let Some(Drag::Float { header: Some(header), .. }) = &owner.read(cx).unwrap().surface.drag else {
+                panic!("expected a held header drag");
+            };
+            assert_eq!(header.drop.as_ref().map(|drop| drop.panes.len()), (!unset).then_some(2));
+            if case == SplitDrop::ChangedDivider {
+                let mut changed = snapshot.clone();
+                changed["revision"] = json!(3);
+                changed["windows"][0]["layers"][1]["layout"]["split"]["ratio"] = json!(0.65);
+                owner.update(cx, |ws, _, _| assert!(ws.apply_view(changed))).unwrap();
+            }
+            dispatch(owner.into(), cx, [up(release)]);
+            let ws = owner.read(cx).unwrap();
+            if case == SplitDrop::ChangedDivider || unset {
+                assert!(ws.lent_pane_presenter(PANES[0]).is_none());
+                assert_eq!(ws.toast.as_ref().unwrap().text, "Wait for the floating pane to settle");
+                return None;
+            }
+            let token = ws.lent_pane_presenter(PANES[0]).expect("settled split opens");
+            assert_eq!(ws.lent_pane_presenter(PANES[1]), Some(token));
+            let presenter = other_window(owner, cx);
+            let viewport = cx
+                .update_window(presenter, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.viewport_size()
+                })
+                .unwrap();
+            Some((presenter, token, viewport))
+        });
+        rt.block_on(expect_no_requests(&mut peer));
+        if matches!(case, SplitDrop::Inline | SplitDrop::MisfitMainSizing) {
+            check_split_main_sizing(owner, app, (&rt, &mut peer), window, snapshot, grids);
+            return;
+        }
+        let Some((presenter, token, viewport)) = window else { return };
+        app.cx.update(|cx| {
+            let ws = owner.read(cx).unwrap();
+            let stage = ws.surface_for(SurfaceKey::Presenter(token)).unwrap();
+            assert_eq!(stage.placement.dividers.len(), 1);
+            for (block, size) in PANES.into_iter().zip(grids) {
+                let rect = stage.placement.bounds_of(block).unwrap();
+                let inset = crate::header::pane_inset(&stage.placement, block, rect, ws.settings.pane_headers);
+                let available = stage.metrics.as_ref().unwrap().grid_for(rect, inset);
+                assert!(available.0 >= size.grid.0 && available.1 >= size.grid.1);
+            }
+        });
+        if let SplitDrop::Divider(outcome) = case {
+            check_drop_divider(owner, app, (&rt, &mut peer), (presenter, token, &mut rx), snapshot, grids, outcome);
+            return;
+        }
+        if case == SplitDrop::VacancyAndScale {
+            snapshot["revision"] = json!(3);
+            snapshot["windows"][0]["layers"][1]["blocks"][1]["owner"] = Value::Null;
+            app.simulate_window_resize(presenter, viewport + size(px(100.), px(100.)));
+            app.cx.update(|cx| {
+                owner.update(cx, |ws, _, _| assert!(ws.apply_view(snapshot))).unwrap();
+                cx.update_window(presenter, |_, window, cx| {
+                    window.set_scale_factor(scale * 0.75);
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            });
+        } else {
+            app.cx.update(|cx| {
+                owner
+                    .update(cx, |ws, _, _| {
+                        let (cols, rows) = grids[1].grid;
+                        replace_test_terminal_stream(
+                            ws,
+                            PANES[1],
+                            test_terminal_snapshot(cols, rows + 12, b"peer grid"),
+                        );
+                    })
+                    .unwrap();
+                draw_presenter(presenter, cx);
+            });
+        }
+        app.run_until_parked();
+        rt.block_on(expect_no_requests(&mut peer));
+        app.cx.background_executor.advance_clock(RESIZE_SETTLE);
+        app.cx.update(|cx| {
+            if owner.read(cx).unwrap().lent_pane_presenter(PANES[0]).is_some() {
+                draw_presenter(presenter, cx);
+            }
+        });
+        app.run_until_parked();
+        app.cx.update(|cx| {
+            let ws = owner.read(cx).unwrap();
+            for (block, size) in PANES.into_iter().zip(grids) {
+                assert_eq!(ws.lent_pane_presenter(block), (case == SplitDrop::VacancyAndScale).then_some(token));
+                assert_eq!(ws.terminals.get(block).unwrap().requested_size(), Some(size));
+            }
+            if case == SplitDrop::MisfitLeaf {
+                draw(owner, cx);
+            }
+        });
+        rt.block_on(expect_no_requests(&mut peer));
+    });
+}
+
+fn split_sizes(ws: &Workspace, key: SurfaceKey, scale: f32) -> [TerminalSize; 2] {
+    let stage = ws.surface_for(key).unwrap();
+    let metrics = stage.metrics.as_ref().unwrap();
+    SPLIT_PANES.map(|block| {
+        let rect = stage.placement.bounds_of(block).unwrap();
+        let inset = crate::header::pane_inset(&stage.placement, block, rect, ws.settings.pane_headers);
+        TerminalSize { grid: metrics.grid_for(rect, inset), cell: metrics.device_cell(scale) }
+    })
+}
+
+fn check_drop_divider(
+    owner: WindowHandle<Workspace>,
+    app: &mut gpui_kit::VisualTestContext,
+    (rt, peer): (&tokio::runtime::Runtime, &mut TestPeer),
+    (presenter, token, rx): (AnyWindowHandle, crate::workspace::presenters::Token, &mut ordered_queue::OrderedRx),
+    mut snapshot: Value,
+    baseline: [TerminalSize; 2],
+    outcome: DividerDrop,
+) {
+    let key = SurfaceKey::Presenter(token);
+    let held = |cx: &App| owner.read(cx).unwrap().surface_for(key).unwrap().drop_size_hold.is_some();
+    let (grab, end) = app.cx.update(|cx| {
+        let stage = owner.read(cx).unwrap().surface_for(key).unwrap();
+        let grab = stage.placement.dividers[0].bounds.center();
+        let end = grab + point(px(0.), px(36.));
+        dispatch(presenter, cx, [down(grab), up(grab)]);
+        assert!(rx.try_recv().is_err(), "a divider tap is not sizing intent");
+        dispatch(presenter, cx, [down(grab), motion(end, Some(MouseButton::Left))]);
+        draw_presenter(presenter, cx);
+        assert!(held(cx));
+        (grab, end)
+    });
+    app.run_until_parked();
+    app.cx.background_executor.advance_clock(RESIZE_SETTLE * 2);
+    rt.block_on(expect_no_requests(peer));
+    let update = app.cx.update(|cx| {
+        if outcome == DividerDrop::Cancelled {
+            owner.update(cx, |ws, _, _| ws.with_surface(key, |ws| assert!(ws.cancel_geometry_capture()))).unwrap();
+        }
+        dispatch(presenter, cx, [up(if outcome == DividerDrop::RoundTrip { grab } else { end })]);
+        draw_presenter(presenter, cx);
+        assert!(held(cx));
+        if outcome == DividerDrop::Cancelled {
+            assert!(rx.try_recv().is_err(), "cancellation discards the queued drag");
+            return None;
+        }
+        let Ordered::DragResize(update) = rx.try_recv().unwrap() else { panic!("expected divider mutation") };
+        if outcome == DividerDrop::RegrabBeforeReply {
+            let regrab = owner.read(cx).unwrap().surface_for(key).unwrap().placement.dividers[0].bounds.center();
+            assert_ne!(regrab, grab, "the second grab must hit the first drag’s preview");
+            let excursion = regrab + point(px(0.), px(24.));
+            dispatch(presenter, cx, [down(regrab), motion(excursion, Some(MouseButton::Left)), up(regrab)]);
+            draw_presenter(presenter, cx);
+            assert!(held(cx));
+        }
+        assert!(rx.try_recv().is_err(), "a regrab must not replace the pending divider final");
+        Some(update)
+    });
+    let should_settle = matches!(outcome, DividerDrop::Changed | DividerDrop::RegrabBeforeReply);
+    if let Some(update) = update {
+        rt.block_on(expect_no_requests(peer));
+        app.cx.update(|cx| {
+            owner.update(cx, |ws, _, _| ws.on_drag_resize_result(CONTROL_ID, update.clone(), Ok(3), None)).unwrap();
+        });
+        let crate::drag_resize::Geometry::Ratio(ratio) = update.geometry else { unreachable!() };
+        assert_eq!(ratio == 0.5, outcome == DividerDrop::RoundTrip);
+        // Even a successful reply must not release the hold before the confirming view.
+        app.cx.background_executor.advance_clock(RESIZE_SETTLE * 2);
+        app.cx.update(|cx| {
+            draw_presenter(presenter, cx);
+            assert!(held(cx));
+        });
+        let read = rt.block_on(request(peer, "session.view", json!({"session_id":SESSION})));
+        rt.block_on(expect_no_requests(peer));
+        snapshot["revision"] = json!(3);
+        if outcome != DividerDrop::Unconfirmed {
+            snapshot["windows"][0]["layers"][1]["layout"]["split"]["ratio"] = json!(ratio);
+        }
+        rt.block_on(reply(peer, read, snapshot.clone()));
+        app.cx.update(|cx| {
+            owner.update(cx, |ws, _, cx| ws.on_drag_view_result(CONTROL_ID, update, Ok(snapshot), cx)).unwrap();
+            draw_presenter(presenter, cx);
+            assert_eq!(held(cx), !should_settle);
+        });
+    }
+    rt.block_on(expect_no_requests(peer));
+    app.run_until_parked();
+    app.cx.background_executor.advance_clock(RESIZE_SETTLE * 2);
+    let expected = app.cx.update(|cx| {
+        draw_presenter(presenter, cx);
+        let ws = owner.read(cx).unwrap();
+        for block in SPLIT_PANES {
+            assert_eq!(ws.lent_pane_presenter(block), Some(token), "the split must stay in its window");
+        }
+        let scale = cx.update_window(presenter, |_, window, _| window.scale_factor()).unwrap();
+        split_sizes(owner.read(cx).unwrap(), key, scale)
+    });
+    if should_settle {
+        for (before, after) in baseline.into_iter().zip(expected) {
+            assert_ne!(before.grid, after.grid);
+        }
+        rt.block_on(async {
+            let mut remaining = HashSet::from(SPLIT_PANES);
+            for _ in SPLIT_PANES {
+                let call = next_foreground_request(peer).await;
+                assert_eq!(call["method"], "block.method", "{call}");
+                let block = call["payload"]["block_id"].as_str().unwrap();
+                assert!(remaining.remove(block), "duplicate or unrelated resize: {call}");
+                let i = SPLIT_PANES.iter().position(|&pane| pane == block).unwrap();
+                assert_eq!(call["payload"], source_size_payload(block, expected[i]));
+                reply(peer, call["id"].clone(), json!({})).await;
+            }
+        });
+        if outcome == DividerDrop::RegrabBeforeReply {
+            app.cx.update(|cx| {
+                let stage = owner.read(cx).unwrap().surface_for(key).unwrap();
+                let grab = stage.placement.dividers[0].bounds.center();
+                dispatch(presenter, cx, [down(grab)]);
+                assert!(matches!(owner.read(cx).unwrap().surface_for(key).unwrap().drag, Some(Drag::Divider { .. })));
+                dispatch(presenter, cx, [up(grab)]);
+                assert!(rx.try_recv().is_err());
+            });
+        }
+        app.run_until_parked();
+        app.cx.background_executor.advance_clock(RESIZE_SETTLE * 2);
+        app.cx.update(|cx| draw_presenter(presenter, cx));
+    }
+    rt.block_on(expect_no_requests(peer));
+}
+
+fn check_split_main_sizing(
+    owner: WindowHandle<Workspace>,
+    app: &mut gpui_kit::VisualTestContext,
+    (rt, peer): (&tokio::runtime::Runtime, &mut TestPeer),
+    window: Option<(AnyWindowHandle, crate::workspace::presenters::Token, gpui_kit::Size<Pixels>)>,
+    mut snapshot: Value,
+    baseline: [TerminalSize; 2],
+) {
+    let [first, second] = SPLIT_PANES;
+    let viewport = app.cx.update(|cx| owner.update(cx, |_, window, _| window.viewport_size()).unwrap());
+    app.simulate_window_resize(owner.into(), viewport + size(px(90.), px(100.)));
+    snapshot["revision"] = json!(3);
+    snapshot["windows"][0]["layers"][1]["blocks"][1]["owner"] = Value::Null;
+    let (mut replies, _worker) = app.cx.update(|cx| {
+        owner
+            .update(cx, |ws, _, _| {
+                let ctl = ws.installed_control().unwrap().clone();
+                let (tx, replies, worker) =
+                    rt.block_on(async { start(&ctl, Attachments::new(ctl.clone(), ctl.connection(), SESSION.into())) });
+                ws.ordered_tx = Some(tx);
+                assert!(ws.apply_view(snapshot.clone()));
+                (replies, worker)
+            })
+            .unwrap()
+    });
+    if let Some((presenter, token, _)) = window {
+        app.cx.update(|cx| {
+            draw(owner, cx);
+            owner
+                .update(cx, |ws, _, cx| {
+                    for (block, size) in SPLIT_PANES.into_iter().zip(baseline) {
+                        assert!(!ws.offers_stage_size(block), "Main is not the presenter yet");
+                        ws.want_size(block, size.grid.0 + 1, size.grid.1, size.cell, true, cx);
+                    }
+                    let (cols, rows) = baseline[1].grid;
+                    replace_test_terminal_stream(ws, second, test_terminal_snapshot(cols, rows + 12, b"peer grid"));
+                })
+                .unwrap();
+            draw_presenter(presenter, cx);
+            assert_eq!(owner.read(cx).unwrap().lent_pane_presenter(second), Some(token));
+        });
+        rt.block_on(expect_no_requests(peer));
+        app.run_until_parked();
+        app.cx.background_executor.advance_clock(RESIZE_SETTLE);
+        app.cx.update(|cx| {
+            if owner.read(cx).unwrap().lent_pane_presenter(second).is_some() {
+                draw_presenter(presenter, cx);
+            }
+        });
+        app.run_until_parked();
+    }
+    let expected = app.cx.update(|cx| {
+        draw(owner, cx);
+        owner
+            .update(cx, |ws, window, _| {
+                assert!(ws.lent_pane_presenter(second).is_none());
+                assert!(ws.offers_stage_size(first) && ws.offers_stage_size(second));
+                split_sizes(ws, SurfaceKey::Main, window.scale_factor())
+            })
+            .unwrap()
+    });
+    assert!(expected.iter().zip(baseline).all(|(new, old)| new.grid != old.grid));
+    app.run_until_parked();
+    app.cx.background_executor.advance_clock(RESIZE_SETTLE);
+    app.cx.update(|cx| draw(owner, cx));
+    snapshot["revision"] = json!(4);
+    snapshot["windows"][0]["layers"][1]["blocks"][1]["owner"] = json!("fixture");
+    let restored = rt.block_on(async {
+        let (mut claimed, mut read) = (false, false);
+        let mut remaining = HashSet::from(SPLIT_PANES);
+        for _ in 0..3 + usize::from(window.is_some()) {
+            let call = next_foreground_request(peer).await;
+            let response = match call["method"].as_str() {
+                Some("session.own_block") => {
+                    assert!(!claimed);
+                    assert_eq!(call["payload"], json!({"session_id":SESSION,"block_ids":[second],"mode":"take"}));
+                    claimed = true;
+                    json!({})
+                }
+                Some("block.method") => {
+                    let block = call["payload"]["block_id"].as_str().unwrap();
+                    assert!(remaining.remove(block), "duplicate or unrelated resize: {call}");
+                    assert!(block != second || claimed);
+                    let size = expected[usize::from(block == second)];
+                    assert_eq!(call["payload"], source_size_payload(block, size));
+                    json!({})
+                }
+                Some("session.view") => {
+                    assert!(window.is_some() && !read);
+                    assert_eq!(call["payload"], json!({"session_id":SESSION}));
+                    read = true;
+                    json!({"view":snapshot})
+                }
+                _ => panic!("unexpected request: {call}"),
+            };
+            reply(peer, call["id"].clone(), response).await;
+        }
+        assert!(claimed && remaining.is_empty());
+        assert_eq!(read, window.is_some());
+        if read { Some(bounded(replies.recv()).await.unwrap()) } else { None }
+    });
+    app.cx.update(|cx| {
+        owner
+            .update(cx, |ws, _, cx| {
+                if let Some(restored) = restored {
+                    ws.on_msg(restored, cx);
+                    assert!(ws.post_restore.is_none());
+                } else {
+                    assert!(ws.apply_view(snapshot));
+                }
+                assert_eq!(ws.snapshot().revision(), 4);
+            })
+            .unwrap();
+        draw(owner, cx);
+    });
+    app.cx.background_executor.advance_clock(RESIZE_SETTLE);
+    app.cx.update(|cx| draw(owner, cx));
+    rt.block_on(expect_no_requests(peer));
+}
+
+#[test]
+fn inline_split_main_sizes_its_owned_and_vacant_leaves() {
+    split_drop_sizing("inline_split_main_sizes_its_owned_and_vacant_leaves", SplitDrop::Inline);
+}
+
+#[test]
+fn split_misfit_restore_sizes_its_leaves_like_inline_after_main_handoff() {
+    split_drop_sizing(
+        "split_misfit_restore_sizes_its_leaves_like_inline_after_main_handoff",
+        SplitDrop::MisfitMainSizing,
+    );
+}
+
+#[test]
+fn drag_opened_split_settles_one_size_per_leaf_after_a_confirmed_divider_drag() {
+    split_drop_sizing(
+        "drag_opened_split_settles_one_size_per_leaf_after_a_confirmed_divider_drag",
+        SplitDrop::Divider(DividerDrop::Changed),
+    );
+}
+
+#[test]
+fn drag_opened_split_settles_after_a_regrab_before_the_divider_reply() {
+    split_drop_sizing(
+        "drag_opened_split_settles_after_a_regrab_before_the_divider_reply",
+        SplitDrop::Divider(DividerDrop::RegrabBeforeReply),
+    );
+}
+
+#[test]
+fn drag_opened_split_keeps_its_hold_after_a_round_trip_divider_drag() {
+    split_drop_sizing(
+        "drag_opened_split_keeps_its_hold_after_a_round_trip_divider_drag",
+        SplitDrop::Divider(DividerDrop::RoundTrip),
+    );
+}
+
+#[test]
+fn drag_opened_split_keeps_its_hold_after_a_cancelled_divider_drag() {
+    split_drop_sizing(
+        "drag_opened_split_keeps_its_hold_after_a_cancelled_divider_drag",
+        SplitDrop::Divider(DividerDrop::Cancelled),
+    );
+}
+
+#[test]
+fn drag_opened_split_keeps_its_hold_without_a_confirming_view() {
+    split_drop_sizing(
+        "drag_opened_split_keeps_its_hold_without_a_confirming_view",
+        SplitDrop::Divider(DividerDrop::Unconfirmed),
+    );
+}
+
+#[test]
+fn split_drop_requires_a_mirror_for_every_leaf_at_grab() {
+    split_drop_sizing("split_drop_requires_a_mirror_for_every_leaf_at_grab", SplitDrop::MissingLeaf);
+}
+
+#[test]
+fn split_drop_requires_every_leaf_to_settle_at_grab() {
+    split_drop_sizing("split_drop_requires_every_leaf_to_settle_at_grab", SplitDrop::UnsettledLeaf);
+}
+
+#[test]
+fn split_drop_checks_the_divider_at_release() {
+    split_drop_sizing("split_drop_checks_the_divider_at_release", SplitDrop::ChangedDivider);
+}
+
+#[test]
+fn split_drop_holds_every_leaf_through_peer_vacancy_and_late_scale() {
+    split_drop_sizing("split_drop_holds_every_leaf_through_peer_vacancy_and_late_scale", SplitDrop::VacancyAndScale);
+}
+
+#[test]
+fn split_drop_restores_if_only_the_second_leaf_does_not_fit() {
+    split_drop_sizing("split_drop_restores_if_only_the_second_leaf_does_not_fit", SplitDrop::MisfitLeaf);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -720,7 +1252,7 @@ fn check_main_sizing(
                     takes += 1;
                 }
                 Some("block.method") => {
-                    assert_eq!(call["payload"], source_size_payload(expected));
+                    assert_eq!(call["payload"], source_size_payload("card-pane", expected));
                     resizes += 1;
                 }
                 Some("session.view") => {

@@ -150,6 +150,10 @@ fn layer_command_allowed(cmd: &Command) -> bool {
             | Command::ResetTerminal
             | Command::RenamePane
             | Command::ClosePane
+            | Command::SplitRight
+            | Command::SplitDown
+            | Command::Focus(_)
+            | Command::FocusNoWrap(_)
             | Command::FloatPane
             | Command::MinimizePane
     )
@@ -184,11 +188,11 @@ impl Workspace {
         let Some(scope) = self.presenters.scope(token).and_then(|scope| scope.resolve_in(view)) else { return };
         let (tab, loan) = match scope {
             ResolvedScope::Tab(tab) => (tab, None),
-            ResolvedScope::Layer { tab, layer, block } => {
+            ResolvedScope::Layer { tab, layer, layout } => {
                 if !layer_command_allowed(&cmd) {
                     return;
                 }
-                (tab, Some((layer, block)))
+                (tab, Some((layer, layout)))
             }
         };
         match cmd {
@@ -205,10 +209,22 @@ impl Workspace {
             }
             _ => {}
         }
-        let Some(target) = target.or_else(|| self.presenter_command_target(token)) else { return };
+        let target = if loan.is_some() && matches!(cmd, Command::Focus(_) | Command::FocusNoWrap(_)) {
+            // Relative focus starts at Rex's focus, not at a previous local click.
+            if self.presenter_windows.pending_focus.get(&token).is_some_and(|focus| focus.waits_for_view(self)) {
+                return;
+            }
+            let block = view.window(tab).and_then(|tab| tab.focused_block_id());
+            block
+                .filter(|block| self.server_stage_focus_matches(tab, block))
+                .and_then(|block| self.presented_block_target(Presenter::Window(token), block))
+        } else {
+            target.or_else(|| self.presenter_command_target(token))
+        };
+        let Some(target) = target else { return };
         let block = target.block.as_str();
         let session = target.session.as_str();
-        if loan.is_some_and(|(_, lent)| block != lent) || !target.is_current(self) {
+        if !target.is_current(self) {
             return;
         }
         match cmd {
@@ -254,7 +270,11 @@ impl Workspace {
                 }
             }
             Command::ClosePane => {
-                self.queue_presenter_pane_close(target.connection, block);
+                if self.is_layer_stage() {
+                    self.queue_pane_window_close(target);
+                } else {
+                    self.queue_presenter_pane_close(target.connection, block);
+                }
             }
             Command::ClearTerminal | Command::ResetTerminal => {
                 let Some(mut term) = self.terminals.present(block) else { return };
@@ -329,7 +349,17 @@ impl Workspace {
                     return;
                 }
                 let Some(tab) = view.window(tab) else { return };
-                let placement = crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap());
+                let placement = if let Some((layer, layout)) = loan {
+                    crate::split::place_stage_layer(
+                        layer,
+                        layout,
+                        self.surface.stage_area,
+                        self.gap(),
+                        &Default::default(),
+                    )
+                } else {
+                    crate::split::place_window(tab.raw(), self.surface.stage_area, self.gap())
+                };
                 if let Some(next) = crate::workspace::pane_focus::relative::directional_pane(
                     &placement,
                     block,
@@ -463,17 +493,55 @@ impl Workspace {
         });
         let now = std::time::Instant::now();
         let menu = self.context_menu_overlay(&theme, origin, viewport, now, &mut animating, cx);
+        let notice = self.pane_window_notice_overlay(cx);
         let overlays = self
             .pane_rename_overlay(&theme, origin, viewport, cx)
             .into_iter()
             .chain(self.find_overlay(&theme, origin, now, &mut animating, viewport, cx))
             .chain(reselect)
+            .chain(notice)
             .chain(menu)
             .collect();
         if animating {
             window.request_animation_frame();
         }
         overlays
+    }
+
+    fn pane_window_notice_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::theme::color;
+        use gpui_kit::{InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+
+        let text = self.surface.pane_window_notice?;
+        let key = self.surface.key;
+        Some(
+            crate::bounds::watching(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(8.))
+                    .right(px(8.))
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .p(px(8.))
+                    .border_1()
+                    .border_color(color(self.theme.danger))
+                    .rounded(px(6.))
+                    .bg(color(self.theme.raised))
+                    .text_color(color(self.theme.text))
+                    .child(div().flex_1().child(text))
+                    .child(div().id("pane-window-notice-dismiss").cursor_pointer().child("Dismiss").on_click(
+                        cx.listener(move |ws, _, _, cx| {
+                            ws.with_surface(key, |ws| ws.surface.pane_window_notice = None);
+                            cx.notify();
+                        }),
+                    )),
+                "pane-window-notice",
+            )
+            .into_any_element(),
+        )
     }
 
     pub(super) fn presenter_command_target(&self, token: Token) -> Option<SurfaceTarget> {
@@ -496,6 +564,7 @@ impl Workspace {
             read: Some((self.incarnation(), target.connection, target.session.clone())),
             _ordered_until_view: None,
             failure_notice: None,
+            surface: None,
         }
     }
 

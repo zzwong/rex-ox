@@ -68,6 +68,43 @@ fn pane_drop_preserves_integer_cell_grids_at_fractional_x11_scale() {
 }
 
 #[::core::prelude::v1::test]
+fn split_drop_finds_a_fitting_native_width_before_a_quantized_divider_jump() {
+    let name = "split_drop_finds_a_fitting_native_width_before_a_quantized_divider_jump";
+    with_test_workspace(module_path!(), name, |owner, cx| {
+        owner
+            .update(cx, |ws, window, _| {
+                let sizing =
+                    PaneDropSizing { scale: 1.25, x11: true, client_frame: false, insets: Edges::all(8.), header: 0. };
+                let mut metrics = Metrics::measure(window.text_system(), crate::stage::FONT_FAMILY, 14., &ws.settings);
+                metrics.cell_w = px(8.);
+                metrics.pad_x = 6.;
+                let layout = json!({"split": {"direction":"horizontal", "ratio":0.50025,
+                    "before":{"block_id":"left"}, "after":{"block_id":"right"}}});
+                let height = px(300.);
+                let area = |width| Bounds::new(Point::default(), size(px(width), height));
+                let cols = |area| {
+                    let placed = place_stage_layer("card", &layout, area, 8., &Default::default());
+                    ["left", "right"].map(|block| metrics.grid_for(placed.bounds_of(block).unwrap(), 0.).0)
+                };
+                assert_eq!(cols(area(800.45)), [48, 48]);
+                assert_eq!(cols(area(800.)), [48, 48]);
+                assert_eq!(cols(area(800.8)), [48, 47]);
+                // The nearest request fails in the first case, and both bracketing requests
+                // fail in the second case. The viewport limit itself cannot fit both panes.
+                for width in [800.45, 798.] {
+                    let requested = sizing
+                        .split_outer_size(area(width), size(px(816.8), px(500.)), |area| {
+                            (cols(area).into_iter().all(|n| n >= 48), true)
+                        })
+                        .expect("1020 device pixels fit both grids at the original ratio");
+                    assert_eq!(requested.to_device_pixels(1.25).width, DevicePixels(1020));
+                }
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn pane_windows_require_a_revision_with_qualified_addressed_keys() {
     assert!(!pane_window_revision(None));
     for revision in 19..=31 {
@@ -1183,9 +1220,18 @@ fn peer_focus_leaves_the_main_stage_and_keys_on_its_tab() {
 
 #[::core::prelude::v1::test]
 fn clicking_the_presenter_orders_focus_without_changing_main() {
+    click_orders_focus("clicking_the_presenter_orders_focus_without_changing_main", false);
+}
+
+#[::core::prelude::v1::test]
+fn clicking_a_split_float_orders_focus_without_changing_main() {
+    click_orders_focus("clicking_a_split_float_orders_focus_without_changing_main", true);
+}
+
+fn click_orders_focus(name: &str, floating: bool) {
     use rex_core::keys::RexKey;
 
-    with_test_workspace(module_path!(), "clicking_the_presenter_orders_focus_without_changing_main", |owner, cx| {
+    with_test_workspace(module_path!(), name, move |owner, cx| {
         let (rt, mut peer, presenter, snapshot, mut jobs) = owner
             .update(cx, |ws, _, cx| {
                 let (rt, _, peer) = bootstrap_test_terminal_peer(ws);
@@ -1195,7 +1241,16 @@ fn clicking_the_presenter_orders_focus_without_changing_main() {
                 show_test_snapshot(ws, snapshot.clone());
                 let (tx, jobs) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
-                (rt, peer, present(ws, "presented", cx), snapshot, jobs)
+                let presenter = if floating {
+                    snapshot["windows"][0]["layers"][0]["kind"] = json!("floating");
+                    snapshot["windows"][0]["layers"][0]["layer_id"] = json!("split-float");
+                    show_test_snapshot(ws, snapshot.clone());
+                    let scope = Scope::Layer { tab: "presented".into(), layer: "split-float".into() };
+                    ws.open_test_presenter_scope(scope, cx).downcast().unwrap()
+                } else {
+                    present(ws, "presented", cx)
+                };
+                (rt, peer, presenter, snapshot, jobs)
             })
             .unwrap();
         let key = SurfaceKey::Presenter(presenter.read(cx).unwrap().token);
@@ -1224,7 +1279,7 @@ fn clicking_the_presenter_orders_focus_without_changing_main() {
         focus.finish_revision(Ok(Some(2)));
         owner
             .update(cx, |ws, _, cx| {
-                let mut chosen = snapshot;
+                let mut chosen = snapshot.clone();
                 chosen["revision"] = json!(2);
                 chosen["active_window_id"] = json!("presented");
                 chosen["windows"][0]["focused_block_id"] = json!("next");
@@ -1240,6 +1295,21 @@ fn clicking_the_presenter_orders_focus_without_changing_main() {
         write(cx, 'p');
         let key = rt.block_on(next_routing_request(&mut peer));
         assert_eq!(key["payload"]["block_id"], "next");
+        if floating {
+            owner
+                .update(cx, |ws, _, _| {
+                    let mut peer_choice = snapshot;
+                    peer_choice["revision"] = json!(3);
+                    peer_choice["active_window_id"] = json!("presented");
+                    peer_choice["windows"][0]["focused_block_id"] = json!("presented-pane");
+                    show_test_snapshot(ws, peer_choice);
+                    ws.presenters_view_installed();
+                })
+                .unwrap();
+            write(cx, 'q');
+            let key = rt.block_on(next_routing_request(&mut peer));
+            assert_eq!(key["payload"]["block_id"], "next", "peer focus cannot replace a proved layer choice");
+        }
     });
 }
 
@@ -1344,7 +1414,16 @@ fn presenter_resume_pane(matching: bool, test: &str) {
 
 #[::core::prelude::v1::test]
 fn a_same_tab_peer_choice_cannot_retarget_a_presenter_click() {
-    with_test_workspace(module_path!(), "a_same_tab_peer_choice_cannot_retarget_a_presenter_click", |owner, cx| {
+    peer_cannot_retarget_click("a_same_tab_peer_choice_cannot_retarget_a_presenter_click", false);
+}
+
+#[::core::prelude::v1::test]
+fn a_same_tab_peer_choice_cannot_retarget_a_layer_click() {
+    peer_cannot_retarget_click("a_same_tab_peer_choice_cannot_retarget_a_layer_click", true);
+}
+
+fn peer_cannot_retarget_click(name: &str, floating: bool) {
+    with_test_workspace(module_path!(), name, move |owner, cx| {
         let (presenter, snapshot, mut jobs, _fixture) = owner
             .update(cx, |ws, _, cx| {
                 let fixture = bootstrap_test_terminal_peer(ws);
@@ -1354,7 +1433,15 @@ fn a_same_tab_peer_choice_cannot_retarget_a_presenter_click() {
                 show_test_snapshot(ws, snapshot.clone());
                 let (tx, jobs) = ordered_queue::channel();
                 ws.ordered_tx = Some(tx);
-                let presenter = present(ws, "presented", cx);
+                let presenter = if floating {
+                    snapshot["windows"][0]["layers"][0]["kind"] = json!("floating");
+                    snapshot["windows"][0]["layers"][0]["layer_id"] = json!("split-float");
+                    show_test_snapshot(ws, snapshot.clone());
+                    let scope = Scope::Layer { tab: "presented".into(), layer: "split-float".into() };
+                    ws.open_test_presenter_scope(scope, cx).downcast().unwrap()
+                } else {
+                    present(ws, "presented", cx)
+                };
                 (presenter, snapshot, jobs, fixture)
             })
             .unwrap();

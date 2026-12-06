@@ -879,7 +879,10 @@ impl Workspace {
                         let Some(block) = block(id.as_str()) else { continue };
                         (ShelfTitle::Block(block), shelf.chip_opacity(id))
                     }
-                    ShelfTarget::Lent(lent) => (ShelfTitle::Lent(&lent.block), 1.0),
+                    ShelfTarget::Lent(lent) => {
+                        let Some(block) = self.lent_title_block(lent) else { continue };
+                        (ShelfTitle::Lent(block), 1.0)
+                    }
                     ShelfTarget::Overflow => (ShelfTitle::Overflow(s.hidden), 1.0),
                 };
                 if crate::bounds::enabled() && shelf.hit(s.bounds.center()).is_some() {

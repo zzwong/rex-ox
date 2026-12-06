@@ -52,6 +52,7 @@ use HeaderBtn::{Close, Dock, Float as FloatButton, Minimize, SplitDown, SplitRig
 
 const TILED: &[HeaderBtn] = &[SplitRight, SplitDown, FloatButton, Zoom, Close];
 const ZOOMED: &[HeaderBtn] = &[Zoom, Close];
+const PANE_WINDOW: &[HeaderBtn] = &[SplitRight, SplitDown, Close];
 const FLOATING: &[HeaderBtn] = &[SplitRight, SplitDown, Dock, Zoom, Minimize, Close];
 
 impl HeaderBtn {
@@ -882,7 +883,8 @@ impl Workspace {
         let band = self.header_action_band(hb);
         let toggle = self.sidebar_toggle_rect(block, band);
         let title = title_bar(band, 0.0, toggle);
-        let buttons: &[HeaderBtn] = if self.is_layer_stage() { &[] } else { allow.map_or(&[], Allow::tiled_buttons) };
+        let buttons =
+            allow.map_or(&[][..], |allow| if self.is_layer_stage() { PANE_WINDOW } else { allow.tiled_buttons() });
         HeaderLayout { title, toggle, buttons: button_rects(title, buttons) }
     }
 

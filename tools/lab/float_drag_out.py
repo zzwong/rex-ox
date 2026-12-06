@@ -2,7 +2,8 @@
 """Check native float-header drags, pane windows, server bounds and PTY traffic."""
 
 import argparse
-from contextlib import suppress
+from contextlib import closing, contextmanager, suppress
+import ctypes
 from dataclasses import astuple
 import hashlib
 import json
@@ -20,13 +21,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab as kit
 from float_tab_gui import FloatLab, painted_bounds_match
 from ownership_audit import identity_tag, workspace_welcomes
-from ownership_fixture import Fixture
+from ownership_fixture import Fixture, publish
 from ownership_gui import fresh_lab
 from ownership_probe import ControlPeer, ProbeFailure, View, dedicated_server
+from presenter_window import layout_panes
 from recording import record
-from smoke import BoundsFile, Failed
+from resume_audit import block_tag
+from smoke import BoundsFile, Failed, Rect
 from tab_drag_out import DragCheck, SCREEN, X11_SCALE, emit, geometry, need, read_trace
 from terminal_bench import BenchError
+from xtest import INT, PTR, X11, XEvent, XID
 
 BOUNDS = [0.23, 0.23, 0.46, 0.48]
 UNDERSIZED = [0.23, 0.23, 0.17, 0.15]
@@ -36,6 +40,8 @@ CASES = ("inside", "left", "right", "top", "bottom", "edge", "across-other", "re
 MANAGED_CASES = ("edge", "return", *ESCAPE_CASES)
 OUTSIDE_CASES = frozenset(("left", "right", "top", "bottom", "edge", "across-other"))
 CLIP_CASES = ("return", "escape", "right")
+PANEL_HEIGHT = 48
+DIVIDER_REPLY_MS = 3000
 
 
 def opens_pane_window(case, trace_only):
@@ -109,43 +115,241 @@ def relative_layout(tree, bounds):
     return result
 
 
-def first_window_grid(trace, source_surface, pane):
-    layouts = re.findall(r"^\d+ size-layout (\d+) (\S+) (\d+)x(\d+) ", trace, re.M)
-    return next(((int(cols), int(rows)) for surface, block, cols, rows in layouts
-                 if int(surface) != source_surface and block == pane), None)
+def destination_layouts(trace, source_surface, panes):
+    for surface, block, cols, rows in re.findall(r"^\d+ size-layout (\d+) (\S+) (\d+)x(\d+) ", trace, re.M):
+        if int(surface) != source_surface and block in panes:
+            yield int(surface), block, (int(cols), int(rows))
+
+
+def first_window_grids(trace, source_surface, panes):
+    grids = {}
+    for _, block, grid in destination_layouts(trace, source_surface, panes):
+        grids.setdefault(block, grid)
+    return [grids.get(pane) for pane in panes]
+
+
+def grids_fit(available, required, *, exact):
+    return len(available) == len(required) and all(
+        got is not None and (got == grid if exact else got[0] >= grid[0] and got[1] >= grid[1])
+        for got, grid in zip(available, required, strict=True))
+
+
+def reachable_title(window, work_area):
+    # Require a useful draggable strip, not just one visible corner.
+    return (work_area.y <= window.y <= work_area.y + work_area.h - 28
+            and min(window.x + window.w, work_area.x + work_area.w) - max(window.x, work_area.x) >= 120)
+
+
+def settled_resizes(requests, expected):
+    """Match the complete resize sequence, retaining duplicates and unknown leaves."""
+    actual = []
+    for request in requests:
+        if request.startswith("block.method/resize"):
+            match = re.fullmatch(r"block.method/resize block=(\S+) grid=(\d+)x(\d+)", request)
+            if not match:
+                return False
+            actual.append((match[1], (int(match[2]), int(match[3]))))
+    return len(actual) == len(expected) and dict(actual) == expected
+
+
+def no_sizing_writes(requests):
+    return not (PTY_REQUESTS | {"session.own_block"}).intersection(request.split()[0] for request in requests)
+
+
+class FixtureX11(X11):
+    """EWMH access for only this driver's private, managed display."""
+
+    def atom(self, name):
+        return self.x.XInternAtom(self.dpy, name.encode(), False)
+
+    def property(self, wid, name):
+        kind, fmt, count, remaining = XID(), INT(), XID(), XID()
+        data = PTR(ctypes.c_ubyte)()
+        with self._trap_window_errors():
+            status = self.x.XGetWindowProperty(self.dpy, wid, self.atom(name), 0, 4096, False, 0,
+                                               kind, fmt, count, remaining, data)
+        try:
+            if status == 0 and fmt.value == 32 and not remaining.value:
+                return list(ctypes.cast(data, PTR(ctypes.c_ulong))[:count.value])
+            return []
+        finally:
+            if data:
+                self.x.XFree(data)
+
+    def set_property(self, wid, name, kind, values):
+        self.x.XChangeProperty.argtypes = [ctypes.c_void_p, XID, XID, XID, INT, INT,
+                                          ctypes.c_void_p, INT]
+        data = (ctypes.c_ulong * len(values))(*values)
+        self.x.XChangeProperty(self.dpy, wid, self.atom(name), self.atom(kind), 32, 0, data, len(values))
+        self._flush()
+
+    def root(self):
+        return self.x.XDefaultRootWindow(self.dpy)
+
+    def message(self, wid, name, values):
+        event = XEvent()
+        event.client.type = 33
+        event.client.display = self.dpy
+        event.client.window = wid
+        event.client.message_type = self.atom(name)
+        event.client.format = 32
+        for index, value in enumerate(values):
+            event.client.data.l[index] = value
+        need(self.x.XSendEvent(self.dpy, self.root(), False, (1 << 19) | (1 << 20), ctypes.byref(event)),
+             "could not send a private EWMH request")
+        self._flush()
+
+    def _named_windows(self, *, with_pid):
+        clients = self.property(self.root(), "_NET_CLIENT_LIST")
+        if not clients:
+            return super()._named_windows(with_pid=with_pid)
+        result = []
+        with self._trap_window_errors():
+            for wid in clients:
+                name = ctypes.c_char_p()
+                if self.x.XFetchName(self.dpy, wid, name):
+                    try:
+                        if name.value:
+                            pid = self._window_pid(wid, self.atom("_NET_WM_PID")) if with_pid else None
+                            result.append((wid, name.value.decode(errors="replace"), pid))
+                    finally:
+                        self.x.XFree(name)
+        return result
+
+    def panel(self):
+        self.x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, XID, INT, INT, ctypes.c_uint,
+                                               ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
+        self.x.XCreateSimpleWindow.restype = XID
+        self.x.XMapWindow.argtypes = [ctypes.c_void_p, XID]
+        self.x.XDestroyWindow.argtypes = [ctypes.c_void_p, XID]
+        wid = self.x.XCreateSimpleWindow(self.dpy, self.root(), 0, 0, SCREEN[0], PANEL_HEIGHT, 0, 0, 0)
+        self.set_property(wid, "_NET_WM_WINDOW_TYPE", "ATOM", [self.atom("_NET_WM_WINDOW_TYPE_DOCK")])
+        self.set_property(wid, "_NET_WM_STRUT", "CARDINAL", [0, 0, PANEL_HEIGHT, 0])
+        self.set_property(wid, "_NET_WM_STRUT_PARTIAL", "CARDINAL",
+                          [0, 0, PANEL_HEIGHT, 0, 0, 0, 0, 0, 0, SCREEN[0] - 1, 0, 0])
+        self.x.XMapWindow(self.dpy, wid)
+        self._flush()
+        return wid
+
+
+@contextmanager
+def private_x11_backend(enabled):
+    # gui_start also opens short-lived backend connections. Keep those EWMH-aware
+    # without changing the shared bare-Xvfb adapter used by other labs.
+    original = kit.backend
+
+    @contextmanager
+    def backend(lab, **kwargs):
+        if lab.load().get("display", {}).get("kind") != "x11":
+            with original(lab, **kwargs) as display:
+                yield display
+            return
+        with lab.state_lock():
+            state = lab.load()["display"]
+            lab.require_xvfb(state)
+            display = FixtureX11(state["name"], authority=lab.xauthority)
+        with closing(display):
+            yield display
+
+    if enabled:
+        kit.backend = backend
+    try:
+        yield
+    finally:
+        kit.backend = original
 
 
 class FloatDragLab(FloatLab):
+    def env(self, **extra):
+        env = super().env(**extra)
+        if address := getattr(self, "fixture_bus", None):
+            env["DBUS_SESSION_BUS_ADDRESS"] = address
+        return env
+
     def spawn(self, role, argv, env, **kwargs):
         if role == "gui-A":
             env = {**env, "REX_LAB_PRESENTER_SIZES": "1"}
+        if role.startswith("relay-"):
+            argv = ["--audit-size-requests" if arg == "--audit-requests" else arg for arg in argv]
         return super().spawn(role, argv, env, **kwargs)
 
 
 class FloatCheck(DragCheck):
     SESSION = "Float Header Lab"
 
+    def launch(self, *args, **kwargs):
+        if self.args.xfwm and "xfwm" not in self.lab.children:
+            bus_log = self.lab.dir / "logs/xfwm-bus-address"
+            with bus_log.open("wb") as output:
+                bus = self.lab.spawn("xfwm-bus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
+                                                  f"--address=unix:path={self.lab.run}/xfwm-bus"],
+                                     self.lab.env(), stdout=output)
+            address = self.lab.wait(lambda: bus_log.read_text().strip(), 10, "private Xfwm bus", bus)
+            self.lab.fixture_bus = address
+            env = self.lab.env(**kit.display_env(self.lab))
+            self.lab.spawn("xfwm", [str(self.args.xfwm.resolve()), "--compositor=off"], env)
+            self.wait_for("private Xfwm EWMH support", lambda: self.display.property(
+                self.display.root(), "_NET_SUPPORTING_WM_CHECK"))
+            need(self.display.atom("_GTK_FRAME_EXTENTS") in self.display.property(self.display.root(), "_NET_SUPPORTED"),
+                 "private Xfwm must advertise client-side decorations")
+            panel = self.display.panel()
+            self.display_connection.callback(self.display.x.XDestroyWindow, self.display.dpy, panel)
+            expected = [0, PANEL_HEIGHT, SCREEN[0], SCREEN[1] - PANEL_HEIGHT]
+            self.wait_for("the synthetic panel work area", lambda: self.display.property(
+                self.display.root(), "_NET_WORKAREA")[:4] == expected)
+            self.work_area = Rect(*expected)
+            emit(phase="managed-x11", work_area=expected, panel_strut=PANEL_HEIGHT, wm="xfwm")
+        return super().launch(*args, **kwargs)
+
+    def set_window_state(self):
+        if not self.args.xfwm or self.args.window_state == "floating":
+            return super().set_window_state()
+        states = [self.display.atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
+                  self.display.atom("_NET_WM_STATE_MAXIMIZED_VERT")]
+        self.display.message(self.source, "_NET_WM_STATE", [1, *states, 1])
+        self.wait_for("Xfwm maximized source", lambda: set(states) <= set(self.display.property(
+            self.source, "_NET_WM_STATE")))
+        self.wait_for("maximized source at the panel work area", lambda: self.frame(self.source) == self.work_area)
+        need(self.frame(self.source).y >= PANEL_HEIGHT, "maximized source overlaps the panel")
+
+    def frame(self, wid):
+        rect = super().frame(wid)
+        if self.args.xfwm:
+            shadow = self.display.property(wid, "_GTK_FRAME_EXTENTS")
+            if len(shadow) == 4:
+                left, right, top, bottom = shadow
+                return Rect(rect.x + left, rect.y + top, rect.w - left - right, rect.h - top - bottom)
+            extents = self.display.property(wid, "_NET_FRAME_EXTENTS")
+            if len(extents) == 4:
+                left, right, top, bottom = extents
+                return Rect(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom)
+        return rect
+
     def call(self, method, **payload):
         return self.reader.call(method, session_id=self.sid, **payload)
 
     def seed(self):
-        self.fixtures = [Fixture(self.lab.dir, str(i), "float-drag") for i in range(1, 4 if self.args.split else 3)]
+        self.fixtures = [Fixture(self.lab.dir, str(i), "float-drag") for i in range(1, 5 if self.args.split else 3)]
         tile, card, *split = [fixture.layout(self.lab.home) for fixture in self.fixtures]
         session = self.reader.call("session.create", label=self.SESSION,
                                    initial_windows=[{"window_label": "Float Header", "layout": tile}])
         self.sid = session["session_id"]
         self.call("session.attach")
         self.tab = session["initial_windows"][0]["window_id"]
-        layout = ({"split": {"direction": "horizontal", "ratio": 0.5, "before": card, "after": split[0]}}
-                  if split else card)
+        def branch(direction, before, after):
+            return {"split": {"direction": direction, "ratio": 0.5, "before": before, "after": after}}
+
+        layout = branch("horizontal", card, branch("vertical", *split)) if split else card
         self.start_bounds = UNDERSIZED if self.args.undersized else BOUNDS
         layer = self.call("session.new_layer", window_id=self.tab, bounds=self.start_bounds, layout=layout,
                           focus=self.args.trace_only)
         self.layer = layer["layer_id"]
         view = self.view()["windows"][0]
         self.tiled_block = next(f["layout"]["block_id"] for f in view["layers"] if f["kind"] == "tiled")
-        self.card_block = next(f["layout"].get("block_id") for f in view["layers"] if f["layer_id"] == self.layer)
+        self.card_blocks = layout_panes(next(f["layout"] for f in view["layers"] if f["layer_id"] == self.layer))
+        self.card_block = self.card_blocks[0]
         self.size_trace = self.lab.dir / "sizes"
+        self.size_trace.touch()
         self.source, self.bounds = self.launch("A", self.SESSION, "above", True, terminal_trace=self.size_trace)
         self.place_window(self.source, 90, 90, 840, 670)
         self.set_window_state()
@@ -238,7 +442,14 @@ class FloatCheck(DragCheck):
         self.bounds.wait_for("lent-float:" + self.layer)
         self.bounds.wait_gone("float-card:" + self.layer)
         frame = self.frame(wid)
-        if self.backend == "x11":
+        if self.args.xfwm:
+            need(self.display.property(self.display.root(), "_NET_WORKAREA")[:4] == list(astuple(self.work_area)),
+                 "the reserved panel work area changed")
+            self.wait_for("pane window's reachable title strip", lambda: reachable_title(self.frame(wid), self.work_area))
+            frame = self.frame(wid)
+            emit(phase="managed-placement", pane_window=astuple(frame), work_area=astuple(self.work_area),
+                 reachable_title=True)
+        elif self.backend == "x11":
             need(check_placement(frame, target, SCREEN), f"pane window {frame} is not near the release {target}")
         return wid, frame
 
@@ -339,11 +550,11 @@ class FloatCheck(DragCheck):
         with self.trace.open() as log:
             log.seek(offset)
             events = read_trace(log.read())
-        initial_window_grid = None
+        initial_window_grids = None
         if opens:
             with self.size_trace.open() as log:
                 log.seek(size_offset)
-                initial_window_grid = first_window_grid(log.read(), int(self.source_surface), self.card_block)
+                initial_window_grids = first_window_grids(log.read(), int(self.source_surface), self.card_blocks)
         need(events and len({e["gesture"] for e in events}) == 1 and
              [e["sequence"] for e in events] == sorted({e["sequence"] for e in events}),
              f"expected one ordered float gesture, got {[(e['gesture'], e['event']) for e in events]}")
@@ -373,8 +584,9 @@ class FloatCheck(DragCheck):
             return [sum(new.counts) - sum(old.counts) for old, new in zip(before, after, strict=True)]
 
         pty_ok = (samples == after_samples and (held_samples is None or samples == held_samples)
-                  and (not opens or initial_window_grid == samples[1].grid)
-                  and not PTY_REQUESTS.intersection(request_names))
+                  and (not opens or grids_fit(initial_window_grids, [s.grid for s in samples[1:]],
+                                              exact=not self.args.split))
+                  and not (PTY_REQUESTS | {"session.own_block"}).intersection(request_names))
         resumed_bytes = None
         resumes = True
         if tracking:
@@ -410,7 +622,7 @@ class FloatCheck(DragCheck):
              pane_window=astuple(frame) if frame else None, restored=restored, focus_requests=focus_requests,
              revision_before=revision, revision_held=held_revision, revision_after=after_revision,
              revision_restored=restored_revision, pty_grids_before=[s.grid for s in samples],
-             initial_window_grid=initial_window_grid,
+             initial_window_grids=initial_window_grids,
              painted_after_escape=astuple(escaped_card) if escaped_card else None,
              requests=request_names, resize_while_held=held_requests, resize_after_release=resize_count - held_requests,
              resize_after_escape=resize_count - escape_requests if escaping else None,
@@ -423,6 +635,167 @@ class FloatCheck(DragCheck):
         if after != before:
             self.call("session.resize_layer", layer_id=self.layer, bounds=self.start_bounds)
         return passed
+
+    def check_split_input(self, case):
+        self.display.activate(self.source)
+        self.call("session.focus_block", block_id=self.tiled_block)
+        start = self.start_at()
+        target, _ = self.targets(start, case)
+        prior = self.samples()
+        windows = self.window_ids()
+        pos = {actor: len(path.read_text()) for actor, path in self.audits.items()}
+        size_offset = self.size_trace.stat().st_size
+        self.move(start)
+        self.keys("press:1")
+        try:
+            self.move(target)
+        finally:
+            self.release()
+        wid, _ = self.detached(windows, target)
+        time.sleep(0.65)
+
+        def surface_id():
+            with self.size_trace.open() as log:
+                log.seek(size_offset)
+                return next((surface for surface, _, _ in destination_layouts(
+                    log.read(), int(self.source_surface), self.card_blocks)), None)
+
+        surface = self.wait_for("a destination layout marker", surface_id)
+        bounds = BoundsFile(self.bounds.path, window=surface)
+        delta = [[0, 0, 0] for _ in prior]
+        self.display.activate(wid)
+        for i, block in enumerate(self.card_blocks, 1):
+            # A pane header may overlay the first cell, especially while the window opens.
+            pane = bounds.wait_for("pane-grid:" + block)
+            rect = self.buffer(wid)
+            x, y = pane.center
+            self.move((rect.x + x, rect.y + y))
+            self.keys("click:1")
+            self.wait_for(f"click focus on split pane {i}",
+                          lambda: self.view()["windows"][0]["focused_block_id"] == block)
+            time.sleep(0.25)
+            self.call("session.focus_block", block_id=self.tiled_block)
+            self.wait_for("peer focus", lambda: self.view()["windows"][0]["focused_block_id"] == self.tiled_block)
+            time.sleep(0.25)
+            self.keys("j", "k")
+            delta[i] = [1, 1, 0]
+
+            def seen_input():
+                after = self.samples()
+                need([s.grid for s in after] == [s.grid for s in prior], "input changed a PTY grid during the hold")
+                counts = [[n - o for n, o in zip(new.counts, old.counts, strict=True)]
+                          for new, old in zip(after, prior, strict=True)]
+                need(not any(n > expected for got, want in zip(counts, delta, strict=True)
+                             for n, expected in zip(got, want, strict=True)), "input reached the wrong PTY")
+                return counts == delta
+
+            self.wait_for("exact input on the chosen pane", seen_input)
+        requests = self.requests(pos)["A"]
+        need(not {"session.own_block", "session.resize_layer", "block.method/resize"}.intersection(requests),
+             "the held split sent a size or ownership request")
+        self.restore(wid)
+        emit(phase="split-input", backend=self.backend, revision=self.reader.selected_revision,
+             passed=True, pty_input=delta, pty_grids=[s.grid for s in prior], requests=requests)
+
+    def check_divider_after_drop(self, case):
+        self.display.activate(self.source)
+        self.call("session.focus_block", block_id=self.tiled_block)
+        start = self.start_at()
+        target, _ = self.targets(start, case)
+        prior = self.samples()
+        windows = self.window_ids()
+        clients = self.attachments()
+        before = self.view()
+        pos = {actor: len(path.read_text()) for actor, path in self.audits.items()}
+        size_offset = self.size_trace.stat().st_size
+        self.move(start)
+        self.keys("press:1")
+        try:
+            self.move(target)
+        finally:
+            self.release()
+        wid, _ = self.detached(windows, target)
+        time.sleep(.65)
+        need(self.samples() == prior and self.view() == before, "drop changed the held split or its PTYs")
+        need(no_sizing_writes(self.requests(pos, details=True)["A"]), "drop wrote size, ownership or input")
+
+        def destination_surface():
+            with self.size_trace.open() as log:
+                log.seek(size_offset)
+                return next((surface for surface, _, _ in destination_layouts(
+                    log.read(), int(self.source_surface), self.card_blocks)), None)
+
+        surface = self.wait_for("the held split's destination surface", destination_surface)
+        bounds = BoundsFile(self.bounds.path, window=surface)
+        divider = "pane-divider:" + self.card_block
+        self.display.activate(wid)
+        rect = bounds.wait_for(divider)
+        origin = self.buffer(wid)
+        sx, sy = rect.center
+        hold = {"method": "session.resize_pane", "nth": 1, "ms": DIVIDER_REPLY_MS}
+        control = self.lab.dir / "A/rex/relay.json"
+        publish(control, {"hold": hold})
+        audit = lambda: self.audits["A"].read_text()[pos["A"]:]
+        self.wait_for("divider reply delay to arm", lambda: str(hold) in audit())
+        self.move((origin.x + sx, origin.y + sy))
+        self.keys("press:1")
+        try:
+            self.move((origin.x + sx + 65, origin.y + sy))
+            time.sleep(.65)
+            # Rex can receive ratio updates during the drag, but the preview must not size any PTY.
+            need(self.samples() == prior, "divider preview resized a PTY")
+            need(no_sizing_writes(self.requests(pos, details=True)["A"]), "divider preview wrote sizing or input")
+        finally:
+            self.release()
+        self.wait_for("the divider reply to be captured", lambda: "captured the held reply" in audit())
+        release_marker = "released the held reply"
+        need(release_marker not in audit(), "missed the unconfirmed divider interval")
+        self.wait_for("peer admission of the split ratio", lambda: self.layer_ratio() > .55)
+        need(self.samples() == prior, "an unconfirmed divider resized a PTY")
+        need(no_sizing_writes(self.requests(pos, details=True)["A"]), "unconfirmed divider wrote sizing or input")
+        self.wait_for("the divider confirmation", lambda: release_marker in audit())
+
+        def resized():
+            got = self.samples()
+            return got if all(a.grid != b.grid for a, b in zip(got[1:], prior[1:], strict=True)) else None
+
+        changed = self.wait_for("one settled PTY grid on every changed leaf", resized)
+        time.sleep(.8)
+        changed = self.samples()
+        need(wid in self.window_ids() and self.window_ids() == windows | {wid}, "divider retired the pane window")
+        need(self.attachments() == clients, "divider changed client attachments")
+        need(changed[0] == prior[0], "divider changed the tiled PTY")
+        need([sample.counts for sample in changed] == [sample.counts for sample in prior], "divider sent PTY input")
+        expected = {block_tag(block): sample.grid for block, old, sample in
+                    zip(self.card_blocks, prior[1:], changed[1:], strict=True) if old.grid != sample.grid}
+        need(len(expected) == len(self.card_blocks), "the fixture must change all three leaf grids")
+        details = self.requests(pos, details=True)["A"]
+        names = self.requests(pos)["A"]
+        need(settled_resizes(details, expected), "expected exactly one settled resize per changed leaf")
+        need("session.resize_pane" in names, "expected a divider mutation")
+        need(not {"session.own_block", "session.resize_layer", "client.key", "block.method/write"}.intersection(names),
+             "divider wrote ownership, float bounds or input")
+        unconfirmed = audit().split(release_marker, 1)[0]
+        need(no_sizing_writes(re.findall(r" control up request-name (.+)$", unconfirmed, re.M)),
+             "sizing escaped before the divider reply was delivered")
+        with self.size_trace.open() as log:
+            log.seek(size_offset)
+            layouts = {block: grid for _, block, grid in destination_layouts(
+                log.read(), int(self.source_surface), self.card_blocks)}
+        need(all(layouts.get(block) == sample.grid for block, sample in zip(self.card_blocks, changed[1:], strict=True)),
+             "settled PTY grids do not match the destination layout")
+        need(self.bounds.read().get("lent-float:" + self.layer) is not None, "Restore capsule disappeared")
+        self.shot("float", "divider-after-drop")
+        emit(phase="divider-after-drop", backend=self.backend, revision=self.reader.selected_revision,
+             passed=True, no_writes_before_confirm=True, pty_grids_before=[s.grid for s in prior],
+             pty_grids_after=[s.grid for s in changed], resize_requests=expected, requests=details)
+        publish(control, {"hold": None})
+        self.restore(wid)
+
+    def layer_ratio(self):
+        tab = next(tab for tab in self.view()["windows"] if tab["window_id"] == self.tab)
+        layer = next(layer for layer in tab["layers"] if layer["layer_id"] == self.layer)
+        return layer["layout"]["split"]["ratio"]
 
     def clip(self, case):
         start = self.start_at()
@@ -446,9 +819,20 @@ class FloatCheck(DragCheck):
             self.reader = reader
             self.seed()
             emit(phase="welcome", backend=self.backend, gui_revision=self.args.revision,
-                 reader_revision=reader.selected_revision, native_wayland=self.backend == "gnome")
+                 reader_revision=reader.selected_revision, server=reader.call("server.version")["rex_version"],
+                 native_wayland=self.backend == "gnome")
             cases = self.args.case or (CASES if self.args.window_state == "floating" else MANAGED_CASES)
             results = {case: self.check_case(case) for case in cases}
+            if self.args.split:
+                input_case = next((case for case in ("right", *cases)
+                                   if results.get(case) and opens_pane_window(case, self.args.trace_only)), None)
+                if input_case:
+                    self.check_split_input(input_case)
+            if self.args.divider_after_drop:
+                divider_case = next((case for case in cases if results.get(case) and opens_pane_window(
+                    case, self.args.trace_only)), None)
+                need(divider_case is not None, "divider-after-drop needs a passing outside release")
+                self.check_divider_after_drop(divider_case)
             if self.args.clip:
                 for case in CLIP_CASES:
                     if results.get(case) and (case != "right" or opens_pane_window(case, self.args.trace_only)):
@@ -463,6 +847,18 @@ class FloatCheck(DragCheck):
         return 0 if all(results.values()) else 1
 
 
+def validate_fixture_args(parser, args):
+    if args.xfwm and (args.backend != "x11" or not args.xfwm.is_file() or not os.access(args.xfwm, os.X_OK)):
+        parser.error("--xfwm requires X11 and an executable private Xfwm path")
+    if args.window_state != "floating" and (
+            (args.backend != "gnome" and not args.xfwm) or set(args.case or ()) - set(MANAGED_CASES)):
+        parser.error("managed windows need GNOME or --xfwm and can only use: " + ", ".join(MANAGED_CASES))
+    cases = args.case or (CASES if args.window_state == "floating" else MANAGED_CASES)
+    if args.divider_after_drop and (not args.split or args.trace_only or args.clip
+                                    or not any(case in OUTSIDE_CASES for case in cases)):
+        parser.error("--divider-after-drop requires --split, an outside case, no --trace-only and no --clip")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name")
@@ -473,8 +869,11 @@ def main():
     p.add_argument("--api-revision", type=kit.api_revision)
     p.add_argument("--case", choices=CASES, action="append")
     p.add_argument("--window-state", choices=("floating", "maximized"), default="floating")
+    p.add_argument("--xfwm", type=Path, help="private Xfwm executable for managed X11 with a synthetic panel strut")
+    p.add_argument("--divider-after-drop", action="store_true",
+                   help="with --split, drag a divider after drag-out and count confirmed settled PTY resizes")
     p.add_argument("--trace-only", action="store_true", help="expect an outside release to move the card, not open a window")
-    p.add_argument("--split", action="store_true", help="seed a split float for a trace-only baseline")
+    p.add_argument("--split", action="store_true", help="seed a three-pane float with two dividers")
     p.add_argument("--undersized", action="store_true", help="check an outside drop whose held preview grows")
     p.add_argument("--shots", type=Path)
     p.add_argument("--clip", action="store_true", help="record passing X11 drag-out, return or Escape cases in --shots")
@@ -485,12 +884,9 @@ def main():
     clip_cases = CLIP_CASES[:-1] if args.trace_only else CLIP_CASES
     if args.clip and (args.backend != "x11" or not args.shots or (args.case and not set(clip_cases) & set(args.case))):
         p.error("--clip requires X11, --shots and a recordable case")
-    if args.split and not args.trace_only:
-        p.error("--split currently needs --trace-only")
     if args.undersized and (args.trace_only or args.case != ["right"] or args.window_state != "floating"):
         p.error("--undersized requires a floating window and --case right")
-    if args.window_state != "floating" and (args.backend != "gnome" or set(args.case or ()) - set(MANAGED_CASES)):
-        p.error("managed windows need GNOME and can only use: " + ", ".join(MANAGED_CASES))
+    validate_fixture_args(p, args)
     lab = FloatDragLab(args.name)
     if args.shots and (not args.shots.is_dir() or args.shots.resolve().is_relative_to(lab.dir)):
         p.error("put screenshots in an existing directory outside the lab")
@@ -501,7 +897,7 @@ def main():
     with args.bin.open("rb") as binary:
         emit(phase="binary", sha256=hashlib.file_digest(binary, "sha256").hexdigest())
     check = FloatCheck(lab, args)
-    with fresh_lab(lab, dedicated_server(args.rex)), check.display_connection:
+    with private_x11_backend(bool(args.xfwm)), fresh_lab(lab, dedicated_server(args.rex)), check.display_connection:
         status = check.run()
     emit(phase="teardown", processes_remaining=0)
     return status

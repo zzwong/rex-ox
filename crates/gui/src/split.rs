@@ -223,9 +223,15 @@ pub(crate) fn place_stage_tab(
     place_layers(view.raw(), area, gap, view.tiled_zoomed_block_id(), previews, lent, held_float)
 }
 
-pub(crate) fn place_stage_layer(layer: &str, node: &Value, area: Bounds<Pixels>, gap: f32) -> Placement {
+pub(crate) fn place_stage_layer(
+    layer: &str,
+    node: &Value,
+    area: Bounds<Pixels>,
+    gap: f32,
+    previews: &HashMap<Target, Preview>,
+) -> Placement {
     let mut placement = Placement::default();
-    place_node(node, area, gap, layer, &HashMap::new(), &mut placement);
+    place_node(node, area, gap, layer, previews, &mut placement);
     placement
 }
 

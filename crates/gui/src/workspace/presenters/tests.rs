@@ -32,7 +32,7 @@ fn tab() -> Scope {
 }
 
 fn layer() -> Scope {
-    Scope::Layer { tab: "alpha".into(), layer: "card".into(), block: "float".into() }
+    Scope::Layer { tab: "alpha".into(), layer: "card".into() }
 }
 
 fn displayed() -> Displayed {
@@ -47,7 +47,7 @@ fn displayed() -> Displayed {
 fn admit(display: &mut Displayed, presenters: &mut Presenters, identity: &Identity, read: Value) -> Option<Vec<Token>> {
     let admitted = display.admit(read, &SidebarState::default())?;
     display.install(admitted, |_| {});
-    Some(presenters.on_view_admitted(identity, display))
+    Some(presenters.on_view_admitted(identity, display, |_| {}))
 }
 
 #[test]
@@ -128,12 +128,65 @@ fn an_admitted_view_retires_exactly_the_invalid_scopes() {
             _ => unreachable!(),
         }
         let expected = match case {
-            "unchanged" | "another pane zoomed" | "tiled zoom" | "peer changed focus and bounds" => vec![],
+            "unchanged"
+            | "split"
+            | "swapped"
+            | "another pane zoomed"
+            | "tiled zoom"
+            | "peer changed focus and bounds" => vec![],
             "tab closed" | "tab moved to another session" => vec![tab_token, layer_token],
             _ => vec![layer_token],
         };
         assert_eq!(admit(&mut display, &mut presenters, &identity, next), Some(expected), "{case}");
     }
+}
+
+#[test]
+fn a_peer_split_stays_in_the_same_pane_window() {
+    let identity = identity();
+    let mut display = displayed();
+    let mut presenters = Presenters::default();
+    let token = presenters.assign(layer(), identity.clone(), display.snapshot()).unwrap();
+    let mut next = view();
+    next["revision"] = json!(8);
+    next["windows"][0]["layers"][1]["layout"] = json!({"split": {
+        "before": {"block_id": "float"}, "after": {"block_id": "new"}
+    }});
+    assert_eq!(admit(&mut display, &mut presenters, &identity, next), Some(vec![]));
+    let presented = presenters.presented_blocks(&identity, display.snapshot(), Some("alpha"));
+    assert_eq!(presented.get("float"), Some(&Presenter::Window(token)));
+    assert_eq!(presented.get("new"), Some(&Presenter::Window(token)));
+}
+
+#[test]
+fn assigned_layers_follow_swaps_and_retire_independently() {
+    let identity = identity();
+    let mut display = displayed();
+    let mut presenters = Presenters::default();
+    let a = presenters.assign(layer(), identity.clone(), display.snapshot()).unwrap();
+    let mut next = view();
+    next["revision"] = json!(8);
+    next["windows"][1]["layers"].as_array_mut().unwrap().push(json!({
+        "layer_id": "second", "kind": "floating", "layout": {"block_id": "second-pane"},
+    }));
+    next["windows"][0]["layers"][0]["layout"]["split"]["before"]["block_id"] = json!("float");
+    next["windows"][0]["layers"][1]["layout"]["block_id"] = json!("one");
+    assert_eq!(admit(&mut display, &mut presenters, &identity, next.clone()), Some(vec![]));
+    let scope = presenters.pane_loan(&identity, display.snapshot(), "beta", "second-pane").unwrap();
+    let b = presenters.assign(scope, identity.clone(), display.snapshot()).unwrap();
+    assert_eq!(
+        presenters.presented_blocks(&identity, display.snapshot(), Some("alpha")),
+        HashMap::from([
+            ("one", Presenter::Window(a)),
+            ("second-pane", Presenter::Window(b)),
+            ("float", Presenter::Main),
+            ("two", Presenter::Main),
+        ])
+    );
+    next["revision"] = json!(9);
+    next["windows"][0]["layers"][1]["layout"] = Value::Null;
+    assert_eq!(admit(&mut display, &mut presenters, &identity, next), Some(vec![a]));
+    assert!(presenters.presents(&identity, display.snapshot(), None, Presenter::Window(b), "second-pane"));
 }
 
 #[test]
@@ -156,8 +209,8 @@ fn assignment_requires_a_valid_scope() {
     let mut presenters = Presenters::default();
     for invalid in [
         Scope::Tab("missing".into()),
-        Scope::Layer { tab: "alpha".into(), layer: "shelved".into(), block: "hidden".into() },
-        Scope::Layer { tab: "alpha".into(), layer: "card".into(), block: "one".into() },
+        Scope::Layer { tab: "alpha".into(), layer: "shelved".into() },
+        Scope::Layer { tab: "alpha".into(), layer: "tiles".into() },
     ] {
         assert_eq!(presenters.assign(invalid.clone(), identity.clone(), view), None, "{invalid:?}");
     }
@@ -302,7 +355,7 @@ fn continuous_resume_waits_for_a_complete_admitted_view() {
         assert!(!presenters.presents(&identity, display.snapshot(), Some("alpha"), child, "float"));
         assert_eq!(presenters.lent_layers(&identity, display.snapshot(), "alpha"), HashSet::from(["card"]));
         display.install(late, |_| {});
-        assert_eq!(presenters.on_view_admitted(&identity, &display), []);
+        assert_eq!(presenters.on_view_admitted(&identity, &display, |_| {}), []);
         assert_eq!(presenters.on_same_client_resumed(), []);
         assert!(!presenters.presents(&identity, display.snapshot(), None, child, "float"));
         let stale = json!({"session_id": "shown", "revision": 7, "windows": []});

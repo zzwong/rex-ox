@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use crate::{
     attachments::Socket,
     theme::{Theme, alpha, color},
-    workspace::{CloseTicket, Command, Msg, Workspace},
+    workspace::{CloseTicket, Command, Msg, SurfaceTarget, Workspace},
 };
 
 #[cfg(test)]
@@ -216,6 +216,7 @@ pub(crate) struct UndoableClose {
     empty_confirmed: bool,
     presenter: Option<CloseTicket>,
     presenter_tab: Option<String>,
+    pane_window: Option<SurfaceTarget>,
     keep: Option<CloseOthers>,
 }
 
@@ -246,6 +247,7 @@ impl UndoableClose {
             empty_confirmed: false,
             presenter: None,
             presenter_tab: None,
+            pane_window: None,
             keep: None,
         }
     }
@@ -266,6 +268,11 @@ impl UndoableClose {
             self.payload["block_id"].as_str()?,
             self.connection,
         ))
+    }
+
+    pub(crate) fn for_pane_window(mut self, target: SurfaceTarget) -> Self {
+        self.pane_window = Some(target);
+        self
     }
 
     fn session(payload: Value, connection: u64, confirmed: bool) -> Self {
@@ -381,39 +388,63 @@ impl UndoableClose {
         } else {
             None
         };
-        let view_at_send = fresh.as_ref().filter(|fresh| {
+        let fresh = fresh.filter(|fresh| {
             rex_core::view::SessionView::of(fresh)
                 .supersedes(session, rex_core::view::SessionView::of(&view).revision())
                 && matches!(fresh.get("windows"), Some(Value::Array(_) | Value::Null))
         });
         // A close earlier in the queue may already have removed this tab.
-        if !self.target_present(rex_core::view::SessionView::of(view_at_send.unwrap_or(&view))) {
+        if !self.target_present(rex_core::view::SessionView::of(fresh.as_ref().unwrap_or(&view))) {
             attach.release_idle(session).await;
             return Ok(false);
         }
-        if let Some(tab) = target
-            && let Some(fresh) = view_at_send
-            && sole_target_tab(fresh, self.method, &self.payload) == Some(tab)
-            && fresh["revision"].as_u64().is_some_and(|r| view["revision"].as_u64() == Some(r))
-        {
-            // Destroy has no revision guard, so keep the final view read next to it.
-            let connection = self.connection;
-            let _ = replies.send(Msg::SessionEnding { connection, session: session.to_owned() });
-            let result = attach
-                .close("session.destroy", session, session::close::undoable(json!({"session_id": session})))
-                .await;
-            if result.is_err() {
-                let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
+        // Destroy has no revision guard, so keep the final view read next to submission.
+        let before = view["revision"].as_u64();
+        let may_clean_up = target.is_none();
+        let destroy = target.zip(fresh.as_ref()).is_some_and(|(tab, fresh)| {
+            sole_target_tab(fresh, self.method, &self.payload) == Some(tab)
+                && before.is_some_and(|r| fresh["revision"].as_u64() == Some(r))
+        });
+        let (method, payload) = if destroy {
+            ("session.destroy", session::close::undoable(json!({"session_id": session})))
+        } else {
+            (self.method, self.payload)
+        };
+        let connection = self.connection;
+        let socket = attach.socket.clone();
+        let notices = replies.clone();
+        let session_id = session.to_owned();
+        let submit = move || {
+            if destroy {
+                let _ = notices.send(Msg::SessionEnding { connection, session: session_id });
             }
-            return result.map(|_| true).map_err(CloseFailure::from_close);
+            socket.request(method, payload)
+        };
+        let answer = if let Some(origin) = self.pane_window {
+            let current = fresh.unwrap_or(view);
+            origin
+                .submit(replies, move |ws, target| {
+                    target.is_in_layer_view(ws, rex_core::view::SessionView::of(&current)).then(submit)
+                })
+                .await
+        } else {
+            Some(submit())
+        };
+        let Some(answer) = answer else {
+            attach.release_idle(session).await;
+            return Ok(false);
+        };
+        let result = attach.finish_close(method, session, answer.await).await;
+        if destroy && result.is_err() {
+            let _ = replies.send(Msg::SessionKept { connection, session: session.to_owned() });
         }
-        let reply = attach.close(self.method, session, self.payload).await.map_err(CloseFailure::from_close)?;
+        let reply = result.map_err(CloseFailure::from_close)?;
         // A last-tab or last-pane close that did not pass the guard must not
         // turn into a deferred destroy. For other closes, a peer may have
         // removed the other tab after our preflight; use only our close's revision.
-        if target.is_none()
+        if may_clean_up
             && let Some(revision) = reply["revision"].as_u64()
-            && let Some(before) = view["revision"].as_u64()
+            && let Some(before) = before
             && revision > before.saturating_add(1)
             && attach.socket.still_empty_at(session, revision).await
         {

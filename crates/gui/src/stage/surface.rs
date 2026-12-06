@@ -142,6 +142,8 @@ pub struct Surface {
     pub(super) empty_preedit: EmptyPreedit,
     pub(super) held_terminal_keys: terminal_keys::HeldKeys,
     pub(super) presenter_pane_focus: Option<super::pane_focus::PresenterPaneFocus>,
+    pub(super) initial_layer_pane: Option<String>,
+    pub(super) pane_window_notice: Option<&'static str>,
     /// The key-down whose input method commit is still pending.
     pub(super) typed_by: Option<TypedBy>,
 
@@ -233,6 +235,8 @@ impl Surface {
             typed_by: None,
             held_terminal_keys: terminal_keys::HeldKeys::default(),
             presenter_pane_focus: None,
+            initial_layer_pane: None,
+            pane_window_notice: None,
             mouse_reports: Default::default(),
             last_click: None,
             last_find: String::new(),
@@ -330,6 +334,9 @@ impl Workspace {
         assert_eq!(self.surface.key, SurfaceKey::Main, "retire surfaces between callbacks");
         if key == SurfaceKey::Main {
             return;
+        }
+        if let Some(tx) = &self.ordered_tx {
+            tx.retain_drags(|update| update.gesture.surface != key);
         }
         self.with_surface(key, |ws| {
             ws.cancel_tiled_navigation();

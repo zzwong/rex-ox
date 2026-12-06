@@ -78,6 +78,13 @@ class OwnershipAudit:
                 if method == "session.move_block":
                     line += " anchor=" + block_tag(payload.get("anchor_block_id"))
                 return line
+            if method == "session.focus_block":
+                return f"request session.focus_block block={block_tag(payload.get('block_id'))}"
+            if method == "session.new_split":
+                anchor = block_tag(payload.get("anchor_id"))
+                axis = payload.get("direction")
+                axis = axis if axis in ("horizontal", "vertical") else "other"
+                return f"request session.new_split anchor={anchor} axis={axis}"
             if method == "session.resize_pane":
                 before = block_tag(payload.get("before_block_id"))
                 after = block_tag(payload.get("after_block_id"))

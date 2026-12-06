@@ -2,7 +2,15 @@
 
 use gpui_kit::Context;
 
-use crate::workspace::{SurfaceKey, Workspace, presenters::Presenter};
+use rex_core::view::SessionView;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::workspace::{
+    Msg, SurfaceKey, Workspace,
+    presenters::{Presenter, ResolvedScope, layer_contains},
+};
+
+pub(crate) type SurfaceSubmission = Box<dyn FnOnce(&Workspace) + Send>;
 
 #[derive(Clone)]
 pub(crate) struct SurfaceTarget {
@@ -20,6 +28,34 @@ impl SurfaceTarget {
             Presenter::Main => SurfaceKey::Main,
             Presenter::Window(token) => SurfaceKey::Presenter(token),
         }
+    }
+
+    pub(crate) fn is_in_layer_view(&self, ws: &Workspace, view: SessionView<'_>) -> bool {
+        let Presenter::Window(token) = self.surface else { return false };
+        view.session_id() == Some(&self.session)
+            && matches!(ws.presenters.scope(token).and_then(|scope| scope.resolve_in(view)),
+                Some(ResolvedScope::Layer { layout, .. }) if layer_contains(layout, &self.block))
+    }
+
+    pub(crate) async fn submit<T: Send + 'static>(
+        self,
+        messages: &mpsc::UnboundedSender<Msg>,
+        request: impl FnOnce(&Workspace, &Self) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        let (reply, response) = oneshot::channel();
+        // Check and submit on the thread that admits the view. A standalone
+        // preflight would leave another gap for a move or retirement.
+        messages
+            .send(Msg::SubmitSurface(Box::new(move |ws| {
+                if !reply.is_closed()
+                    && self.is_current(ws)
+                    && let Some(answer) = request(ws, &self)
+                {
+                    let _ = reply.send(answer);
+                }
+            })))
+            .ok()?;
+        response.await.ok()
     }
 
     pub(in crate::workspace) fn is_current(&self, ws: &Workspace) -> bool {

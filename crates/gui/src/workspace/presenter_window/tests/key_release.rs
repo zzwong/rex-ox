@@ -21,7 +21,7 @@ fn fixture(
             terminal.vt_write(b"\x1b[>11u");
             ws.terminals.install_fixture("presented-pane", rex_core::pane::Pane::for_terminal(terminal).unwrap());
             let scope = if layer {
-                Scope::Layer { tab: "presented".into(), layer: "fixture-float".into(), block: "presented-pane".into() }
+                Scope::Layer { tab: "presented".into(), layer: "fixture-float".into() }
             } else {
                 Scope::Tab("presented".into())
             };

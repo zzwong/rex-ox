@@ -316,6 +316,7 @@ async fn a_new_drag_position_does_not_overtake_theme_focus_keyboard_resize_or_cl
             read: None,
             _ordered_until_view: None,
             failure_notice: None,
+            surface: None,
         }),
         false,
     );
@@ -1241,6 +1242,7 @@ fn cancel_drags_keeps_ordinary_jobs_and_dropping_the_receiver_drops_focus_receip
         read: None,
         _ordered_until_view: None,
         failure_notice: None,
+        surface: None,
     };
     focus.queue(&tx, 1, "session.focus_block", json!({}), Some(done), false);
     tx.cancel_drags();

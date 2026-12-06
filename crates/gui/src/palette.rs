@@ -946,7 +946,7 @@ impl Workspace {
             tab_float: self.can_float_tab(None).err(),
             tab_window_show: self.tab_to_show_in_window(None).err(),
             tab_window_restore: self.tab_window_to_restore(None).is_some(),
-            pane_window: self.pane_window_scope(self.target_block().as_deref()).err(),
+            pane_window: self.pane_window_scope(self.pane_window_command_block().as_deref()).err(),
             restart: self.server_restart_target().err(),
             transfer: self.transfer_unavailable(self.target_block().as_deref()),
         }

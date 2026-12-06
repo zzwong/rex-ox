@@ -18,7 +18,7 @@ use crate::{
     resize_preview::{self, REBUILDS_PER_FRAME, Wake},
     split::{Divider, Float, Placement, place_stage_layer, place_stage_tab},
     term::{Frame, PaintedLinkView, RowPaint, Term, ViewStamp},
-    workspace::{Drag, DropFitSample, Workspace},
+    workspace::{Drag, Workspace},
 };
 
 use super::{FONT_FAMILY, Ghost, Paper, RADIUS, ScrollRoute, StageHits};
@@ -659,8 +659,10 @@ impl Workspace {
         let (previews, held_float) = tab_stage.and_then(|tab| tab.id()).map_or((&no_previews, None), |tab| {
             (self.geometry_previews_on(tab).unwrap_or(&no_previews), self.held_float_move_on(tab))
         });
+        let layer_stage = self.stage_layer();
         let placement = if self.is_layer_stage() {
-            self.stage_layer().map(|(id, layout)| place_stage_layer(id, layout, area, gap))
+            let previews = tab.and_then(|tab| self.geometry_previews_on(tab.id()?)).unwrap_or(&no_previews);
+            layer_stage.map(|(id, layout)| place_stage_layer(id, layout, area, gap, previews))
         } else {
             tab_stage.map(|w| place_stage_tab(w, area, gap, previews, &lent, held_float))
         }
@@ -668,7 +670,11 @@ impl Workspace {
         // Keep drawing pending drags, but don't fast-track their unconfirmed geometry to the PTY.
         let confirmed = tab_stage
             .filter(|_| discrete_resize && (!previews.is_empty() || held_float.is_some()))
-            .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent, None));
+            .map(|w| place_stage_tab(w, area, gap, &no_previews, &lent, None))
+            .or_else(|| {
+                let (id, layout) = layer_stage.filter(|_| discrete_resize && !self.geometry_previews().is_empty())?;
+                Some(place_stage_layer(id, layout, area, gap, &no_previews))
+            });
         let zoom = tab_stage.and_then(|w| w.fullscreen_zoomed_block_id().or(w.tiled_zoomed_block_id()));
         let zoom_changed = zoom != self.surface.stage_zoom.as_deref();
         let feel = match zoom {
@@ -798,21 +804,7 @@ impl Workspace {
         let cell = metrics.device_cell(scale);
         let hold_size = self.holds_drop_size();
         if hold_size {
-            // A peer may be drawing a different grid from this client's last requested size.
-            let sample = placement.panes.iter().find_map(|(block, rect)| {
-                let terminal = self.terminals.get(block)?.pane.terminal()?;
-                let required = (terminal.cols().ok()?, terminal.rows().ok()?);
-                let available = grid_for(&placement, block, *rect);
-                (available.0 < required.0 || available.1 < required.1).then(|| DropFitSample {
-                    available,
-                    required,
-                    // A configure can change the extent without crossing a cell boundary.
-                    extent: ((rect.size.width.as_f32() * scale).round(), (rect.size.height.as_f32() * scale).round()),
-                    cell,
-                    scale,
-                })
-            });
-            self.check_drop_grid_fit(sample, cx);
+            self.check_drop_grid_fit(&placement, &metrics, scale, cx);
         }
         if area.is_empty() {
             self.cancel_stage_sizes();
@@ -821,7 +813,9 @@ impl Workspace {
         if discrete_resize && !area.is_empty() {
             let confirmed = confirmed.as_ref().unwrap_or(&placement);
             for (block, rect) in &confirmed.panes {
-                if self.want_confirmed_stage_size(block, grid_for(confirmed, block, *rect), cell, cx) {
+                if !self.layer_divider_size_pending(&placement, block)
+                    && self.want_confirmed_stage_size(block, grid_for(confirmed, block, *rect), cell, cx)
+                {
                     sized_from_confirmed.insert(block.as_str());
                 }
             }
@@ -852,7 +846,8 @@ impl Workspace {
             let offers_size = !area.is_empty()
                 && self.offers_stage_size(block)
                 && !sized_from_confirmed.contains(block.as_str())
-                && !self.held_float_affects_pane(&placement, block);
+                && !self.held_float_affects_pane(&placement, block)
+                && !self.layer_divider_size_pending(&placement, block);
             #[cfg(feature = "terminal-bench")]
             if (offers_size || (hold_size && !area.is_empty())) && crate::terminal_bench::presenter_sizes() {
                 let inset = header::pane_inset(&placement, block, *rect, header_mode);

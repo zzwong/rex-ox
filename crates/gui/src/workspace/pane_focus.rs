@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use rex_core::{
     control::{self, Control},
@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{
     Command, Msg, Ordered, OrderedTx, Workspace, focus_target_gone,
     ordered_queue::uses_server_focus,
+    presenter_window::surface_target::SurfaceTarget,
     switching::{TAB_PICK_FAILED, tab_focus_missing, tab_pick_error, tab_pick_view},
 };
 
@@ -83,9 +84,20 @@ pub(super) struct PresenterPaneFocus {
     revision: watch::Receiver<Option<FocusView>>,
     last_disagreement: Option<u64>,
     pub(super) needs_reselection: bool,
+    layer: Option<LayerChoice>,
+}
+
+#[derive(Default)]
+struct LayerChoice {
+    last_match: Option<u64>,
+    confirmed: Cell<bool>,
 }
 
 impl PresenterPaneFocus {
+    pub(super) fn block(&self) -> &str {
+        &self.block
+    }
+
     fn matches(&self, view: SessionView<'_>) -> bool {
         view.window(&self.tab).and_then(|tab| tab.focused_block_id()) == Some(&self.block)
     }
@@ -93,24 +105,62 @@ impl PresenterPaneFocus {
     pub(super) fn admit(&mut self, connection: u64, view: SessionView<'_>) {
         if self.connection != connection {
             // The same client resumed. Only its admitted direct view can renew the old proof.
-            self.needs_reselection |= !self.matches(view);
+            self.needs_reselection |= match &self.layer {
+                Some(layer) => {
+                    let confirmed =
+                        layer.confirmed.get() || layer.last_match.is_some_and(|rev| self.proves_choice(rev));
+                    layer.confirmed.set(confirmed);
+                    !confirmed
+                }
+                None => !self.matches(view),
+            };
+            if let Some(layer) = &mut self.layer {
+                layer.last_match = None;
+            }
             let proof = (!self.needs_reselection).then(|| FocusView::Confirmed(view.revision()));
             self.connection = connection;
             self.revision = watch::channel(proof).1;
             self.last_disagreement = None;
-        } else if !self.matches(view) {
-            // A peer's view can arrive before the held reply tells us where the choice took effect.
+            return;
+        }
+        let matches = self.matches(view);
+        if let Some(layer) = &self.layer {
+            // Complete the choice while its matching view is current. If a
+            // peer changed focus before the reply, the disagreement still wins.
+            if layer.last_match.is_some_and(|rev| self.proves_choice(rev))
+                || (matches && self.proves_choice(view.revision()))
+            {
+                layer.confirmed.set(true);
+            }
+        }
+        if let Some(layer) = &mut self.layer {
+            layer.last_match = matches.then(|| view.revision());
+        }
+        if !matches {
             self.last_disagreement = Some(view.revision());
         }
     }
 
+    fn proves_choice(&self, revision: u64) -> bool {
+        matches!(*self.revision.borrow(), Some(FocusView::Confirmed(at))
+            if revision >= at && self.last_disagreement.is_none_or(|rev| rev < at))
+    }
+
     pub(super) fn input_block(&self, connection: u64, view: SessionView<'_>) -> Option<&str> {
-        let Some(FocusView::Confirmed(at)) = *self.revision.borrow() else { return None };
-        (self.connection == connection
-            && view.revision() >= at
-            && self.last_disagreement.is_none_or(|rev| rev < at)
-            && self.matches(view))
-        .then_some(&self.block)
+        if self.connection != connection {
+            return None;
+        }
+        if self.layer.as_ref().is_some_and(|layer| layer.confirmed.get()) {
+            return Some(&self.block);
+        }
+        if self.matches(view) && self.proves_choice(view.revision()) {
+            if let Some(layer) = &self.layer {
+                // A confirmed pane belongs to this surface even if Rex later focuses another tab or pane.
+                layer.confirmed.set(true);
+            }
+            return Some(&self.block);
+        }
+        None
     }
 }
 
@@ -137,6 +187,7 @@ pub(super) struct FocusCompletion {
     pub(super) read: Option<(u64, u64, String)>,
     pub(super) _ordered_until_view: Option<oneshot::Sender<()>>,
     pub(super) failure_notice: Option<&'static str>,
+    pub(super) surface: Option<SurfaceTarget>,
 }
 
 impl FocusCompletion {
@@ -723,7 +774,12 @@ impl Workspace {
     }
 
     pub(crate) fn focus_presented_pane(&mut self, block: &str) {
-        if self.is_layer_stage() {
+        if self.is_layer_stage()
+            && self.stage_layer().is_some_and(|(_, layout)| layout["split"].is_null())
+            && self.surface.presenter_pane_focus.is_none()
+            && self.surface.initial_layer_pane.as_deref() == Some(block)
+        {
+            // An unsplit window already has an addressed route until its opening pane leaves.
             return;
         }
         use super::{SurfaceKey, presenters::Presenter};
@@ -743,10 +799,13 @@ impl Workspace {
         self.surface.presenter_pane_focus = Some(PresenterPaneFocus {
             connection: target.connection,
             tab,
-            block: target.block,
+            block: target.block.clone(),
             revision: completed.reply.subscribe(),
             last_disagreement: None,
             needs_reselection: false,
+            layer: self
+                .is_layer_stage()
+                .then(|| LayerChoice { last_match: None, confirmed: Cell::new(already_focused) }),
         });
         if already_focused {
             completed.finish_revision(Ok(Some(self.view_floor())));
@@ -754,6 +813,9 @@ impl Workspace {
         }
         completed.read = Some((self.incarnation(), target.connection, target.session.clone()));
         completed.failure_notice = Some("Couldn't confirm which pane is selected. Check the pane before typing.");
+        if self.is_layer_stage() {
+            completed.surface = Some(target.clone());
+        }
         self.reset_cursor_blink_at(std::time::Instant::now());
         self.presenter_focus_order.queue(
             &tx,
@@ -765,7 +827,7 @@ impl Workspace {
         );
     }
 
-    fn server_stage_focus_matches(&self, tab: &str, block: &str) -> bool {
+    pub(super) fn server_stage_focus_matches(&self, tab: &str, block: &str) -> bool {
         let view = self.snapshot();
         view.active_window_id() == Some(tab)
             && view.window(tab).and_then(|tab| tab.focused_block_id()) == Some(block)
@@ -794,6 +856,7 @@ impl Workspace {
             read: None,
             _ordered_until_view: None,
             failure_notice: None,
+            surface: None,
         }
     }
 }

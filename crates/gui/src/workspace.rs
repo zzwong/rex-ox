@@ -100,8 +100,9 @@ pub(crate) use pane_write::PointerWriteTarget;
 mod presenter_frames;
 mod presenter_layout;
 mod presenter_window;
+pub(crate) use presenter_window::surface_target::SurfaceTarget;
 mod presenters;
-pub(crate) use presenter_window::{CloseTicket, DropFitSample};
+pub(crate) use presenter_window::CloseTicket;
 pub(crate) use presenters::Token as PresenterToken;
 mod remote_control;
 pub(crate) mod resume_card;
@@ -151,6 +152,12 @@ pub enum Msg {
     ReconcilePresenters(Vec<presenters::Token>),
     SubmitPresenterSplit(shell_creation::PresenterSplit),
     PresenterLayout(presenter_layout::Ready),
+    SubmitSurface(presenter_window::surface_target::SurfaceSubmission),
+    PaneWindowNotice {
+        origin: SurfaceTarget,
+        text: &'static str,
+        fallback: bool,
+    },
     PostRestoreView {
         token: PresenterToken,
         control_id: u64,
@@ -1568,6 +1575,14 @@ impl Workspace {
             Msg::ReconcilePresenters(retire) => self.reconcile_presenter_windows(retire, cx),
             Msg::SubmitPresenterSplit(split) => split.submit(self),
             Msg::PresenterLayout(layout) => layout.submit(self),
+            Msg::SubmitSurface(submit) => submit(self),
+            Msg::PaneWindowNotice { origin, text, fallback } => {
+                if origin.same_attachment(self)
+                    && let SurfaceKey::Presenter(token) = origin.surface_key()
+                {
+                    self.pane_window_notice(token, text, fallback);
+                }
+            }
             Msg::Attached { id, attachment, warning, attach_outcome } => {
                 if !self.pending_attach.as_ref().is_some_and(|p| p.accepts(id)) {
                     attachment.ctl.close();
