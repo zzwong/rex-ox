@@ -47,7 +47,7 @@ source comments. The winit text is `LICENSE` from its published 0.29.11 crate.
 
 The GPUI core marks seven declarations in `src/style.rs` as Taffy copies:
 `AlignItems`, `AlignContent`, `Display`, `FlexWrap`, `FlexDirection`, `Overflow`
-and `Position`. They retain upstream explanatory prose, not just layout
+and `Position`. They retain upstream explanatory prose, not only layout
 identifiers. The declarations do not identify the original revision. Taffy
 0.9.2 (`8f30e394106af09dbf131d184e3cff25d20cc207`) matches six enum bodies
 verbatim and `Display` apart from feature gates, the default and one comment.
@@ -58,7 +58,7 @@ Taffy 0.15.0 and the rex-ox lockfile resolves 0.15.1; those revisions have a
 
 ### Renderer color conversions
 
-- **sRGB:** The baseline's component-selection code followed Game Development Stack Exchange answers [148088](https://gamedev.stackexchange.com/a/148088) (CC BY-SA 3.0) and [194038](https://gamedev.stackexchange.com/a/194038) (CC BY-SA 4.0), not just their numeric constants. Replay removes that implementation before patching. This checkout implements the IEC 61966-2-1 transfer equations as scalar branches applied to each channel. It keeps the standard constants and the baseline's branch choice at the exact breakpoints. It does not carry the old code in the replacement patch. Exclude that old implementation from every public history state; this disposition does not decide whether share-alike applied to the prior code.
+- **sRGB:** The baseline's component-selection code followed Game Development Stack Exchange answers [148088](https://gamedev.stackexchange.com/a/148088) (CC BY-SA 3.0) and [194038](https://gamedev.stackexchange.com/a/194038) (CC BY-SA 4.0), not only their numeric constants. Replay removes that implementation before patching. This checkout implements the IEC 61966-2-1 transfer equations as scalar branches applied to each channel. It keeps the standard constants and the baseline's branch choice at the exact breakpoints. It does not carry the old code in the replacement patch. Exclude that old implementation from every public history state; this disposition does not decide whether share-alike applied to the prior code.
 - **Oklab:** The existing WGSL follows the [published reference implementation](https://bottosson.github.io/posts/oklab/#converting-from-linear-srgb-to-oklab), including the two matrix products and cubing in the inverse. The author offers public-domain or MIT terms. Use the [author's MIT text](../vendor/gpui-pre-wgpu/LICENSE-MIT-Oklab) and keep the credit beside the conversions. The conversion code is unchanged.
 
 ### Renderer shadows
@@ -114,7 +114,7 @@ uses CC0-1.0, separately from the program's licence.
 | GPUI `examples/image/exif-orientation-rotate-180.jpg` | Retained from the published crate as a functional test vector. It is a 16 × 32 frame split into 256 white and 256 black pixels, with orientation 3 to test a 180° rotation. The orientation is the only EXIF entry. It contains no photograph or drawing. |
 | GPUI [`examples/text_wrapper.rs`](../vendor/gpui-pre/examples/text_wrapper.rs) | The replacement English prose is original rex-ox work under the root [MIT licence](../LICENSE). The retained GPUI example source uses [Apache-2.0](../vendor/gpui-pre/LICENSE-APACHE). Vendor replay drops the borrowed prose before applying the insertion-only patch. |
 | Remaining GPUI example source, resource scripts and tests | Retained from the same GPUI crate under its Apache-2.0 terms. The example sources that need omitted assets are excluded too. References to externally fetched assets are not copies of those assets. |
-| `mac-setting-args.json` | Records only the interface facts used by the tests: action identifiers, parameter names and types, enum values and minimum property counts. The previous fixture copied complete schemas and titles from the Mac action list. The current fixture omits captured descriptions and titles. rex-gui writes its own help for the same arguments. |
+| `mac-setting-args.json` | Records only the interface facts used by the tests: action identifiers, parameter names and types, enum values and minimum property counts. The previous fixture copied complete schemas and titles from the Mac action list. The current fixture omits captured descriptions and titles. `rex-gui` writes its own help for the same arguments. |
 | `mac-setting-enums.json` | Retains 22 action identifiers and ordered value lists observed on the Mac. Order is part of cycling behavior. No descriptions, screenshots, full action list or app resources are included. |
 | `weight-test.ttf` | Original test fixture; the [generator](../crates/gui/tests/fixtures/build_weight_font.py) uses no external font data. |
 | [`scripts/fixtures/legacy-rex-ox.svg`](../scripts/fixtures/legacy-rex-ox.svg) | Introduced as original project artwork. The installer tests retain the former launcher byte for byte. Retained only to test recognition of a previously installed icon; it is not one of the current launcher PNGs and is not installed. Original project work uses the root MIT terms. No separate asset-level grant was found for this drawing. |

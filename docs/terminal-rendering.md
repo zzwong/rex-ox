@@ -1,7 +1,7 @@
 # Terminal rendering: redraw and bulk output
 
 Redrawing a grid exercises GPUI's glyph paint path. Streaming output that
-scrolls off the grid also exercises libghostty-vt's scrollback storage.
+scrolls off the grid also exercises `libghostty-vt`'s scrollback storage.
 Measure the two workloads separately: redraw timing does not tell you how
 quickly bulk output reaches the terminal.
 
@@ -53,7 +53,7 @@ Keep counters and profilers out of the timing runs.
 ## Live output and the Rex record scanner
 
 Once the terminal snapshot is restored, `Pane::feed` can pass a nonempty
-chunk directly to libghostty-vt if it contains no ESC byte (`0x1b`) and the
+chunk directly to `libghostty-vt` if it contains no ESC byte (`0x1b`) and the
 scanner holds no partial Rex record. That avoids a copy through the scanner,
 not terminal parsing. Chunks that can start or complete a record still go
 through the scanner. Snapshot accumulation is unchanged.
@@ -87,7 +87,7 @@ mode and entering and leaving the alternate screen did not provide a
 positive privacy signal either.
 
 A local Ghostty PTY can detect canonical mode with echo off, and
-libghostty-vt can render and serialize that state. The Rex mirror doesn't
+`libghostty-vt` can render and serialize that state. The Rex mirror doesn't
 own the PTY. `Pane::feed_live` passes VT output to Ghostty; `apply_rex`
 handles resize, exit and theme, not live termios. A restored snapshot is
 not a guarantee about what happens after restoration. A clear password
@@ -101,7 +101,7 @@ allow only with an active assistive-technology client, a visible active
 workspace window, terminal keyboard focus, a server-confirmed active
 session, tab and focused terminal block with no pending local switch,
 a ready current stream, a visible unoccluded grid, no competing input
-owner (including a modal, SSH prompt, palette, popover or Find), **and**
+owner (including a modal, SSH prompt, palette, popover, or **Find**), **and**
 positive proof of a non-sensitive source and viewport. Missing, erroneous
 or stale state denies the read. No tested server provides that proof, so
 there is no grant, opt-in or cached accessibility text for remote panes.
@@ -145,5 +145,5 @@ address from workload release to completion paint. Match the recycle call
 site against the linked library so unrelated clears are excluded. Compare a
 full `seq 1 2000000` run with a short `--quick` control at each geometry.
 This counts bytes passed to the routine, not inline stores or memory-bus
-traffic. The recycled pages belong to libghostty-vt; their initialization
+traffic. The recycled pages belong to `libghostty-vt`; their initialization
 rules cannot be changed in the terminal mirror.

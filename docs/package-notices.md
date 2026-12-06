@@ -23,7 +23,7 @@ redistribution clearance. No assets were removed or replaced.
 | 22 embedded Settings glyphs and 2 masks | 14 Fluent UI System Icons and 2 command glyphs redrawn after Fluent: Microsoft's MIT notice. Six glyphs drawn from scratch and both masks are repository art (MIT). | No Fluent notice; repo licence present. |
 | Fonts | No embedded font files found. The RPM requires the separate Fedora `dejavu-sans-fonts` and `dejavu-sans-mono-fonts` packages (DejaVu/Bitstream Vera terms). Other selected fonts come from the system. The font in `crates/gui/tests/fixtures` and GPUI test fonts are not release inputs. | No bundled font or needed font notice. |
 | GPUI | The two vendored crates, `gpui-pre-linux` and `gpui-pre-wgpu`, and the pinned `gpui-base` fork are modified Apache-2.0. Ship the licence and applicable upstream notices. Other GPUI crates are in the Cargo inventory. | No GPUI notices. |
-| libghostty-vt 1.0.1 and Zig runtime | MIT for Ghostty, translate_c and Zig 0.17.1; MIT plus Unicode-3.0 for uucode; Apache-2.0 or BSD-3-Clause for Highway; Apache-2.0 or MIT for simdutf and Wuffs. Ship the terms and applicable attributions. Aro is build-only. Ghostty's source and dependency archives matched both SHA-256 pins in `GHOSTTY.lock`; the inventory comes from `deps/libghostty-vt-third-party.json`. | No native notices. |
+| `libghostty-vt` 1.0.1 and Zig runtime | MIT for Ghostty, translate_c and Zig 0.17.1; MIT plus Unicode-3.0 for uucode; Apache-2.0 or BSD-3-Clause for Highway; Apache-2.0 or MIT for simdutf and Wuffs. Ship the terms and applicable attributions. Aro is build-only. Ghostty's source and dependency archives matched both SHA-256 pins in `GHOSTTY.lock`; the inventory comes from `deps/libghostty-vt-third-party.json`. | No native notices. |
 | Rust standard library and Cargo graph | Rust std is Apache-2.0 or MIT with subcomponent terms. 453 x86-64 or 450 AArch64 third-party Cargo versions in the normal build graph. Both counts include GPUI and the Ghostty bindings, not the native Ghostty dependencies. Use the generated inventory and obligation key for each version. | No Rust, crate or data notices. |
 | Native code and data from Cargo crates | The inventory retains ring/BoringSSL/Fiat and other embedded notices, the CDLA agreement for the Mozilla root data, Wayland protocol notices and the FreeType Project Licence and zlib notice for the crate's static fallback. The inspected local x86-64 build used system FreeType, which is not copied into the package. | No component notices. |
 | System components | No server, shared libraries, host commands, drivers or host font packages are copied into the archives. Direct ELF dependencies and libraries loaded at runtime are separate distributions. | No bundled files or corresponding notices. |
@@ -66,7 +66,7 @@ It uses MIT or Apache-2.0 where an upstream component offers a choice (for
 example, Apache-2.0 for Highway, `ryu` and `self_cell`). It includes the
 AppStream metadata's CC0-1.0 without changing AppStream's MIT project
 designation. HarfBuzz code ported in HarfRust carries MIT-Modern-Variant;
-the X.Org colour data carries MIT-open-group and MIT. System libraries such
+the X.Org color data carries MIT-open-group and MIT. System libraries such
 as FreeType do not ship in the RPM. A static FreeType build would need
 another licence review. The tag does not assign a licence to undocumented
 artwork. The Arch recipe still pins that pre-launch build; do not carry its

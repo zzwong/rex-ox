@@ -4,7 +4,7 @@
 
 Only the latest release and the `main` branch are supported.
 
-This policy covers rex-gui and rex-tui. rex-ox is not affiliated with Superlogical, the makers of Rex. Report problems in the Rex server or the official Mac app to Superlogical.
+This policy covers `rex-gui` and `rex-tui`. rex-ox is not affiliated with Superlogical, the makers of Rex. Report problems in the Rex server or the official Mac app to Superlogical.
 
 ## Reporting a vulnerability
 

@@ -3,16 +3,17 @@
 rex-ox ships Linux clients. The smallest candidate for Windows is a
 `rex-core` library that attaches over TCP/TLS to an existing Rex server.
 The server owns the PTYs and runs the programs. The client receives terminal
-data, mirrors it with libghostty-vt and sends input and resize requests. That
+data, mirrors it with `libghostty-vt` and sends input and resize requests. That
 path requires no local PTY or Rex installation on the client. See
 [Design and scope](design.md) and the [wire protocol](protocol.md).
 
 ## Build evidence
 
-This review used source revision `e496b53f5418` and its lockfile on
-`x86_64-unknown-linux-gnu` with rustc and Cargo 1.99.1. The installed sysroot
-lacked the libraries for both `x86_64-pc-windows-gnu` and
-`x86_64-pc-windows-msvc`. There was no MinGW compiler or archiver on PATH.
+This inventory reviewed source revision `e496b53f5418` and its lockfile on
+`x86_64-unknown-linux-gnu` with `rustc` and Cargo 1.99.1 (`Cargo.lock` has
+since changed on this branch). The installed sysroot lacked the libraries
+for both `x86_64-pc-windows-gnu` and `x86_64-pc-windows-msvc`. There was no
+MinGW compiler or archiver on `PATH`.
 
 The following commands probe the Windows GNU dependency graph. Both exited
 101 in the local cache before Cargo could print the tree.
@@ -26,11 +27,11 @@ The lockfile includes Schannel through `rustls-native-certs` for Windows
 certificate roots and AccessKit Windows through `gpui-pre-windows`.
 
 The missing target libraries ruled out running a compiler check in this
-review. An earlier compile attempt stopped in the dependencies with E0463:
-the compiler could not find `core` or `std` for the target. Neither check
-reached project code. The inventory below comes from source review. Windows
-compilation, linking, native tests and a Rex session attach still need
-verification.
+review. Without target sysroot libraries, compilation stops in the
+dependencies with E0463: the compiler could not find `core` or `std` for the
+target. Neither check reached project code. The inventory below comes from
+source review. Windows compilation, linking, native tests and a Rex session
+attach still need verification.
 
 On Linux, `cargo test --locked --workspace` passed, including the
 [loopback TLS fixture](../crates/core/tests/tls_websocket.rs). That fixture
@@ -46,7 +47,7 @@ verifies rejection of an unknown issuer and the wrong hostname.
   `ghostty-vt-1.0.1-x86_64-windows-gnu.zip`. Put the archive in
   `GHOSTTY_RELEASE_DIR` so the build script can verify it against its bundled
   `GHOSTTY.lock`. MSVC defaults to a source build. Its optional reuse of the
-  GNU archive requires lld. Clear host libghostty overrides, including
+  GNU archive requires lld. Clear host `libghostty` overrides, including
   `GHOSTTY_VT_LIB_DIR` and its companion checksum and include variables.
   Cargo's `--offline` covers Cargo itself. Disable networking for the runner
   too, because build scripts can fetch assets.
@@ -85,33 +86,35 @@ The lockfile pins `gpui-kit 0.11.0` and `gpui-pre-platform 0.3.14`. The
 latter selects the published `gpui-pre-windows 0.3.14` backend through
 `WindowsPlatform::new(headless)` on Windows. The backend's lockfile entry
 includes Win32 bindings and `accesskit_windows`. This review verified the
-selection in the cached platform crate. The Windows backend itself was
-absent from the local cache. The [earlier review][prior-run] identifies
-D3D11 and DirectWrite in that backend and `fxc.exe` shader compilation in
-release builds. The platform crate enables `windows-manifest`, which
-makes the vendored [GPUI build script](../vendor/gpui-pre/build.rs)
-compile a Windows resource. Verify those tools as part of provisioning the
-GUI check. The platform crate's headless renderer constructor returns
-`Ok(None)` on Windows.
+selection in the cached platform crate; the unvendored Windows backend
+itself was absent from the local cache. Earlier notes identify D3D11,
+DirectWrite, and `fxc.exe` shader compilation in release builds for that
+backend, which still need checking when provisioning the GUI check. The
+platform crate enables `windows-manifest`, which makes the vendored
+[GPUI build script](../vendor/gpui-pre/build.rs) compile a Windows
+resource. Verify those tools as part of provisioning the GUI check. The
+platform crate's headless renderer constructor returns `Ok(None)` on
+Windows.
 
 The workspace pins the `gpui-base` fork at `87468a82a8df` for caret timers
 and vendors GPUI core, Linux, WGPU and AT-SPI changes. These patches supply
-hooks used by rex-gui on Linux, including input dispatch and glyph atlas
+hooks used by `rex-gui` on Linux, including input dispatch and glyph atlas
 behavior. The vendored `gpui-pre-linux` library is gated to Linux and
 FreeBSD. The Windows backend selection does not provide those exports.
 See the [patch inventory](../patches/README.md).
 
 | Boundary | Source findings |
 | --- | --- |
-| [Dependencies](../crates/gui/Cargo.toml) and [startup](../crates/gui/src/main.rs) | rex-gui directly requires `gpui-pre-linux`, `ashpd`, `zbus` and `rustix` for every target. Startup captures a Wayland activation token and constructs the platform with `gpui_linux::current_platform_with_pane_clipboard`. The locked `ashpd 0.13.13` imports Unix `OsStrExt` in its unconditional `file_path` module. In `rustix 1.1.6`, the `fs` and `process` modules are gated out on Windows. |
+| [Dependencies](../crates/gui/Cargo.toml) and [startup](../crates/gui/src/main.rs) | `rex-gui` directly requires `gpui-pre-linux`, `ashpd`, `zbus` and `rustix` for every target. Startup captures a Wayland activation token and constructs the platform with `gpui_linux::current_platform_with_pane_clipboard`. The locked `ashpd 0.13.13` imports Unix `OsStrExt` in its unconditional `file_path` module. In `rustix 1.1.6`, the `fs` and `process` modules are gated out on Windows. |
 | Input, rendering and clipboard | [Key translation](../crates/gui/src/keys.rs) and [terminal dispatch](../crates/gui/src/workspace/terminal_keys.rs) rely on GPUI Linux metadata for XKB keycodes, Shift/AltGr, release and repeat. [Terminal paint](../crates/gui/src/stage/paint.rs) uses the patched glyph atlas scope. [Pane paste](../crates/gui/src/workspace/image_paste/reader.rs) uses the Linux selection reader for bounded asynchronous reads that reject replaced clipboard owners. Windows input, IME, clipboard and accessibility behavior need native interaction tests. |
 | Desktop services | [Global shortcuts](../crates/gui/src/global_shortcut/portal.rs), [theme observation](../crates/gui/src/settings_window/theme_portal.rs) and [folder reveal](../crates/gui/src/workspace/file_transfer/folder_reveal.rs) use XDG portals or desktop-specific APIs. `zbus` has Windows transport support. The Linux integration uses [freedesktop notifications](../crates/gui/src/notify.rs) (through the [notification portal](../crates/gui/src/notify/portal.rs) in Flatpak or when no notification daemon is reachable), [Unity launcher badges](../crates/gui/src/badge/publisher.rs), and activation tied to Wayland tokens or X11 timestamps. Missing desktop capabilities need an explicit unavailable state. |
 | Private state and local authority | [Settings](../crates/gui/src/settings/persistence.rs) use Unix file permissions and a private replacement under a stable lock. [Server restart](../crates/gui/src/server_restart/target.rs) verifies local identity using `/proc`, Unix socket diagnostics and systemd when applicable. [Local open requests](../crates/gui/src/workspace/open_target.rs) check the Unix peer UID. A Windows GUI would need its own local identity and permissions model before enabling those actions. |
 
 ## Follow-up
 
-Record the provisioned baseline before changing code. The issue estimates
-half a day to one day with the runner ready, with provisioning time unknown.
+Record the provisioned baseline before changing code. Baseline verification
+takes roughly half a day to one day with the runner ready, with provisioning
+time unknown.
 If demand and repeatable Windows testing justify a port, the entropy
 change is a separate task estimated at under half a day. The remote-only
 library is estimated at two to four days once target dependencies build.

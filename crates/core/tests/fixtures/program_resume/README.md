@@ -2,7 +2,7 @@
 
 ## Events
 
-`preview.25.json` contains the event sequence received by rex-core from a
+`preview.25.json` contains the event sequence received by `rex-core` from a
 Linux Rex **0.1.0-preview.25** lab negotiated at **r24**. The disposable lab
 used a fresh server state directory and `--restore=true`; with the lab default
 `--restore=false`, the terminal did not expose `OSC7577_TOKEN` and there were no
@@ -11,7 +11,7 @@ Program Resume events. Nothing was restored or launched from the records.
 The synthetic program reported two harmless records, replaced one, and cleared
 both. The fixture preserves the actual field names, types, nesting, omission
 of false flags, and empty array. It wraps the `seq` and event payload received
-from rex-core in the normal control `event` envelope. Session and block IDs,
+from `rex-core` in the normal control `event` envelope. Session and block IDs,
 owner values, and timestamps were replaced with synthetic values. It contains
 no command or token.
 
@@ -46,7 +46,7 @@ run from either record, and the fixture contains no token.
 ## Detection and refusal pairs
 
 `snapshot.2742-r{24,25,27}.json` are minimized event and lookup payload pairs
-based on the #729 lab observations. The pairs omit transport IDs, owner and
+based on lab observations. The pairs omit transport IDs, owner and
 working directory, replace times and rule names, and use synthetic commands.
 A detected event carries `source` at all three pins; the matching lookup
 includes it only at r27. A report with changed arguments has `reported_command`

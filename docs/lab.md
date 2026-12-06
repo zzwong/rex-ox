@@ -1,6 +1,6 @@
 # The lab kit
 
-`tools/lab/` runs rex-gui and rex-tui against a Rex server of their own,
+`tools/lab/` runs `rex-gui` and `rex-tui` against a Rex server of their own,
 headless, so a change can be checked end to end without touching anything
 you use yourself. One command, `tools/lab/lab.py NAME COMMAND …`, drives it;
 NAME picks a lab, and several can run side by side.
@@ -8,13 +8,13 @@ NAME picks a lab, and several can run side by side.
 | Piece | For |
 | --- | --- |
 | `server`, `rex`, `session` | a Rex server on the lab's socket, and the CLI pointed at it |
-| `x11` | Xvfb, for rex-gui on X11 with software rendering |
-| `gnome` | headless GNOME Shell, for rex-gui on Wayland |
-| `gui` | rex-gui on whichever display the lab has |
+| `x11` | Xvfb, for `rex-gui` on X11 with software rendering |
+| `gnome` | headless GNOME Shell, for `rex-gui` on Wayland |
+| `gui` | `rex-gui` on whichever display the lab has |
 | `input`, `shot`, `record` | keys, pointer moves and buttons; screenshots and X11 recordings |
-| `tui` | rex-tui under a pseudo-terminal, with a transcript |
-| `smoke` | a click-through of rex-gui, one PASS or FAIL per step |
-| `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in rex-gui |
+| `tui` | `rex-tui` under a pseudo-terminal, with a transcript |
+| `smoke` | a click-through of `rex-gui`, one PASS or FAIL per step |
+| `gui_transfer.py` | file transfer limits, a lost upload receipt, and a restart during extraction in `rex-gui` |
 | `file_drop.py` | native file drops into an unfocused pane, on This Computer and a second lab server |
 | `relay`, `lost-reply` | transport faults and a check for recovery after a lost create reply |
 | `multi-host` | one window, two lab servers, host switching, stalled connections, background recovery, pending actions, and a recovery soak |
@@ -24,7 +24,7 @@ NAME picks a lab, and several can run side by side.
 | `float_tab_gui.py` | Float Tab from the menu, palette and a shortcut, with an independent reader and reply faults |
 | `addressed_key_probe.py` | headless check of keys sent to panes that don't have session focus |
 | `ownership_gui.py` | two GUI profiles sharing one session, with paint, PTY, late-reply and Close Tab checks |
-| `ownership_tui.py` | rex-gui and rex-tui sharing one session, with live PTY grid and input checks |
+| `ownership_tui.py` | `rex-gui` and `rex-tui` sharing one session, with live PTY grid and input checks |
 | `shared_host_edit.py` | Settings rejects a stale shared-host save after a delayed list reply |
 | `tab_drag_out.py` | tab drag event tracing and drag-to-window qualification on X11 and native GNOME Wayland |
 | `float_drag_out.py` | window-local float-header drag events, server bounds and PTY input on X11 and Wayland |
@@ -43,10 +43,10 @@ an isolated server.
   the kit starts gets `-S` with that socket, or the relay's with `--relay`
   (the CLI also gets `--autostart=false`). The selected socket path must
   exist. `gui start --bare` still checks the server socket but omits `-S`.
-- **`-S` alone doesn't keep rex-gui in the lab.** rex-gui also works out
+- **`-S` alone doesn't keep `rex-gui` in the lab.** `rex-gui` also works out
   This Computer's server for itself, for home sync and the Settings window.
   An explicit `-S` selects the attachment, not This Computer, even when
-  it names a Unix socket. For This Computer, rex-gui tries `REX_SOCKET`
+  it names a Unix socket. For This Computer, `rex-gui` tries `REX_SOCKET`
   if it names an unlisted Unix socket (the kit removes it), then
   `$REX_RUNTIME_DIR/server.sock` if `REX_RUNTIME_DIR` is absolute, or
   `/run/user/$UID/rex/server.sock`. `REX_RUNTIME_DIR`, which the kit sets
@@ -56,14 +56,14 @@ an isolated server.
   connection overrides, X11 and Wayland connection details, desktop
   session and activation variables, session bus addresses, and SSH,
   GPG, keyring and portal overrides. `REX_RUNTIME_DIR` is the lab's
-  `rex-run`, so its server is This Computer. rex-gui's settings are
+  `rex-run`, so its server is This Computer. `rex-gui`'s settings are
   `config/rex-gui/settings.json` inside the lab, and the session it reopens
   on launch is in `state/rex-gui/last-session.json`.
-  On Xvfb, rex-gui gets `XDG_SESSION_TYPE=x11` with no desktop name. On
+  On Xvfb, `rex-gui` gets `XDG_SESSION_TYPE=x11` with no desktop name. On
   headless GNOME, it gets `XDG_SESSION_TYPE=wayland` and
   `XDG_CURRENT_DESKTOP=GNOME`. If a test needs an SSH agent, start a
   separate one on a socket inside the lab and select that socket under
-  Settings > Remote Hosts. The kit does not inherit `SSH_AUTH_SOCK` or
+  **Settings > Remote Hosts**. The kit does not inherit `SSH_AUTH_SOCK` or
   `SSH_AGENT_PID`. This is environment isolation, not a sandbox for the
   programs you run. For example, OpenSSH can read the account's SSH config
   and use an `IdentityAgent` specified there. Use an explicit lab config
@@ -125,7 +125,7 @@ instead.
 Python 3.11 or newer; `fc-match` for font preflight warnings; `Xvfb`;
 `libX11` and `libXtst` for X11 input; ImageMagick's `import` for X11
 screenshots; FFmpeg with `x11grab` and `libx264` for X11 recordings;
-Mesa's Vulkan software driver (lavapipe) for rex-gui without a GPU. The
+Mesa's Vulkan software driver (lavapipe) for `rex-gui` without a GPU. The
 standard GUI lab looks for `lvp_icd.<architecture>.json` (Fedora) or
 `lvp_icd.json` (Ubuntu 24.04) in `/usr/share/vulkan/icd.d`. If neither is
 installed, it leaves driver selection to the system. A window opening does
@@ -166,13 +166,13 @@ A single-client lab can drive a private build that supports a different
 maximum. Confirm the selected revision before counting a pinned run.
 
 `gui start --bare` passes no server and no session, as a launch from the
-app menu does, so rex-gui decides where to open; it reopens the last
+app menu does, so `rex-gui` decides where to open; it reopens the last
 session if reopening is on and the saved host is still This Computer or a
 configured host. With no `-S`, the lab's own socket comes from
 `REX_RUNTIME_DIR`, and the kit refuses a binary that doesn't read
 that variable, which would look for the installed server's socket instead.
 
-And a rex-tui transcript, against the same server:
+And a `rex-tui` transcript, against the same server:
 
 ```sh
 lab tui --bin target/debug/rex-tui --session s1 --out t1 \
@@ -208,7 +208,7 @@ paths and blocks lookups of `rex-gui` and `rex-tui` on `PATH`. It does not
 install anything or check package ownership, dependencies, or launcher integration.
 
 Build `lab_grid` with `cargo build --locked -p rex-tui --example lab_grid`.
-It reads the terminal grid that rex-tui sends to the PTY; it does not
+It reads the terminal grid that `rex-tui` sends to the PTY; it does not
 replace either installed client.
 
 ```sh
@@ -396,7 +396,7 @@ The probe removes the lab directory only after verifying nothing is running.
 ## Check shared terminal ownership
 
 The ownership probe starts one fresh lab server and connects two clients to
-it. It needs no display and does not launch rex-gui or rex-tui. Give each run
+it. It needs no display and does not launch `rex-gui` or rex-tui. Give each run
 an unused lab name, a dedicated server binary and the exact revision both
 clients should select:
 
@@ -496,8 +496,8 @@ disposable sessions are removed on exit.
 ### Run the two-GUI handoff
 
 Build the GUI with its existing terminal paint markers enabled. This case uses
-ImageMagick to sample each window’s sidebar and terminal background. The run
-includes the 61-second wait for the hidden Undo Close attachment to expire.
+ImageMagick to sample each window's sidebar and terminal background. The run
+includes the 61-second wait for the hidden **Undo Close** attachment to expire.
 Each GUI must emit a terminal paint frame at startup; a timeout there can
 indicate a binary built without `--features terminal-bench`.
 
@@ -512,8 +512,8 @@ Use a fresh lab name for each run. Repeat on GNOME Wayland with
 to `--rex` and set `--revision` to the desired pin.
 A starts in the shared session S. B starts in a smaller window on U.
 Each process has its own HOME, XDG profile and recording relay for the
-local server. The driver matches the window PID to the relay socket’s Unix
-peer credentials, and the WELCOME identity to Rex’s direct attachment list.
+local server. The driver matches the window PID to the relay socket's Unix
+peer credentials, and the WELCOME identity to Rex's direct attachment list.
 A separate control connection creates the fixtures and reads the server state.
 
 Each JSON checkpoint identifies the session, direct clients, pane owners,
@@ -527,7 +527,7 @@ original client IDs and connection states and empty direct attachments on both s
 
 ### Run the mixed GUI and TUI handoff
 
-Build rex-gui with `terminal-bench` and build the TUI and its `lab_grid`
+Build `rex-gui` with `terminal-bench` and build the TUI and its `lab_grid`
 example. Source the private display environment for your lab first. The
 X11 case uses GJS and GTK 4 to own a synthetic clipboard selection on Xvfb.
 
@@ -547,7 +547,7 @@ Pass `--case hidden-tab` to check each frontend against a peer that owns
 panes in two tabs. The peer can still resize the hidden PTY after attach.
 When the peer selects that tab, the frontend takes the pane and sizes it.
 
-Pass `--case resume` to let rex-gui take a pane from rex-tui, then drop
+Pass `--case resume` to let `rex-gui` take a pane from `rex-tui`, then drop
 and resume the TUI connection. The TUI sends one size but does not take the
 pane. Both clients show fresh output, and the PTY keeps the GUI's size.
 
@@ -567,24 +567,22 @@ and removes the lab after teardown.
 If the restored pane still shows its pre-close frame, the driver reports
 `stale-restored-pane` with the number of new TUI data connections. It checks
 both exit orders before returning a failure. The driver reports Undo Close
-initiated from rex-tui as unsupported without exercising it; this is a driver
+initiated from `rex-tui` as unsupported without exercising it; this is a driver
 coverage limit, not a missing client feature.
 
-The following observations describe the mixed-client reproduction before
-TUI restore was fixed. After the fix, both clients painted fresh output
-following Undo Close at r24 and r27 on X11 and Wayland.
+Observed mixed-client checks at r24 and r27 on X11 and Wayland:
 
 | Check | Observed on the mixed pair |
 | --- | --- |
 | The TUI joins and the GUI resizes. | The TUI owns both panes. The 64 × 20 outer grid gives each pane 64 × 9. The GUI's larger requests leave both PTY grids unchanged. |
 | The TUI resizes to 76 × 26, then switches away and back. | The two inner PTYs reach 76 × 12. The GUI gets its requested size while the TUI is away. Returning restores both panes to the TUI's size. |
 | Both clients paste while the TUI's focus notification is held. | The GUI paste reaches the newly focused pane. The TUI paste reaches the pane under its current cursor. Each fixture counts exactly one delivery to its intended pane. |
-| The GUI closes a pane and uses Undo Close. | The original pane and focus return. The GUI paints fresh output. The TUI displays the old frame with `block closed` and opens no new data connection. |
-| Either client exits first. | The remaining client paints fresh output and a new paste reaches its intended pane. Reattaching the TUI after the failed restore resumes fresh paint. |
+| The GUI closes a pane and uses **Undo Close**. | The original pane and focus return. Both clients paint fresh output following **Undo Close**. |
+| Either client exits first. | The remaining client paints fresh output and a new paste reaches its intended pane. |
 
 ### Check rex-tui resizing across a reconnect
 
-Build rex-tui and `lab_grid` as above. This check needs a PTY but no display.
+Build `rex-tui` and `lab_grid` as above. This check needs a PTY but no display.
 
 ```sh
 tools/lab/tui_resize_resume.py resize-r30 --tui target/debug/rex-tui \
@@ -597,7 +595,7 @@ Only r20 needs a client cap; the driver verifies the negotiated revision
 and that each recovery resumed the same client. The shell measures its size
 with `stty size` and counts `WINCH` signals. The driver checks a resize made
 while offline, an unchanged resume (no signal), and a connected resize
-(one request and a signal). It detaches rex-tui and takes the lab down.
+(one request and a signal). It detaches `rex-tui` and takes the lab down.
 
 ## Check live desktop theme following
 
@@ -740,13 +738,13 @@ path or pass a shorter `--scratch` directory inside the kit. Remove the kit
 directory when you no longer need it or its results.
 
 The test computer needs Python 3.11+, `hyprctl`, `grim`, `pgrep` and the
-normal rex-gui runtime libraries. Native Xorg uses `xdotool`, ImageMagick `import`
-and the bundled XI2 probe. Stage builds the probe when a C compiler and
-the libXi and libX11 development files are available. `xinput` is optional
-for listing devices. The fixture has its own HOME, XDG profile, runtime
-and Rex socket. Only the GUI and display tools connect to the selected
-display; the lab does not join the real desktop D-Bus session. Running
-`run.sh` does not use the installed Rex server or `~/.config/rex-gui`.
+normal `rex-gui` runtime libraries. Native Xorg uses `xdotool`, ImageMagick
+`import` and the bundled XI2 probe. Stage builds the probe when a C compiler
+and the libXi and libX11 development files are available. `xinput` is
+optional for listing devices. The fixture has its own HOME, XDG profile,
+runtime and Rex socket. Only the GUI and display tools connect to the
+selected display; the lab does not join the real desktop D-Bus session.
+Running `run.sh` does not use the installed Rex server or `~/.config/rex-gui`.
 
 | Check | Records automatically | Asks you |
 | --- | --- | --- |
@@ -756,7 +754,7 @@ display; the lab does not join the real desktop D-Bus session. Running
 | Mixed DPI | Monitor and new scale events for the fixture on both moves, PTY grid before and after resize, clipboard-step PTY bytes and stills | Move the window there and back, resize it, and judge grid and cursor alignment, menu and pane drag |
 | IME | New Wayland preedit and commit events for the fixture, exact PTY delivery and stills | Judge preedit placement and candidate UI, commit the displayed example, and try AltGr and dead keys if configured |
 
-If there is just one independent monitor or the scales are equal, the
+If there is only one independent monitor or the scales are equal, the
 mixed-DPI check skips. IME skips if no supported framework is running; use
 fcitx5, fcitx or IBus. Notification activation is not checked because it
 would require the real desktop bus. Keep the scroll direction setting as
@@ -929,7 +927,7 @@ between the calls. The reader is a wire client, not rex-gui.
 
 ### Check Float Tab in rex-gui
 
-Build rex-gui with `--features terminal-bench`. Use a short, private `TMPDIR`
+Build `rex-gui` with `--features terminal-bench`. Use a short, private `TMPDIR`
 under `/var/tmp`, a dedicated server fixture, and a fresh name for each
 case. `--revision` checks both handshakes. The GUI negotiates by default;
 add `--pin` when testing a lower revision on a newer server.
@@ -957,7 +955,7 @@ and for a sole tab.
 The refusal check changes one float request to use invalid bounds and
 forwards Rex's refusal. The lost-reply check holds Rex's reply past the
 client deadline while view events pass through, then releases it. Both
-check that there was just one move and one float. The reader checks tab
+check that there was only one move and one float. The reader checks tab
 order, focus, pane inventory, clients, attachments, and ownership. The
 window's painted float is measured against the bounds Rex reported, and
 the pane supplies a fresh marker and the grid measured inside its PTY.
@@ -979,15 +977,17 @@ A lab sees the system fonts plus `~/.local/share/fonts`, `~/.fonts` and
 `$XDG_DATA_HOME/fonts` as resolved before entering the lab. The kit writes
 `fonts.conf` inside the lab, includes `/etc/fonts/fonts.conf`, and adds those
 font directories as plain `<dir>` entries. Every process, including headless
-GNOME and rex-gui on either display backend, gets `FONTCONFIG_FILE` pointing
+GNOME and `rex-gui` on either display backend, gets `FONTCONFIG_FILE` pointing
 to that file. Font files are only read; the preferred font cache stays under
 `cache/fontconfig` inside the lab. HOME, XDG directories, settings and the
 Rex socket remain isolated. External fontconfig overrides and per-account
 fontconfig settings are not imported.
 
-`check` and `gui start` print a one-line warning if rex-gui's default terminal
-family resolves to a different family or `fc-match` fails. The expected
-family is read from rex-gui's source. This warning does not block a launch.
+`check` and `gui start` print a one-line warning if `rex-gui`'s default
+terminal family resolves to a different family or `fc-match` fails. The
+expected family is read from `rex-gui`'s source. This warning does not block
+a launch. The font-configuration and default-font warning unit tests
+(`tools/lab/test_fonts.py`) run in CI as part of `scripts/check.sh`.
 
 For screenshots that must match on another machine, put the same font files
 (including bold and italic faces) in one directory and export it before
@@ -1030,7 +1030,7 @@ So a Shift+right-click is `keydown:Shift_L rclick keyup:Shift_L`.
 
 `gui start` waits for the new Rex window to take focus on both displays.
 On bare Xvfb this gives the window X input focus without resizing it, so
-rex-gui draws it active and treats the visible tab as seen. Xvfb has no
+`rex-gui` draws it active and treats the visible tab as seen. Xvfb has no
 window manager to focus a second window, or to return focus after it
 closes. Use these commands before sending keys to a different window:
 
@@ -1048,7 +1048,7 @@ In Settings, Ctrl+F and typing work once the window has focus. Esc
 clears a search or dismisses a menu or dialog; neither Esc nor Ctrl+W
 closes Settings itself in rex-gui. A normal X11 window-manager close
 request (`WM_DELETE_WINDOW`) does close it. Bare Xvfb supplies no Close
-button: use a GNOME lab to test the window controls, or restart rex-gui
+button: use a GNOME lab to test the window controls, or restart `rex-gui`
 with `gui stop` and `gui start` to dismiss Settings on bare Xvfb.
 
 ## Provision a private managed-X11 fixture
@@ -1288,7 +1288,7 @@ opens inactive, selected and only tabs, drops across another window, and
 checks out-and-back, Escape, and lost-grab cancellation. It checks that
 another drop of the same tab requests activation of the existing window
 (the desktop can deny it), and that a different tab produces a fresh
-“Restore the other tab to this window first.” notice. An ordinary reorder
+"Restore the other tab to this window first." notice. An ordinary reorder
 and a sidebar label transfer must still work. Repeat the GNOME runs with
 `--window-state maximized` and `--window-state tiled`. The qualified managed
 floating command explicitly uses `--product --layout above`; it must not be
@@ -1514,9 +1514,9 @@ and live streams before and after opening the window. It checks exact bytes
 and actual PTY grids in the three panes, and checks the windows after peer
 closes, Undo Close, reconnects, session and host switches, relaunch and tab
 transfer. The second host is another private server on a Unix socket. Use a
-fresh name and output directory. Use `--case public-before` with a build
-that lacks the public action to capture the same menu and palette before the
-change. Review the stills and the silent X11 clip before sharing them.
+fresh name and output directory. Use `--case public-before` with a baseline
+build that lacks the public action to capture the baseline menu and palette.
+Review the stills and the silent X11 clip before sharing them.
 
 Use `--case public-close-session-main` for just the session-retirement row,
 without launching the second host. It opens a presenter through the command
@@ -1543,7 +1543,7 @@ tools/lab/presenter_window.py sh-w30 --bin target/debug/rex-gui \
 
 Repeat both pins on both backends. X11 needs a compositing window manager that advertises `_GTK_FRAME_EXTENTS` in its private Xvfb (the default `--wm` is `xfwm4`). The GNOME trial uses native Wayland and a private GTK launcher to supply a real activation token. Use a fresh evidence directory outside the lab for each run.
 
-The driver first runs with just the workspace, then repeats with the presenter enabled. It checks restore, title-bar close, minimum frame and controls, session switch, connection loss and resume through the relay, a fresh client after a private server restart, workspace close, and warm and cold relaunch. X11 must raise both independent windows on warm relaunch. A Wayland launch token activates one surface, so the GNOME report records `compositor-limited` if the workspace raises without its presenter; in either case, relaunch must not create another client.
+The driver first runs with only the workspace, then repeats with the presenter enabled. It checks restore, title-bar close, minimum frame and controls, session switch, connection loss and resume through the relay, a fresh client after a private server restart, workspace close, and warm and cold relaunch. X11 must raise both independent windows on warm relaunch. A Wayland launch token activates one surface, so the GNOME report records `compositor-limited` if the workspace raises without its presenter; in either case, relaunch must not create another client.
 
 The report matches the control handshake and direct server attachments to the workspace, counts live terminal sockets at the relay, and samples the grid inside the fixture PTY. It lists the compositor window ID alongside the process-local paint ID. Review the synthetic screenshot before sharing it. Both labs are torn down by the driver.
 
@@ -1571,8 +1571,8 @@ without requiring them to match the baseline. It opens and closes the presenter
 twenty more times. After each close it waits for the workspace to admit the
 Restore view before selecting another tab. It saves screenshots of the blank
 workspace stage, both tabs live and the presenter alone. Add
-`--clip` on X11 for a recording or run `--case live-before` with the earlier
-build to capture the missing live stage. The driver stops the lab and
+`--clip` on X11 for a recording or run `--case live-before` with a baseline
+build to capture the baseline stage. The driver stops the lab and
 removes its scratch files on exit.
 
 **Known limit:** A Lua binding can still act on the server's current focus,
@@ -1603,7 +1603,8 @@ at its previous bounds. The driver compares the server view, clients,
 attachments, terminal streams and PTY grid, and types into the returned pane to
 check its program is still running. It saves the card, the capsule and the
 hover tooltip. On X11, add `--clip` to save the interaction. Use
-`--case shelf-before` with the earlier build to capture the missing capsule.
+`--case shelf-before` with a baseline build to capture the baseline without
+the capsule.
 Add `--shelf-overflow` to check that the overflow list can also bring the
 pane back when the shelf is crowded.
 
@@ -1793,7 +1794,7 @@ names and run `down` and `check` before deleting their directories.
 ## Smoke test
 
 `lab.py NAME smoke --bin PATH --rex PATH [--backend {x11,gnome}] [--keep DIR] [--api-revision N]`
-starts a lab of its own, clicks and types through rex-gui, prints one line per
+starts a lab of its own, clicks and types through `rex-gui`, prints one line per
 step, takes the lab down, and exits non-zero if any step failed. Both backends
 run the same checks. The default uses Xvfb at 1280×800. `--backend gnome`
 uses headless Wayland at 1400×900 and needs `gnome-shell`, `dbus-daemon`,
@@ -1811,7 +1812,7 @@ Choose a fresh lab name for each smoke run. Smoke refuses an existing lab
 before starting anything and leaves it untouched. While smoke reserves the
 name, other commands for that name (including `down`) are refused, except
 `path`. Smoke tears down its own lab before releasing the name. Both backends
-use the lab's own server socket and rex-gui settings.
+use the lab's own server socket and `rex-gui` settings.
 
 The smoke GUI's PATH contains only the lab's fixture directory. Its
 `tailscale` accepts only `status --json` and returns a running tailnet with
@@ -1852,7 +1853,7 @@ there, waits for the line, then clicks the middle of the rectangle.
 
 The smoke test runs two layouts, because they offer different controls: the
 default Above layout draws the tab chips, and the Left layout draws the
-session and tab rows. Between the two it stops rex-gui and starts it again
+session and tab rows. Between the two it stops `rex-gui` and starts it again
 with `toolbar_layout` set to `left`, on the same server and session. In the
 GNOME smoke only, the lab sets `sidebar_width` to 320 px so the New Tab
 button fits beside the client-side window controls. The app's default
@@ -1878,7 +1879,7 @@ not this.
 
 ## Check startup without a graphics driver
 
-`renderer_startup.py` points rex-gui at private Vulkan and EGL manifests
+`renderer_startup.py` points `rex-gui` at private Vulkan and EGL manifests
 that name a driver that does not exist. It checks for a nonzero exit within
 five seconds, the no-adapter error and recovery advice on stderr, no window,
 and no remaining connection, client identity, or attachment on the lab server.
@@ -1969,7 +1970,7 @@ and synthetic tab rows at each checkpoint.
 
 ### Terminal privacy qualification
 
-Build rex-gui with `--features terminal-a11y-lab`. Use a Python with the
+Build `rex-gui` with `--features terminal-a11y-lab`. Use a Python with the
 GObject `Atspi` introspection bindings (for example, `/usr/bin/python3`
 with `python3-gobject` and `at-spi2-core` on Fedora). The rest of the lab
 and its unit tests do not need those bindings.
@@ -2067,7 +2068,7 @@ scratch directories after checking for leftover processes.
 `gui start` defaults to `--motion off` so screenshots don't catch motion
 mid-flight. Run once with `--motion natural` or `--motion snappy` for any
 change that affects what moves, and for every GPUI upgrade. The kit passes
-the choice as `REX_GUI_MOTION`; rex-gui still respects the desktop's
+the choice as `REX_GUI_MOTION`; `rex-gui` still respects the desktop's
 reduce-motion setting.
 
 On X11, `record OUT --seconds N` captures the lab's Xvfb display into
@@ -2202,7 +2203,7 @@ motion clips, and headless GNOME for Wayland checks and stills.
 
 ## rex-tui under a pty
 
-`tui` runs rex-tui on a private controlling terminal. Tokens run in order.
+`tui` runs `rex-tui` on a private controlling terminal. Tokens run in order.
 A failed check stops the script and exits nonzero, as does a write or exit
 that times out. An unexpected nonzero exit from the child is passed back
 to the caller when checking its exit. The program must exit with status 0
@@ -2309,7 +2310,7 @@ same PTY driver:
   windows open terminal streams. The selected pane receives a synthetic keystroke.
 
 All three check PTY restoration and confirm the negotiated revision in the
-relay log. With `rex-tui` and `lab_grid` built, run just the review matrix:
+relay log. With `rex-tui` and `lab_grid` built, run only the review matrix:
 
 ```sh
 export TMPDIR=/var/tmp
@@ -2344,10 +2345,10 @@ host and pane check plain typing and terminal restoration.
 
 With the same environment, run `test_tui_forwarding.py` to check port
 forwarding. The lab runs Rex in a private network namespace with only
-loopback enabled. The TUI reaches it through the lab’s Unix socket relay.
+loopback enabled. The TUI reaches it through the lab's Unix socket relay.
 The test occupies the requested port on the TUI side, then sends HTTP
 requests through the displayed fallback endpoint to distinct IPv4 and IPv6
-listeners on Rex’s side. It checks local listener closure after Stop,
+listeners on Rex's side. It checks local listener closure after Stop,
 after detach, and after a relay disconnect at r27. This fixture needs
 unprivileged user and network namespaces, `unshare`, and `ip`.
 
@@ -2559,14 +2560,15 @@ disconnect, not an RPC deadline while the connection stays open.
 
 ## Two hosts
 
-`multi-host --case baseline` checks one rex-gui window against two dedicated Rex
-builds. The lab opens the local server as **This Computer** and the second
-server as a saved Unix host behind a relay. Both servers have a session and
-tabs with the same names. The check selects exact tabs, including through
-**Go to Anything**, and requires fresh terminal paint as well as the server's
-pane contents. While the second host's relay is down, it opens one new tab and
-checks terminal input on This Computer. It then restarts only the relay and
-intentionally returns to the original remote terminal.
+`multi-host --case baseline` checks one `rex-gui` window against two
+dedicated Rex builds. The lab opens the local server as **This Computer**
+and the second server as a saved Unix host behind a relay. Both servers have
+a session and tabs with the same names. The check selects exact tabs,
+including through **Go to Anything…**, and requires fresh terminal paint as
+well as the server's pane contents. While the second host's relay is down,
+it opens one new tab and checks terminal input on This Computer. It then
+restarts only the relay and intentionally returns to the original remote
+terminal.
 
 ```sh
 cargo build --release --locked -p rex-gui --features terminal-bench
@@ -2582,7 +2584,7 @@ existing labs. Set `OUT` to a new or empty private directory outside both labs.
 Use `xsel` for X11, or use `--backend gnome` and install `wl-copy` and
 `wl-paste`. The command reads **Copy Version Info** from the lab display only.
 `--expect-revisions` lists the expected negotiated revisions in local, remote
-order. `--api-revision 20` caps the whole window, not just one host.
+order. `--api-revision 20` caps the whole window, not only one host.
 
 Without `--case`, the command runs `baseline`, `outage`, `handoff`, and `soak`
 in order in the same window. Use `--case outage` to start from a healthy
@@ -2711,21 +2713,22 @@ measure heap allocations, GPU memory, or physical presentation latency.
 
 ### Two-host soak qualification results
 
-The release client `rex-gui 0.1.11` at `a4fef2f` passed `--case soak --cycles 2`
-on X11 and headless GNOME Wayland with negotiated A/B pairs 24/27, 25/25, and
-20/20. Preview.25 (`b070aae`) supplied r24. Snapshot.2819 (`55e9b63`) stood in
-for the unavailable snapshot.2683 and snapshot.2742 builds. The caps applied
-to the whole client, so the r25 cell used snapshot.2819 on both sides. The
-default sequence passed on GNOME Wayland at r24/r27 with `--cycles 2`, using
-one window through baseline, outage, handoff, and soak. The legacy single-host
-soak passed two cycles on X11 with snapshot.2819 capped at r20 and
-`--skip-transfer`.
+The release client `rex-gui 0.1.11` (pre-merge build `a4fef2f`, no longer
+in this repository; landed in `fdfa61b2`) passed `--case soak --cycles 2`
+on X11 and headless GNOME Wayland with negotiated A/B pairs 24/27, 25/25,
+and 20/20. Preview.25 (`b070aae`) supplied r24. Snapshot.2819 (`55e9b63`)
+stood in for the unavailable snapshot.2683 and snapshot.2742 builds. The
+caps applied to the whole client, so the r25 cell used snapshot.2819 on
+both sides. The default sequence passed on GNOME Wayland at r24/r27 with
+`--cycles 2`, using one window through baseline, outage, handoff, and soak.
+The single-host soak passed two cycles on X11 with snapshot.2819 capped at
+r20 and `--skip-transfer`.
 
 On X11, the release client at `74a9dc0` completed 129 cycles at r24/r27
 (65 recovery, 64 healthy) over 30 min 19 s of cycling, followed by the idle
 tail. A healthy-only run on the same build, backend, and pair completed 80
-cycles in 9 min 46 s before its idle tail. These runs predate the check for
-exact titles in both directions. Latencies below are p50 / p95 / max in
+cycles in 9 min 46 s before its idle tail. These runs did not check exact
+titles in both directions. Latencies below are p50 / p95 / max in
 milliseconds.
 
 | Measurement | Alternating run, recovery | Alternating run, healthy | Healthy-only run |
@@ -2790,7 +2793,7 @@ RSS and PSS from `smaps_rollup`, live relay control and data connections,
 server-reported GUI attachments and blocks, and named transfer staging
 files. Relay counts exclude direct connections such as This Computer;
 inspect the raw GUI socket FDs and the server's client list as well.
-Compare settled ranges and trends, not just startup versus the last row.
+Compare settled ranges and trends, not only startup versus the last row.
 The measurements do not count live heap allocations or GPU memory.
 
 Use `--cycles 2` for a short probe, `--backend gnome` for Wayland,
@@ -2870,7 +2873,7 @@ all three windows still open. The report also times opening the second and
 third windows to content and verified input. This workload does not combine
 with session switches, reconnects, remote links, profiling, or the TUI.
 
-The report measures four intervals from just before spawn or fork:
+The report measures four intervals from right before spawn or fork:
 
 | Interval | GUI (Xvfb, lavapipe, motion off) | TUI (owned PTY) |
 | --- | --- | --- |
@@ -2900,7 +2903,7 @@ each way through that relay and records the applied setting. `--link
 loopback` and `--link tls` need `unshare` and `ip`; they only listen on
 loopback in a private network namespace. TLS also needs `openssl`. The
 client checks a certificate for the loopback address, signed by a CA
-created just for this lab. System trust does not change. Run `--link tls
+created for this lab. System trust does not change. Run `--link tls
 --tui PATH --grid-bin PATH --untrusted` separately to require an
 unknown-CA alert at the private listener. This Computer cannot reach the
 fixture except in the three-window workload, where it uses the same audited
@@ -2949,7 +2952,7 @@ compare a multi-window report with a single-window report.
 
 ## Terminal benchmark
 
-`tools/lab/terminal_bench.py` compares rex-gui builds with the same Rex
+`tools/lab/terminal_bench.py` compares `rex-gui` builds with the same Rex
 server and display. Build both clients with `--features terminal-bench`
 (use release builds for measurements), and keep them at distinct paths.
 `--rex` selects the executable for the **new** lab server; it does not
@@ -3007,7 +3010,7 @@ stops and reaps it, then uses the captured environment for every trial,
 dropping `VK_ICD_FILENAMES` and applying the private trial overrides. On Xvfb,
 `--gpu` uses the private Xvfb environment without forcing an ICD.
 
-Both `--gpu` paths require proof from each trial's **rex-gui** process,
+Both `--gpu` paths require proof from each trial's **`rex-gui`** process,
 not the compositor: an AMD Vulkan ICD mapped in `/proc/PID/maps` and an
 increase in AMDGPU graphics-engine time on a DRM render node in
 `/proc/PID/fdinfo` across the initial pane paint. The trial fails if it
@@ -3040,7 +3043,7 @@ The scroll cases need `--backend gnome`, because Xvfb has no precise scroll
 device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 `swipe-long` report paint rate and frame gaps over the gesture, and
 `last_event_to_last_paint_ms` from the final motion to the last paint
-(`null` when the last paint predates the final motion).
+(`null` when the last paint occurred before the final motion).
 
 ### Additional measurements
 
@@ -3056,10 +3059,10 @@ device. `scroll-held` reports the same metrics as `idle`. `swipe` and
 | `styled-burst` | Grid redraws with RGB, bold/italic/underline, and reverse-video spans | Decide whether to investigate styled rendering separately from plain output. |
 | `kitty-burst` | Raw RGBA Kitty graphics uploads replacing the same placement | Decide whether to investigate image decode, upload or replacement throughput. |
 | `sync-burst` | A train of redraws bracketed by DEC mode 2026, with the marker inside the closing fence | Decide whether synchronized output delays the final paint or paints more often than expected. |
-| `key-idle`, `key-busy` with `--link-rtt` | Existing `x` → visible PTY probe, with a separate control WebSocket ping/pong just before each key | Decide whether latency mostly follows the link or grows with rendering load. |
+| `key-idle`, `key-busy` with `--link-rtt` | Existing `x` → visible PTY probe, with a separate control WebSocket ping/pong before each key | Decide whether latency mostly follows the link or grows with rendering load. |
 
 Resize uses 80% of `--size` on X11 and the restored window size on GNOME;
-it then returns to full size. Compare the observed `pane_grids`, not just
+it then returns to full size. Compare the observed `pane_grids`, not only
 `--size`. Reconnect reports the separate `cut_to_restart_ms` outage; it
 measures a socket loss, not an unresponsive socket or a server restart.
 Startup uses a new XDG profile and Mesa cache for every cold/warm pair,
@@ -3108,11 +3111,11 @@ raw logs in a new directory. Each trial reports:
   off so a pending resize cannot scroll the probe row out of view. It
   reports the final grids and change counts as `redraw_grids_per_pane`
   and `redraw_grid_changes_per_pane`.
-- **Process use:** rex-gui user plus system CPU from `/proc` (100% is one
+- **Process use:** `rex-gui` user plus system CPU from `/proc` (100% is one
   CPU core), and voluntary context-switch counts and rates as a wakeup
   proxy, not a wakeup count. The switch deltas include threads present at
   both samples. The process sampling interval is reported separately; the
-  driver takes the end sample just after detecting the paint or time limit.
+  driver takes the end sample right after detecting the paint or time limit.
   These counters exclude Rex, pane processes, and the display server. For
   `idle` and `scroll-held`, Linux cpuidle `state*/usage` also gives physical
   idle-state exits per second across all logical CPUs (excluding POLL).
@@ -3260,7 +3263,7 @@ lab-local Xauthority cookie for its clients. Each lab has one display.
 
 For labs launched through `lab.py`, each process runs in a group of its
 own, recorded in `lab.json`, and `down` ends the groups: the recorder,
-rex-gui, the relay, GNOME and its bus, Xvfb, then the server, whose pane
+`rex-gui`, the relay, GNOME and its bus, Xvfb, then the server, whose pane
 shells go with it.
 `check` also finds anything else whose command line or working directory is
 inside the lab. Run it before leaving a lab, and remove the directory once
@@ -3284,4 +3287,4 @@ binary, and the kit neither downloads one nor takes a secret for it. Run the
 command locally with a dedicated server binary, lavapipe and the chosen
 display's dependencies. The GUI steps judge state, not screenshots.
 [Releasing](releasing.md) describes the separate maintainer package tests.
-rex-tui under a PTY needs only the server binary.
+`rex-tui` under a PTY needs only the server binary.

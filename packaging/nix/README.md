@@ -90,9 +90,9 @@ The recipe gives the clients a store interpreter and library search path
 through `autoPatchelfHook`. The closure includes Fontconfig, XCB, xkbcommon,
 X11, Xcursor, XInput, Wayland, EGL/GL via libglvnd, the Vulkan loader, and
 the libraries linked directly by the clients. The wrappers put OpenSSH on
-both clients' PATH and also provide the GUI with Fontconfig tools, GLib/GIO,
+both clients' `PATH` and also provide the GUI with Fontconfig tools, GLib/GIO,
 and xdg-utils. The launcher resolves `rex-gui` through the desktop session's
-PATH, as it does in the release tarball. For desktop use, expose the output
+`PATH`, as it does in the release tarball. For desktop use, expose the output
 through the session's Nix profile.
 
 The NixOS guest supplies graphics drivers, fonts registered with Fontconfig,

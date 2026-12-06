@@ -1,7 +1,7 @@
 # How a client talks to Rex
 
 A client and a Rex server talk over a versioned API on the server's control
-and data connections. This page summarises it. [README.md](../README.md)
+and data connections. This page summarizes it. [README.md](../README.md)
 covers what the clients do.
 
 The default API offer is **r20–r30**; the clients use the highest shared
@@ -27,7 +27,7 @@ curl -s --unix-socket /run/user/$UID/rex/server.sock http://rex/llms.txt
 - **Input** goes over the control connection (`client.key` or the terminal's
   `write` method), never over the data connection.
 
-The snapshot byte format is versioned separately from libghostty's ABI. If a
+The snapshot byte format is versioned separately from `libghostty`'s ABI. If a
 Rex upgrade makes the snapshot fail to decode, move `ghostty-vt` to a release
 that matches the Ghostty commit the server links. Check `SnapshotRecords` in
 `../crates/core/src/pane.rs` when changing format versions: it reads the v1

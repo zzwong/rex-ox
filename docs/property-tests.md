@@ -35,12 +35,13 @@ done
 
 The core input test uses a small write budget and two independently gated
 panes through `TerminalInput`. It also parks an old reply callback until
-there is a write and queued key on the replacement connection. Its peer records requests that were submitted, including the unanswered
-write, separately from the bytes and keys that never left their lane. The
-workspace suite holds the focus view and memory clipboard result separately.
-Seed 0 includes the real control deadline for the second text chunk; the
-other seeds use a refusal for that step. The existing targeted tests still
-cover Go to Directory reservations and mouse reports queued behind paste.
+there is a write and queued key on the replacement connection. Its peer
+records requests that were submitted, including the unanswered write,
+separately from the bytes and keys that never left their lane. The workspace
+suite holds the focus view and memory clipboard result separately. Seed 0
+includes the real control deadline for the second text chunk; the other
+seeds use a refusal for that step. The existing targeted tests still cover
+**Go to Directory…** reservations and mouse reports queued behind paste.
 
 The scanner's fixed-size cases separately check `MAX_MESSAGE - 1`,
 `MAX_MESSAGE`, and `MAX_MESSAGE + 1`, including cuts before and inside the
@@ -67,14 +68,14 @@ suites need no display or running Rex server.
 
 The drop test uses `release_tiled_drag` and `PaneDrop::run` with a fake
 control peer to check the mutation and the workspace's reaction to a view.
-It compares painted divider positions with the model and keeps Autobalance
-splits on after establishing each seed's baseline. The fake peer does not
+It compares painted divider positions with the model and keeps **Autobalance
+splits** on after establishing each seed's baseline. The fake peer does not
 prove how Rex applies the mutation. Existing cross-tab and cross-session
 tests remain separate.
 
 For a private lab replay, seed 7 starts with a horizontal 0.42 split between
 `(pane-3, pane-1)` and `(pane-2, pane-0)`, each a vertical 0.23 split. With
-Autobalance splits on, replay these drops in order:
+**Autobalance splits** on, replay these drops in order:
 
 | Source | Target | Zone |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 The Linux x86-64 release of Pi v1.7.0 reported and resumed both the plain
 and read-only fixtures on Rex 0.1.0-snapshot.2683 with restore enabled.
 A report with an unmatched tool selection left a shell after restart.
-rex-gui 0.1.7 (`273ff3d`) negotiated r25 on X11.
+`rex-gui` 0.1.7 (`273ff3d`) negotiated r25 on X11.
 
 The [official Pi archive][release] was `pi-linux-x64.tar.gz`. Its verified
 SHA-256 was `42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a`
@@ -16,7 +16,7 @@ table, `<id>` stands for that case's synthetic Pi session UUID. The before
 and after card observations are from deliberately opening **Show Program
 Resume** with arguments hidden.
 
-| Case | Pi report before restart | Rex admission | Process and session after restart | rex-gui card before → after |
+| Case | Pi report before restart | Rex admission | Process and session after restart | `rex-gui` card before → after |
 | --- | --- | --- | --- | --- |
 | Plain | `pi --session <id>` | Trusted by `pi_plain` | Rex logged one saved-program launch. A new Pi process opened the same session ID and file in the fixture directory with `read`, `bash`, `edit`, and `write` active. Pi reported the same command again. | **pi · Chosen · Trusted** → **pi · Chosen · Trusted** |
 | Read-only | `pi --session <id> -t read,grep,find,ls` | Trusted by the literal `pi_readonly` rule | Rex logged one saved-program launch. A new Pi process opened the same session ID and file in the fixture directory with exactly `read`, `grep`, `find`, and `ls` active. Pi reported the same restricted command again. | **pi · Chosen · Trusted** → **pi · Chosen · Trusted** |

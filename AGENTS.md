@@ -6,7 +6,7 @@ Linux clients for Rex.
 - `crates/tui`: `rex-tui`, the terminal client, a second frontend for the same sessions.
 - `crates/core`: shared code (control connection, sessions, the terminal mirror for each pane).
 
-The [README](README.md) covers features and installation. See the [build guide](docs/building.md) for prerequisites and [Design and scope](docs/design.md) for what belongs in the clients. [CONTRIBUTING.md](CONTRIBUTING.md) covers issues, pull requests and third-party material. Discuss significant changes in an issue before implementing them.
+The [README](README.md) covers features and installation. See the [build guide](docs/building.md) for prerequisites, [Design and scope](docs/design.md) for what belongs in the clients, and [Client architecture](docs/architecture.md) for internal state invariants. [CONTRIBUTING.md](CONTRIBUTING.md) covers issues, pull requests and third-party material. Discuss significant changes in an issue before implementing them.
 
 ## Product scope
 
@@ -37,12 +37,26 @@ For server-backed changes, verify with [an isolated lab](docs/lab.md) and the qu
 ## Code conventions
 
 - Comments explain why, not what. No bug narration, dates or history; git has those.
-- Docs don't cite issue or pull request numbers. History lives in git.
-- A Settings control either works or is shown disabled with "Not on Linux yet". `LIVE_SETTINGS_FIELDS` in `settings.rs` is the list.
+- A **Settings** control either works or appears disabled with "Not on Linux yet". `LIVE_SETTINGS_FIELDS` in `crates/gui/src/settings.rs` is the list.
 - Palette rows, action names and shortcut IDs live in the registry in `crates/gui/src/commands.rs`. A new action needs a line there, a `Command` variant and dispatcher arm, a remote-request scope, and new lines in the golden tests. Don't edit existing golden lines.
 - Terminal input goes through `rex_core::input::TerminalInput`. Don't send `write` or `client.key` around it.
 - Only offer a new API revision after qualifying it (`docs/rex-api-compatibility.md`).
 - Changes to `rex-core` must not break `rex-tui` or add to its dependencies.
+
+## Writing
+
+Follow these rules in markdown files, pull request descriptions, issues and UI copy:
+
+- Write plainly and specifically for a reader who was not there. Lead with what the user sees, then explain how it works.
+- Use short sentences and active voice. Address the reader as "you" in guides and refer to "the user" in specs. Write "is", not "serves as" or "represents".
+- Name UI controls, menu items, actions and settings in **bold** using the exact label shown on the surface you are describing (`crates/gui/src/commands.rs`, `crates/tui/src/commands.rs`, or the Settings UI; for example, **Settings > Shortcuts** omits palette ellipses). Use the same name for the same concept on a given surface.
+- State only what you verified, and say how you checked it (test, environment, Rex API revision, version or count). Put known limits in their own sentence or section.
+- Cut hype, filler and closing summaries. Avoid words such as "seamless", "robust", "powerful", "crucial", "simply" and "just".
+- Per section, use at most one em dash and at most one "not X but Y" contrast. Avoid participial tails such as "..., ensuring ...".
+- Don't cite issue or pull request numbers, dates, or project history in guides or specs; git keeps history (exceptions: release dates in `CHANGELOG.md`, and build or server identifiers in qualification records).
+- Never name private machines, hostnames, accounts, home paths or private evidence. Use synthetic names in examples, such as Lab Alpha and `example.invalid`.
+- Keep existing hard wrapping in repo markdown (about 76 columns in `docs/`). Never hard-wrap GitHub bodies (pull requests, issues or comments).
+- Write headings in sentence case. Put code, file paths, commands and identifiers in backticks. Write keyboard shortcuts as Ctrl+Shift+P.
 
 ## Pull requests
 

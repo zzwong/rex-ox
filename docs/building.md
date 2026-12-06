@@ -1,9 +1,10 @@
 # Installing and building
 
-rex-ox is available as source only. Start with the checkout in the
-[README](../README.md#build-from-source). Building the clients and checking
-their versions needs no Rex server, GitHub account, build cache or lab. Using
-either client needs a Rex server, which you obtain separately.
+The planned first public release (`1.0.0`) is source only. Start with the
+checkout in the [README](../README.md#build-from-source). Building the
+clients and checking their versions needs no Rex server, GitHub account,
+build cache, or lab. Using either client needs a Rex server, which you
+obtain separately.
 
 ## Building
 
@@ -15,7 +16,7 @@ if you are already in a root shell, such as in a container.
 
 ```sh
 sudo apt-get update
-sudo apt-get install build-essential clang cmake pkg-config git curl ca-certificates \
+sudo apt-get install build-essential clang cmake pkg-config git curl ca-certificates xz-utils \
     libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
     libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxcb1-dev \
     libssl-dev libzstd-dev libvulkan-dev libegl1 mesa-vulkan-drivers
@@ -24,13 +25,13 @@ sudo apt-get install build-essential clang cmake pkg-config git curl ca-certific
 **Fedora 44**
 
 ```sh
-sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config git curl ca-certificates \
+sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config git curl ca-certificates tar xz \
     fontconfig-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
     libX11-devel libXcursor-devel libXi-devel libxcb-devel \
     openssl-devel libzstd-devel vulkan-loader-devel libglvnd-egl mesa-vulkan-drivers
 ```
 
-Install [rustup](https://rustup.rs/) and put its `cargo` on your PATH.
+Install [rustup](https://rustup.rs/) and put its `cargo` on your `PATH`.
 In the checkout, `rustup toolchain install --component clippy --component rustfmt`
 installs the Rust version pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
 
@@ -38,9 +39,11 @@ Download the Zig version pinned in [`mise.toml`](../mise.toml) from
 [ziglang.org](https://ziglang.org/download/) for your machine. Extract the
 `.tar.xz` with `tar -xJf path/to/zig.tar.xz` (requires `tar` and `xz`), and set
 `ZIG` to the `zig` executable inside. Without `ZIG`, the build uses `zig` from
-your PATH if it is the pinned minor version, then asks mise. If you use mise,
-`mise install zig` in the checkout installs the pin and `mise which zig`
+your `PATH` if it is the pinned minor version, then asks `mise`. If you use
+`mise`, `mise install zig` in the checkout installs the pin and `mise which zig`
 prints its path.
+
+From a checkout of `main` (or a tagged release once published):
 
 ```sh
 export ZIG=/absolute/path/to/zig
@@ -49,9 +52,11 @@ cargo build --locked -p rex-gui -p rex-tui
 ./target/debug/rex-tui --version
 ```
 
-Both commands print the client name, version and source revision. The first
-build needs network access for Cargo's locked registry and Git dependencies.
-On Linux, `ghostty-vt-sys` builds libghostty-vt with Zig. For the pinned
+Both commands print the client name, Cargo package version, and source
+commit. Check that both the version and commit match the tag or checkout
+you built. The first build needs network access for Cargo's locked registry
+and Git dependencies.
+On Linux, `ghostty-vt-sys` builds `libghostty-vt` with Zig. For the pinned
 release, it downloads the source and Zig dependency tarballs from
 `release.files.ghostty.org` and checks both SHA-256s against the crate's
 `GHOSTTY.lock`. Zig uses the extracted dependencies without fetching packages.
@@ -60,9 +65,12 @@ record, not a build step.
 
 ### Build from an archive
 
-From a checkout, use `git archive` to export a commit into an empty directory.
-This includes tracked files only: it leaves out `.git`, local `.claude/` files,
-`target/` and any other untracked files. Don't copy your working directory.
+From a checkout, use `git archive` to export a commit into an empty
+directory. This includes tracked files only: it leaves out `.git`, local
+editor or tool files, `target/`, and any other untracked files. Don't copy
+your working directory.
+
+To export your current checkout (`HEAD`):
 
 ```sh
 mkdir rex-ox-source
@@ -70,56 +78,20 @@ git archive HEAD | tar -x -C rex-ox-source
 cd rex-ox-source
 ```
 
+Once a release tag such as `v1.0.0` exists, export that tag into a fresh
+directory instead:
+
+```sh
+mkdir rex-ox-1.0.0
+git archive v1.0.0 | tar -x -C rex-ox-1.0.0
+cd rex-ox-1.0.0
+```
+
 Run the same build and version checks there. `git archive` embeds the commit
 in `build/archive-revision`. The clients print its first seven characters
 when there is no `.git`. An archive without the substituted revision reports
 `unknown`. This records the source, not later edits to the extracted files,
 and does not promise a bit-for-bit reproducible build.
-
-## Install from a future public binary release
-
-These steps apply only when a [release](https://github.com/zzwong/rex-ox/releases)
-lists binary assets for your architecture. A source-only release has no
-binary packages to install.
-
-Install `curl` and `flock` (from util-linux). From a checkout or the release
-tag's source archive, review the installer and run it with the release tag in
-place of `vX.Y.Z`:
-
-```sh
-sh scripts/install-release.sh vX.Y.Z
-```
-
-The script needs no account or token. It downloads the named tag's Linux
-tarball and checks `SHA256SUMS` on x86-64 or `SHA256SUMS-aarch64` on AArch64.
-It puts both clients in `~/.local/bin` (or `$REX_OX_BIN`), and the desktop
-entry and icons under `~/.local/share` (or `$XDG_DATA_HOME`). It warns if
-another copy comes first on PATH.
-
-For a manual install, download the archive and its checksum file from the
-same release. Run `sha256sum --strict -c SHA256SUMS` (or
-`SHA256SUMS-aarch64`) in the download directory before unpacking. Put both
-binaries on PATH and copy the bundled `share/` contents into your XDG data
-directory. These checksums are not signatures. Read the release notes for
-the required glibc version.
-
-If you copied icons into the default data directory, refresh its cache with
-`gtk-update-icon-cache -qtf ~/.local/share/icons/hicolor`. Leave custom,
-modified or unverified icons in place.
-
-For a system-wide install on Fedora x86-64, use an RPM if the release
-includes one. Download `rex-ox-X.Y.Z-1.x86_64.rpm` and its `.sha256`
-file into the same directory, substitute the release version, then run:
-
-```sh
-sha256sum --strict -c rex-ox-X.Y.Z-1.x86_64.rpm.sha256 &&
-    sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
-```
-
-DNF installs both clients in `/usr/bin` and desktop files under `/usr/share`.
-A per-user launcher or binary can still take precedence. To upgrade, verify
-and install the newer RPM the same way. The package does not configure an
-update repository.
 
 ## Install from source
 
@@ -130,91 +102,105 @@ scripts/install-local.sh
 ```
 
 The script builds both clients, installs them in Cargo's bin directory
-(`~/.cargo/bin` by default) and puts Rex in the app launcher with its icon.
-It needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or
-`CARGO_HOME`) to choose a different Cargo root, and `XDG_DATA_HOME` to
-choose where the launcher and icons go.
+(`~/.cargo/bin` by default), and puts Rex in the app launcher with its icon.
+It needs Python 3.11 or newer. Set `CARGO_INSTALL_ROOT` (or `CARGO_HOME`) to
+choose a different Cargo root, and `XDG_DATA_HOME` to choose where the
+launcher and icons go. Run `scripts/install-local.sh --status` for a
+read-only check of install ownership, `PATH` shadowing, and package-manager
+conflicts; see [Check install ownership](#check-install-ownership) for
+receipt and backup details.
 
-### Check install ownership
+## Binary releases
+
+The planned first public release (`1.0.0`) is source only. Once a
+[release](https://github.com/zzwong/rex-ox/releases) publishes Linux
+tarballs or packages, follow
+[Installing a binary release](releasing.md#installing-a-binary-release) for
+the full tarball, checksum, and RPM workflow.
+
+For a release that includes a Linux `.tar.gz` tarball for your
+architecture, review `scripts/install-release.sh` first, then run
+`sh scripts/install-release.sh vX.Y.Z` (replacing `vX.Y.Z` with the release
+tag). That checksum installer does not update managed installs or offer
+recoverable updates; see
+[Installing a binary release](releasing.md#installing-a-binary-release). On
+Fedora x86-64, use the verified RPM steps in
+[Installing a binary release](releasing.md#installing-a-binary-release)
+rather than the tarball installer.
+
+## Local checks
+
+Run this from the checkout after setting up the build tools and `ZIG`. You
+also need Bash, `cargo-nextest` (CI uses 0.9.152), Python 3.11 or later,
+`flock` (from `util-linux`), `dbus-daemon`, and the OpenSSH client tools.
+These checks do not need a Rex server, a desktop session, or CI credentials.
+The script defaults `TMPDIR` to `/var/tmp`. If you set it yourself, use a
+short, writable directory outside `/tmp` with no symlinks in its path.
 
 ```sh
-scripts/install-local.sh --status
-python3 -I -B scripts/release_ownership.py
+scripts/check.sh
 ```
 
-The first command checks the source installer destinations. The second checks
-the tarball destinations and accepts `--bin` and `--data` to inspect a
-different pair. Both commands are read-only. They report ownership for the
-chosen roots and which clients your shell finds on `PATH`. If the executables
-come from a package manager, follow its upgrade instructions. Rebuild a source
-install with `scripts/install-local.sh`.
+The script runs the CI build checks, including formatting, the lab and
+release script tests, clippy, the atlas test, and the workspace tests. It
+uses Cargo's incremental builds. Clippy runs beside the tests in
+`target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a
+`clippy/` subdirectory there instead. Use `CARGO_BUILD_JOBS` to limit jobs
+per build on a shared or low-memory machine. To use the optional caches for
+one run:
 
-The status check reads local package databases and recognizes Nix store
-paths. Source installs and the signed installer candidate also record
-ownership. A missing or mismatched receipt leaves ownership unknown. The
-checksum installer and manual installs do not write receipts. The checksum
-installer stops if either destination has a receipt or the bin root has a
-release store. Both tarball installers need read permission on the bin and
-data directories so they can lock them. If an installer cannot open a
-directory for locking, give yourself read permission on it and try again.
+```sh
+scripts/build-cache.sh run --ensure --kache -- scripts/check.sh
+```
 
-If an installer reports a collision, choose different roots or back up and
-move the existing Rex Ox files before installing. For an unrecognised install
-without receipts, the source installer prints commands to move eligible files
-aside; review them before running them. It excludes package-owned files and
-files whose ownership cannot be determined. Resolve any interrupted update
-first. Use the original bin and data paths if you restore the backup.
+Use `scripts/check.sh --scope tui` for the `rex-core` and `rex-tui` checks,
+or `--scope lab` for the lab unit tests without Cargo. Run the default
+command to check a mixed change. For isolated GUI and TUI checks against a
+disposable Rex server, use the [lab kit](lab.md) (see
+[Fonts](lab.md#fonts) for font setup and `REX_LAB_FONT_DIR`).
 
-Back up the entire `.rex-ox-releases-v1` directory in the bin root whenever it
-exists, regardless of receipt schema. Preserve its symlinks and permissions,
-and restore it with the public files and receipts. It can hold the version
-and digest of a cancelled update even when the v1 files and receipts are
-still in place.
+## Hosted checks
 
-- **v1 (source or signed tarball without generations):** Back up the regular
-  binaries, launcher, icons, and any installed legal files. Keep both
-  matching `.rex-ox-install-v1.json` receipts with them. The receipts identify
-  the roots, version, and hashes of the installed files. The source installer
-  can reinstall an intact source install.
-- **v2 (signed tarball with generations):** Back up both
-  `.rex-ox-install-v1.json` root markers and the public file links in both
-  roots. Preserve the symlinks rather than copying the files they point to.
-  The markers identify the roots; the private directory holds the version,
-  hashes, selected release, and earlier releases.
+On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same steps as
+`scripts/check.sh`. A pull request scoped to `crates/tui/` runs the
+`rex-core` and `rex-tui` checks. One scoped to `tools/lab/` runs the lab
+unit tests without Cargo. Changes under `docs/` and to top-level Markdown
+files such as `CHANGELOG.md` can accompany either scope. Pull requests that
+change only those documentation paths skip build checks. Changes to a
+`Cargo.toml` or `build.rs` anywhere under either scoped directory run the
+full suite, as do mixed changes and pushes to `main`. When `main` saves the
+build cache, it also builds the `rex-core` and `rex-tui` dependency
+selection used by scoped checks.
 
-### Rehearse a signed tarball update
+The scope input test checks Rust includes and Cargo paths against the
+workspace's known cross-directory inputs. If a build script or test starts
+reading files elsewhere in the checkout, make sure edits to those files
+select checks that cover that reader.
 
-The shipped checksum installer does not update managed installs. Signed
-releases are not available yet. Only the separately generated
-[signed installer candidate](releasing.md#rehearse-signed-release-verification)
-offers these explicit commands, for local testing with signed fixtures:
+The `dependencies` job runs pinned `cargo deny --locked check advisories
+bans licenses sources` for changes to the dependency graph or policy, on
+pushes to `main`, and once a week. Both jobs report a result for fork and
+same-repository pull requests. If a change does not need a set of checks,
+the job summary says why. Neither job needs a Rex server or private
+credentials.
 
-1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
-   Use a tag you obtained independently for the first install. A valid
-   signature does not tell you if someone withheld a newer release.
-2. Open both clients again. The installer does not close or restart them,
-   touch your settings, or change the server or its sessions.
-3. If both clients work, run `sh /path/to/candidate.sh --confirm`. If one
-   does not open, run `sh /path/to/candidate.sh --rollback`, then open the
-   clients again. Rollback does not contact the network or let an older
-   release replace the newest one already verified.
+The [Cargo license policy][cargo-license-policy] explains the allowlist and
+exceptions in `deny.toml`. Actions are pinned to commit SHAs. Dependabot
+proposes Cargo and action updates weekly, once a release is a week old. The
+optional hosted build caches do not supply anything to release builds. See
+[Releasing](releasing.md) for the hosted package preview, self-hosted runner
+configuration, and the separate maintainer process.
 
-Use the same `REX_OX_BIN` and `XDG_DATA_HOME` for every command. `--status`
-normally reports the selected version. While a transaction needs recovery,
-it reports “An update was interrupted” instead. `--recover` can finish a
-prepared switch without downloading again. If `--confirm` finishes a switch,
-open both clients before running `--confirm` again. `--rollback` can cancel a
-prepared switch that has not happened yet. The installer still remembers the
-prepared release's version and digest. Use a newer tag to update again.
-
-If the disk refuses rollback even after you free space, `--previous-bin`
-prints the folder from which you can open both earlier clients directly,
-without changing any install files. A checksum-only or manually copied
-install cannot be converted; choose fresh roots or move the files aside first.
+[cargo-license-policy]: package-notices.md#cargo-license-policy
 
 ## Optional build caches
 
-### Reusing libghostty-vt across worktrees
+These caches help contributors who switch branches or work across multiple
+checkouts. Local reuse is opt-in, and plain `cargo build` does not use it.
+Hosted CI restores or builds and links `libghostty-vt` in its own CI cache
+namespace (never shared with release builds), and does not use Kache.
+
+### Reusing `libghostty-vt` across worktrees
 
 The Zig build takes about two minutes, and every new checkout or worktree
 repeats it because its `target/` is new. `scripts/build-cache.sh` keeps the
@@ -228,8 +214,8 @@ cargo build --locked
 scripts/build-cache.sh store >/dev/null   # stores the library this build made, if there was none
 ```
 
-Scripts and agents should use `run`, which sets the same variables for one
-command and checks them against the current inputs each time:
+For non-interactive scripts or CI, use `run`, which sets the same variables
+for one command and verifies inputs on every invocation:
 
 ```sh
 scripts/build-cache.sh run -- cargo build --locked
@@ -255,17 +241,17 @@ link one library. `status` shows the cache key and the stored entries, and
 
 An entry's key is a hash of what reaches the Zig build: the `ghostty-vt-sys`
 version and checksum in `Cargo.lock`, the Zig version, the target triple
-(`CARGO_BUILD_TARGET`, else the host) and `GHOSTTY_VT_CPU`. A change to any of
-them is a different entry, and the library is built again. With no Zig on the
-machine, the version `mise.toml` pins stands in for it. The variables include
-the archive's sha256, so the build stops on a corrupted file. The variables
-from `env` hold for the shell that evaluated them, so evaluate them again
-after switching branches or changing one of those inputs; a miss then takes
-them back. `run` has no such upkeep. `GHOSTTY_SOURCE_DIR`,
-`GHOSTTY_VT_FROM_SOURCE`, `GHOSTTY_ZIG_SYSTEM_DIR` and `ZIG_LIB_DIR` turn the
-cache off. Builds in one shell should either all use the variables or none:
-switching reruns `ghostty-vt-sys`'s build script and rebuilds the crates above
-it.
+(`CARGO_BUILD_TARGET`, else the host), and `GHOSTTY_VT_CPU`. A change to any
+of them is a different entry, and the library is built again. With no Zig on
+the machine, the version `mise.toml` pins stands in for it. The variables
+include the archive's sha256, so the build stops on a corrupted file. The
+variables from `env` hold for the shell that evaluated them, so evaluate them
+again after switching branches or changing one of those inputs; a miss then
+takes them back. `run` has no such upkeep. `GHOSTTY_SOURCE_DIR`,
+`GHOSTTY_VT_FROM_SOURCE`, `GHOSTTY_ZIG_SYSTEM_DIR`, and `ZIG_LIB_DIR` turn
+the cache off. Builds in one shell should either all use the variables or
+none: switching reruns `ghostty-vt-sys`'s build script and rebuilds the
+crates above it.
 
 ### Kache, an opt-in compiler cache
 
@@ -285,96 +271,109 @@ to install Kache and build the library if either is missing.
 `~/.cache/rex-ox/tools/kache/`, which takes about three minutes. Its policy is
 `scripts/kache.toml`: the environment cannot override it, there is no remote
 store, and the store in `~/.cache/rex-ox/kache/store` is capped at 8 GiB.
-Cargo schedules compiler jobs. When incremental builds are enabled, Kache
-keeps incremental state for `rex-core`, `rex-gui` and `rex-tui` in each
+Kache's own scheduler is disabled so Cargo schedules compiler jobs and
+concurrent builds in separate worktrees do not queue behind unrelated cache
+misses for the same crate. When incremental builds are enabled, Kache
+keeps incremental state for `rex-core`, `rex-gui`, and `rex-tui` in each
 worktree. It still shares compiled dependencies and coalesces misses with the
 same cache key across worktrees. For concurrent builds on a shared machine,
 set `CARGO_BUILD_JOBS` per build to limit CPU and memory use. All worktrees
-share one daemon, in `~/.cache/rex-ox/kache/runtime`, which exits
-after 15 idle minutes; `"$RUSTC_WRAPPER" daemon stop`, with the variables set,
-stops it sooner. Without `--kache`, `env` and `ensure` take the variables
-back, and `KACHE_DISABLED=1` passes a single command straight to rustc. A
-plain `cargo build` and CI do not use Kache.
+share one daemon, in `~/.cache/rex-ox/kache/runtime`, which exits after 15
+idle minutes; `"$RUSTC_WRAPPER" daemon stop`, with the variables set, stops
+it sooner. Without `--kache`, `env` and `ensure` take the variables back, and
+`KACHE_DISABLED=1` passes a single command straight to rustc. A plain
+`cargo build` and CI do not use Kache.
 
-Kache also writes its log, `kache.log`, a `probes/` directory, and small files
-that remember rustc's version and sysroot and the linker's version to
+Kache also writes its log, `kache.log`, a `probes/` directory, and small
+files that remember rustc's version and sysroot and the linker's version to
 `~/.cache/kache` (`$XDG_CACHE_HOME/kache`), wherever its store is, even for
-`kache --version`. The version files are kept per checkout directory, so a few
-more appear with each new worktree. Kache has no setting to move them.
+`kache --version`. The version files are kept per checkout directory, so a
+few more appear with each new worktree. Kache has no setting to move them.
 
 `sh scripts/test-build-cache.sh` tests the script in a few seconds with
-stand-ins for cargo, rustc, Zig and Kache, and CI runs it; `--cargo` adds a
-check that the real build script refuses a tampered archive.
+stand-ins for cargo, rustc, Zig, and Kache, and CI runs it; `--cargo` adds
+a check that the real build script refuses a tampered archive.
 
-## Local checks
+## Packaging and update rehearsal
 
-Run this from the checkout after setting up the build tools and `ZIG`.
-You also need Bash, cargo-nextest (CI uses 0.9.152), Python 3.11 or later,
-`dbus-daemon` and the OpenSSH client tools. These checks do not need a Rex
-server, a desktop session, or CI credentials. The script defaults `TMPDIR`
-to `/var/tmp`. If you set it yourself, use a short, writable directory
-outside `/tmp` with no symlinks in its path.
+This section covers install ownership receipts, backup rules, and local
+signed-update rehearsal used when developing and testing installers.
+
+### Check install ownership
 
 ```sh
-scripts/check.sh
+scripts/install-local.sh --status
+python3 -I -B scripts/release_ownership.py
 ```
 
-The script runs the CI build checks, including formatting, the lab and
-release script tests, clippy, the atlas test and the workspace tests. It
-uses Cargo's incremental builds. Clippy runs beside the tests in
-`target/clippy/` (about 2 GiB); with `CARGO_TARGET_DIR` set, it uses a `clippy/`
-subdirectory there instead. Use `CARGO_BUILD_JOBS` to limit jobs per build
-on a shared or low-memory machine. To use the optional caches for one run:
+The first command checks the source installer destinations. The second checks
+the tarball destinations and accepts `--bin` and `--data` to inspect a
+different pair. Both commands are read-only. They report ownership for the
+chosen roots and which clients your shell finds on `PATH`. If the executables
+come from a package manager, follow its upgrade instructions. Rebuild a
+source install with `scripts/install-local.sh`.
 
-```sh
-scripts/build-cache.sh run --ensure --kache -- scripts/check.sh
-```
+The status check reads local package databases and recognizes Nix store
+paths. Source installs and the signed installer candidate also record
+ownership. A missing or mismatched receipt leaves ownership unknown. The
+checksum installer and manual installs do not write receipts. The checksum
+installer stops if either destination has a receipt or the bin root has a
+release store. Both tarball installers need read permission on the bin and
+data directories so they can lock them. If an installer cannot open a
+directory for locking, give yourself read permission on it and try again.
 
-Use `scripts/check.sh --scope tui` for the rex-core and rex-tui checks, or
-`--scope lab` for the lab unit tests without Cargo. Run the default command
-to check a mixed change.
+If an installer reports a collision, choose different roots or back up and
+move the existing Rex Ox files before installing. For an unrecognized install
+without receipts, the source installer prints commands to move eligible files
+aside; review them before running them. It excludes package-owned files and
+files whose ownership cannot be determined. Resolve any interrupted update
+first. Use the original bin and data paths if you restore the backup.
 
-## Hosted checks
+Back up the entire `.rex-ox-releases-v1` directory in the bin root
+whenever it exists, regardless of receipt schema. Preserve its symlinks
+and permissions, and restore it with the public files and receipts. It can
+hold the version and digest of a cancelled update even when the v1 files
+and receipts are still in place.
 
-On GitHub-hosted Ubuntu 24.04, the `checks` job runs the same steps as
-`scripts/check.sh`. A pull request scoped to `crates/tui/` runs the rex-core
-and rex-tui checks. One scoped to `tools/lab/` runs the lab unit tests
-without Cargo. Changes under `docs/` and to top-level Markdown files such as
-`CHANGELOG.md` can accompany either scope. Pull requests that change only
-those documentation paths skip build checks.
-Changes to a `Cargo.toml` or `build.rs` anywhere under either scoped directory
-run the full suite, as do mixed changes and pushes to `main`. When `main`
-saves the build cache, it also builds the rex-core and rex-tui dependency
-selection used by scoped checks.
+- **v1 (source or signed tarball without generations):** Back up the regular
+  binaries, launcher, icons, and any installed legal files. Keep both
+  matching `.rex-ox-install-v1.json` receipts with them. The receipts identify
+  the roots, version, and hashes of the installed files. The source installer
+  can reinstall an intact source install.
+- **v2 (signed tarball with generations):** Back up both
+  `.rex-ox-install-v1.json` root markers and the public file links in both
+  roots. Preserve the symlinks rather than copying the files they point to.
+  The markers identify the roots; the private directory holds the version,
+  hashes, selected release, and earlier releases.
 
-A repository can set the `CI_RUNS_ON` variable to run the same jobs on its
-own runners, using a JSON string for one label or a JSON array for a list.
+### Rehearse a signed tarball update
 
-The scope input test checks Rust includes and Cargo paths against the
-workspace's known cross-directory inputs. If a build script or test starts
-reading files elsewhere in the checkout, make sure edits to those files
-select checks that cover that reader.
+The shipped checksum installer does not update managed installs, and it
+does not offer recoverable updates. Signed releases are not available yet.
+Only the separately generated
+[signed installer candidate](releasing.md#rehearse-signed-release-verification)
+offers these explicit commands, for local testing with signed fixtures:
 
-The `dependencies` job runs pinned `cargo deny --locked check advisories
-bans licenses sources` for changes to the dependency graph or policy, on
-pushes to `main`, and once a week. Both jobs report a result for fork and
-same-repository pull requests. If a change does not need a set of checks,
-the job summary says why. Neither job needs a Rex server or private
-credentials.
+1. Run `sh /path/to/candidate.sh --update vX.Y.Z` in your test environment.
+   Use a tag you obtained independently for the first install. A valid
+   signature does not tell you if someone withheld a newer release.
+2. Open both clients again. The installer does not close or restart them,
+   touch your settings, or change the server or its sessions.
+3. If both clients work, run `sh /path/to/candidate.sh --confirm`. If one
+   does not open, run `sh /path/to/candidate.sh --rollback`, then open the
+   clients again. Rollback does not contact the network or let an older
+   release replace the newest one already verified.
 
-The [Cargo license policy][cargo-license-policy] explains the allowlist and
-exceptions in `deny.toml`. Actions are pinned to commit SHAs. Dependabot
-proposes Cargo and action updates weekly, once a release is a week old.
-The optional hosted build caches do not supply anything to release builds.
-See [Releasing](releasing.md) for the hosted package preview and the separate
-maintainer process.
+Use the same `REX_OX_BIN` and `XDG_DATA_HOME` for every command. `--status`
+normally reports the selected version. While a transaction needs recovery,
+it reports "An update was interrupted" instead. `--recover` can finish a
+prepared switch without downloading again. If `--confirm` finishes a switch,
+open both clients before running `--confirm` again. `--rollback` can cancel a
+prepared switch that has not happened yet. The installer still remembers the
+prepared release's version and digest. Use a newer tag to update again.
 
-[cargo-license-policy]: package-notices.md#cargo-license-policy
-
-## Lab runs and fonts
-
-For isolated GUI and TUI checks, use the [lab kit](lab.md). Labs see system and
-per-account font files while keeping font caches and settings inside the lab.
-`REX_LAB_FONT_DIR` pins an additional font directory for screenshots instead
-of importing per-account fonts. The font configuration and warning unit tests
-run in CI alongside the Rust checks.
+If the disk refuses rollback even after you free space, `--previous-bin`
+prints the folder from which you can open both earlier clients directly,
+without changing any install files. A checksum-only or manually copied
+install cannot be converted; choose fresh roots or move the files aside
+first.

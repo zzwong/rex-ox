@@ -1,0 +1,142 @@
+# Client architecture
+
+How `rex-gui` and `rex-tui` own control connections, session views, terminal
+streams, and pane sizing. For product boundaries and what belongs in the
+clients, see [Design and scope](design.md).
+
+## Key terms
+
+- **Incarnation:** A monotonic counter that advances each time a workspace
+  installs a new control connection. Replies stamped with an older socket or
+  incarnation are ignored.
+- **Direct attachment (lease):** A server-side record that a client is
+  attached to a session. Showing a view does not prove a lease, and a failed
+  view fetch does not undo an active direct attachment.
+- **View revision floor:** The minimum server view revision that `Displayed`
+  admits, keeping announced revisions separate from views that have arrived.
+- **Follower and mirror:** Within a client workspace, each followed terminal
+  block has at most one active data-stream follower feeding a local
+  `libghostty-vt` mirror (`Term` in `rex-gui`, `Pane` in `rex-tui`). A new
+  `Open` starts a fresh snapshot; a resumed transport keeps feeding the
+  existing mirror.
+- **Size candidate:** A debounced local pane size waiting to settle before
+  the presenting window sends a resize request to Rex.
+
+## Desktop app (`rex-gui`)
+
+Each `rex-gui` workspace is one Rex client, with at most one installed
+control connection. Showing a tab in its own window adds a second local view
+of that workspace. It shares the attachment, admitted layout, and terminal
+followers; it does not create or change a Rex session. Each visible pane
+takes input and offers sizes only from the window presenting it. The
+assignment is local to the running workspace and is not saved. Close
+receipts belong to the workspace because a submitted close can still be
+pending after its native window is gone.
+
+[`ControlState`](../crates/gui/src/workspace/control_state.rs) owns its
+handle, an incarnation that changes on every installation, the last handshake
+the window accepted, and the first handshake of the current server-side
+client. It also owns the window's endpoint, which stays the same while the
+window is offline, and the connection status the banner shows, which changes
+only through named transitions. A change of host replaces the window's
+`Workspace`. Only a handshake on the installed handle's live socket can
+advance the accepted handshake. Until then a newer live socket is not
+current, and `Workspace` drops replies stamped with another socket or
+incarnation. `Workspace` decides what an accepted handshake changes, and in
+what order: input, views, terminal streams, and attachment recovery.
+[`Attachments`](../crates/gui/src/attachments.rs) owns attachment leases and
+[`SwitchState`](../crates/gui/src/workspace/switching.rs) owns switches in
+progress. Features read these facts through the queries in
+[`target_queries.rs`](../crates/gui/src/workspace/target_queries.rs), which
+keep a live socket, an accepted handshake, direct attachment, and the painted
+view apart.
+
+[`Displayed`](../crates/gui/src/workspace/displayed.rs) owns the shown
+session ID, last direct attachment evidence, and the single installed view.
+It admits views against a revision floor and keeps announcements separate
+from what has arrived. Features can borrow the last view even when it is
+stale, and pending work can subscribe to its progress. A fresh client resets
+admission without discarding the last picture. Showing a view does not prove
+a lease, and a refused or unavailable view does not undo a successful direct
+attach. A pending switch is a destination, not the shown ID. `Workspace` runs
+the view and switch effects in order, including sending the switch
+acknowledgement; the serialized lease transaction acts on that
+acknowledgement.
+
+`Displayed` also owns whether the shown attachment was destroyed, the last
+known list position, and the pending check for a missing session. A session
+list entry can request restoration, but only a direct attach that started
+after the latest destruction can revive the attachment. `Displayed` checks
+the restore attempt when admitting a switch or reconnect reply.
+[`SwitchState`](../crates/gui/src/workspace/switching.rs) owns the in-flight
+switch and the bounded choice of a successor or one replacement. `Workspace`
+checks the control socket before delivering probe and recovery replies, and
+runs the resulting RPC, input, gesture, and notification effects in order.
+The lease transaction still determines direct attachment, including checking
+the direct client list on resumed restoration.
+
+[`TerminalStreams`](../crates/gui/src/workspace/terminal_streams/collection.rs)
+owns the window's terminal inbox, the one follower installed for each
+followed block, and its local mirror and error. `Workspace` asks it to follow
+every terminal in the shown view, including hidden tabs, once a control is
+installed. An ended stream keeps its registration so its error stays visible
+instead of triggering another start. A server-closed block is suppressed
+until the inbox is replaced. A session switch (including a same-ID restore)
+drops the old mirrors and errors and rotates the inbox. A fresh server client
+also rotates the inbox and drops the errors, but keeps the last mirrors while
+reattaching. A resumed data transport feeds the same mirror; only a new
+`Open` begins a snapshot. Each queued message names its follower's
+installation, so late output can't change a returned block or invalidate its
+presentation.
+
+[`Workspace`](../crates/gui/src/workspace.rs) runs the data pump and orders
+presentation cleanup, activity reads, and notifications around the
+collection's transitions. [`Term`](../crates/gui/src/term.rs) holds the pane
+mirror, its painted frame, and local resize preview. Drawing, **Find**, and
+copy mode borrow it through
+[`PresentedTerm`](../crates/gui/src/term/presentation.rs), which exposes
+named edits but can't feed output, replace the mirror, or change its
+follower. The stage's [`Surface`](../crates/gui/src/stage/surface.rs) keeps
+painted grids and interaction state. The window owns the image atlas and
+[releases textures during painting](../crates/gui/src/stage/paint.rs) as
+mirrors stop being drawn.
+
+`TerminalStreams` also owns the size candidates waiting to settle. A
+candidate is neither a request nor the PTY's actual size. `Term` remembers
+the last requested grid and cell size across a new `Open` of the same block;
+accepting a new control handshake clears that history even if the mirror
+stays. Only the window that presents a pane offers its size.
+[The workspace size path](../crates/gui/src/workspace/terminal_streams.rs)
+schedules a redraw when that window's candidate changes. A handoff cancels
+the old candidate without resetting ownership history. The timer only asks
+the current presenter to redraw: a later layout can send the size in that
+frame, on the current control, using the ownership history in
+[`PaneSizing`](../crates/core/src/session/sizing.rs). Rex still decides which
+client's size applies to the PTY.
+
+## Terminal client (`rex-tui`)
+
+Rex owns session membership, layout, pane ownership, and the PTY grid. The
+terminal client owns its accepted attachment, subscriptions, mirrors, and
+host screen.
+
+- [`AcceptedAttachment`](../crates/tui/src/app/attachment.rs) owns the
+  current endpoint and control handle, the last processed handshake, and the
+  accepted session view. A `Back` reconnect event alone does not authorize
+  input on the recovered connection.
+- [`AttachAttempts`](../crates/tui/src/app/attach_attempts.rs) tracks the
+  latest selection separately from pending opens and possible extra
+  attachments. It checks attachment inventory after a timed-out detach rather
+  than sending the detach again.
+- [`Terminals`](../crates/tui/src/app/terminals.rs) owns one cancellable
+  subscription per followed block. Only data from the installed generation
+  can update the block's mirror. The size and theme caches record what the
+  client requested, not what Rex applied to the PTY.
+- [`DisplayFence`](../crates/tui/src/app/display_fence.rs) records the last
+  successful paint and keeps host input stamped with its original workspace
+  and target. The TUI chooses modal targets and tracks workspace and host
+  geometry changes.
+
+The [application root](../crates/tui/src/app.rs) orders events and performs
+host I/O, while the [core stream supervisor](../crates/core/src/stream.rs)
+handles bounded data delivery and cancellation.

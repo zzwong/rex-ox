@@ -1,4 +1,4 @@
-# The terminal client (rex-tui)
+# The terminal client (`rex-tui`)
 
 `rex-tui` attaches to a session on a Rex server and shows it in the terminal
 you run it from, the way `tmux attach` does. This page covers launching it,
@@ -8,13 +8,13 @@ reconnecting, its keys and copy mode, the mouse, and the host terminal.
 
 ## What the client shows
 
-Each Rex pane is mirrored in its own libghostty terminal and drawn into a
+Each Rex pane is mirrored in its own `libghostty` terminal and drawn into a
 split layout. Typing goes back to the server as key events, so Rex encodes
 them for each program and its keybindings still apply.
 
 Opening or switching to a session takes ownership of its terminals. Each
 pane has one shared PTY grid, sized by its current owner. When another
-client takes over, rex-tui draws that grid within the space available in
+client takes over, `rex-tui` draws that grid within the space available in
 its own terminal. Resizing a client that does not own the pane leaves the
 shared grid at the owner's size. In the two-client lab, leaving the session
 returned ownership and sizing to the remaining client.
@@ -24,10 +24,10 @@ of the clicked pane instead of going to the previously focused pane. Host
 bracketed pastes are limited to 1 MiB; larger pastes are refused in full, not
 truncated, and input resumes after the closing marker.
 
-Deliberate closes enter this client's Undo Close history. Press `ctrl+]`, then
-uppercase `U` to restore the latest item. When the GUI restores a pane, an
-attached TUI can show its live output without reattaching. See the
-[Undo Close lifetime rules](#undo-close) and the
+Deliberate closes enter this client's **Undo close** history. Press Ctrl+],
+then uppercase `U` to restore the latest item. When the GUI restores a pane,
+an attached TUI can show its live output without reattaching. See the
+[Undo close lifetime rules](#undo-close) and the
 [mixed-client lab](lab.md#run-the-mixed-gui-and-tui-handoff).
 
 ## Launching and connecting
@@ -73,15 +73,15 @@ The label column is padded up to 40 columns; a longer label prints in
 full without widening the other rows.
 
 `-S` takes a socket path, `unix://PATH`, or a host. With no scheme or port,
-rex-tui tries HTTPS on port 443, then HTTPS on port 7297, then plain HTTP on
+`rex-tui` tries HTTPS on port 443, then HTTPS on port 7297, then plain HTTP on
 port 7297. It uses plain HTTP only if both ends of the socket are loopback
 or both are in Tailscale address ranges, excluding 4via6. The range check
 does not verify the route; carrier-grade NAT can use the same IPv4 range.
 Rex does not encrypt plain HTTP. The status line shows a notice when a
-session first opens over this fallback. rex-tui remembers the choice until
+session first opens over this fallback. `rex-tui` remembers the choice until
 it exits. Reconnects and pane streams keep the chosen scheme and port.
 HTTPS looks up the name again; plain HTTP keeps the original socket
-address. Use `https://HOST` or `HOST:PORT` for just one HTTPS address,
+address. Use `https://HOST` or `HOST:PORT` for a single HTTPS address,
 `http://HOST:PORT` for plain HTTP on a network you trust, or
 `ssh://[user@]host[:port][/socket]` to connect through SSH. Without `-S`, the
 client uses `$REX_SERVER`, then `$REX_SOCKET`, then
@@ -106,7 +106,7 @@ shows **Invalid address**. Press Enter on that row to see what to fix in
 `hosts.json`. Launch still uses `-S` and the usual environment and socket
 defaults.
 
-Press `ctrl+]` then `g`, or `g` from the session list. Select a host and then
+Press Ctrl+] then `g`, or `g` from the session list. Select a host and then
 an existing session using the arrow keys and Enter. If a host is unavailable
 or incompatible, press `r` to retry listing its sessions or Escape to go back.
 A failed or canceled switch leaves your current session open. Saved bare
@@ -122,16 +122,16 @@ keys through OpenSSH before reconnecting.
 ## Review links and files from Rex
 
 With Rex API r25 or newer, run `rex open URL` from a pane in the current Rex
-session. When the status line shows a link request, press `ctrl+] b` to
+session. When the status line shows a link request, press Ctrl+] `b` to
 review the full URL. Press `c` to copy it or Escape to decline. If the full
 URL does not fit, resize the terminal before copying. Rex must accept the
 reply before the request expires.
 
-The Rex server receives the command, rex-tui asks you, and the outer
+The Rex server receives the command, `rex-tui` asks you, and the outer
 terminal receives the copy through OSC 52 after Rex accepts your reply.
-On a local desktop all three can run on one machine. Over SSH, rex-tui can
+On a local desktop all three can run on one machine. Over SSH, `rex-tui` can
 run on a headless machine, Rex can run on a third machine, and the clipboard
-belongs to the terminal displaying rex-tui. The terminal and any multiplexer
+belongs to the terminal displaying `rex-tui`. The terminal and any multiplexer
 in between must allow OSC 52 clipboard writes. The status line confirms the
 handoff to the terminal because OSC 52 writes have no clipboard acknowledgment.
 
@@ -149,26 +149,26 @@ expired requests. That headless check observed the terminal bytes.
 
 ### Forward a loopback URL
 
-When `rex open` requests a loopback URL, press `ctrl+] b` to review the URL
+When `rex open` requests a loopback URL, press Ctrl+] `b` to review the URL
 and the address on Rex. Press `f` to forward it or Escape to decline. After
 Rex accepts the reply, the **local forwards** list shows the HTTP(S) endpoint
-on `127.0.0.1` with a free port on the machine running rex-tui. Press `c` on
+on `127.0.0.1` with a free port on the machine running `rex-tui`. Press `c` on
 that row to copy the rewritten URL, including its path, query and fragment.
-rex-tui leaves the choice of browser or HTTP client to you. The destination
+`rex-tui` leaves the choice of browser or HTTP client to you. The destination
 service sees the rewritten URL's authority from your HTTP client, so HTTPS
 and services that require a specific host name may need separate setup.
 
-On a desktop PTY running rex-tui locally, the copied URL reaches the local
-listener directly. If rex-tui runs on a headless SSH host, the local listener
+On a desktop PTY running `rex-tui` locally, the copied URL reaches the local
+listener directly. If `rex-tui` runs on a headless SSH host, the local listener
 is on that host. To use the copied URL from the machine displaying your
 terminal, set up a separate SSH forward to that listener using the same
 local port or adjust the copied URL to match your SSH port. OSC 52 only
 copies the text. It does not forward the connection to your machine.
 
 Press Enter on the forward to stop it. To find it again after closing the
-picker, press `ctrl+] f` and then Tab. The forward also ends when rex-tui
+picker, press Ctrl+] `f` and then Tab. The forward also ends when `rex-tui`
 disconnects, changes session or host, or exits. If the request expires
-while Rex is starting the tunnel, rex-tui releases the listener and closes
+while Rex is starting the tunnel, `rex-tui` releases the listener and closes
 the tunnel after Rex confirms its block ID.
 
 The isolated r27 PTY lab reached separate IPv4 and IPv6 HTTP fixtures. In
@@ -177,23 +177,23 @@ and a separate SSH forward reached the fixture from the outer machine.
 
 ### Save a server file
 
-Run `rex open FILE` from a pane to request a download. Press `ctrl+] b` to
+Run `rex open FILE` from a pane to request a download. Press Ctrl+] `b` to
 see the server file URL and the destination under Downloads, then press `s`
 after the full review appears or Escape to decline. Downloads uses
 `XDG_DOWNLOAD_DIR` when configured and defaults to `$HOME/Downloads` on
-the machine running rex-tui. In a headless SSH session that can be the SSH
+the machine running `rex-tui`. In a headless SSH session that can be the SSH
 host even when the outer terminal and the Rex server are elsewhere.
 
 This flow accepts a single regular file per request, with an absolute UTF-8
 server path and a 100 MiB limit. Use the manual download command for folders
-or another destination. Rex must acknowledge the reply before rex-tui
+or another destination. Rex must acknowledge the reply before `rex-tui`
 publishes the file. If the local name exists, the saved file gets a numbered
 name. Saved files have no execute permission. The file stays on the machine
-running rex-tui and no browser, viewer or shell command is launched.
+running `rex-tui` and no browser, viewer or shell command is launched.
 
 The r27 lab exercised file review and download in Alacritty on X11 and
-over a headless SSH connection with separate homes for Rex, rex-tui and
-the outer terminal. The download went to the rex-tui home.
+over a headless SSH connection with separate homes for Rex, `rex-tui` and
+the outer terminal. The download went to the `rex-tui` home.
 
 ## Reconnect and floating panes
 
@@ -208,13 +208,13 @@ Floating panes cover the panes behind them, even when they fill the window.
 The frame shows as much of the pane label as fits in its top edge. If the
 frame leaves no room for pane content, only the frame is shown.
 
-Press `ctrl+] F` to open a floating shell in the current window. Press
-`ctrl+] O` to focus the front float from a tile or cycle through floats,
-raising the selected float to the front. For the focused float, `ctrl+] m`
+Press Ctrl+] `F` to open a floating shell in the current window. Press
+Ctrl+] `O` to focus the front float from a tile or cycle through floats,
+raising the selected float to the front. For the focused float, Ctrl+] `m`
 lets you move it with the arrows or resize its right and bottom edges
 with Shift+arrows. Each key changes one cell when there is room, and the
 next step waits for Rex's layout. Press Enter or Escape when done.
-`ctrl+] x` closes the focused pane, including a floating shell.
+Ctrl+] `x` closes the focused pane, including a floating shell.
 
 With Rex API r20, focusing a float shows the unzoomed tiles behind it.
 The tiled zoom returns when focus returns to the zoomed tile. API r21 and
@@ -222,13 +222,13 @@ later show the zoomed tile behind the float.
 
 ## Prefix keys
 
-The default local prefix is `ctrl+]`. Press it, then `?` to open **Local
+The default local prefix is Ctrl+]. Press it, then `?` to open **Local
 commands**. Type to filter by command title, ID, or key. Use Up and Down to
 select a result, Enter to run it, and Escape to close. The menu shows your
 active bindings, including the current prefix in its title.
 
 Rex processes ordinary pane keys with the server's `init.lua` bindings.
-rex-tui consumes the prefix and the next key locally, even if that key has
+`rex-tui` consumes the prefix and the next key locally, even if that key has
 no command. Escape cancels a pending prefix. Press the prefix twice to
 send one copy of it through the normal pane input path.
 
@@ -261,22 +261,22 @@ send one copy of it through the normal pane input path.
 | `close-pane` | `x` | Close the focused pane |
 | `close-window` | `X` | Close the active window |
 | `close-session` | `S` | Confirm closing the attached session |
-| `undo-close` | `U` | Undo Close |
+| `undo-close` | `U` | **Undo close** |
 | `copy-mode` | `[` | Enter keyboard copy mode |
-| `program-resume` | `r` | Inspect the focused pane’s Program Resume records |
+| `program-resume` | `r` | Inspect the focused pane's Program Resume records |
 | `upload`, `download` | `u`, `D` | Upload to or download from the Rex server |
 | `transfer-status` | `t` | Show the current transfer or its last result |
 | `review-link` | `b` | Review a pending link or file request |
 | `help` | `?` | Open local command help |
 | `send-prefix` | The prefix again | Send one copy of the prefix |
 
-New windows, splits, and floats start in the focused shell’s working directory
+New windows, splits, and floats start in the focused shell's working directory
 when Rex can report it, or in the default directory otherwise.
 
 ### Customize prefix keys
 
 Create `$XDG_CONFIG_HOME/rex-tui/keys.json`, or `~/.config/rex-tui/keys.json`
-when `XDG_CONFIG_HOME` is unset or relative. rex-tui reads it when you launch
+when `XDG_CONFIG_HOME` is unset or relative. `rex-tui` reads it when you launch
 an interactive session. A missing file uses the defaults. This configuration
 changes the prefix, help, window naming, and detach keys.
 
@@ -302,7 +302,7 @@ Backspace, Tab, or Enter on legacy terminals. It also accepts `ctrl+]` and
 the configured prefix, so `send-prefix` has no override. Invalid files stop
 interactive launch with the file path and the reason.
 
-This file belongs to rex-tui. GUI shortcuts, tmux configuration, and the
+This file belongs to `rex-tui`. GUI shortcuts, tmux configuration, and the
 server keymap have their own settings.
 
 Back follows the pane visits Rex recorded for your identity on the current
@@ -315,23 +315,23 @@ Split Right needs at least three columns and Split Down needs at least three
 rows in the focused pane, measured at its unzoomed size. This leaves one cell
 for each pane and one for the divider.
 
-Keyboard resize moves the divider on the focused pane’s edge in the direction
+Keyboard resize moves the divider on the focused pane's edge in the direction
 you press. If that edge has no divider, it moves the divider on the opposite
 edge. Each step moves about 5% of that split, rounded to at least one cell.
 Resize applies to tiled panes in the unzoomed layout.
 
-### Undo Close
+### Undo close
 
-Undo Close asks Rex to reopen the most recent item this client closed. Rex
+**Undo close** asks Rex to reopen the most recent item this client closed. Rex
 keeps it briefly, with its running programs. After confirming a session
-close, you can undo it from the closed-session screen or press `ctrl+]`
+close, you can undo it from the closed-session screen or press Ctrl+]
 then `s` to pick another session. Switching away from a session releases
 its pane and window undo history when the client detaches. Rex can also
 discard previously held panes when closing an already empty session.
 
 ## Find a session, window or pane
 
-Press `ctrl+]` then `s` to open the session list. Move with the arrow keys
+Press Ctrl+] then `s` to open the session list. Move with the arrow keys
 or `j` and `k`, then press Enter to switch. You can also press a numbered
 shortcut to switch directly. Press `n` for a new session, `g` for saved
 hosts, or Tab for Activity.
@@ -353,7 +353,7 @@ select another result.
 
 ## Activity picker
 
-Press `ctrl+]` then `a`, or press Tab in the session list. Activity lists
+Press Ctrl+] then `a`, or press Tab in the session list. Activity lists
 panes with reported status in priority order: blocked, error, working, and
 done. Each row shows its session, window and pane ID suffix. An asterisk
 marks rows in the attached session. Use the arrow keys to move the `>` to
@@ -369,11 +369,11 @@ change the filter to pick another one.
 
 ## Port forwarding
 
-Press `ctrl+]` then `f` to see the focused pane’s TCP listener addresses, ports,
+Press Ctrl+] then `f` to see the focused pane's TCP listener addresses, ports,
 and process names when Rex reports them. Use Up and Down to select a listener,
 then Enter to forward it. The TUI rechecks the selected listener and pane before
 creating the tunnel. If the listener has changed, reopen the picker to see a
-fresh list. Wildcard addresses dial loopback on Rex’s machine using the same
+fresh list. Wildcard addresses dial loopback on Rex's machine using the same
 address family as the listener.
 
 The **local forwards** list shows the actual loopback endpoint on the machine
@@ -389,7 +389,7 @@ when the TUI disconnects, changes session or host, or exits.
 ## Script questions
 
 When a script on the attached server calls `rex.ui.input` or `rex.ui.pick`,
-the status line shows **Script question**. Press `ctrl+]` then `i` to open it.
+the status line shows **Script question**. Press Ctrl+] then `i` to open it.
 Enter submits and Escape cancels. Use Up and Down to move through choices,
 Space to toggle a choice in a multi-select list, or choose **Other answer**
 when the script allows free text. Typed and pasted text is masked. Backspace
@@ -405,7 +405,7 @@ cell blank so the titles stay aligned.
 No qualified Rex server (r20 to r30) sends unknown item icon names. Rex Server
 1.0.1, preview.25, snapshot.2683, and snapshot.2742 all leave those names out,
 so the row stays selectable without an icon or a warning. If a server sends an
-unknown name, rex-tui leaves the cell blank, adds **Icons omitted** to the
+unknown name, `rex-tui` leaves the cell blank, adds **Icons omitted** to the
 question's title, and shows the first affected item, its icon name, and a
 count of any other affected items when the question opens.
 
@@ -417,12 +417,12 @@ answer** the field still takes a typed answer.
 
 A question stays available until its deadline or until the server withdraws
 it. Switching sessions cancels it. If an open question ends on its own or
-the connection changes, press Escape to return to the pane. rex-tui handles
+the connection changes, press Escape to return to the pane. `rex-tui` handles
 one waiting or open question at a time.
 
 This Computer's socket can ask by default. To grant permission to a different
 endpoint, add its `-S` address to
-`$XDG_CONFIG_HOME/rex-tui/script-questions.json` and launch rex-tui again.
+`$XDG_CONFIG_HOME/rex-tui/script-questions.json` and launch `rex-tui` again.
 When `XDG_CONFIG_HOME` is unset or relative, use
 `$HOME/.config/rex-tui/script-questions.json` instead. Use an absolute path
 for a Unix socket. For example, this
@@ -437,9 +437,9 @@ permits only the listed endpoint.
 
 ## File transfers
 
-Use `ctrl+]` then `u` to upload or uppercase `D` to download. Enter one
+Use Ctrl+] then `u` to upload or uppercase `D` to download. Enter one
 file or folder per transfer. Local paths are absolute paths on the machine running
-`rex-tui`. If you run rex-tui inside an SSH login, those paths are on the
+`rex-tui`. If you run `rex-tui` inside an SSH login, those paths are on the
 login host. The other path belongs to the Rex server. Enter literal paths
 without shell quoting or expansion. On the server, a relative path uses
 the original pane's shell directory. For an upload, leaving the server
@@ -450,7 +450,7 @@ in the server listing. Rex can replace broken links omitted by that listing
 or replace files and merge folders created after the check. Downloads
 keep an existing local entry and give the new copy a numbered name.
 
-The terminal remains usable during a transfer. Use `ctrl+]` then `t` to
+The terminal remains usable during a transfer. Use Ctrl+] then `t` to
 see progress and results or press `x` there to cancel before the final
 write. Finish or cancel the transfer before detaching or switching sessions.
 An unconfirmed upload may have reached its destination.
@@ -461,7 +461,7 @@ Each transfer is limited to 100 MiB of content and 4,096 entries.
 
 ## Rearrange tiled panes
 
-Press `ctrl+] w` to swap or `ctrl+] M` to move the focused tiled pane.
+Press Ctrl+] `w` to swap or Ctrl+] `M` to move the focused tiled pane.
 Type a pane label, window label or ID to filter the targets. Each row shows
 the window number and the pane ID suffix so you can distinguish duplicate
 names. Use Up and Down to select, Enter to confirm, or Escape to cancel.
@@ -470,36 +470,37 @@ another window, choose the pane you want to split in that window.
 
 A swap keeps the existing split ratios. A move makes an equal split
 beside the target and keeps the moved pane's running program. Focus
-follows the pane. Use `ctrl+] B` to give panes in each row or column equal
+follows the pane. Use Ctrl+] `B` to give panes in each row or column equal
 shares. Restore the layout before rearranging panes in a zoomed window.
 
 ## Keyboard copy mode
 
-Press `ctrl+]` then `[` to move through the focused pane without sending keys
-to its program. With the kitty keyboard protocol, `ctrl+shift+space` then `[`
-also works, the same leader sequence as rex-gui. Older terminal protocols
-send `ctrl+shift+space` as `ctrl+space` (a NUL), losing Shift; `ctrl+]` is
-the portable prefix instead. rex-gui has no separate default Copy Mode
-shortcut; the Mac's `shift+cmd+c` is not the Linux default.
+Press Ctrl+] then `[` to move through the focused pane without sending keys
+to its program. With the kitty keyboard protocol, Ctrl+Shift+Space then `[`
+also works, the same leader sequence as `rex-gui`. Older terminal protocols
+send Ctrl+Shift+Space as Ctrl+Space (a NUL), losing Shift; Ctrl+] is
+the portable prefix instead. `rex-gui` has no separate default Copy Mode
+shortcut; the Mac's Shift+Cmd+C is not the Linux default.
 
 The status line shows COPY, the selection shape, a count or character find in
 progress, or the `/` or `?` search prompt. Search matches are yellow, the
 current match cyan, and the copy cursor magenta (both cells of a wide
 character). A count such as `5k` repeats a motion.
 
-| Keys | Do |
+| Keys | Action |
 | --- | --- |
-| `h j k l`, arrows | Move a character or row |
+| `h j k l`, Arrows | Move a character or row |
 | `w b e`, `W B E` | Next word, previous word, end of word; capitals use space-delimited words |
-| `0 ^ $`, home, end | Start of line, first nonblank, end of line |
+| `0 ^ $`, Home, End | Start of line, first nonblank, end of line |
 | `{ }`, `H M L` | Previous/next paragraph; top/middle/bottom of view |
-| `ctrl+u ctrl+d`, `ctrl+b ctrl+f`, page up/down | Half page; full page |
-| `ctrl+y ctrl+e`, `g G` | Scroll a row; top/bottom of history |
-| `/ ?`, enter, `n N` | Search forward/backward, run search, repeat/reverse; wrap at the ends |
+| Ctrl+U, Ctrl+D | Half page up or down |
+| Ctrl+B, Ctrl+F, PageUp, PageDown | Full page up or down |
+| Ctrl+Y, Ctrl+E, `g G` | Scroll a row; top/bottom of history |
+| `/ ?`, Enter, `n N` | Search forward/backward, run search, repeat/reverse; wrap at the ends |
 | `f F t T`, `; ,` | Find/till a character forward/backward; repeat/reverse |
-| `v`, `V`, `ctrl+v`, `o` | Select characters, lines, a rectangle; swap ends |
-| `y`, enter, `D` | Yank selection, or yank to end of line, and exit |
-| escape, `q`, `ctrl+c` | Exit; in the search prompt, escape or `ctrl+c` only cancels the prompt |
+| `v`, `V`, Ctrl+V, `o` | Select characters, lines, a rectangle; swap ends |
+| `y`, Enter, `D` | Yank selection, or yank to end of line, and exit |
+| Escape, `q`, Ctrl+C | Exit; in the search prompt, Escape or Ctrl+C only cancels the prompt |
 
 Wrapped rows form one line for `0`, `^`, `$`, `D`, and character finds. Yank
 uses the same clipboard path as mouse selection, including OSC 52 to the host
@@ -513,14 +514,14 @@ otherwise does nothing.
 Like the client's prefix commands, copy mode is local: all its keys,
 including unknown keys, are consumed before `client.key`, so server
 `init.lua` bindings do not override them. Outside copy mode, keys still go
-through the server's bindings as before. rex-tui does not register desktop
-copy-mode actions or load rex-gui's shortcut settings.
+through the server's bindings as before. `rex-tui` does not register desktop
+copy-mode actions or load `rex-gui`'s shortcut settings.
 
 ## Mouse and scrollback
 
 The mouse works without the prefix:
 
-| Do | Gets |
+| Action | Result |
 | --- | --- |
 | Click a pane | Focus it |
 | Click a window tab | Go to that window |
@@ -529,7 +530,7 @@ The mouse works without the prefix:
 | Drag in a pane | Select text; letting go copies it. Past the top or bottom, the pane scrolls |
 | Double-click, triple-click | Select a word or a line, and copy it |
 | Wheel | Scroll the pane's history, or pass the wheel to a program that wants it |
-| `shift+PgUp`, `shift+PgDn` | Scroll the focused pane a page |
+| Shift+PgUp, Shift+PgDn | Scroll the focused pane a page |
 
 Scrolling moves only this client's view, and a badge at the pane's bottom
 right shows how far back it is. Typing returns to the bottom.
@@ -538,12 +539,12 @@ A selection stays on its text while new output scrolls it. The pointer can't
 go above the screen, so in a pane at the top of the screen, dragging onto its
 first row scrolls it.
 
-A program that turns on mouse reporting, such as vim with `mouse=a` or htop,
-gets clicks and the wheel instead. Hold shift to select text in it anyway, if
-the host terminal passes shift-clicks through. Full-screen programs without
-mouse reporting, such as less, get the wheel as arrow keys.
+A program that turns on mouse reporting, such as `vim` with `mouse=a` or `htop`,
+gets clicks and the wheel instead. Hold Shift to select text in it anyway, if
+the host terminal passes Shift-clicks through. Full-screen programs without
+mouse reporting, such as `less`, get the wheel as arrow keys.
 
-## Notifications, colours and input
+## Notifications, colors and input
 
 A window without a name of its own shows the title of the program in its
 focused pane. A `!` on a window tab means a program there rang the bell, and
@@ -564,12 +565,12 @@ color queries.
 
 The client asks the outer terminal about synchronized output (DEC mode 2026)
 at startup. When the terminal reports that the mode is supported and off,
-rex-tui brackets updates of up to 4 KiB so the host can show each update
+`rex-tui` brackets updates of up to 4 KiB so the host can show each update
 once it is complete. Larger updates and terminals without that reply use
 ordinary output. See the matrix below for observed support.
 
 When a terminal reports both the physical key and the text it typed using
-the Kitty keyboard protocol, rex-tui sends both to Rex. When the host only
+the Kitty keyboard protocol, `rex-tui` sends both to Rex. When the host only
 reports the character, the client maps it to the key that types it on a US
 keyboard. The text still types, and bindings such as Ctrl+N still match by
 character. The client also accepts xterm's `modifyOtherKeys` reports,
@@ -577,20 +578,20 @@ including modified Enter and Tab, when the terminal uses that encoding.
 
 When the host reports press, repeat, and release events, repeats and releases
 follow their press to the same pane, even after focus moves. Keys consumed by
-rex-tui commands and panels stay local. A reconnect ends the pairing for keys
+`rex-tui` commands and panels stay local. A reconnect ends the pairing for keys
 that were already held.
 
 Copies go to the clipboard two ways: OSC 52 to the terminal showing the
 client, which works over SSH, and `wl-copy` when the client runs in a Wayland
 session. A program can copy with OSC 52 from the focused pane on screen,
-while the pane has input focus. rex-tui pauses program copies after the
+while the pane has input focus. `rex-tui` pauses program copies after the
 outer terminal reports focus loss and resumes them after it reports focus
 gain. If the outer terminal or a multiplexer sends no focus reports,
-rex-tui can check pane focus only. Program copies are limited to 16 MiB.
+`rex-tui` can check pane focus only. Program copies are limited to 16 MiB.
 
 ## Outer-terminal checks
 
-In a direct Ghostty session, rex-tui preserves OSC 8 hyperlinks to validated
+In a direct Ghostty session, `rex-tui` preserves OSC 8 hyperlinks to validated
 HTTP and HTTPS URLs. In the Ghostty 1.4.0 Wayland lab at r27, Ctrl+Shift
 while hovering displayed the URL and Ctrl+Shift+click handed it to the
 desktop. The URL updated when the pane changed the target under the same label.
@@ -613,7 +614,7 @@ leaves the Rex session running. Ctrl+Z reaching the pane and suspending the
 client are separate checks. The last column records differences and whether
 copy reached the OS clipboard.
 
-| Host path | Version and `TERM` seen by rex-tui | Rex API | Active Kitty flags / synchronized output | Other observations |
+| Host path | Version and `TERM` seen by `rex-tui` | Rex API | Active Kitty flags / synchronized output | Other observations |
 | --- | --- | --- | --- | --- |
 | Ghostty, X11 | 1.4.0-1.fc44, `xterm-ghostty` | r20, r24, r30 | `31` / supported | US and German key positions. Drag selection and pane OSC 52 reach the clipboard. At r30, a desktop dark-to-light notification reaches the client. The lab disables Ghostty's Ctrl+Enter fullscreen binding. |
 | Ghostty → tmux | 1.4.0-1.fc44 / 3.8, `tmux-256color` | r27 | No Kitty reply / supported | Legacy keys. tmux's default settings leave the X11 clipboard unchanged. |
@@ -621,9 +622,9 @@ copy reached the OS clipboard.
 | xterm, X11 | XTerm(411), `xterm-256color` | r30 | No Kitty reply / unsupported | Legacy keys by default. With `modifyOtherKeys: 2`, Ctrl+Enter and Ctrl+Tab stay distinct. Drag selection and pane OSC 52 write to xterm; the default X11 clipboard stays unchanged. |
 | Kitty, X11 | 0.47.1, `xterm-kitty` | r30 | `31` / supported | Drag selection and pane OSC 52 reach the clipboard. No Ctrl+Tab press reached the client. |
 | Alacritty, X11 | 0.17.0, `alacritty` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane OSC 52 reach the clipboard. |
-| WezTerm, X11 | 20240203-110809-5046fc22, `xterm-256color` | r30 | `31` / supported | With software rendering and `enable_kitty_keyboard = true`. Drag selection reaches the clipboard. One pane OSC 52 copy left it unchanged; a repeat with the same text for both copy paths reached the clipboard from both. Ctrl+Tab sends a release but no press to rex-tui. An explicit background change produced no live scheme report. |
+| WezTerm, X11 | 20240203-110809-5046fc22, `xterm-256color` | r30 | `31` / supported | With software rendering and `enable_kitty_keyboard = true`. Drag selection reaches the clipboard. One pane OSC 52 copy left it unchanged; a repeat with the same text for both copy paths reached the clipboard from both. Ctrl+Tab sends a release but no press to `rex-tui`. An explicit background change produced no live scheme report. |
 | foot, Sway Wayland | 1.27.0, `foot` | r30 | `31` / supported | Modified Enter and Tab reach the pane. Drag selection and pane copies reach the clipboard with `wl-copy` available. With `wl-copy` bypassed, the OSC 52 writes alone did not change the clipboard. An explicit background change produced no live scheme report. |
-| Kitty → GNU screen, X11 | 0.47.1 / 5.0.1, `screen` | r20, r24, r25, r27, r30 | No Kitty reply / no reply | Legacy keys. At r30, Ctrl+Tab produced no bytes at Kitty's PTY. On attach and resume, rex-tui waits at most 100 ms after device attributes for the background before continuing to paint. If it still needs the background, it accepts a complete reply that reaches the main input loop within one second of the startup query. An active color refresh collects replies as usual. No focus reports reach the client and OSC 52 writes do not change the clipboard. |
+| Kitty → GNU screen, X11 | 0.47.1 / 5.0.1, `screen` | r20, r24, r25, r27, r30 | No Kitty reply / no reply | Legacy keys. At r30, Ctrl+Tab produced no bytes at Kitty's PTY. On attach and resume, `rex-tui` waits at most 100 ms after device attributes for the background before continuing to paint. If it still needs the background, it accepts a complete reply that reaches the main input loop within one second of the startup query. An active color refresh collects replies as usual. No focus reports reach the client and OSC 52 writes do not change the clipboard. |
 | Kitty → Zellij, X11 | 0.47.1 / 0.46.1, `xterm-kitty` | r30 | `1` / supported | Zellij reports only disambiguation in the active flags and sends legacy text and repeats. Ctrl+Tab produced no bytes at Kitty's PTY. Drag selection and pane OSC 52 reach the clipboard. |
 | foot → loopback SSH | foot 1.28.0 / OpenSSH 10.6p1, `foot` | r27 | Requested `31`; active flags not measured | ASCII input, output, color replies, and detach. This is an SSH terminal hop on one machine, not a remote Rex endpoint. |
 | Ptyxis on Xvfb | 50.1-2.fc44, `TERM` not observed | Not checked | Not checked | The window opens but cannot start a shell without a systemd user scope. |
@@ -700,17 +701,17 @@ The xterm and tmux paths do not report key releases.
 With WezTerm's `enable_kitty_keyboard` option unset at r24, ASCII input and
 detach work without a Kitty reply. At r27, Kitty 0.51.1 and WezTerm with
 Kitty keyboard enabled report active flags `31`; pane OSC 52 reaches the
-X11 clipboard in those checks. rex-tui preserves pane and interface colors
+X11 clipboard in those checks. `rex-tui` preserves pane and interface colors
 even with `NO_COLOR` set.
 
 ### Kitty graphics
 
-rex-tui draws the pane's text, not its graphics. A pane program can get a
+`rex-tui` draws the pane's text, not its graphics. A pane program can get a
 positive graphics query reply from the terminal mirror even when the image
 cannot appear in the outer terminal.
 
-A local loopback SSH check used OpenSSH 10.6p1, a private unprivileged sshd
-and key, tmux 3.8 with an empty configuration, rex-tui, and an isolated
+A local loopback SSH check used OpenSSH 10.6p1, a private unprivileged `sshd`
+and key, tmux 3.8 with an empty configuration, `rex-tui`, and an isolated
 preview.25 server at r24. Ghostty 1.4.0+omarchy.1 and Alacritty 0.17.0
 (94e7c887) ran on X11; foot 1.28.0 ran on headless GNOME Wayland. In each,
 a pane's 1×1 RGB direct-data query received `i=31;OK` within two seconds.
@@ -728,7 +729,7 @@ pane and 120×40 host grid for each case. The four-quadrant RGBA fixture used
 the largest case used four 600×600 images (5,760,000 decoded pixel bytes)
 and 7,697,139 fixture output bytes. A post-image marker was generated only
 after writing the fixture. Each run showed the marker, detached and restored
-tracked host modes and termios. `wait4` measured total rex-tui process peak
+tracked host modes and termios. `wait4` measured total `rex-tui` process peak
 RSS, and the host PTY transcript counted the entire attach-to-detach output:
 
 | Image size | Placements | Fixture output bytes | Host PTY bytes | Peak RSS KiB |

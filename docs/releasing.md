@@ -5,42 +5,97 @@ run the [contributor checks](building.md#local-checks).
 
 ## Source releases
 
-Publish a source release from a tagged commit, not from a copy of a working
-directory. Make the source archive with `git archive` on that commit, so it
-holds only tracked files and records the build revision. Release signing does
-not apply to source releases.
+The planned first public release (`1.0.0`) is source only. Before tagging,
+bump the workspace version in `Cargo.toml` and update `Cargo.lock` to the
+release version (`X.Y.Z`, chosen as in
+[Choosing the version](#choosing-the-version)), rename `Unreleased` in
+`CHANGELOG.md` to the new version and date, and add a fresh empty
+`## [Unreleased]` section above it.
+
+Run the [Candidate privacy checklist](#candidate-privacy-checklist) across
+the candidate commit and selected history before creating the source archive
+or pushing the tag. `scripts/check-source-archive.py` checks tracked paths
+and pinned asset hashes, not candidate secrets, identities, or evidence.
+
+Create the source archive with `git archive` on the tagged commit (`vX.Y.Z`)
+so it holds only tracked files and records the build revision; never archive
+a working-directory copy. Release signing does not apply to source releases.
 
 Check the release from an empty directory with no GitHub credentials or local
 project state, on clean Ubuntu and Fedora machines:
 
-1. Clone the HTTPS URL in the README, check out the tag, run the locked build,
-   and run both clients with `--version`.
-2. Repeat from the tag's source archive. Both checks must print the tagged
-   commit's short hash.
+1. Clone the HTTPS URL in the README, check out `vX.Y.Z`, run the locked
+   build, and run both clients with `--version`.
+2. Repeat from the tag's source archive. Both builds must print the release's
+   Cargo package version (`X.Y.Z`) and the tagged commit's short hash.
 3. In a browser that is not signed in to GitHub, follow **Project changelog**
-   from About Rex and from Settings, and check that the page opens.
+   from **About Rex** and from **Settings**, and check that the page opens.
 
 Before distributing any binaries, qualify the exact build and its packages,
 and check the [package notices](package-notices.md) for that payload.
 
+## Candidate privacy checklist
+
+Run this checklist for both source and binary releases, including the
+selected history:
+
+- Carry the [retained artwork and mark use](package-notices.md#retained-artwork-and-mark-use)
+  into the selected history, release artifacts and forge attachments. Those
+  copies can include artwork that the candidate tree has since dropped.
+- Scan the candidate commit offline from a clean, detached index. Take paths
+  from `git ls-files -z` and read the indexed bytes, including hidden files,
+  filenames, binary metadata and archive members. Check for key and token
+  formats, credentialed URLs, account names, local paths and endpoints, and
+  logs or captures. Test the scan in a scratch index with a new key-shaped
+  file and a synthetic absolute home path; both must alert without revealing
+  their contents.
+- Before publishing history, scan the selected history offline in addition to
+  the candidate index. Inspect every tree reachable in the selected commits,
+  including files and paths that were later renamed or deleted, using the
+  same categories as the candidate-tree scan. Inspect commit messages,
+  annotated tag messages, and identity metadata (author, committer, and
+  tagger names and email addresses) for keys, tokens, credentialed URLs,
+  private names, local paths, private endpoints, and private evidence
+  locations. Record findings in the private list by commit or tag ID, field
+  or path, and category without copying matched values, and remove or rewrite
+  affected commits and tags before pushing.
+- Keep a private list of category, path, line or binary member, disposition
+  and action. Do not include matched values or upload the list. Review each
+  exemption: retain required attribution, intentional compatibility
+  identifiers and synthetic fixtures with a documented purpose. Review
+  private CI configuration separately before any export.
+- The [loopback TLS fixture](../crates/core/tests/fixtures/tls/README.md) has
+  one permanently public test leaf key at
+  `crates/core/tests/fixtures/tls/loopback-key.pem`. Verify the certificate
+  chain and loopback-only identity offline. Exempt only that exact path and
+  the digest of the reviewed key, not a directory, extension or key pattern.
+  Never install the test root or reuse the key.
+- If a match might be a real credential, stop. Report only its type and
+  location privately so the operator can revoke or rotate it. Do not try
+  credentials or contact example hosts. Deleting text does not revoke
+  credentials, and a clean candidate-tree scan does not cover older history
+  or forge attachments.
+
 ## Binary packaging workflow reference
 
-The Cargo workspace version is shared by `rex-gui`, `rex-tui` and `rex-core`.
+The Cargo workspace version is shared by `rex-gui`, `rex-tui`, and `rex-core`.
 Use a numeric `X.Y.Z` version in `Cargo.toml` and the exact tag `vX.Y.Z`.
-For example, version `0.1.0` uses the tag `v0.1.0`. Pick the number as
+For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 [Choosing the version](#choosing-the-version) says.
 
-**The first public release is source only.** Tag pushes run hosted checks;
-no workflow creates a draft or builds binary assets from a tag push. Create
-a source release separately, after the protected tag passes CI. Do not copy
-old tags, packages, release notes or caches into the public repository.
+**The planned first public release (`1.0.0`) is source only.** Tag pushes run
+hosted checks; no workflow creates a draft or builds binary assets from a tag
+push. Create a source release separately, after the protected tag passes CI.
+Do not copy old tags, packages, release notes or caches into the public
+repository.
 
-The rest of this release process is for binary releases after package
-qualification and explicit enablement by a maintainer.
+The numbered steps below are for binary releases after package qualification
+and explicit enablement by a maintainer.
 
 1. Update the workspace version and `Cargo.lock` on protected `main` if
-   needed, and rename `CHANGELOG.md`'s `Unreleased` section to the version
-   and date. In the separate [release controller](../ci/maintainer/README.md),
+   needed. In `CHANGELOG.md`, rename `Unreleased` to the new version and
+   date, and add a new empty `## [Unreleased]` section above it. In the
+   separate [release controller](../ci/maintainer/README.md),
    run **Maintainer Linux release** from its protected `main`, with the full
    reviewed source commit SHA and no tag. Have the build reviewer check that
    commit before approving the jobs. Both targets build and smoke-test fresh
@@ -58,12 +113,13 @@ qualification and explicit enablement by a maintainer.
        --rex /absolute/path/to/preview.25/rex
    ```
 
-   It starts its own server, Xvfb and rex-gui, clicks and types through the
-   toolbar, the sidebar, a pane's header, the palette, the main keys and the
-   Settings and About windows, and judges each step by session, client and
-   window state and app-reported controls. A failed step saves a screenshot
-   and prints its path. See `docs/lab.md#smoke-test`. The test does not
-   download a server; see [obtaining a fixture](lab.md#obtain-a-server-fixture-optional).
+   It starts its own server, Xvfb, and `rex-gui`, clicks and types through the
+   toolbar, the sidebar, a pane's header, the palette, the main keys, and the
+   **Settings** and **About Rex** windows, and judges each step by session,
+   client, and window state and app-reported controls. A failed step saves a
+   screenshot and prints its path. See [Smoke test](lab.md#smoke-test). The
+   test does not download a server; see
+   [obtaining a fixture](lab.md#obtain-a-server-fixture-optional).
 
 3. Tag the verified commit as `vX.Y.Z` and push the protected tag. Wait for
    its hosted CI run to succeed. Dispatch **Maintainer Linux release** again
@@ -93,34 +149,6 @@ qualification and explicit enablement by a maintainer.
        REX_OX_BIN="$d/bin" XDG_DATA_HOME="$d/data" scripts/install-release.sh vX.Y.Z
    ```
 
-### Candidate privacy checklist
-
-- Carry the [retained artwork and mark use](package-notices.md#retained-artwork-and-mark-use)
-  into the selected history, release artifacts and forge attachments. Those
-  copies can include artwork that the candidate tree has since dropped.
-- Scan the candidate commit offline from a clean, detached index. Take paths
-  from `git ls-files -z` and read the indexed bytes, including hidden files,
-  filenames, binary metadata and archive members. Check for key and token
-  formats, credentialed URLs, account names, local paths and endpoints, and
-  logs or captures. Test the scan in a scratch index with a new key-shaped
-  file and a synthetic absolute home path; both must alert without revealing
-  their contents.
-- Keep a private list of category, path, line or binary member, disposition
-  and action. Do not include matched values or upload the list. Review each
-  exemption: retain required attribution, intentional compatibility
-  identifiers and synthetic fixtures with a documented purpose. Review
-  private CI configuration separately before any export.
-- The [loopback TLS fixture](../crates/core/tests/fixtures/tls/README.md) has
-  one permanently public test leaf key at
-  `crates/core/tests/fixtures/tls/loopback-key.pem`. Verify the certificate
-  chain and loopback-only identity offline. Exempt only that exact path and
-  the digest of the reviewed key, not a directory, extension or key pattern.
-  Never install the test root or reuse the key.
-- If a match might be a real credential, stop. Report only its type and
-  location privately so the operator can revoke or rotate it. Do not try
-  credentials or contact example hosts. Deleting text does not revoke
-  credentials, and a clean scan does not cover history or forge attachments.
-
 ### Hosted package previews and dependency cache
 
 Dispatch **Linux package preview** manually on a branch to test the x86-64
@@ -138,6 +166,62 @@ both the job's Cargo home and its compiler outputs before building. The
 cache key covers the Cargo manifests, lock file, vendor trees, build
 settings, toolchains and installed native packages, not the source commit.
 The private release controller does not use any hosted preview cache.
+
+A repository can set the `CI_RUNS_ON` variable to run the hosted CI jobs on
+its own runners, using a JSON string for one label or a JSON array for a
+list.
+
+### Installing a binary release
+
+These steps apply only when a
+[release](https://github.com/zzwong/rex-ox/releases) lists binary assets for
+your architecture. A source-only release has no binary packages to install.
+
+Install `curl` and `flock` (from `util-linux`). From a checkout or the
+release tag's source archive, review the installer and run it with the
+release tag in place of `vX.Y.Z`:
+
+```sh
+sh scripts/install-release.sh vX.Y.Z
+```
+
+The script needs no account or token. It downloads the named tag's Linux
+tarball and checks `SHA256SUMS` on x86-64 or `SHA256SUMS-aarch64` on AArch64.
+It puts both clients in `~/.local/bin` (or `$REX_OX_BIN`), and the desktop
+entry and icons under `~/.local/share` (or `$XDG_DATA_HOME`). It warns if
+another copy comes first on `PATH`.
+
+This checksum installer does not update managed installs, and it does not
+offer recoverable updates. It installs the binaries and assets one at a time,
+so an interrupted run can leave a partial install. See
+[Rehearse a signed tarball update](building.md#rehearse-a-signed-tarball-update)
+for the separate signed installer candidate used to test recoverable updates
+locally.
+
+For a manual install, download the archive and its checksum file from the
+same release. Run `sha256sum --strict -c SHA256SUMS` (or
+`SHA256SUMS-aarch64`) in the download directory before unpacking. Put both
+binaries on `PATH` and copy the bundled `share/` contents into your XDG data
+directory. These checksums are not signatures. Read the release notes for
+the required glibc version.
+
+If you copied icons into the default data directory, refresh its cache with
+`gtk-update-icon-cache -qtf ~/.local/share/icons/hicolor`. Leave custom,
+modified, or unverified icons in place.
+
+For a system-wide install on Fedora x86-64, use an RPM if the release
+includes one. Download `rex-ox-X.Y.Z-1.x86_64.rpm` and its `.sha256` file
+into the same directory, substitute the release version, then run:
+
+```sh
+sha256sum --strict -c rex-ox-X.Y.Z-1.x86_64.rpm.sha256 &&
+    sudo dnf install ./rex-ox-X.Y.Z-1.x86_64.rpm
+```
+
+DNF installs both clients in `/usr/bin` and desktop files under `/usr/share`.
+A per-user launcher or binary can still take precedence. To upgrade, verify
+and install the newer RPM the same way. The package does not configure an
+update repository.
 
 ### Rehearse a release manifest offline
 
@@ -347,7 +431,7 @@ pinned in the checkout. Noble packages follow the archive updates; the
 build logs their resolved versions and ARM `.pc` paths. The controller
 starts each cross-build on a fresh builder and restores no Actions cache.
 A local cross-build keeps its build files under `target/cross-aarch64/` in
-the checkout, not in a shared Actions cache. The build checks each libghostty-vt
+the checkout, not in a shared Actions cache. The build checks each `libghostty-vt`
 archive member and both ELF machines and interpreters. It lists dynamic
 dependencies and checks library paths before packing, then measures the
 glibc symbol floor after packing.
@@ -399,7 +483,7 @@ candidate against the current notice review. Keep binary publication on hold
 until the candidate is cleared for redistribution and requalified. The
 `License:` tag records the documented payload terms.
 
-The [build guide](building.md#install-from-a-future-public-binary-release)
+[Installing a binary release](#installing-a-binary-release)
 describes verifying and installing a future public RPM. To build one
 locally on x86-64 Fedora, install
 `rpm-build redhat-rpm-config appstream desktop-file-utils tar gzip` alongside
@@ -528,19 +612,22 @@ SMOKE_API_REVISION=20 scripts/test-linux-package-runtime.sh \
 
 ### Choosing the version
 
-Versions follow [Semantic Versioning](https://semver.org) as it applies
-before 1.0:
+Versions follow [Semantic Versioning](https://semver.org) starting at `1.0.0`:
 
-- Bump the minor version (`0.2.0`) when a release adds a feature, changes
-  how something works, adds or changes a setting or a saved file, changes
-  the Rex API revisions the clients offer, or changes what the packages
-  install.
-- Bump the patch version (`0.2.1`) when a release only fixes bugs, with
+- Bump the major version (`2.0.0`) when a release makes an incompatible
+  change to saved settings, state files, CLI behavior, or the install
+  layout, or drops support for an existing Rex API revision range (for
+  example, raising the minimum revision so previously supported servers
+  have no shared revision).
+- Bump the minor version (`1.1.0`) when a release adds a feature, changes
+  how something works in a backward-compatible way, adds a setting, adds
+  support for newer Rex API revisions without dropping supported servers,
+  or extends what packages install.
+- Bump the patch version (`1.0.1`) when a release only fixes bugs, with
   nothing new to learn.
-- 1.0 marks the first release whose settings, saved files and install
-  layout later releases promise to keep reading.
 
 `CHANGELOG.md` keeps an `Unreleased` section at the top. A pull request
 with a user-visible change adds its line there; the version bump renames
-the section to the new version and date. If `Unreleased` lists anything
-under Added or Changed, the release is a minor one.
+that section to the new version and date and adds a fresh empty
+`## [Unreleased]` section above it. If `Unreleased` lists anything under
+Added or Changed, the release is at least a minor one.

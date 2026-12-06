@@ -1,13 +1,13 @@
 # Client scripts (`client.set_script`)
 
-What a client's own Lua scripts do on a Rex server, observed on 2026-11-25
-against isolated servers. Neither client calls `client.set_script` today.
-This page records what rex-gui or rex-tui would get from such a script.
+What a client's own Lua scripts do on a Rex server, observed against isolated
+servers. Neither client calls `client.set_script` today. This page records
+what `rex-gui` or `rex-tui` would get from such a script.
 
 | Server | Build | Negotiated revision |
 | --- | --- | --- |
 | Historical build | 0.0.1793420730-g6d0d9a | r9 |
-| Preview at the time | 0.1.0-preview.23 | r19 |
+| Preview | 0.1.0-preview.23 | r19 |
 
 The two servers gave the same answer to every question below. The probe
 used two clients, A and B, and two sessions, `s1` and `s2`. A attached to

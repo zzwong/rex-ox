@@ -617,10 +617,12 @@ exec {shutil.which('install')} "$@"
         backup = docs.split("### Check install ownership", 1)[1].split("### Rehearse", 1)[0]
         self.assertRegex(backup, r"(?s)\bv1\b.*receipts.*\bv2\b.*symlinks")
         self.assertRegex(backup, r"(?s)Back up the entire `\.rex-ox-releases-v1`.*whenever it\s+exists.*regardless of receipt schema")
-        status = docs.split("### Rehearse a signed tarball update", 1)[1].split("## Building", 1)[0]
+        status = re.split(r"\n#{1,3} ", docs.split("### Rehearse a signed tarball update", 1)[1], maxsplit=1)[0]
         self.assertIn("An update was interrupted", status)
-        changelog = (SCRIPTS.parent / "CHANGELOG.md").read_text().split("\n## ", 2)[1]
-        self.assertIn("does not offer recoverable updates", changelog)
+        self.assertIn("does not offer recoverable updates", " ".join(status.split()))
+        releasing = (SCRIPTS.parent / "docs/releasing.md").read_text()
+        install_bin = re.split(r"\n#{1,3} ", releasing.split("### Installing a binary release", 1)[1], maxsplit=1)[0]
+        self.assertIn("does not offer recoverable updates", " ".join(install_bin.split()))
 
     def test_enospc_rollback_uses_reserved_rename_and_read_only_fallback(self):
         self.release(A)

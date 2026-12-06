@@ -1,7 +1,7 @@
 # Check Program Resume across a Rex server restart
 
 Use a disposable lab, not the installed Rex server. This exercise needs Linux
-Rex preview.25, an r24-capable rex-gui, Bash, and Python 3. Start with fresh
+Rex preview.25, an r24-capable `rex-gui`, Bash, and Python 3. Start with fresh
 state and restore **on**; only the lab's trust rule is changed. The server, not
 the client, decides whether to run a record. The synthetic fixture only appends
 one line to `restored.count` if the server runs its resume invocation.
@@ -49,7 +49,7 @@ lab gui start --bin target/debug/rex-gui --session eligible --relay
 
 `reporter.pid` and `osc-supported` appear in the workspace; expect `1` for
 OSC support. Retain only whether the PID survived, not its value. Run test CLI
-commands without `--relay`, so `logs/relay.log` counts only rex-gui. In the
+commands without `--relay`, so `logs/relay.log` counts only `rex-gui`. In the
 GUI, open **Show Program Resume** from the palette (Ctrl+Shift+P) or the focused
 pane's context menu. Opening the card triggers a lookup on r24 or later;
 keep it closed for the reconnect and restart measurements.
@@ -113,10 +113,10 @@ to resume**. The eligible pane also shows an empty card after its marker-only
 program exits without reporting. Capture that card: it is not a receipt for a
 successful restore. Move the declined directory back and restart again without
 reporting in those panes. The declined marker must still be absent and the
-eligible marker must still have just one line.
+eligible marker must still have one line.
 
 For either measured operation, set `before=$(wc -l < "$d/logs/relay.log")`
-just before the stop. Set `after=$(wc -l < "$d/logs/relay.log")` once the
+right before the stop. Set `after=$(wc -l < "$d/logs/relay.log")` once the
 workspace is usable again, before opening a card. Count only that slice:
 
 ```sh
