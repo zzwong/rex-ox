@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lab as kit
 from core import is_installed_rex, wait_for
 from gnome import Gnome
+from managed_x11 import (ManagedX11Lab, contained, managed_frame, maximize_source, private_x11_backend,
+                         reachable_title, source_maximization, start_xfwm, validate_xfwm_args)
 from ownership_audit import identity_tag, workspace_welcomes
 from ownership_gui import GuiLab, fresh_lab
 from ownership_fixture import Fixture
@@ -175,6 +177,14 @@ def emit(**row):
     print(json.dumps(row), flush=True)
 
 
+def rect_values(rect):
+    return [rect.x, rect.y, rect.w, rect.h]
+
+
+class DragLab(ManagedX11Lab, GuiLab):
+    pass
+
+
 class DragCheck(Smoke):
     def __init__(self, lab, args):
         super().__init__(lab, str(args.bin.resolve()), str(args.rex.resolve()),
@@ -224,6 +234,7 @@ class DragCheck(Smoke):
             need(native, "the lab window did not use native Wayland")
 
     def launch(self, actor, session, layout, traced, terminal_trace=None):
+        start_xfwm(self, SCREEN, emit)
         bounds = BoundsFile(self.lab.dir / f"bounds-{actor}")
         bounds.path.unlink(missing_ok=True)
         settings = {"toolbar_layout": layout, "sidebar_width": 320, "color_scheme": "light"}
@@ -277,6 +288,9 @@ class DragCheck(Smoke):
         state = self.args.window_state
         if state == "floating":
             return
+        if self.args.xfwm:
+            maximize_source(self)
+            return
         self.display.activate(self.source)
         self.keys("super+Up" if state == "maximized" else "super+Left")
         self.wait_for(state + " source window", lambda: self.window_eval(
@@ -294,7 +308,8 @@ class DragCheck(Smoke):
 
     def frame(self, wid):
         if self.backend == "x11":
-            return self.buffer(wid)
+            rect = self.buffer(wid)
+            return managed_frame(self.display, rect, wid) if self.args.xfwm else rect
         return Rect(*self.window_eval(wid, "[w.get_frame_rect().x, w.get_frame_rect().y,"
                                           "w.get_frame_rect().width, w.get_frame_rect().height]"))
 
@@ -496,10 +511,12 @@ class DragCheck(Smoke):
             if self.backend == "x11":
                 need(events[0]["scale"] == X11_SCALE, "the X11 test did not use the requested scale")
             if case == "return" and self.args.window_state != "floating":
-                inner_top = [start[0] - self.surface.x, 2]
+                inner_top = [start[0] - self.surface.x, self.frame(self.source).y + 2 - self.surface.y]
                 need(any(e["event"] == "motion" and e["surface"] == events[0]["surface"] and e["button"] == "Left"
-                         and e["position"] == inner_top and e["outside"] is False for e in events),
-                     "the motion two pixels inside the tiled top edge was not reported as inside")
+                         and geometry(e) and all(abs(p * e["scale"] - want) <= 1.5
+                                                for p, want in zip(e["position"], inner_top, strict=True))
+                         and e["outside"] is False for e in events),
+                     "the motion two pixels inside the managed top edge was not reported as inside")
                 case_result["inner_top_reported_inside"] = True
             proof = classify(events, self.backend)
             blocked = proof["source_releases"] != 1 or proof["position"] is None
@@ -614,10 +631,30 @@ class ProductDrag(DragCheck):
         need(windows == {surface}, "a PTY marker painted in the wrong window")
         return sample.grid
 
+    def observe_maximized_source(self, observations, step):
+        frame = self.frame(self.source)
+        flags = source_maximization(self)
+        snapshot = {"frame": rect_values(frame), "flags": flags}
+        observations[step] = snapshot
+        need(frame == self.work_area and all(flags.values()) and snapshot == observations["before_press"],
+             f"Main did not retain its maximized frame and flags at {step}: {observations}")
+
+    def placement_request(self, start, end):
+        positions = re.findall(r"^(\d+) tab-drop-placement (true|false)$", self.paint.read_text(), re.M)
+        requests = [value for when, value in positions if start <= int(when) <= end]
+        need(requests == ["true" if self.backend == "x11" else "false"],
+             f"wrong number or kind of placement requests: {requests}")
+        return {}
+
     def placement(self, wid, target, tab_bounds, prefix):
+        if self.args.xfwm:
+            need(self.display.property(self.display.root(), "_NET_WORKAREA")[:4]
+                 == [self.work_area.x, self.work_area.y, self.work_area.w, self.work_area.h],
+                 "the reserved panel work area changed")
+            self.wait_for("tab window's reachable title strip", lambda: reachable_title(self.frame(wid), self.work_area))
         placed = self.buffer(wid)
         initial = self.surface
-        if self.backend == "x11":
+        if self.backend == "x11" and not self.args.xfwm:
             x, y = target
             # Bare Xvfb does not advertise client-side shadows.
             want_x = min(max(x - placed.w / 2, 0), SCREEN[0] - placed.w)
@@ -629,12 +666,25 @@ class ProductDrag(DragCheck):
         frame = self.frame(wid)
         need(abs(frame.w - initial.w) <= 64 and abs(frame.h - initial.h) <= 64,
              "the tab window did not ask for a size close to the source")
-        tab_bounds.wait_for(prefix + ":restore")
-        for key, button in tab_bounds.read().items():
-            if key.startswith(prefix + ":"):
-                x, y = placed.x + button.center[0], placed.y + button.center[1]
-                need(0 <= x < SCREEN[0] and 0 <= y < SCREEN[1], "a tab window control is off screen")
-        return [placed.x, placed.y, placed.w, placed.h]
+        info = {"initial_bounds": rect_values(placed), "visible_frame": rect_values(frame)}
+        if self.args.xfwm:
+            ids = [f"{prefix}:{name}" for name in ("restore", "min", "max", "close")]
+            controls = tab_bounds.wait("all managed tab window controls", lambda state:
+                                       {key: state[key] for key in ids} if all(key in state for key in ids) else None)
+            hit_rects = {}
+            for key, button in controls.items():
+                hit = Rect(placed.x + button.x, placed.y + button.y, button.w, button.h)
+                need(contained(hit, self.work_area) and contained(hit, frame),
+                     f"managed tab window control {key} has an unusable hit rectangle: {hit}")
+                hit_rects[key] = rect_values(hit)
+            info["control_hit_rects"] = hit_rects
+        else:
+            tab_bounds.wait_for(prefix + ":restore")
+            for key, button in tab_bounds.read().items():
+                if key.startswith(prefix + ":"):
+                    x, y = placed.x + button.center[0], placed.y + button.center[1]
+                    need(0 <= x < SCREEN[0] and 0 <= y < SCREEN[1], "a tab window control is outside the screen")
+        return info
 
     def move_to_control(self, target):
         self.move(target)
@@ -668,6 +718,9 @@ class ProductDrag(DragCheck):
         pos = {actor: len(path.read_text()) for actor, path in self.audits.items()}
         if capture:
             self.shot(layout, "before-drag")
+        maximized = {} if self.args.xfwm and self.args.window_state == "maximized" else None
+        if maximized is not None:
+            self.observe_maximized_source(maximized, "before_press")
         paint_start, trace_pos = time.monotonic_ns(), self.trace.stat().st_size
         target = self.drag(lane, case, start, neighbor or start, False)
         time.sleep(0.35)
@@ -681,18 +734,19 @@ class ProductDrag(DragCheck):
         need(proof["outcome"] == want,
              f"{layout} {case} from {start} to {target} (source {self.surface}): unexpected gesture: {events}")
         info = {"gesture": proof["outcome"]}
+        if maximized is not None:
+            info["maximized_source"] = maximized
         if opens:
-            positions = re.findall(r"^(\d+) tab-drop-placement (true|false)$", self.paint.read_text(), re.M)
-            initial_requests = [value for when, value in positions if int(when) >= paint_start]
-            need(initial_requests == ["true" if self.backend == "x11" else "false"],
-                 f"wrong number or kind of placement requests: {initial_requests}; native gesture: {events}")
             wid = self.wait_for("outside release to open a tab window", self.tab_window)
             self.native(wid)
+            if maximized is not None:
+                self.observe_maximized_source(maximized, "after_open")
             surface = self.wait_for("presenter stage to paint", lambda: next((wid for ts, role, wid, detail in
                 read_frames(self.paint.read_text()) if ts >= paint_start and role == "presenter" and detail == "ready"), None))
+            info.update(self.placement_request(paint_start, time.monotonic_ns()))
             tab_bounds = BoundsFile(self.bounds.path, window=surface)
             prefix = f"presenter:{surface}"
-            info["initial_bounds"] = self.placement(wid, target, tab_bounds, prefix)
+            info.update(self.placement(wid, target, tab_bounds, prefix), release=list(target))
             if before["active_window_id"] == tab:
                 self.bounds.wait_for("presented-close-tab")
             restore = "tab-restore:" + tab
@@ -717,7 +771,7 @@ class ProductDrag(DragCheck):
                 # Keep the source's chips reachable without moving the pointer on its behalf.
                 self.place_window(wid, 840, 530, 730, 490)
                 self.check_existing(case, tab, existing, wid)
-            source_frame = self.frame(self.source)
+            source_frame = self.frame(self.source) if maximized is None else None
             # The unprimed audit must not count resizes made to uncover the chip.
             close_to_restore = unprimed or self.args.window_state != "floating"
             if not close_to_restore:
@@ -726,6 +780,8 @@ class ProductDrag(DragCheck):
             self.surface = self.buffer(self.source)
             if capture:
                 self.shot(layout, "dimmed-tab")
+            if maximized is not None:
+                self.observe_maximized_source(maximized, "before_restore")
             restore_start = time.monotonic_ns()
             if close_to_restore:
                 self.close_tab_window(wid)
@@ -734,10 +790,13 @@ class ProductDrag(DragCheck):
                 self.keys("click:1")
                 self.wait_for("chip Restore to close the tab window", lambda: self.tab_window() is None)
             self.bounds.wait_gone(restore)
-            self.wait_for("Main to keep its frame on Restore", lambda: self.frame(self.source) == source_frame)
             self.wait_for("Main to admit the restored stage", lambda: any(
                 int(stamp) >= restore_start for stamp in re.findall(
                     fr"^(\d+) post-restore-admitted {self.main_surface}$", self.paint.read_text(), re.M)))
+            if maximized is not None:
+                self.observe_maximized_source(maximized, "after_restore")
+            else:
+                self.wait_for("Main to keep its frame on Restore", lambda: self.frame(self.source) == source_frame)
         elif case == "lost":
             time.sleep(0.45)
             need(self.tab_window() is None, "a lost release opened a tab window")
@@ -755,6 +814,8 @@ class ProductDrag(DragCheck):
         else:
             time.sleep(0.45)
             need(self.tab_window() is None, "a cancelled drag opened a tab window")
+            if maximized is not None:
+                self.observe_maximized_source(maximized, "after_cancel")
         if not expected:
             self.assert_unchanged(before, resources, "drag and restore")
         requests = self.requests(pos, details=bool(unprimed))
@@ -766,7 +827,8 @@ class ProductDrag(DragCheck):
             need(product_requests(requests, expected), f"unexpected requests after {layout} {case}: {requests}")
         emit(phase="product", backend=self.backend, revision=self.args.revision, window_state=self.args.window_state,
              layout=layout, case=case, status="pass", opened=opens, revision_unchanged=not (expected or unprimed),
-             placement=("x11-root" if self.backend == "x11" else "compositor") if opens else None,
+             placement=("managed-x11" if self.args.xfwm else
+                        "x11-root" if self.backend == "x11" else "compositor") if opens else None,
              clients=len(resources[1]), attachments=len(resources[2][self.sid]), streams=len(resources[3]),
              requests=requests, **info)
 
@@ -899,10 +961,9 @@ class ProductDrag(DragCheck):
             self.lab.stop("gui-A")
         self.observer.call("session.destroy", session_id=self.sid)
 
-    def primed_lane(self, layout, tabs, owner):
-        # Establish the baseline of a workspace that has visited every tab.
-        alpha, *others = tabs
-        for tab in [*others, alpha]:
+    def prime_tabs(self, tabs, owner):
+        # Finish on the initial tab with every pane already sized by Main.
+        for tab in [*tabs[1:], tabs[0]]:
             if self.view(self.sid)["active_window_id"] != tab:
                 self.keys(f"ctrl+shift+{tabs.index(tab) + 1}")
             self.wait_for("fixture tab to be active", lambda: self.view(self.sid)["active_window_id"] == tab)
@@ -910,6 +971,10 @@ class ProductDrag(DragCheck):
         self.wait_for("the workspace to own all panes",
                       lambda: set(View.read(self.observer, self.sid).owners.values()) == {owner})
         time.sleep(0.6)
+
+    def primed_lane(self, layout, tabs, owner):
+        self.prime_tabs(tabs, owner)
+        alpha, *others = tabs
         if layout == "only":
             self.product_case(layout, "below", alpha)
         elif self.args.window_state != "floating":
@@ -951,6 +1016,17 @@ class ProductDrag(DragCheck):
         return 0
 
 
+def validate_fixture_args(parser, args):
+    validate_xfwm_args(parser, args)
+    if args.clip and (not args.shots or not args.product or args.backend != "x11"
+                      or args.window_state != "floating" or (args.layout and "above" not in args.layout)):
+        parser.error("a clip needs the floating X11 above-layout product case and --shots")
+    if args.layout and (not args.product or (args.window_state != "floating" and args.layout != ["above"])):
+        parser.error("layout selection is for the product case; non-floating windows use above")
+    if args.backend == "x11" and args.window_state != "floating" and not args.xfwm:
+        parser.error("maximized windows require GNOME or --xfwm; tiled windows require GNOME")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("name")
@@ -960,24 +1036,19 @@ def main():
     p.add_argument("--product", action="store_true", help="qualify drag-to-open instead of tracing release delivery")
     p.add_argument("--layout", choices=PRODUCT_LAYOUTS, action="append", help="limit the product run to a layout")
     p.add_argument("--window-state", choices=("floating", "maximized", "tiled"), default="floating",
-                   help="test managed states with the private GNOME compositor")
+                   help="test managed states with GNOME, or maximized X11 with --xfwm")
+    p.add_argument("--xfwm", type=Path, help="private Xfwm executable for managed X11 with a synthetic panel strut")
     p.add_argument("--revision", required=True, type=kit.api_revision, help="expected GUI revision")
     p.add_argument("--api-revision", type=kit.api_revision, help="optional GUI revision cap")
     p.add_argument("--shots", type=Path, help="save screenshots in this existing directory outside the lab")
     p.add_argument("--clip", action="store_true", help="also save a silent X11 product clip in --shots")
     args = p.parse_args()
-    if args.clip and (not args.shots or not args.product or args.backend != "x11"
-                     or (args.layout and "above" not in args.layout)):
-        p.error("a clip needs the X11 above-layout product case and --shots")
-    if args.layout and (not args.product or (args.window_state != "floating" and args.layout != ["above"])):
-        p.error("layout selection is for the product case; managed windows use above")
-    if args.backend == "x11" and args.window_state != "floating":
-        p.error("maximized and tiled windows require the GNOME backend")
+    validate_fixture_args(p, args)
     if not args.bin.is_file() or not os.access(args.bin, os.X_OK):
         p.error("use a built rex-gui binary")
     if not args.rex.is_file() or not os.access(args.rex, os.X_OK) or is_installed_rex(args.rex):
         p.error("use a separate Rex server fixture")
-    lab = GuiLab(args.name)
+    lab = DragLab(args.name)
     if args.shots and (not args.shots.is_dir() or args.shots.resolve().is_relative_to(lab.dir)):
         p.error("put screenshots in an existing directory outside the lab")
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -987,7 +1058,7 @@ def main():
     check = (ProductDrag if args.product else DragCheck)(lab, args)
     if args.product:
         emit(phase="binary", backend=args.backend, revision=args.revision, sha256=digest(args.bin))
-    with fresh_lab(lab, args.rex), check.display_connection:
+    with private_x11_backend(bool(args.xfwm)), fresh_lab(lab, args.rex), check.display_connection:
         status = check.run()
     emit(phase="teardown", processes_remaining=0)
     return status

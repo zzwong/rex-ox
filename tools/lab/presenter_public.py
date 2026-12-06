@@ -27,7 +27,7 @@ class PublicTabLab(CommandsLab):
         self.standby = spare["session_id"]
         self.standby_pane = spare["initial_windows"][0]["block_ids"][0]
         self.peer.call("session.attach", session_id=self.standby)
-        if self.enabled:
+        if self.enabled and self.args.case != "public-close-session-main":
             lab = self.second_host
             self.second_peer = self.stack.enter_context(ControlPeer(lab.sock, self.args.revision, "second-host",
                 expected_pid=lab.children["server"].pid, check_interrupt=self.lab.check_interrupt))
@@ -165,6 +165,9 @@ class PublicTabLab(CommandsLab):
         self.showing("T")
         self.wait(lambda: set(self.view().owners.values()) == {self.identity}, "workspace to own all three PTYs")
         self.capture("inline-before")
+        if self.args.case == "public-close-session-main":
+            self.close_session_and_undo("main-window")
+            return
         self.select_tab("U")
         self.showing("U")
         if not self.enabled:
@@ -375,18 +378,34 @@ class PublicTabLab(CommandsLab):
             self.capture("undo-" + source)
             emit("close-and-undo", status="pass", source=source, requests=1, reopened_inline=True)
 
+        for source in ("tab-window", "main-window"):
+            self.close_session_and_undo(source)
+
+    def close_session_and_undo(self, source):
+        require(source in {"tab-window", "main-window"}, "unknown Close Session source")
         start = self.requests()["session.destroy"]
         self.open_palette()
-        self.focus(self.presenter)
+        presenter = self.presenter
+        require(presenter is not None and presenter != self.workspace and self.find_presenter() == presenter,
+                "Close Session requires an open tab presenter")
+        target = self.presenter if source == "tab-window" else self.workspace
+        self.focus(target)
+        self.wait(lambda: self.focused() == target, "Close Session source to receive native focus")
         self.display.run(["ctrl+shift+F6"])
         self.retired()
+        self.wait(lambda: presenter not in {row[0] for row in self.windows()}, "closed session's native presenter to vanish")
+        self.wait(lambda: self.sid not in self.inventory()[1], "closed session absent on server")
         self.bounds.wait_for("pane-split-right:" + self.standby_pane)
         require(self.requests()["session.destroy"] == start + 1, "expected one ordered Close Session")
+        require(any(row[0] == self.workspace for row in self.windows()), "Close Session closed Main")
         self.palette_click("Undo Close")
         self.wait(lambda: self.sid in self.inventory()[1], "Undo Close to restore the session")
         self.peer.call("session.attach", session_id=self.sid)
         self.inline()
-        emit("close-session-and-undo", status="pass", requests=1, reopened_inline=True)
+        require(not self.find_presenter(), "Undo Close reopened the retired tab presenter")
+        emit("close-session-and-undo", status="pass", source=source, requests=1, native_input="ctrl+shift+F6",
+             presenter_open_before=True, presenter_retired=True, session_removed=True, main_standby=True,
+             reopened_inline=True)
 
     def switch_hosts_and_sessions(self):
         self.open_palette()

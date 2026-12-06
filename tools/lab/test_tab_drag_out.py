@@ -1,10 +1,17 @@
+import argparse
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
+import tab_drag_out as driver
 from tab_drag_out import (REORDER_REPLY_MS, TRANSFER_FOLLOWUPS, classify, compare_requests, product_requests,
                           read_trace, reorder_read_before_reply, unprimed_requests, with_size_owner)
+from managed_x11 import MAXIMIZE_FLAGS
 from ownership_audit import RequestAudit, SizeRequestAudit, identity_tag
 from resume_audit import block_tag
-from smoke import Failed
+from smoke import Failed, Rect
 
 
 def event(kind, x=20, y=20, *, surface=7, button="Left", outside=None):
@@ -180,6 +187,159 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(read_trace('unrelated\ntab-drag {"event":"release"}\n'), [{"event": "release"}])
         with self.assertRaisesRegex(ValueError, "truncated"):
             read_trace('tab-drag {"event":"truncated"}\n')
+
+
+class FixtureParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+class ManagedX11Tests(unittest.TestCase):
+    def args(self, **extra):
+        return SimpleNamespace(**{"xfwm": None, "backend": "x11", "window_state": "floating",
+                                  "clip": False, "shots": None, "product": False, "layout": None, **extra})
+
+    def validate(self, **extra):
+        parser = FixtureParser()
+        with patch("managed_x11.os.access", return_value=True), \
+                patch.object(Path, "is_file", return_value=True):
+            driver.validate_fixture_args(parser, self.args(**extra))
+
+    def test_maximized_x11_needs_explicit_private_xfwm_in_both_modes(self):
+        for product in (False, True):
+            with self.subTest(product=product):
+                self.validate(xfwm=Path("synthetic/xfwm4"), window_state="maximized", product=product)
+                with self.assertRaisesRegex(ValueError, "require GNOME or --xfwm"):
+                    self.validate(window_state="maximized", product=product)
+        self.validate()
+        self.validate(backend="gnome", window_state="maximized")
+        self.validate(backend="gnome", window_state="tiled")
+
+    def test_private_xfwm_rejects_wayland_tiling_and_missing_or_nonexecutable_paths(self):
+        xfwm = Path("synthetic/xfwm4")
+        with self.assertRaisesRegex(ValueError, "requires X11"):
+            self.validate(xfwm=xfwm, backend="gnome")
+        with self.assertRaisesRegex(ValueError, "tiled windows require"):
+            self.validate(xfwm=xfwm, window_state="tiled")
+        for exists, executable in ((False, True), (True, False)):
+            with patch.object(Path, "is_file", return_value=exists), \
+                    patch("managed_x11.os.access", return_value=executable), \
+                    self.assertRaisesRegex(ValueError, "executable private Xfwm path"):
+                parser = FixtureParser()
+                driver.validate_fixture_args(parser, self.args(xfwm=xfwm))
+
+    def test_managed_product_uses_above_and_rejects_floating_only_clip(self):
+        xfwm = Path("synthetic/xfwm4")
+        self.validate(xfwm=xfwm, window_state="maximized", product=True, layout=["above"])
+        with self.assertRaisesRegex(ValueError, "non-floating windows use above"):
+            self.validate(xfwm=xfwm, window_state="maximized", product=True, layout=["left"])
+        with self.assertRaisesRegex(ValueError, "floating X11"):
+            self.validate(xfwm=xfwm, window_state="maximized", product=True, clip=True, shots=Path("synthetic/shots"))
+
+    def test_maximizing_uses_ewmh_instead_of_gnome_keys(self):
+        check = Mock(spec=driver.DragCheck)
+        check.args = self.args(xfwm=Path("synthetic/xfwm4"), window_state="maximized")
+        with patch.object(driver, "maximize_source") as maximize:
+            driver.DragCheck.set_window_state(check)
+        maximize.assert_called_once_with(check)
+        check.keys.assert_not_called()
+        check.window_eval.assert_not_called()
+
+    def test_both_drivers_share_visible_frame_geometry(self):
+        check = object.__new__(driver.DragCheck)
+        check.args = self.args(xfwm=Path("synthetic/xfwm4"))
+        check.backend = "x11"
+        check.display = Mock()
+        check.buffer = Mock(return_value=Rect(100, 40, 400, 300))
+        check.display.property.return_value = [10, 10, 8, 12]
+        self.assertEqual(check.frame(101), Rect(110, 48, 380, 280))
+        check.args.xfwm = None
+        self.assertEqual(check.frame(101), Rect(100, 40, 400, 300))
+
+    def test_maximized_edge_targets_the_reserved_panel_not_offscreen_right(self):
+        check = Mock(spec=driver.DragCheck)
+        check.args = self.args(xfwm=Path("synthetic/xfwm4"), window_state="maximized")
+        check.backend = "x11"
+        check.surface = Rect(0, 48, 1600, 1002)
+        check.source, check.peer, check.other = 101, 102, 103
+        check.frame.return_value = check.surface
+        for case in ("edge", "escape", "return"):
+            with self.subTest(case=case):
+                target = driver.DragCheck.drag(check, "toolbar", case, (200, 80), (300, 80), False)
+                self.assertEqual(target, (200, 46))
+        self.assertIn(unittest.mock.call((200, 50)), check.move.call_args_list)
+
+    def test_open_and_cancels_reject_a_frame_or_flag_change_during_the_drag(self):
+        for case, outcome, checkpoint in (("edge", "outside-release", "after_open"),
+                                         ("return", "returned-release", "after_cancel"),
+                                         ("escape", "escape-outside", "after_cancel")):
+            for change in ("frame", "horizontal", "vertical"):
+                with self.subTest(case=case, change=change):
+                    check = Mock(spec=driver.ProductDrag)
+                    check.args = self.args(xfwm=Path("synthetic/xfwm4"), window_state="maximized")
+                    check.source, check.backend, check.sid = 101, "x11", "session"
+                    check.work_area = Rect(0, 48, 1600, 1002)
+                    check.frame.return_value = check.work_area
+                    check.display = Mock()
+                    check.display.property.return_value = [1, 2]
+                    check.display.atom.side_effect = dict(zip(MAXIMIZE_FLAGS, (1, 2))).__getitem__
+                    check.observe_maximized_source.side_effect = lambda *args: (
+                        driver.ProductDrag.observe_maximized_source(check, *args))
+                    check.view.return_value = {"revision": 10}
+                    check.audits = {}
+                    check.trace = Mock()
+                    check.trace.open.return_value = StringIO()
+                    check.trace.stat.return_value.st_size = 0
+                    check.tab_window.return_value = 102 if case == "edge" else None
+                    check.wait_for.side_effect = lambda _what, predicate: predicate()
+                    def drag(*_args):
+                        if change == "frame":
+                            check.frame.return_value = Rect(1, 48, 1599, 1002)
+                        else:
+                            check.display.property.return_value = [2 if change == "horizontal" else 1]
+                        return 200, 46
+
+                    check.drag.side_effect = drag
+                    with patch.object(driver, "classify", return_value={"outcome": outcome}), \
+                            patch.object(driver.time, "sleep"), \
+                            self.assertRaisesRegex(Failed, f"retain its maximized frame and flags at {checkpoint}"):
+                        driver.ProductDrag.product_case(check, "above", case, "tab")
+                    check.close_tab_window.assert_not_called()
+
+    def test_managed_placement_allows_wm_position_but_requires_work_area_and_controls(self):
+        check = Mock(spec=driver.ProductDrag)
+        check.args = self.args(xfwm=Path("synthetic/xfwm4"))
+        check.backend = "x11"
+        check.work_area = Rect(0, 48, 1600, 1002)
+        check.surface = Rect(90, 90, 840, 670)
+        check.display = Mock()
+        check.display.property.return_value = [0, 48, 1600, 1002]
+        check.frame.return_value = Rect(700, 200, 840, 670)
+        check.buffer.return_value = check.frame.return_value
+        check.wait_for.side_effect = lambda _what, predicate: self.assertTrue(predicate())
+        bounds = Mock()
+        controls = {f"tab:{name}": Rect(10 + 50 * i, 10, 40, 30)
+                    for i, name in enumerate(("restore", "min", "max", "close"))}
+        state = controls.copy()
+        def wait(what, predicate):
+            return predicate(state) or self.fail(f"missing {what}")
+
+        bounds.wait.side_effect = wait
+        info = driver.ProductDrag.placement(check, 101, (200, 46), bounds, "tab")
+        self.assertEqual(info["initial_bounds"], [700, 200, 840, 670])
+        self.assertEqual(set(info["control_hit_rects"]), set(controls))
+        for key in controls:
+            with self.subTest(missing=key), self.assertRaisesRegex(AssertionError, "all managed tab window controls"):
+                state = {k: v for k, v in controls.items() if k != key}
+                driver.ProductDrag.placement(check, 101, (200, 46), bounds, "tab")
+        for bad in (Rect(820, 10, 30, 30), Rect(10, 10, 0, 30), Rect(10, -1, 40, 30)):
+            # A center inside is not sufficient, and an empty target is unusable.
+            state = {**controls, "tab:restore": bad}
+            with self.subTest(bad=bad), self.assertRaisesRegex(Failed, "unusable hit rectangle"):
+                driver.ProductDrag.placement(check, 101, (200, 46), bounds, "tab")
+        check.display.property.return_value = [0, 0, 1600, 1050]
+        with self.assertRaisesRegex(Failed, "reserved panel work area changed"):
+            driver.ProductDrag.placement(check, 101, (200, 46), bounds, "tab")
 
 
 if __name__ == "__main__":

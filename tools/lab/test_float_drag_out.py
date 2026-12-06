@@ -10,9 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import float_drag_out as driver
-from float_drag_out import (CASES, FixtureX11, FloatDragLab, check_placement, classify, first_window_grids,
-                            grids_fit, no_sizing_writes, opens_pane_window, private_x11_backend,
-                            reachable_title, relative_layout, settled_resizes, validate_fixture_args)
+from float_drag_out import (CASES, FloatDragLab, check_placement, classify, first_window_grids,
+                            grids_fit, no_sizing_writes, opens_pane_window,
+                            relative_layout, settled_resizes, validate_fixture_args)
+from managed_x11 import FixtureX11, managed_frame, private_x11_backend, reachable_title
 from ownership_fixture import Sample
 from smoke import Failed, Rect
 
@@ -145,14 +146,14 @@ class ManagedFixtureTests(unittest.TestCase):
         self.assertEqual(display.x.XFree.call_count, 2)
 
     def test_managed_frame_excludes_client_shadows_or_includes_wm_decorations(self):
-        check = object.__new__(driver.FloatCheck)
-        check.args = SimpleNamespace(xfwm=Path("synthetic/xfwm4"))
-        check.display = Mock()
-        with patch.object(driver.DragCheck, "frame", return_value=Rect(100, 40, 400, 300)):
-            check.display.property.return_value = [10, 10, 8, 12]
-            self.assertEqual(check.frame(101), Rect(110, 48, 380, 280))
-            check.display.property.side_effect = [[], [2, 2, 20, 2]]
-            self.assertEqual(check.frame(101), Rect(98, 20, 404, 322))
+        display = Mock()
+        rect = Rect(100, 40, 400, 300)
+        display.property.return_value = [10, 10, 8, 12]
+        self.assertEqual(managed_frame(display, rect, 101), Rect(110, 48, 380, 280))
+        display.property.side_effect = [[], [2, 2, 20, 2]]
+        self.assertEqual(managed_frame(display, rect, 101), Rect(98, 20, 404, 322))
+        display.property.side_effect = [[], []]
+        self.assertEqual(managed_frame(display, rect, 101), rect)
 
     def test_panel_publishes_both_struts_before_mapping(self):
         display = object.__new__(FixtureX11)
@@ -163,7 +164,7 @@ class ManagedFixtureTests(unittest.TestCase):
         display.atom = Mock(return_value=55)
         display.set_property = Mock()
         display._flush = Mock()
-        self.assertEqual(display.panel(), 101)
+        self.assertEqual(display.panel(1600), 101)
         properties = {call.args[1]: call.args[3] for call in display.set_property.call_args_list}
         self.assertEqual(properties["_NET_WM_STRUT"], [0, 0, 48, 0])
         self.assertEqual(properties["_NET_WM_STRUT_PARTIAL"], [0, 0, 48, 0, 0, 0, 0, 0, 0, 1599, 0, 0])

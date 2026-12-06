@@ -2,8 +2,7 @@
 """Check native float-header drags, pane windows, server bounds and PTY traffic."""
 
 import argparse
-from contextlib import closing, contextmanager, suppress
-import ctypes
+from contextlib import suppress
 from dataclasses import astuple
 import hashlib
 import json
@@ -30,7 +29,7 @@ from resume_audit import block_tag
 from smoke import BoundsFile, Failed, Rect
 from tab_drag_out import DragCheck, SCREEN, X11_SCALE, emit, geometry, need, read_trace
 from terminal_bench import BenchError
-from xtest import INT, PTR, X11, XEvent, XID
+from managed_x11 import ManagedX11Lab, private_x11_backend, reachable_title, validate_xfwm_args
 
 BOUNDS = [0.23, 0.23, 0.46, 0.48]
 UNDERSIZED = [0.23, 0.23, 0.17, 0.15]
@@ -40,7 +39,6 @@ CASES = ("inside", "left", "right", "top", "bottom", "edge", "across-other", "re
 MANAGED_CASES = ("edge", "return", *ESCAPE_CASES)
 OUTSIDE_CASES = frozenset(("left", "right", "top", "bottom", "edge", "across-other"))
 CLIP_CASES = ("return", "escape", "right")
-PANEL_HEIGHT = 48
 DIVIDER_REPLY_MS = 3000
 
 
@@ -134,12 +132,6 @@ def grids_fit(available, required, *, exact):
         for got, grid in zip(available, required, strict=True))
 
 
-def reachable_title(window, work_area):
-    # Require a useful draggable strip, not just one visible corner.
-    return (work_area.y <= window.y <= work_area.y + work_area.h - 28
-            and min(window.x + window.w, work_area.x + work_area.w) - max(window.x, work_area.x) >= 120)
-
-
 def settled_resizes(requests, expected):
     """Match the complete resize sequence, retaining duplicates and unknown leaves."""
     actual = []
@@ -156,116 +148,7 @@ def no_sizing_writes(requests):
     return not (PTY_REQUESTS | {"session.own_block"}).intersection(request.split()[0] for request in requests)
 
 
-class FixtureX11(X11):
-    """EWMH access for only this driver's private, managed display."""
-
-    def atom(self, name):
-        return self.x.XInternAtom(self.dpy, name.encode(), False)
-
-    def property(self, wid, name):
-        kind, fmt, count, remaining = XID(), INT(), XID(), XID()
-        data = PTR(ctypes.c_ubyte)()
-        with self._trap_window_errors():
-            status = self.x.XGetWindowProperty(self.dpy, wid, self.atom(name), 0, 4096, False, 0,
-                                               kind, fmt, count, remaining, data)
-        try:
-            if status == 0 and fmt.value == 32 and not remaining.value:
-                return list(ctypes.cast(data, PTR(ctypes.c_ulong))[:count.value])
-            return []
-        finally:
-            if data:
-                self.x.XFree(data)
-
-    def set_property(self, wid, name, kind, values):
-        self.x.XChangeProperty.argtypes = [ctypes.c_void_p, XID, XID, XID, INT, INT,
-                                          ctypes.c_void_p, INT]
-        data = (ctypes.c_ulong * len(values))(*values)
-        self.x.XChangeProperty(self.dpy, wid, self.atom(name), self.atom(kind), 32, 0, data, len(values))
-        self._flush()
-
-    def root(self):
-        return self.x.XDefaultRootWindow(self.dpy)
-
-    def message(self, wid, name, values):
-        event = XEvent()
-        event.client.type = 33
-        event.client.display = self.dpy
-        event.client.window = wid
-        event.client.message_type = self.atom(name)
-        event.client.format = 32
-        for index, value in enumerate(values):
-            event.client.data.l[index] = value
-        need(self.x.XSendEvent(self.dpy, self.root(), False, (1 << 19) | (1 << 20), ctypes.byref(event)),
-             "could not send a private EWMH request")
-        self._flush()
-
-    def _named_windows(self, *, with_pid):
-        clients = self.property(self.root(), "_NET_CLIENT_LIST")
-        if not clients:
-            return super()._named_windows(with_pid=with_pid)
-        result = []
-        with self._trap_window_errors():
-            for wid in clients:
-                name = ctypes.c_char_p()
-                if self.x.XFetchName(self.dpy, wid, name):
-                    try:
-                        if name.value:
-                            pid = self._window_pid(wid, self.atom("_NET_WM_PID")) if with_pid else None
-                            result.append((wid, name.value.decode(errors="replace"), pid))
-                    finally:
-                        self.x.XFree(name)
-        return result
-
-    def panel(self):
-        self.x.XCreateSimpleWindow.argtypes = [ctypes.c_void_p, XID, INT, INT, ctypes.c_uint,
-                                               ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong]
-        self.x.XCreateSimpleWindow.restype = XID
-        self.x.XMapWindow.argtypes = [ctypes.c_void_p, XID]
-        self.x.XDestroyWindow.argtypes = [ctypes.c_void_p, XID]
-        wid = self.x.XCreateSimpleWindow(self.dpy, self.root(), 0, 0, SCREEN[0], PANEL_HEIGHT, 0, 0, 0)
-        self.set_property(wid, "_NET_WM_WINDOW_TYPE", "ATOM", [self.atom("_NET_WM_WINDOW_TYPE_DOCK")])
-        self.set_property(wid, "_NET_WM_STRUT", "CARDINAL", [0, 0, PANEL_HEIGHT, 0])
-        self.set_property(wid, "_NET_WM_STRUT_PARTIAL", "CARDINAL",
-                          [0, 0, PANEL_HEIGHT, 0, 0, 0, 0, 0, 0, SCREEN[0] - 1, 0, 0])
-        self.x.XMapWindow(self.dpy, wid)
-        self._flush()
-        return wid
-
-
-@contextmanager
-def private_x11_backend(enabled):
-    # gui_start also opens short-lived backend connections. Keep those EWMH-aware
-    # without changing the shared bare-Xvfb adapter used by other labs.
-    original = kit.backend
-
-    @contextmanager
-    def backend(lab, **kwargs):
-        if lab.load().get("display", {}).get("kind") != "x11":
-            with original(lab, **kwargs) as display:
-                yield display
-            return
-        with lab.state_lock():
-            state = lab.load()["display"]
-            lab.require_xvfb(state)
-            display = FixtureX11(state["name"], authority=lab.xauthority)
-        with closing(display):
-            yield display
-
-    if enabled:
-        kit.backend = backend
-    try:
-        yield
-    finally:
-        kit.backend = original
-
-
-class FloatDragLab(FloatLab):
-    def env(self, **extra):
-        env = super().env(**extra)
-        if address := getattr(self, "fixture_bus", None):
-            env["DBUS_SESSION_BUS_ADDRESS"] = address
-        return env
-
+class FloatDragLab(ManagedX11Lab, FloatLab):
     def spawn(self, role, argv, env, **kwargs):
         if role == "gui-A":
             env = {**env, "REX_LAB_PRESENTER_SIZES": "1"}
@@ -276,54 +159,6 @@ class FloatDragLab(FloatLab):
 
 class FloatCheck(DragCheck):
     SESSION = "Float Header Lab"
-
-    def launch(self, *args, **kwargs):
-        if self.args.xfwm and "xfwm" not in self.lab.children:
-            bus_log = self.lab.dir / "logs/xfwm-bus-address"
-            with bus_log.open("wb") as output:
-                bus = self.lab.spawn("xfwm-bus", ["dbus-daemon", "--session", "--nofork", "--print-address=1",
-                                                  f"--address=unix:path={self.lab.run}/xfwm-bus"],
-                                     self.lab.env(), stdout=output)
-            address = self.lab.wait(lambda: bus_log.read_text().strip(), 10, "private Xfwm bus", bus)
-            self.lab.fixture_bus = address
-            env = self.lab.env(**kit.display_env(self.lab))
-            self.lab.spawn("xfwm", [str(self.args.xfwm.resolve()), "--compositor=off"], env)
-            self.wait_for("private Xfwm EWMH support", lambda: self.display.property(
-                self.display.root(), "_NET_SUPPORTING_WM_CHECK"))
-            need(self.display.atom("_GTK_FRAME_EXTENTS") in self.display.property(self.display.root(), "_NET_SUPPORTED"),
-                 "private Xfwm must advertise client-side decorations")
-            panel = self.display.panel()
-            self.display_connection.callback(self.display.x.XDestroyWindow, self.display.dpy, panel)
-            expected = [0, PANEL_HEIGHT, SCREEN[0], SCREEN[1] - PANEL_HEIGHT]
-            self.wait_for("the synthetic panel work area", lambda: self.display.property(
-                self.display.root(), "_NET_WORKAREA")[:4] == expected)
-            self.work_area = Rect(*expected)
-            emit(phase="managed-x11", work_area=expected, panel_strut=PANEL_HEIGHT, wm="xfwm")
-        return super().launch(*args, **kwargs)
-
-    def set_window_state(self):
-        if not self.args.xfwm or self.args.window_state == "floating":
-            return super().set_window_state()
-        states = [self.display.atom("_NET_WM_STATE_MAXIMIZED_HORZ"),
-                  self.display.atom("_NET_WM_STATE_MAXIMIZED_VERT")]
-        self.display.message(self.source, "_NET_WM_STATE", [1, *states, 1])
-        self.wait_for("Xfwm maximized source", lambda: set(states) <= set(self.display.property(
-            self.source, "_NET_WM_STATE")))
-        self.wait_for("maximized source at the panel work area", lambda: self.frame(self.source) == self.work_area)
-        need(self.frame(self.source).y >= PANEL_HEIGHT, "maximized source overlaps the panel")
-
-    def frame(self, wid):
-        rect = super().frame(wid)
-        if self.args.xfwm:
-            shadow = self.display.property(wid, "_GTK_FRAME_EXTENTS")
-            if len(shadow) == 4:
-                left, right, top, bottom = shadow
-                return Rect(rect.x + left, rect.y + top, rect.w - left - right, rect.h - top - bottom)
-            extents = self.display.property(wid, "_NET_FRAME_EXTENTS")
-            if len(extents) == 4:
-                left, right, top, bottom = extents
-                return Rect(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom)
-        return rect
 
     def call(self, method, **payload):
         return self.reader.call(method, session_id=self.sid, **payload)
@@ -848,8 +683,7 @@ class FloatCheck(DragCheck):
 
 
 def validate_fixture_args(parser, args):
-    if args.xfwm and (args.backend != "x11" or not args.xfwm.is_file() or not os.access(args.xfwm, os.X_OK)):
-        parser.error("--xfwm requires X11 and an executable private Xfwm path")
+    validate_xfwm_args(parser, args)
     if args.window_state != "floating" and (
             (args.backend != "gnome" and not args.xfwm) or set(args.case or ()) - set(MANAGED_CASES)):
         parser.error("managed windows need GNOME or --xfwm and can only use: " + ", ".join(MANAGED_CASES))

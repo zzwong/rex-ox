@@ -3308,11 +3308,11 @@ def trial(args, enabled):
             if binding:
                 shortcuts[binding[0]] = [binding[1]]
             settings.update(toolbar_layout="left", sidebar_width=220, blink_speed="off", shortcuts=shortcuts)
-        public = args.case in {"public", "public-before"}
+        public = args.case in {"public", "public-before", "public-close-session-main"}
         if public:
             settings.update(blink_speed="off", shortcuts={"tab.close": ["Ctrl+Shift+F5"],
                                                          "session.close": ["Ctrl+Shift+F6"]})
-            if enabled:
+            if enabled and args.case != "public-close-session-main":
                 second_host = GuiLab(args.name + "h")
                 stack.enter_context(fresh_lab(second_host, args.rex))
                 settings["remote_hosts"] = [{"id": "lab-satellite", "name": "Lab Satellite",
@@ -3342,7 +3342,7 @@ def trial(args, enabled):
         app = cls(lab, args, enabled, stack)
         if split_window:
             app.env["REX_LAB_PRESENTER"] = str(int(args.case == "split-pane-window"))
-        if public and enabled:
+        if public and enabled and args.case != "public-close-session-main":
             app.second_host = second_host
         if args.case == "pointer-animation" and app.wayland:
             subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"],
@@ -3412,6 +3412,7 @@ def main():
                                            "main-new-tab", "main-close-others", "main-close-panes", "live", "live-before",
                                            "sizing", "pointer", "pointer-before", "pointer-ordinary", "pointer-animation",
                                            "pointer-release", "pointer-repeat", "commands", "public", "public-before",
+                                           "public-close-session-main",
                                            "pane-window", "pane-window-lifetime", "split-pane-window", "split-pane-window-before",
                                            "split-pane-window-ordinary"),
                         default="lifetime")
@@ -3435,9 +3436,9 @@ def main():
         parser.error("--split-regression requires --case split-pane-window")
     if args.no_presenter and args.case != "commands" and args.split_regression != "last-pane-close":
         parser.error("--no-presenter requires --case commands or --split-regression last-pane-close")
-    if args.chrome and args.case not in {"lifetime", "public", "public-before"}:
+    if args.chrome and args.case not in {"lifetime", "public", "public-before", "public-close-session-main"}:
         parser.error("--chrome requires a lifetime or public action case")
-    if args.case in {"public", "public-before"} and not args.chrome:
+    if args.case in {"public", "public-before", "public-close-session-main"} and not args.chrome:
         args.chrome = "above"
     if args.shelf_overflow and args.case not in {"shelf", "shelf-before"}:
         parser.error("--shelf-overflow requires a shelf case")

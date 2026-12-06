@@ -1051,6 +1051,141 @@ request (`WM_DELETE_WINDOW`) does close it. Bare Xvfb supplies no Close
 button: use a GNOME lab to test the window controls, or restart rex-gui
 with `gui stop` and `gui start` to dismiss Settings on bare Xvfb.
 
+## Provision a private managed-X11 fixture
+
+The managed-X11 rows below use **private-xfwm-bwrap-v1**: unmodified Arch
+Linux x86-64 Xfwm 4.20.0-2 and Xvfb 21.1.25-2, with private Xfconf and
+libraries. Extracting Xfwm and setting `XDG_DATA_DIRS` alone is insufficient:
+its compiled-in defaults path is `/usr/share/xfwm4/defaults`. The wrapper
+below supplies that path with a temporary Bubblewrap mount overlay, not an
+ELF relocation or files installed on the host. Keep this setup and its
+verification logs alongside the separately hash-verified Rex fixtures.
+
+This is a recipe for an Arch-compatible runtime, not a portable rootfs. It
+needs GTK 3, GLib/GIO, Cairo/Pango/GdkPixbuf and the normal X11 runtime
+libraries; check both executables with `ldd` below. The display drivers also
+need Python's GTK 4 introspection bindings for the non-Rex test window,
+`xauth`, `dbus-daemon`, and `xrandr`. The private WM smoke used GTK 3.24.52,
+GLib 2.90.1, D-Bus 1.16.2, and Bubblewrap 0.13.1. Bubblewrap must support
+`--overlay-src`/`--tmp-overlay`, with user namespaces and unprivileged overlay
+mounts enabled. A host that disallows them must skip this fixture, not patch
+the signed executable or fall back to the desktop WM.
+
+Use an up-to-date, trusted distribution Arch public keyring; do not fetch
+unknown signing keys in response to a verification failure. This Bash setup
+downloads pinned packages and detached signatures into scratch, verifies each
+before extraction, and does not install packages system-wide:
+
+```sh
+set -euo pipefail
+umask 077
+: "${REX_FIXTURES:?set an absolute private fixture directory outside /tmp}"
+mkdir -p "$REX_FIXTURES"/{downloads,gnupg,xfwm-root,xvfb-root}
+export GNUPGHOME="$REX_FIXTURES/gnupg"
+gpg --batch --import /usr/share/pacman/keyrings/archlinux.gpg \
+    >"$REX_FIXTURES/keyring-import.log" 2>&1
+while read -r name package; do
+    archive="$package-x86_64.pkg.tar.zst"
+    url="https://archive.archlinux.org/packages/${name:0:1}/$name/$archive"
+    for suffix in '' .sig; do
+        curl -fSL "$url$suffix" -o "$REX_FIXTURES/downloads/$archive$suffix"
+    done
+    gpg --batch --status-fd 1 --verify \
+        "$REX_FIXTURES/downloads/$archive.sig" "$REX_FIXTURES/downloads/$archive" \
+        >"$REX_FIXTURES/$package-signature.log" 2>&1
+    dest=xfwm-root
+    if [ "$name" = xorg-server-xvfb ]; then dest=xvfb-root; fi
+    tar -xf "$REX_FIXTURES/downloads/$archive" -C "$REX_FIXTURES/$dest"
+done <<'PACKAGES'
+xfwm4 xfwm4-4.20.0-2
+xfconf xfconf-4.20.0-2
+libxfce4util libxfce4util-4.20.1-1
+libxfce4ui libxfce4ui-4.20.2-1
+libwnck3 libwnck3-43.3-1
+startup-notification startup-notification-0.12-9
+libxres libxres-1.2.3-1
+xorg-server-xvfb xorg-server-xvfb-21.1.25-2
+PACKAGES
+(cd "$REX_FIXTURES" && sha256sum downloads/*.pkg.tar.zst > arch-SHA256SUMS)
+for executable in usr/bin/xfwm4 usr/lib/xfce4/xfconf/xfconfd; do
+    LD_LIBRARY_PATH="$REX_FIXTURES/xfwm-root/usr/lib" \
+        ldd "$REX_FIXTURES/xfwm-root/$executable"
+done | tee "$REX_FIXTURES/xfwm-ldd.log"
+ldd "$REX_FIXTURES/xvfb-root/usr/bin/Xvfb" | tee "$REX_FIXTURES/xvfb-ldd.log"
+# Stop here if either log contains "not found" or a version/loader error.
+```
+
+Save this wrapper as `$REX_FIXTURES/xfwm4` and make it executable. It is for
+**driver-owned** DISPLAY/XAUTHORITY, HOME/XDG directories and session bus
+only. The environment checks prevent accidental omissions; they do not prove
+that a supplied display or bus is private. The lab supplies these values and
+starts its own `dbus-daemon`; do not run the wrapper from a desktop terminal
+with the desktop environment. Explicitly starting the private `xfconfd`
+avoids D-Bus activating a service with a compiled-in host executable path.
+
+```bash
+#!/usr/bin/env bash
+# private-xfwm-bwrap-v1
+set -euo pipefail
+F=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+: "${DISPLAY:?}" "${XAUTHORITY:?}" "${DBUS_SESSION_BUS_ADDRESS:?}" "${HOME:?}"
+: "${XDG_CONFIG_HOME:?}" "${XDG_CACHE_HOME:?}" "${XDG_RUNTIME_DIR:?}"
+export LD_LIBRARY_PATH="$F/xfwm-root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$F/xfwm-root/usr/share:/usr/local/share:/usr/share"
+export XDG_CONFIG_DIRS="$F/xfwm-root/etc/xdg"
+export GDK_BACKEND=x11
+wm= conf=
+cleanup() {
+    trap - EXIT HUP INT TERM
+    for pid in "$wm" "$conf"; do
+        if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; fi
+    done
+    for pid in "$wm" "$conf"; do
+        if [[ -n $pid ]]; then wait "$pid" 2>/dev/null || true; fi
+    done
+}
+trap cleanup EXIT
+trap 'exit 143' HUP INT TERM
+"$F/xfwm-root/usr/lib/xfce4/xfconf/xfconfd" &
+conf=$!
+bwrap --die-with-parent --bind / / \
+    --overlay-src /usr/share --tmp-overlay /usr/share \
+    --ro-bind "$F/xfwm-root/usr/share/xfwm4" /usr/share/xfwm4 \
+    -- "$F/xfwm-root/usr/bin/xfwm4" "$@" &
+wm=$!
+wait "$wm"
+```
+
+The writable root bind preserves the driver's private profile and bus socket;
+this overlay solves the data-path dependency, not general filesystem
+sandboxing. Host `/usr/share` is only overlaid inside this mount namespace,
+and the signed Xfwm bytes are unchanged. The wrapper stops and reaps only
+its own two children on exit. Do not remove the fixture directory while a
+lab uses it.
+
+Expose the extracted Xvfb executable directly on PATH. A shell wrapper that
+changes `argv[0]` fails the lab's recorded-process identity check even if
+Xvfb starts successfully.
+
+```sh
+chmod +x "$REX_FIXTURES/xfwm4"
+export PRIVATE_XFWM="$REX_FIXTURES/xfwm4"
+export PATH="$REX_FIXTURES/xvfb-root/usr/bin:$PATH"
+export TMPDIR=/absolute/short/private/scratch
+mkdir -p "$TMPDIR"
+```
+
+A ready fixture publishes `_NET_SUPPORTING_WM_CHECK` and advertises
+`_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` on its authenticated private display.
+The driver checks these before adding the synthetic panel and requires the
+published work area to exclude its 48-device-pixel top strut. The second-output
+row additionally requires RandR 1.5 or later and an Xvfb connector named
+`screen` (`xrandr --query` on the **lab display**, not the desktop). It creates
+two logical monitors on that one connector, not two physical outputs. The
+pinned Xvfb smoke reported RandR 1.6 and `screen connected`. Keep package
+signatures, checksums, runtime versions and setup failures with the run logs;
+a display-only WM smoke is not a server-backed product qualification.
+
 ## Trace tab drags past the window edge
 
 Build the marker-enabled GUI. Run each backend with a fresh lab name and
@@ -1071,6 +1206,29 @@ or Xvfb at 1.25×, with animations on. Repeat the GNOME checks with
 without a shadow inset. Pass `--shots` to save screenshots in an existing
 directory outside the lab. Use a short private `TMPDIR` outside `/tmp`.
 The driver stops the display, server, and clients before returning.
+
+For managed X11, use the [private-Xfwm setup](#provision-a-private-managed-x11-fixture)
+above. It is shared with the float-header driver described below: it uses only
+the lab's authenticated Xvfb, private session bus and HOME/XDG directories,
+and reserves a 48-device-pixel top panel with EWMH struts. The driver does not
+install Xfwm. The following **trace-mode** commands are documented invocations,
+not qualified managed-X11 trace runs; the recorded trace matrix below covers
+bare X11 and GNOME only.
+
+```sh
+tools/lab/tab_drag_out.py drag-managed-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --backend x11 --revision 24 --api-revision 24 \
+    --xfwm "$PRIVATE_XFWM" --window-state maximized
+tools/lab/tab_drag_out.py drag-managed-x30 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/1.0.1/rex" --backend x11 --revision 30 \
+    --xfwm "$PRIVATE_XFWM" --window-state maximized
+```
+
+The stable command has no API cap. The driver verifies both native
+maximized state and visible-frame geometry against the published panel work
+area. Outside managed drops target two pixels above the top frame edge, inside
+the private display. Bare X11 still rejects maximization without `--xfwm`; tiled
+windows remain GNOME-only.
 
 For each layout the driver repeats the same drags with tracing off and on.
 It compares ordered request names from both GUI profiles, without arguments,
@@ -1109,9 +1267,9 @@ The managed windows reported motion 2 px inside the top edge as inside;
 a floating GNOME window reported the shadow 2 px past the visible frame
 as outside. All four traced forced-loss cases on GNOME Wayland delivered
 one late release; none of the four on X11 delivered a source release.
-Neither sequence moved a tab. Bare Xvfb has no window manager, so the
-managed-window runs are Wayland only. These display labs don't qualify
-physical devices or other compositors.
+Neither sequence moved a tab. Those recorded managed-window results cover
+GNOME Wayland only; the private Xfwm row above needs separate qualification.
+These display labs don't qualify physical devices or other compositors.
 
 ### Check drag-to-window
 
@@ -1132,7 +1290,62 @@ another drop of the same tab requests activation of the existing window
 (the desktop can deny it), and that a different tab produces a fresh
 “Restore the other tab to this window first.” notice. An ordinary reorder
 and a sidebar label transfer must still work. Repeat the GNOME runs with
-`--window-state maximized` and `--window-state tiled`.
+`--window-state maximized` and `--window-state tiled`. The qualified managed
+floating command explicitly uses `--product --layout above`; it must not be
+confused with the unqualified trace command above:
+
+```sh
+tools/lab/tab_drag_out.py drag-managed-product-x24 --product --layout above \
+    --bin target/debug/rex-gui --rex "$REX_FIXTURES/0.1.0-preview.25/rex" \
+    --backend x11 --revision 24 --api-revision 24 --xfwm "$PRIVATE_XFWM"
+tools/lab/tab_drag_out.py drag-managed-product-x30 --product --layout above \
+    --bin target/debug/rex-gui --rex "$REX_FIXTURES/1.0.1/rex" \
+    --backend x11 --revision 30 --xfwm "$PRIVATE_XFWM"
+```
+
+For the managed-maximized product rows, use fresh names and add
+`--window-state maximized` to each command. **Maximized** managed-X11 product
+runs are restricted to Above and check outside release, out-and-back and
+Escape. The floating CLI is not restricted to Above, but only its Above row
+was qualified with this WM. For each maximized gesture the JSON report keeps
+Main's visible frame and both EWMH maximize flags before press, after open,
+before and after window-close Restore, or after cancellation as applicable.
+The frame must still match the panel-adjusted work area and both flags must
+remain set at each checkpoint.
+
+Managed openings require a reachable tab-window title strip and usable hit
+rectangles for Restore, Minimize, Maximize and Close wholly within both the
+visible frame and the work area. This is a geometry check, not a native click
+test of every control. Floating product rows click the source tab's Restore
+chip. `--clip` is limited to floating X11 product runs.
+
+Two additional private-Xfwm drivers exercise floating Above-layout sources:
+
+```sh
+tools/lab/tab_drag_edges.py drag-edges-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --api-revision 24 --xfwm "$PRIVATE_XFWM"
+tools/lab/x11_second_output.py drag-second-x24 --bin target/debug/rex-gui \
+    --rex "$REX_FIXTURES/0.1.0-preview.25/rex" --revision 24 --api-revision 24 --xfwm "$PRIVATE_XFWM"
+```
+
+Repeat with stable 1.0.1 at r30 without the cap. The edge driver tests all
+four edges and corners. It requires one positioned marker and one valid
+numeric request with the same timestamp in each opening's time window, and
+rejects stray markers. Each passing opening row reports the logical request
+(`requested_logical_bounds`), `scale`, mapped device-pixel buffer
+(`initial_bounds`), visible frame (`visible_frame`) and control hit rectangles,
+without requiring the WM to honor the requested origin. Repeat drops must
+emit neither placement marker and must reuse the same native window; the
+report checks actual activation and stacking, not just the activation request.
+
+The second-output driver requires `xrandr`, RandR 1.5 or later, and the single
+Xvfb connector `screen` from the [pinned setup](#provision-a-private-managed-x11-fixture).
+It tests logical monitors, not physical dual-output or mixed-DPI setups.
+Both drivers retain the independent view and PTY checks. `--shots` writes
+only screenshots to its specified directory; the edge report does not need
+it to retain the numeric comparison. To export raw paint, GUI and WM logs
+from the edge driver, explicitly pass `--raw-logs` with an existing owner-only
+directory outside the lab (for example, mode 0700).
 
 Bare X11 runs at 1.25×; the driver checks the mapped window and its controls
 against the release point and screen bounds. Managed X11 can override the
@@ -1140,6 +1353,20 @@ placement request, which uses the monitor-specific work area when published
 and otherwise falls back to the desktop-wide work area clipped to the
 monitor, or to monitor bounds. On native GNOME Wayland the driver checks
 an in-app marker for the size-only path, not a protocol position assertion.
+
+With `REX_TERM_BENCH_LOG` set in the lab's private GUI environment, each
+new drag-opened tab window writes `NS tab-drop-placement true|false` to that
+paint-marker log. A positioned X11 request also writes
+`NS tab-drop-requested-bounds X Y WIDTH HEIGHT` with the same monotonic
+nanosecond timestamp. These are the proposed outer window bounds in logical
+pixels (including the client shadow), before the window manager maps or
+adjusts the window; multiply by the display scale when comparing with native
+device-pixel geometry. Negative and fractional coordinates are retained.
+Size-only paths write `false` and no requested rectangle, and reactivating an
+existing tab window writes neither marker. The rectangle is lab-only evidence
+of the request, not a claim that a managed window mapped there. Unlike the
+window-local stderr gesture trace, this opt-in paint-marker log includes the
+proposed desktop coordinates; review it before sharing.
 
 An independent client compares the session inventory and full view, with
 its revision, before and after the drag and Restore. With existing size
@@ -1177,11 +1404,10 @@ tools/lab/float_drag_out.py float-managed-x24 --bin target/debug/rex-gui \
 ```
 
 `--xfwm` starts that executable only on the lab's authenticated Xvfb display,
-with a private session bus and private HOME/XDG directories. It needs
-`dbus-daemon`, Xfwm's runtime libraries, configuration service and data files,
-and support for client-side decorations. The path may point to a wrapper that
-makes a private package's libraries, helpers and data files available. The
-driver does not install or download Xfwm. The fixture creates an unnamed
+with a private session bus and private HOME/XDG directories. Use the
+[versioned private-Xfwm setup](#provision-a-private-managed-x11-fixture) above
+for the runtime libraries, private configuration service and compiled-in
+defaults path. The driver does not install or download Xfwm. The fixture creates an unnamed
 48-device-pixel top panel with EWMH struts, requires the published work area
 to exclude it, and verifies that the source really is maximized to that area.
 The outside-drop check requires a reachable destination title strip below the
@@ -1271,8 +1497,8 @@ the private server and display on exit.
 ## Check Show Tab in Its Own Window
 
 Build rex-gui with `--features terminal-bench` for the paint markers. Use
-`--case public` to click the normal tab menu, palette and Restore controls;
-this case does not enable the lab shortcuts. Run a toolbar layout (`--chrome
+`--case public` to click the normal tab menu, palette and Restore controls.
+This case does not enable the lab shortcuts for showing and restoring the presenter. Run a toolbar layout (`--chrome
 above` or `--chrome below` on X11; `--chrome below` on headless GNOME)
 and `--chrome left` on both backends. Use preview.25 at r24 and stable 1.0.1
 at default r30, and pass `--revision` to check the handshake.
@@ -1291,6 +1517,17 @@ transfer. The second host is another private server on a Unix socket. Use a
 fresh name and output directory. Use `--case public-before` with a build
 that lacks the public action to capture the same menu and palette before the
 change. Review the stills and the silent X11 clip before sharing them.
+
+Use `--case public-close-session-main` for just the session-retirement row,
+without launching the second host. It opens a presenter through the command
+palette, activates Main, verifies native focus there, and sends the private profile's
+**Ctrl+Shift+F6** binding for **Close Session**. It requires one destroy
+request, the native presenter window and server session to disappear, Main
+to show the standby session, and **Undo Close** to reopen the restored tab
+inline without reviving the presenter. Run the marker build with stable 1.0.1
+and `--revision 30` (no API cap), with the default Above layout on X11 and
+native GNOME Wayland. On X11, pass `--wm "$PRIVATE_XFWM"` with the
+[private fixture](#provision-a-private-managed-x11-fixture).
 
 ### Check the presenter window shell
 

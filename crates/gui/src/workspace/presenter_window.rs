@@ -870,7 +870,10 @@ impl Workspace {
         let placement = drop.map(|(window, release)| {
             let placement = InitialPlacement::for_drop(window, release, window.viewport_size(), DropSizing::Fit, cx);
             #[cfg(feature = "terminal-bench")]
-            crate::terminal_bench::tab_drop_placement(matches!(&placement, InitialPlacement::At(_)));
+            crate::terminal_bench::tab_drop_placement(match &placement {
+                InitialPlacement::At(bounds) => Some(*bounds),
+                InitialPlacement::Size(_) | InitialPlacement::DropSize(_) => None,
+            });
             placement
         });
         self.open_presenter(scope, identity, title.into(), PresenterStart { placement, ..Default::default() }, cx)

@@ -282,6 +282,47 @@ class PresenterWindowTests(unittest.TestCase):
         with self.assertRaisesRegex(ProbeFailure, "more than one tab window"):
             app.find_presenter()
 
+    def test_public_close_session_from_main_requires_native_focus_and_retirement(self):
+        def fixture(*, duplicate=False, stale_window=False, reopened=False):
+            app = object.__new__(PublicTabLab)
+            app.workspace, app.presenter, app.sid, app.standby_pane = 1, 2, "session", "standby"
+            app.requests = Mock(side_effect=[{"session.destroy": 3}, {"session.destroy": 5 if duplicate else 4}])
+            app.open_palette, app.focus, app.display, app.bounds, app.peer = Mock(), Mock(), Mock(), Mock(), Mock()
+            app.find_presenter = Mock(side_effect=[2, 2 if reopened else None])
+            app.focused = lambda: 1
+            app.windows = lambda: [(1, 7, "Main", False)] + ([(2, 7, "Old presenter", False)] if stale_window else [])
+            app.inventory = Mock(side_effect=[({}, set()), ({}, {"session"})])
+            app.retired, app.palette_click, app.inline = Mock(), Mock(), Mock()
+            app.wait = lambda predicate, description: self.assertTrue(predicate(), description)
+            return app
+
+        app = fixture()
+        with patch("presenter_public.emit") as emit:
+            app.close_session_and_undo("main-window")
+        app.open_palette.assert_called_once_with()
+        app.focus.assert_called_once_with(1)
+        app.display.run.assert_called_once_with(["ctrl+shift+F6"])
+        app.retired.assert_called_once_with()
+        app.bounds.wait_for.assert_called_once_with("pane-split-right:standby")
+        app.palette_click.assert_called_once_with("Undo Close")
+        app.peer.call.assert_called_once_with("session.attach", session_id="session")
+        app.inline.assert_called_once_with()
+        self.assertEqual(emit.call_args.kwargs["source"], "main-window")
+        self.assertTrue(emit.call_args.kwargs["presenter_retired"])
+        for bad in ("duplicate", "stale_window", "reopened", "focus", "no_presenter", "session_live"):
+            app = fixture(**{bad: True} if bad in {"duplicate", "stale_window", "reopened"} else {})
+            if bad == "focus":
+                app.focused = lambda: 2
+            elif bad == "no_presenter":
+                app.find_presenter = lambda: None
+            elif bad == "session_live":
+                app.inventory = lambda: ({}, {"session"})
+            with self.subTest(bad=bad), patch("presenter_public.emit") as emit, self.assertRaises((ProbeFailure, AssertionError)):
+                app.close_session_and_undo("main-window")
+            emit.assert_not_called()
+            if bad in {"focus", "no_presenter"}:
+                app.display.run.assert_not_called()
+
     def test_group_raise_distinguishes_a_single_surface_from_both_windows(self):
         group = {1, 2}
         self.assertEqual(raised_windows([2, 3, 1, 4], 3, group), {1})
