@@ -114,6 +114,11 @@ def read_state(fd, name, mode=0o400):
     return value
 
 
+def same_record(actual, expected):
+    # Python equality also accepts different JSON types, such as 2.0 for schema 2.
+    return ownership.receipt_bytes(actual) == ownership.receipt_bytes(expected)
+
+
 def write_state(fd, name, value, mode=0o400):
     data = ownership.receipt_bytes(value)
     if len(data) > MAX_STATE:
@@ -228,7 +233,7 @@ class Install:
     def verify_links(self):
         for path in ownership.receipt_paths(self.bin, self.data):
             with directory(path.parent) as fd:
-                if read_state(fd, path.name, 0o600) != self.marker:
+                if not same_record(read_state(fd, path.name, 0o600), self.marker):
                     raise ValueError(BLOCKED)
         for name, path in self.paths.items():
             with directory(path.parent) as fd:
@@ -281,7 +286,7 @@ class Install:
         with directory(path) as fd:
             value = read_state(fd, "receipt.json")
             if (value.keys() != {"install", "object", "floor", "arch", "undo", "confirm"}
-                    or value["install"] != self.marker or not isinstance(value["arch"], str)
+                    or not same_record(value["install"], self.marker) or not isinstance(value["arch"], str)
                     or value["arch"] not in payload.ELF_MACHINE
                     or not valid_id(value["object"]) or not isinstance(value["floor"], dict)
                     or value["floor"].keys() != {"version", "digest"}
@@ -446,7 +451,7 @@ class Install:
         except FileNotFoundError:
             return None
         if (value.keys() != {"target", "base", "bootstrap", "old", "install"}
-                or value["install"] != self.marker or not valid_id(value["target"])
+                or not same_record(value["install"], self.marker) or not valid_id(value["target"])
                 or any(value[k] is not None and not valid_id(value[k]) for k in ("base", "bootstrap"))):
             raise ValueError(BLOCKED)
         old = value["old"]
@@ -455,7 +460,7 @@ class Install:
         if old is not None:
             if (value["base"] is not None or not isinstance(old, dict) or old.keys() != {
                     "schema", "kind", "bin", "data", "version", "archive_sha256", "files"
-                } or any(old[key] != expected for key, expected in {**self.marker, "schema": 1}.items())
+                } or not same_record({key: old[key] for key in self.marker}, {**self.marker, "schema": 1})
                     or not isinstance(old["files"], dict) or old["files"].keys() != self.paths.keys()
                     or any(not isinstance(digest, str) or not ownership.SHA256.fullmatch(digest)
                            for digest in old["files"].values())):
@@ -482,7 +487,7 @@ class Install:
                     existing = read_state(fd, path.name, 0o600)
                 except FileNotFoundError:
                     existing = None
-                if existing not in (old, self.marker):
+                if not (same_record(existing, old) or same_record(existing, self.marker)):
                     raise ValueError(BLOCKED)
                 receipts.append((fd, path.name, existing))
             links = []
@@ -510,7 +515,7 @@ class Install:
             # Reserve each root against the historical and source installers
             # before exposing any new entrypoint in a fresh install.
             for fd, name, existing in receipts:
-                if existing != self.marker:
+                if not same_record(existing, self.marker):
                     temporary = ".rex-ox-link-" + identifier()
                     try:
                         write_state(fd, temporary, self.marker, 0o600)

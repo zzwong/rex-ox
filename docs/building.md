@@ -361,6 +361,41 @@ and receipts are still in place.
   The markers identify the roots; the private directory holds the version,
   hashes, selected release, and earlier releases.
 
+### Check the copy you opened
+
+From a trusted checkout, set `pid` to the process ID of a native `rex-gui`
+process in your namespace. Run this as the same user:
+
+```sh
+python3 -I -B scripts/release_install_status.py --exe-fd 3 3<"/proc/$pid/exe"
+```
+
+This reports JSON for the open executable, regardless of which copy comes
+first on `PATH` or which install roots the shell sets. The `kind`, `reason`,
+and `guidance` fields explain the result. For an intact receipt or release
+generation, `running_version` and `selected_version` show whether you need to
+reopen Rex. The report uses `null` for versions it cannot establish. A
+`path_shadowed` warning does not change the ownership of the running copy.
+
+The helper reads local files and checks the configured system package
+databases. If a package database is unavailable, it cannot rule out package
+ownership. It checks Nix output registration through the local Nix daemon.
+
+Do not use this command to inspect a Flatpak process from the host. The
+helper checks its own sandbox identity. A future app integration must run
+the helper inside the launching sandbox and must not fall back to host
+inspection.
+
+`pending: busy` means an installer holds a bin or data root lock. The
+helper does not detect a source rebuild that holds only the HOME lock.
+An interrupted migration can report `pending: interrupted` before the
+installer has replaced the old entrypoints.
+
+The report's `identity` describes the files the helper checked. It does not
+prove signing or authorize a change. Both `capabilities` values are false:
+this command does not download, update, or recover an install. An intact
+v1 tarball receipt cannot tell you whether the original bytes were signed.
+
 ### Rehearse a signed tarball update
 
 The shipped checksum installer does not update managed installs, and it

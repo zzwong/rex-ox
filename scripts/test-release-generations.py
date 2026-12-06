@@ -11,21 +11,29 @@ import re
 import runpy
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import unittest
 import zlib
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import release_install_status as install_status
+from release_manifest import KINDS, parse_manifest
+from release_ownership import receipt_bytes
+
 signed = runpy.run_path(str(SCRIPTS / "test-signed-install.py"))
 A, B, C = "1.2.3", "1.2.10", "1.3.0"
 APP = signed["APP"]
-ARCH = signed["ARCH"]
+ARCH = os.uname().machine
 RECEIPT = ".rex-ox-install-v1.json"
 STORE = ".rex-ox-releases-v1"
 COMMIT = "a" * 40
@@ -140,7 +148,7 @@ class GenerationTests(unittest.TestCase):
                                  if "import release_generations" in script else script)
         self.events = self.f.root / "events"
         self.env = self.f.env
-        self.env["REX_TEST_EVENTS"] = str(self.events)
+        self.env.update(REX_TEST_EVENTS=str(self.events), REX_TEST_ARCH=ARCH)
 
     @property
     def store(self):
@@ -169,7 +177,7 @@ class GenerationTests(unittest.TestCase):
         write_asset(archive, root, files)
         assets = [{"kind": "tar", "name": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                    "min_glibc": "2.17"}]
-        if arch == ARCH:
+        if "rpm" in KINDS[arch]:
             assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": "c" * 64,
                            "min_glibc": "2.17"})
         metadata.write_text(json.dumps({"schema": 1, "product": "rex-ox", "version": version, "commit": COMMIT,
@@ -225,6 +233,12 @@ class GenerationTests(unittest.TestCase):
         path.write_bytes(b"my icon")
         return path
 
+    def test_fixture_manifests_parse_for_both_architectures(self):
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                metadata, _, _ = self.release(A, arch=arch)
+                parse_manifest(metadata.read_bytes(), version=A, arch=arch, commit=COMMIT)
+
     def test_owned_tarball_can_update(self):
         _, _, files_a = self.release(A)
         _, _, files_b = self.release(B)
@@ -278,7 +292,7 @@ class GenerationTests(unittest.TestCase):
         self.assertIn("asset digest does not match", self.update(B, ok=False).stderr)
         self.release(B)
         manifest = json.loads(metadata.read_bytes())
-        manifest["arch"] = "aarch64"
+        manifest["arch"] = "aarch64" if ARCH == "x86_64" else "x86_64"
         metadata.write_text(json.dumps(manifest))
         self.f.sign(metadata)
         self.assertIn("does not match the requested release", self.update(B, ok=False).stderr)
@@ -650,6 +664,34 @@ exec {shutil.which('install')} "$@"
         self.assert_tree(files_a, generation=False)
         self.assertEqual(self.floor()["version"], A)
 
+    def test_running_v1_status_after_migration_journal_is_published(self):
+        _, _, files_a = self.release(A)
+        self.release(B)
+        self.run_cmd(f"v{A}", version=A)
+        self.update(B, ok=False, step="after:replace:transaction.json:1", fault="kill")
+        exe = self.f.bin / "rex-gui"
+        journal = self.store / "transaction.json"
+        self.assertFalse(exe.is_symlink())
+        record = journal.read_bytes()
+        requests = self.f.requests()
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(install_status, "PACKAGE_TOOL_PATH", str(self.f.tools)), \
+                patch.object(install_status, "PACKAGE_DATABASES", {}), \
+                patch.object(install_status, "FLATPAK_INFO", self.f.root / "no-flatpak-info"), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
+                patch.object(socket, "socket", side_effect=AssertionError("network I/O")), \
+                exe.open("rb") as stream:
+            report = install_status.inspect(stream.fileno())
+        self.assertEqual((report["kind"], report["pending"], report["reason"]),
+                         ("unknown", "interrupted", "interrupted_install"))
+        self.assertIn("original trusted installer", report["guidance"])
+        for field in ("identity", "running_version", "selected_version"):
+            self.assertIsNone(report[field])
+        self.assertEqual(report["capabilities"], {"update": False, "recover": False})
+        self.assertEqual(self.f.requests(), requests)
+        self.assertEqual(journal.read_bytes(), record)
+        self.assert_tree(files_a, generation=False)
+
     def test_corrupt_migration_record_refuses_before_replacing_an_entrypoint(self):
         _, _, files_a = self.release(A)
         self.release(B)
@@ -668,6 +710,52 @@ exec {shutil.which('install')} "$@"
         self.assert_clients(A)
         self.assert_tree(files_a, generation=False)
         self.assertIsNone(self.floor())
+
+    def interrupt_v1_migration(self):
+        self.release(A)
+        self.release(B)
+        self.run_cmd(f"v{A}", version=A)
+        result = self.update(B, ok=False, step="before:replace:current:1", fault="kill")
+        self.assertEqual(result.returncode, 128 + signal.SIGKILL)
+        return self.store / "transaction.json"
+
+    def assert_recovery_refuses_before_replacing_entrypoints(self):
+        def entrypoints():
+            entries = []
+            for name in ("rex-gui", "rex-tui"):
+                path = self.f.bin / name
+                info = path.lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode), name)
+                entries.append((info.st_dev, info.st_ino, path.read_bytes()))
+            return entries
+
+        before = entrypoints()
+        result = self.run_cmd("--recover", ok=False)
+        self.assertIn("install files do not match", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.f.requests(), [])
+        self.assertEqual(entrypoints(), before)
+
+    def test_recovery_refuses_a_malformed_journal_old_marker(self):
+        journal = self.interrupt_v1_migration()
+        plan = json.loads(journal.read_bytes())
+        plan["old"]["schema"] = 1.0
+        journal.chmod(0o600)
+        journal.write_bytes(receipt_bytes(plan))
+        journal.chmod(0o400)
+        # Matching root copies leave the journal's old-marker check as the only
+        # reason to reject this record.
+        for root in (self.f.bin, self.f.data):
+            (root / RECEIPT).write_bytes(receipt_bytes(plan["old"]))
+        self.assert_recovery_refuses_before_replacing_entrypoints()
+
+    def test_recovery_refuses_a_malformed_root_copy(self):
+        self.interrupt_v1_migration()
+        path = self.f.data / RECEIPT
+        receipt = json.loads(path.read_bytes())
+        receipt["schema"] = 1.0
+        path.write_bytes(receipt_bytes(receipt))
+        self.assert_recovery_refuses_before_replacing_entrypoints()
 
     def test_killed_confirmation_and_rollback_resolve_to_one_release(self):
         _, _, files_a = self.release(A)

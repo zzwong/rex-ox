@@ -283,24 +283,32 @@ def inspect(bin_dir, data_dir, *, source=False):
     return "empty", "No Rex Ox files at these destinations."
 
 
-def require_roots(kind, bin_dir, data_dir):
+def require_owned_roots(bin_dir, data_dir):
     for root in (bin_dir, data_dir):
         if any(root.is_relative_to(system) for system in SYSTEM_ROOTS):
             raise ValueError(f"Cannot install into a system directory: {root}")
         user_directory(root)
     if bin_dir == data_dir:
         raise ValueError("Choose separate bin and data roots for the install receipts.")
-    if kind == "tarball":
-        cargo_bin, _ = install_roots("source")
-        if any(root.is_relative_to(cargo_root) for root in (bin_dir, data_dir)
-               for cargo_root in (cargo_bin.parent, Path.home() / ".cargo")):
-            raise ValueError("Choose release install roots outside Cargo's install directories.")
+
+
+def require_destinations(kind, bin_dir, data_dir):
     for path in (*destinations(kind, bin_dir, data_dir).values(), *receipt_paths(bin_dir, data_dir)):
         if bin_dir.is_relative_to(path) or data_dir.is_relative_to(path):
             raise ValueError(f"Install roots overlap a file destination: {path}")
         user_directory(path.parent)
     if bin_dir != data_dir and data_dir.is_relative_to(bin_dir / RELEASE_STORE):
         raise ValueError("Choose a data root outside the release storage directory.")
+
+
+def require_roots(kind, bin_dir, data_dir):
+    require_owned_roots(bin_dir, data_dir)
+    if kind == "tarball":
+        cargo_bin, _ = install_roots("source")
+        if any(root.is_relative_to(cargo_root) for root in (bin_dir, data_dir)
+               for cargo_root in (cargo_bin.parent, Path.home() / ".cargo")):
+            raise ValueError("Choose release install roots outside Cargo's install directories.")
+    require_destinations(kind, bin_dir, data_dir)
 
 
 def backup_owner(path):

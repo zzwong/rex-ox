@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Exercise install ownership with isolated directories and package databases."""
 
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
+import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shlex
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +20,7 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import release_ownership as ownership
+import release_payload as payload
 import install_local
 
 
@@ -266,6 +271,408 @@ esac
                                 capture_output=True, check=True, text=True)
         self.assertIn("Install ownership: empty", result.stdout)
         self.assertEqual(list(self.home.iterdir()), [])
+
+
+class RunningInstallTests(unittest.TestCase):
+    VERSION = "1.2.3"
+    ARCH = os.uname().machine
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-running-")))
+        self.home = self.root / "fixture home"
+        self.home.mkdir()
+        self.bin = self.home / "custom bin"
+        self.data = self.home / "custom data"
+        self.tools = self.root / "package tools"
+        self.tools.mkdir()
+        self.databases = {manager: (self.root / f"{manager} default database",)
+                          for manager, _ in ownership.PACKAGE_QUERIES}
+        self.active_db = {manager: self.root / f"{manager} configured database" for manager in self.databases}
+        self.active_db["dpkg"] = self.databases["dpkg"][0]
+        decoy = self.home / "PATH decoy"
+        self.write(decoy / "rex-gui", b"not this install", 0o755)
+        self.write(decoy / "dpkg-query", b"#!/bin/sh\nexit 79\n", 0o755)
+        self.enterContext(patch.dict(os.environ, {
+            "HOME": str(self.home), "PATH": str(decoy), "XDG_DATA_HOME": str(self.home / "other data"),
+            "XDG_CONFIG_HOME": str(self.home / "other config"), "XDG_STATE_HOME": str(self.home / "other state"),
+            "XDG_CACHE_HOME": str(self.home / "other cache"), "CARGO_HOME": str(self.home / "other cargo"),
+            "CARGO_INSTALL_ROOT": str(self.home / "other Cargo root"),
+        }, clear=True))
+        self.exe = self.bin / "rex-gui"
+
+    def write(self, path, content, mode=0o644):
+        ReleaseOwnershipTests.write(self, path, content, mode)
+
+    def populate(self, kind):
+        for name, path in ownership.destinations(kind, self.bin, self.data).items():
+            if name.startswith("bin/"):
+                header = b"\x7fELF\x02\x01\x01".ljust(16, b"\0") + struct.pack("<HHI", 3, payload.ELF_MACHINE[self.ARCH], 1)
+                self.write(path, header.ljust(64, b"\0") + name.encode(), 0o755)
+            else:
+                self.write(path, name.encode())
+
+    def receipt(self, kind):
+        ownership.record(kind, self.bin, self.data, self.VERSION, "a" * 64 if kind == "tarball" else None)
+
+    def generation(self):
+        import release_generations as generations
+
+        self.populate("tarball")
+        install = generations.Install(self.bin, self.data)
+        objects = []
+        with install.open(create=True, lock=False):
+            for key, version in (("a" * 32, self.VERSION), ("b" * 32, "1.2.4")):
+                obj = install.store / f"object-{key}"
+                objects.append(obj)
+                files = {}
+                for name, path in install.paths.items():
+                    member = generations.member_for(name)
+                    contents = path.read_bytes() + version.encode()
+                    self.write(obj / member, contents, generations.object_mode(member))
+                    files[member] = hashlib.sha256(contents).hexdigest()
+                with generations.directory(obj) as fd:
+                    generations.write_state(fd, ".files.json", {"version": version, "digest": "a" * 64,
+                                                                  "arch": self.ARCH, "commit": "c" * 40, "files": files})
+            first = install.new_view("a" * 32, {"version": self.VERSION, "digest": "a" * 64}, self.ARCH)
+            second = install.reserve_update("b" * 32, {"version": "1.2.4", "digest": "a" * 64},
+                                            self.ARCH, "a" * 32)
+            install.switch(first)
+            for path in ownership.receipt_paths(self.bin, self.data):
+                self.write(path, ownership.receipt_bytes(install.marker), 0o600)
+            for name, path in install.paths.items():
+                path.unlink()
+                path.symlink_to(install.public_link(name))
+        return install, first, second, objects
+
+    def snapshot(self):
+        def item(path):
+            info = path.lstat()
+            contents = (os.readlink(path) if path.is_symlink() else
+                        hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, info.st_ctime_ns, contents)
+
+        return {str(path.relative_to(self.root)): item(path) for path in self.root.rglob("*")}
+
+    def check(self, kind, reason, *, path=None, fd=None, nix_store=None, no_queries=False):
+        import release_install_status as status
+
+        popen = subprocess.Popen
+
+        def query(command, *args, **kwargs):
+            executable = command[0]
+            self.assertEqual(Path(executable).parent, self.tools)
+            self.assertIn(Path(executable).name, {cmd[0] for _, cmd in ownership.PACKAGE_QUERIES}
+                          | {"pacman-conf", "nix-store"})
+            self.assertEqual(kwargs["env"], {"HOME": "/", "PATH": str(self.tools), "LC_ALL": "C"})
+            return popen(command, *args, **kwargs)
+
+        before = self.snapshot()
+        with patch.object(status, "PACKAGE_TOOL_PATH", str(self.tools)), \
+                patch.object(status, "NIX_TOOL_PATH", str(self.tools), create=True), \
+                patch.object(ownership, "NIX_STORE", nix_store or self.root / "absent nix store"), \
+                patch.object(status, "PACKAGE_DATABASES", self.databases), \
+                patch.object(status, "FLATPAK_INFO", self.root / ".flatpak-info"), \
+                patch.object(socket, "socket", side_effect=AssertionError("status attempted network I/O")) as network, \
+                patch.object(subprocess, "Popen", side_effect=query) as run:
+            if fd is None:
+                with (path or self.exe).open("rb") as exe:
+                    result = status.inspect(exe.fileno(), arch=self.ARCH)
+            else:
+                result = status.inspect(fd, arch=self.ARCH)
+        network.assert_not_called()
+        if no_queries or (self.root / ".flatpak-info").exists():
+            run.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((result["kind"], result["reason"]), (kind, reason), result)
+        self.assertEqual(result["capabilities"], {"update": False, "recover": False})
+        return result
+
+    def database(self, manager):
+        name = {"dpkg": "status", "rpm": "rpmdb.sqlite", "pacman": "local/ALPM_DB_VERSION"}[manager]
+        return self.active_db[manager] / name
+
+    def stub(self, manager, owned, *, error=False):
+        _, command = next(pair for pair in ownership.PACKAGE_QUERIES if pair[0] == manager)
+        db = shlex.quote(str(self.active_db[manager]))
+        not_owned = {"dpkg": 'dpkg-query: no path found matching pattern $3',
+                     "rpm": 'file $3 is not owned by any package', "pacman": 'error: No package owns $3'}[manager]
+        line = 'printf "rex-ox: %s\\n" "$3"' if manager == "dpkg" else 'printf "rex-ox\\n"'
+        option = "--admindir" if manager == "dpkg" else "--dbpath"
+        body = (f'[ "$1" = {option} ] && [ "$2" = {db} ]\nshift 2\n'
+                f'[ "$1" = "{command[1]}" ] && [ "$2" = -- ]\n'
+                f'if [ "$3" = {shlex.quote(str(owned))} ]; then {line}; exit 0; fi\n'
+                f'echo "{not_owned}" >&2\nexit 1\n')
+        if manager == "rpm":
+            body = f'if [ "$1" = --eval ]; then printf "%s\\nsqlite\\n" {db}; exit 0; fi\n' + body
+        if manager == "pacman":
+            self.write(self.tools / "pacman-conf", f'#!/bin/sh\n[ "$1" = DBPath ] && printf "%s/\\n" {db}\n'.encode(), 0o755)
+        self.write(self.database(manager), b"synthetic database\n")
+        path = self.tools / command[0]
+        self.write(path, ("#!/bin/sh\nset -eu\n" + ("echo 'database unavailable' >&2\nexit 1\n" if error else body)).encode(), 0o755)
+        return path
+
+    def test_direct_build_and_legacy_copies_have_no_authority(self):
+        self.write(self.exe, b"direct build", 0o755)
+        self.check("unmanaged", "missing_receipt")
+        # The checksum installer has no receipt. The detached-key installer has a
+        # v1 receipt, but that local data does not prove a verified signature.
+        self.populate("tarball")
+        self.check("unmanaged", "missing_receipt")
+        self.receipt("tarball")
+        status = self.check("tarball_v1", "unverified_provenance")
+        self.assertEqual(status["running_version"], self.VERSION)
+
+    def test_source_uses_the_running_image_and_receipts_not_cargo_xdg_or_path(self):
+        self.populate("source")
+        self.receipt("source")
+        status = self.check("source", "source_rebuild")
+        self.assertEqual(status["running_version"], self.VERSION)
+        self.assertEqual(status["identity"]["bin"], str(self.bin))
+        self.assertEqual(status["identity"]["data"], str(self.data))
+        self.assertTrue(status["path_shadowed"])
+
+    def test_packages_report_owner_of_the_running_file(self):
+        self.populate("source")
+        self.receipt("source")
+        package_exe = self.root / "package copy" / "bin/rex-gui"
+        self.write(package_exe, b"package executable", 0o755)
+        for manager, _ in ownership.PACKAGE_QUERIES:
+            with self.subTest(manager=manager):
+                stub = self.stub(manager, package_exe)
+                self.check(manager, "package_manager", path=package_exe)
+                stub.unlink()
+                self.database(manager).unlink()
+
+    def test_package_owned_data_and_unavailable_database_block_receipt(self):
+        self.populate("tarball")
+        self.receipt("tarball")
+        icon = self.data / ownership.ICONS[0]
+        stub = self.stub("dpkg", icon)
+        self.check("unknown", "mixed_ownership")
+        self.database("dpkg").unlink()
+        self.check("unknown", "package_database_unavailable", no_queries=True)
+        stub = self.stub("dpkg", icon, error=True)
+        self.check("unknown", "package_database_unavailable")
+        stub.unlink()
+        self.check("unknown", "package_database_unavailable")
+
+    def test_configured_database_missing_with_default_present(self):
+        self.populate("tarball")
+        self.receipt("tarball")
+        for manager in ("rpm", "pacman"):
+            with self.subTest(manager=manager):
+                stub = self.stub(manager, self.exe)
+                fallback = self.databases[manager][0] / self.database(manager).relative_to(self.active_db[manager])
+                self.write(fallback, b"inactive database\n")
+                self.check(manager, "package_manager")
+                self.database(manager).unlink()
+                self.check("unknown", "package_database_unavailable")
+                stub.unlink()
+                if manager == "pacman":
+                    (self.tools / "pacman-conf").unlink()
+                fallback.unlink()
+
+    def test_flatpak_never_inspects_host_paths_or_queries_package_tools(self):
+        self.write(self.root / ".flatpak-info", b"[Application]\nname=io.github.zzwong.RexOx\n")
+        self.stub("dpkg", self.exe, error=True)
+        self.check("flatpak", "package_manager", fd=-1)
+        self.write(self.root / ".flatpak-info", b"[Application]\nname=example.invalid.Other\n")
+        self.check("unknown", "sandbox_identity_unknown", fd=-1)
+
+    def test_fd_command_documents_native_scope_and_busy_limit(self):
+        docs = (SCRIPTS.parent / "docs/building.md").read_text()
+        section = docs.split("### Check the copy you opened", 1)[1].split("\n### ", 1)[0]
+        text = " ".join(section.split())
+        self.assertIn("native `rex-gui` process in your namespace", text)
+        self.assertIn("Do not use this command to inspect a Flatpak process from the host", text)
+        self.assertIn("run the helper inside the launching sandbox", text)
+        self.assertIn("does not detect a source rebuild that holds only the HOME lock", text)
+        self.populate("source")
+        self.receipt("source")
+        with ownership.install_lock():
+            self.assertEqual(self.check("source", "source_rebuild")["pending"], "none")
+
+    def test_nix_profile_execs_the_registered_wrapped_image(self):
+        store = self.root / "nix store"
+        output = store / ("a" * 32 + "-rex-ox-1.2.3")
+        wrapped = output / "bin/.rex-gui-wrapped"
+        self.compile_client(wrapped)
+        wrapper = wrapped.with_name("rex-gui")
+        self.write(wrapper, f'#!/bin/sh\nexec {shlex.quote(str(wrapped))} "$@"\n'.encode(), 0o555)
+        self.bin.mkdir()
+        self.exe.symlink_to(wrapper)
+        other = self.root / "bin/.rex-gui-wrapped"
+        self.write(other, wrapped.read_bytes(), 0o755)
+        self.check("unknown", "running_image_unavailable", path=other, nix_store=store, no_queries=True)
+        with self.running(self.exe) as fd:
+            self.assertEqual(Path(os.readlink(f"/proc/self/fd/{fd}")), wrapped)
+            self.check("unknown", "nix_registration_unavailable", fd=fd, nix_store=store, no_queries=True)
+            tool = self.tools / "nix-store"
+            self.write(tool, b"#!/bin/sh\nexit 1\n", 0o755)
+            self.check("unknown", "nix_registration_unavailable", fd=fd, nix_store=store)
+            args = shlex.quote(f"--store daemon --check-validity -- {output}")
+            self.write(tool, f'#!/bin/sh\n[ "$*" = {args} ]\n'.encode(), 0o755)
+            self.check("nix", "package_manager", fd=fd, nix_store=store)
+        unrelated = store / "not-a-Nix-output/bin/rex-gui"
+        self.write(unrelated, b"untracked executable", 0o755)
+        self.check("unmanaged", "missing_receipt", path=unrelated, nix_store=store)
+
+    def test_deleted_running_image_is_not_the_replacement(self):
+        self.populate("source")
+        with self.exe.open("rb") as running:
+            self.exe.unlink()
+            self.write(self.exe, b"replacement", 0o755)
+            self.check("unknown", "running_image_unavailable", fd=running.fileno())
+
+    def compile_client(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "PATH": "/usr/bin:/bin", "TMPDIR": str(self.root)}
+        subprocess.run(["/usr/bin/cc", "-x", "c", "-", "-o", path], env=env, text=True, check=True,
+                       input='#include <stdio.h>\nint main(void) { puts("ready"); fflush(stdout); getchar(); return 0; }\n')
+
+    @contextmanager
+    def running(self, path):
+        with subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=os.environ) as client:
+            try:
+                self.assertEqual(client.stdout.readline(), b"ready\n")
+                with Path(f"/proc/{client.pid}/exe").open("rb") as exe:
+                    yield exe.fileno()
+            finally:
+                client.stdin.close()
+                client.wait(timeout=5)
+
+    def test_running_descriptor_survives_exec_and_private_pipe(self):
+        import release_install_status as status
+
+        self.populate("source")
+        self.exe.unlink()
+        self.compile_client(self.exe)
+        self.receipt("source")
+        before = self.snapshot()
+        # Give the subprocess trusted test-only constants without adding a runtime override.
+        with self.running(self.exe) as fd:
+            driver = ('import socket, subprocess, sys\nfrom pathlib import Path\n'
+                      'from unittest.mock import patch\n'
+                      'sys.path.insert(0, sys.argv.pop(1))\nimport release_install_status as status\n'
+                      'status.PACKAGE_TOOL_PATH = sys.argv.pop(1)\nstatus.PACKAGE_DATABASES = {}\n'
+                      'status.FLATPAK_INFO = Path(sys.argv.pop(1))\n'
+                      'with patch.object(socket, "socket", side_effect=AssertionError("network I/O")), '
+                      'patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")):\n'
+                      '    status.main()\n')
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, SCRIPTS, self.tools,
+                                     self.root / ".flatpak-info", "--exe-fd", str(fd)],
+                                    pass_fds=(fd,), stdin=subprocess.DEVNULL, env=os.environ,
+                                    capture_output=True, text=True, check=True, timeout=5)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["kind"], "source")
+            self.assertEqual(report["identity"]["running"], status.file_id(os.fstat(fd)))
+            self.assertTrue(report["path_shadowed"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_mismatched_and_forged_receipts_fail(self):
+        self.populate("tarball")
+        self.receipt("tarball")
+        marker, duplicate = ownership.receipt_paths(self.bin, self.data)
+        forged = {**json.loads(marker.read_bytes()), "data": str(self.home / "wrong data")}
+        self.write(marker, ownership.receipt_bytes(forged), 0o600)
+        self.check("unknown", "invalid_install")
+        self.receipt("tarball")
+        self.write(duplicate, duplicate.read_bytes().replace(b"1.2.3", b"2.0.0"), 0o600)
+        self.check("unknown", "invalid_install")
+
+    def test_changed_data_and_symlink_escape_fail(self):
+        self.populate("tarball")
+        self.receipt("tarball")
+        for name in (*ownership.LEGAL, ownership.DESKTOP, ownership.ICONS[0]):
+            with self.subTest(name=name):
+                self.write(self.data / name, b"changed data")
+                self.check("unknown", "invalid_install")
+                self.write(self.data / name, f"data/{name}".encode())
+        icon = self.data / ownership.ICONS[0]
+        outside = self.home / "outside icon"
+        self.write(outside, icon.read_bytes())
+        icon.unlink()
+        icon.symlink_to(outside)
+        self.check("unknown", "invalid_install")
+        icon.unlink()
+        self.write(icon, outside.read_bytes())
+        self.data.chmod(0o777)
+        self.check("unknown", "invalid_install")
+
+    def test_generation_public_link_must_select_the_expected_file(self):
+        self.generation()
+        entry = self.bin / "rex-tui"
+        target = self.home / "copied TUI"
+        self.write(target, entry.read_bytes(), 0o755)
+        entry.unlink()
+        entry.symlink_to(target)
+        self.check("unknown", "invalid_install")
+
+    def test_generation_marker_copies_must_match_exactly(self):
+        self.generation()
+        marker = self.data / ownership.RECEIPT
+        self.write(marker, marker.read_bytes().replace(b'"schema": 2', b'"schema": 2.0'), 0o600)
+        self.check("unknown", "invalid_install")
+
+    def test_generation_embedded_markers_must_match_exactly(self):
+        install, first, second, _ = self.generation()
+        with install.open():
+            install.journal(second, base=first)
+        journal = install.store / "transaction.json"
+        view = install.store / "current/receipt.json"
+        for record in (journal, view):
+            with self.subTest(record=record.name):
+                original = record.read_bytes()
+                try:
+                    record.chmod(0o600)
+                    self.write(record, original.replace(b'"schema": 2', b'"schema": 2.0'), 0o400)
+                    report = self.check("unknown", "invalid_install")
+                    self.assertIsNone(report["identity"])
+                finally:
+                    record.chmod(0o600)
+                    self.write(record, original, 0o400)
+
+    def test_receipt_executable_headers_follow_fixture_architecture(self):
+        for arch in payload.ELF_MACHINE:
+            with self.subTest(arch=arch), patch.object(self, "ARCH", arch):
+                self.populate("source")
+                self.receipt("source")
+                self.check("source", "source_rebuild")
+
+    def test_wrong_architecture_is_not_a_valid_generation(self):
+        _, _, _, (root, _) = self.generation()
+        tui = root / "bin/rex-tui"
+        contents = bytearray(tui.read_bytes())
+        other = next(machine for arch, machine in payload.ELF_MACHINE.items() if arch != self.ARCH)
+        struct.pack_into("<H", contents, 18, other)
+        tui.unlink()
+        self.write(tui, contents, 0o500)
+        state = root / ".files.json"
+        record = json.loads(state.read_bytes())
+        record["files"]["bin/rex-tui"] = hashlib.sha256(contents).hexdigest()
+        state.unlink()
+        self.write(state, ownership.receipt_bytes(record), 0o400)
+        self.check("unknown", "invalid_install")
+
+    def test_current_stale_busy_and_interrupted_generations(self):
+        install, first, second, objects = self.generation()
+        result = self.check("generation", "unenrolled_generation")
+        self.assertEqual(result["running_version"], self.VERSION)
+        self.assertEqual(result["selected_version"], self.VERSION)
+        with install.open():
+            self.assertEqual(self.check("generation", "install_busy")["pending"], "busy")
+            install.journal(second, base=first)
+        result = self.check("generation", "interrupted_install")
+        self.assertEqual(result["pending"], "interrupted")
+        with install.open():
+            install.switch(second)
+            (install.store / "transaction.json").unlink()
+        new = self.check("generation", "unconfirmed_generation")
+        self.assertEqual(new["pending"], "unconfirmed")
+        self.assertNotEqual(new["identity"], result["identity"])
+        self.assertNotEqual(new["identity"]["selector"], result["identity"]["selector"])
+        old = self.check("generation", "stale_running_generation", path=objects[0] / "bin/rex-gui")
+        self.assertEqual((old["running_version"], old["selected_version"]), (self.VERSION, "1.2.4"))
 
 
 if __name__ == "__main__":
