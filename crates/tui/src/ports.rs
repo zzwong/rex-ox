@@ -35,16 +35,19 @@ impl Listener {
 pub struct Inventory {
     pub listeners: Vec<Listener>,
     pub message: Option<&'static str>,
+    pub complete: bool,
 }
 
 impl Inventory {
+    pub fn failed() -> Self {
+        Self { listeners: vec![], message: Some("Could not read listeners."), complete: false }
+    }
+
     pub fn parse(reply: &Value) -> Self {
         if reply["status"] == "unsupported" {
-            return Self { listeners: vec![], message: Some("This server cannot list listeners.") };
+            return Self { listeners: vec![], message: Some("This server cannot list listeners."), complete: false };
         }
-        let Some(ports) = reply["ports"].as_array() else {
-            return Self { listeners: vec![], message: Some("Could not read listeners.") };
-        };
+        let Some(ports) = reply["ports"].as_array() else { return Self::failed() };
         let processes = reply["processes"].as_array();
         let mut partial = reply["status"] != "ok"
             || processes.is_none()
@@ -100,7 +103,7 @@ impl Inventory {
         } else {
             None
         };
-        Self { listeners, message }
+        Self { listeners, message, complete: !partial }
     }
 }
 

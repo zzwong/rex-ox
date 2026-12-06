@@ -2,7 +2,10 @@
 
 use std::future::pending;
 
-use rex_core::tunnel::{self, Forward, PreparedForward};
+use rex_core::{
+    ports,
+    tunnel::{self, Forward, PreparedForward},
+};
 use tokio::task::{AbortHandle, JoinHandle};
 use url::{Position, Url};
 
@@ -11,7 +14,6 @@ use crate::ports::{Inventory, Listener};
 use super::*;
 
 const CHANGED: &str = "Pane or connection changed; reopen listeners.";
-const PORTS: &str = "com.superlogical.terminal.ports";
 
 fn dismiss_key(key: KeyEvent) -> bool {
     matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
@@ -24,6 +26,7 @@ pub(super) struct Picker {
     session: String,
     block: Option<String>,
     inventory: Option<Inventory>,
+    scan: Option<AbortHandle>,
     selected: usize,
     forwards: bool,
     rows: u64,
@@ -73,7 +76,7 @@ impl Forwarding {
 }
 
 async fn read_listeners(ctl: &Control, connection: u64, session: &str, block: &str) -> Result<Value> {
-    ctl.call_on_connection(connection, PORTS, json!({"session_id": session, "block_id": block, "args": {}})).await
+    Ok(ports::read(ctl, connection, session, block).await?.0)
 }
 
 async fn prepare(ctl: &Control, connection: u64, session: &str, block: &str, row: Listener) -> Prepared {
@@ -83,8 +86,14 @@ async fn prepare(ctl: &Control, connection: u64, session: &str, block: &str, row
     let fresh = read_listeners(ctl, connection, session, block)
         .await
         .map_err(|_| "Could not check the selected listener.".to_owned())?;
-    if !Inventory::parse(&fresh).listeners.iter().any(|other| row.same_listener(other)) {
-        return Err("Listener changed. Reopen listeners to refresh.".into());
+    let fresh = Inventory::parse(&fresh);
+    if !fresh.listeners.iter().any(|other| row.same_listener(other)) {
+        return Err(if fresh.complete {
+            "Listener changed. Reopen listeners to refresh."
+        } else {
+            "Listener list may be incomplete. Reopen listeners to refresh."
+        }
+        .into());
     }
     let view = session::confirmed_pane_view(ctl, connection, session, block)
         .await
@@ -115,6 +124,7 @@ impl App {
             session: session.clone(),
             block: block.clone(),
             inventory: None,
+            scan: None,
             selected: 0,
             forwards,
             rows: 0,
@@ -122,10 +132,13 @@ impl App {
         }));
         if let Some(block) = block {
             let (ctl, tx) = (self.attachment.control().clone(), self.msg_tx.clone());
-            self.tasks.spawn(async move {
+            let task = self.tasks.spawn(async move {
                 let result = read_listeners(&ctl, connection, &session, &block).await;
                 let _ = tx.send(AppMsg::Ports(Reply::Inventory { picker: id, result }));
             });
+            if let Some(Overlay::Ports(picker)) = &mut self.overlay {
+                picker.scan = Some(task);
+            }
         }
     }
 
@@ -200,9 +213,10 @@ impl App {
         match reply {
             Reply::Inventory { picker, result } => {
                 self.update_ports(picker, |_, view| {
+                    view.scan = None;
                     view.inventory = Some(match result {
                         Ok(value) => Inventory::parse(&value),
-                        Err(_) => Inventory { listeners: vec![], message: Some("Could not read listeners.") },
+                        Err(_) => Inventory::failed(),
                     });
                     if !view.forwards {
                         view.rows_changed();
@@ -399,6 +413,14 @@ impl App {
         }
         self.clean_retired_forwards();
         while self.forwarding.cleaning.join_next().await.is_some() {}
+    }
+}
+
+impl Drop for Picker {
+    fn drop(&mut self) {
+        if let Some(task) = self.scan.take() {
+            task.abort();
+        }
     }
 }
 

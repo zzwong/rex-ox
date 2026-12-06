@@ -70,7 +70,7 @@ impl Palette {
                 HostSave::Failed(error) => error.clone().into(),
             }),
             Mode::Keybinding { .. } => self.key_error.clone(),
-            Mode::Forward => self.forward.as_ref()?.list.message().map(Into::into),
+            Mode::Forward => self.forward.as_ref()?.message().map(Into::into),
             Mode::Prompt(_) => self.prompt.as_ref().and_then(Asking::icon_notice),
             Mode::Anything if self.selected == usize::MAX && !self.shown.is_empty() => {
                 Some("Results changed. Choose a result to continue.".into())

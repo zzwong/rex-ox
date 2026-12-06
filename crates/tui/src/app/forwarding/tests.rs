@@ -1,6 +1,8 @@
 use super::*;
 use crate::app::{test_peer::Peer, tests::no_request};
 
+const PORTS: &str = "com.superlogical.terminal.ports";
+
 fn view() -> Value {
     json!({"session_id":"s", "active_window_id":"w", "windows":[{
         "window_id":"w", "focused_block_id":"b", "layers":[{"blocks":[{"block_id":"b","flavor":"fixture"}]}]
@@ -64,6 +66,7 @@ fn listener_rows_distinguish_ipv6_addresses_from_their_ports() {
         session: "s".into(),
         block: Some("b".into()),
         inventory: Some(Inventory::parse(&inventory(1))),
+        scan: None,
         selected: 0,
         forwards: false,
         rows: 0,
@@ -103,6 +106,112 @@ async fn listener_replies_cannot_replace_a_newer_or_cancelled_picker() {
     key(&mut app, KeyCode::Esc);
     app.on_ports(Reply::Inventory { picker: id, result: Ok(inventory(1)) });
     assert!(app.overlay.is_none());
+}
+
+async fn begin_truncated(app: &mut App, peer: &mut Peer) -> Value {
+    paint(app);
+    app.open_ports(CommandContext { connection: Some(1), layout_epoch: None });
+    reply_truncated(peer).await
+}
+
+async fn reply_truncated(peer: &mut Peer) -> Value {
+    let full = inventory(1);
+    let mut prefix = full.clone();
+    prefix["ports"].as_array_mut().unwrap().truncate(1);
+    prefix["truncated"] = json!(true);
+    prefix["id"] = json!(41);
+    reply(peer, PORTS, prefix).await;
+    let describe = page_request(peer, "session.describe_block").await;
+    assert_eq!(describe["payload"], json!({"session_id":"s","block_id":"b"}));
+    peer.answer(&describe, json!({"api":{"methods":{"blob_read":{}}}})).await;
+    full
+}
+
+async fn page_request(peer: &mut Peer, method: &str) -> Value {
+    let request = tokio::time::timeout(std::time::Duration::from_secs(2), peer.next())
+        .await
+        .unwrap_or_else(|_| panic!("expected {method} after a truncated scan"));
+    assert_eq!(request["method"], method);
+    request
+}
+
+async fn blob_request(peer: &mut Peer, offset: usize) -> Value {
+    let request = page_request(peer, "com.superlogical.terminal.blob_read").await;
+    let payload = &request["payload"];
+    assert_eq!(payload["session_id"], "s");
+    assert_eq!(payload["block_id"], "b");
+    assert_eq!(payload["args"]["id"], 41);
+    assert_eq!(payload["args"]["offset"], offset);
+    request
+}
+
+#[tokio::test]
+async fn truncated_inventory_reads_all_pages_and_rechecks_a_listener_beyond_the_prefix() {
+    let (mut app, mut inbox, mut peer) = fixture().await;
+    let full = begin_truncated(&mut app, &mut peer).await;
+    let mut full = full.to_string();
+    full.push_str(" \n");
+    let first = blob_request(&mut peer, 0).await;
+    let split = full.find("127.0.0.1").unwrap();
+    peer.answer(&first, json!({"id":41,"data":&full[..split],"total":full.len(),"eof":false})).await;
+    assert!(picker(&app).inventory.is_none());
+    let last = blob_request(&mut peer, split).await;
+    peer.answer(&last, json!({"id":41,"data":&full[split..],"total":full.len(),"eof":true})).await;
+    app.on_msg(inbox.messages.recv().await.unwrap());
+    let list = picker(&app).inventory.as_ref().unwrap();
+    assert_eq!(list.listeners.len(), 2);
+    assert_eq!(list.message, None);
+    no_request(&mut peer).await;
+
+    paint(&mut app);
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    reply(&mut peer, "block_creator.list", json!({"creators":[{"flavors":[{"flavor":tunnel::DIAL}]}]})).await;
+    let full = reply_truncated(&mut peer).await.to_string();
+    let blob = blob_request(&mut peer, 0).await;
+    peer.answer(&blob, json!({"id":41,"data":full,"total":full.len(),"eof":true})).await;
+    reply(&mut peer, "session.view", view()).await;
+    let AppMsg::Ports(Reply::Prepared { result: Ok((_, row, _)), .. }) = inbox.messages.recv().await.unwrap() else {
+        panic!("the selected listener should survive its recheck")
+    };
+    assert_eq!(row.address, "127.0.0.1");
+    key(&mut app, KeyCode::Esc);
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn dismissed_picker_stops_paging_and_a_failed_page_keeps_the_new_prefix() {
+    let (mut app, mut inbox, mut peer) = fixture().await;
+    let full = begin_truncated(&mut app, &mut peer).await.to_string();
+    let old = blob_request(&mut peer, 0).await;
+    paint(&mut app);
+    key(&mut app, KeyCode::Esc);
+    let full_again = begin_truncated(&mut app, &mut peer).await.to_string();
+    let first = blob_request(&mut peer, 0).await;
+    peer.answer(&first, json!({"id":41,"data":&full_again[..1],"total":full_again.len(),"eof":false})).await;
+    let last = blob_request(&mut peer, 1).await;
+    peer.send(json!({"type":"response","id":last["id"],"error":{"code":"not_found","message":"expired"}})).await;
+    app.on_msg(inbox.messages.recv().await.unwrap());
+    peer.answer(&old, json!({"id":41,"data":&full[..1],"total":full.len(),"eof":false})).await;
+    let list = picker(&app).inventory.as_ref().unwrap();
+    assert_eq!(list.listeners.len(), 1);
+    assert!(list.message.unwrap().contains("incomplete"));
+    no_request(&mut peer).await;
+}
+
+#[tokio::test]
+async fn failed_recheck_of_a_listener_beyond_the_prefix_does_not_imply_it_changed() {
+    let (mut app, mut inbox, mut peer) = fixture().await;
+    open(&mut app, &mut inbox, &mut peer).await;
+    key(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Enter);
+    reply(&mut peer, "block_creator.list", json!({"creators":[{"flavors":[{"flavor":tunnel::DIAL}]}]})).await;
+    reply_truncated(&mut peer).await;
+    let blob = blob_request(&mut peer, 0).await;
+    peer.send(json!({"type":"response","id":blob["id"],"error":{"code":"not_found","message":"expired"}})).await;
+    app.on_msg(inbox.messages.recv().await.unwrap());
+    assert_eq!(picker(&app).message.as_deref(), Some("Listener list may be incomplete. Reopen listeners to refresh."));
+    no_request(&mut peer).await;
 }
 
 #[tokio::test]

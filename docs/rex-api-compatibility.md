@@ -844,9 +844,9 @@ reply schema (`id`, `truncated`, optional `pid`, scoped IPv6 addresses, and
 process metadata).
 
 `status: "ok"` with empty `ports` and `processes` arrays and `truncated`
-false (or omitted) is a complete empty scan. Both clients treat an `ok`
-reply with `truncated: true` (even with empty arrays) as incomplete, distinct
-from an empty scan and from a partial or unsupported scan.
+false (or omitted) is a complete empty scan. A reply with `truncated: true`
+is incomplete until the client reads the stored list. A `partial` scan may
+still omit listeners even after the client reads the whole stored list.
 
 Each pin was checked with two attached panes: one with two IPv4 addresses
 and an IPv6-only wildcard sharing a port, and one with a different port.
@@ -863,25 +863,55 @@ one stop snapshot per pane without an intervening read.
 
 `ports_changed` is a `session_event` → `block_event` from
 `com.superlogical.terminal`, with the session and block IDs in the envelopes.
-It carries a complete replacement in the same shape as the read, not a
-patch or a reason to issue another read. The app only applies matching
-snapshots to the open picker. There is no revision gate within r20–r25.
-The server scans in the background, so an idle pane's changes may not be
-reported right away. **Refresh Suggestions** reads again even on a server
-that doesn't send the event. It doesn't create a tunnel.
+It carries a replacement scan in the same shape as the read. The desktop
+app only applies matching scans to the open picker. The server scans in the
+background, so an idle pane's changes may not be reported right away.
+**Refresh Suggestions** reads again even on a server that doesn't send the
+event. It doesn't create a tunnel.
 
 The picker lists TCP destinations by bind address and port. IPv4 and IPv6
 wildcards dial `127.0.0.1` and `::1`, respectively. An IPv6 literal is
-bracketed in the row, not in the tunnel's `host` argument. Partial and
-truncated snapshots display the entries they have; unsupported or failed
-reads leave manual entry and Stop available. The app does not follow a
-truncated snapshot's `id` with `blob_read`. Those fallback shapes were
-checked with a fake peer, not induced on the pinned servers.
+bracketed in the row, not in the tunnel's `host` argument.
 
-The desktop lab checked preview.25 r24 and snapshot.2683 r25 on X11 and
-snapshot.2683 r20 on Wayland. The open picker updated when a listener was
-removed and restored. The chosen forwards returned distinct service markers,
-listened only on local loopback, and closed on Stop.
+When a scan is truncated and names a stored result, both clients check
+`session.describe_block` for `blob_read` on that pane. They read the same
+`id` from byte offset zero until `eof` and decode the result as a port scan.
+The desktop app does this for truncated `ports_changed` events as well. It
+uses the original scan's sequence to decide whether to start or continue
+recovery. It stops reading an older scan when a newer snapshot takes its
+place. The terminal client also recovers the full scan when it rechecks a
+listener the user selects.
+
+If the server doesn't advertise `blob_read`, or a read fails, the clients
+keep the entries from the truncated reply and warn that the list is
+incomplete. Recovery stops after 15 seconds or for a stored reply larger
+than 16 MiB. In rex-gui, the picker keeps prior suggestions visible during
+recovery, or shows the current preview if there are no prior suggestions.
+These rows cannot start a forward until recovery finishes. Manual entry
+and **Stop Forwarding** remain available. The fake peers check unavailable
+discovery, an expired result, and a late result that cannot replace a newer
+scan or picker.
+
+The large-scan lab used a synthetic pane with more than 10,000 loopback
+listeners. `terminal.ports` returned 455 rows with `truncated` and `id`.
+Both pickers showed a listener beyond that prefix. Neither created a
+forward during the check. A direct API probe on each build read 28 pages
+and matched the decoded count to the number of listeners in the pane.
+
+| Server | Selected API | Desktop backend | Terminal client |
+| --- | --- | --- | --- |
+| preview.25 | r24 | X11 | PTY |
+| snapshot.2683 | r20 | GNOME Wayland | PTY |
+| snapshot.2683 | r25 | X11 | PTY |
+| snapshot.2742 | r26, r27 | X11 | PTY |
+| snapshot.2819 | r30 | X11 | PTY |
+| 1.0.1 | r28, r29, r30 | X11 | PTY |
+
+The small-scan desktop lab checked preview.25 r24 and snapshot.2683 r25 on
+X11 and snapshot.2683 r20 on Wayland. The open picker updated when a
+listener was removed and restored. The chosen forwards returned distinct
+service markers, listened only on local loopback, and closed on
+**Stop Forwarding**.
 
 ## Tunnel compatibility at r28 and r29
 

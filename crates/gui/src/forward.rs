@@ -3,7 +3,7 @@
 //! the ports the target pane's programs listen on, takes any other port
 //! typed, and offers to stop the forwards running.
 
-use rex_core::tunnel;
+use rex_core::{ports, tunnel};
 use serde_json::Value;
 
 use crate::{
@@ -17,7 +17,7 @@ mod picker;
 #[cfg(test)]
 mod picker_tests;
 
-pub(crate) use picker::{Listener, Picker, PortList, Stamp, Target};
+pub(crate) use picker::{Listener, Picker, PortList, Scan, Stamp, Target};
 
 const MAX_FORWARDS: usize = 16;
 
@@ -97,7 +97,7 @@ impl Picker {
         let typed = parse_target(q);
         let mut typed_matches = false;
         let mut items = Vec::new();
-        for h in &self.list.hints {
+        for h in self.hints() {
             let listener = &h.listener;
             let host = listener.host();
             let port = listener.port;
@@ -119,7 +119,7 @@ impl Picker {
                 ..Item::new(&title, Action::ForwardHint(self.stamp, listener.clone()))
             });
         }
-        if let Some((host, port)) = typed.filter(|_| !typed_matches) {
+        if let Some((host, port)) = typed.filter(|_| !typed_matches || self.recovering()) {
             let title = if q.contains(':') {
                 format!("Forward {}", endpoint(&host, port))
             } else {
@@ -127,7 +127,11 @@ impl Picker {
             };
             items.insert(
                 0,
-                Item { glyph: Glyph::Icon(IconName::Plug), ..Item::new(&title, Action::Forward(host, port)) },
+                Item {
+                    detail: typed_matches.then(|| "Manual entry".into()),
+                    glyph: Glyph::Icon(IconName::Plug),
+                    ..Item::new(&title, Action::Forward(host, port))
+                },
             );
         }
         for r in self.running.iter().filter(|r| q.is_empty() || r.local.contains(q) || r.target.contains(q)) {
@@ -219,20 +223,43 @@ impl Workspace {
             return;
         }
         let Some(ctl) = self.installed_control().cloned() else { return };
-        let Some((request, target)) = self.forward_picker_mut().and_then(Picker::begin) else { return };
-        let tx = self.msg_tx.clone();
-        self.rt.spawn(async move {
-            let (list, seq) = target.read(&ctl).await;
-            let _ = tx.send(Msg::PortHints(request, list, seq));
+        let (tx, rt) = (self.msg_tx.clone(), self.rt.clone());
+        self.forward_picker_mut().unwrap().begin(|request, target| {
+            rt.spawn(async move {
+                let message = match target.scan(&ctl).await {
+                    Ok((preview, seq)) if ports::has_stored_scan(&preview) => Msg::PortPreview(request, seq, preview),
+                    Ok((reply, seq)) => Msg::PortHints(Scan::Read(request, Some(seq)), PortList::parse(&reply)),
+                    Err(list) => Msg::PortHints(Scan::Read(request, None), list),
+                };
+                let _ = tx.send(message);
+            })
         });
         cx.notify();
     }
 
-    pub(crate) fn receive_forward_hints(&mut self, request: Stamp, list: PortList, seq: Option<u64>) {
-        let Some(picker) = self.forward_picker() else { return };
-        if picker.stamp.input == request.input && picker.target.as_ref().is_some_and(|t| self.forward_target_current(t))
-        {
-            self.forward_picker_mut().unwrap().finish(request, list, seq);
+    fn forward_scan_current(&self, input: EntityId) -> bool {
+        self.forward_picker().is_some_and(|p| {
+            p.stamp.input == input && p.target.as_ref().is_some_and(|t| self.forward_target_current(t))
+        })
+    }
+
+    pub(crate) fn receive_forward_preview(&mut self, request: Stamp, seq: u64, preview: Value) {
+        if !self.forward_scan_current(request.input) {
+            return;
+        }
+        let Some(ctl) = self.installed_control().cloned() else { return };
+        let (tx, rt) = (self.msg_tx.clone(), self.rt.clone());
+        self.forward_picker_mut().unwrap().admit(request, seq, preview, |target, preview| {
+            rt.spawn(async move {
+                let list = target.recover(&ctl, &preview).await;
+                let _ = tx.send(Msg::PortHints(Scan::Read(request, Some(seq)), list));
+            })
+        });
+    }
+
+    pub(crate) fn receive_forward_hints(&mut self, scan: Scan, list: PortList) {
+        if self.forward_scan_current(scan.input()) {
+            self.forward_picker_mut().unwrap().finish(scan, list);
         }
     }
 
@@ -249,7 +276,16 @@ impl Workspace {
             && connection == target.connection.generation
             && self.forward_target_current(target)
         {
-            self.forward_picker_mut().unwrap().event(seq, &block["payload"]);
+            let preview = &block["payload"];
+            let Some(ctl) = self.installed_control().cloned() else { return };
+            let (tx, rt) = (self.msg_tx.clone(), self.rt.clone());
+            self.forward_picker_mut().unwrap().event(seq, preview, |input, target| {
+                let preview = preview.clone();
+                rt.spawn(async move {
+                    let list = target.recover(&ctl, &preview).await;
+                    let _ = tx.send(Msg::PortHints(Scan::Event(input, seq), list));
+                })
+            });
         }
     }
 

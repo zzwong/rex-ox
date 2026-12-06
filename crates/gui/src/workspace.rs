@@ -362,8 +362,9 @@ pub enum Msg {
         value: Option<Value>,
         ready: Option<oneshot::Sender<()>>,
     },
-    /// The ports the target pane's programs listen on, for Forward Port.
-    PortHints(crate::forward::Stamp, crate::forward::PortList, Option<u64>),
+    /// A truncated scan needs admission before the picker reads its stored list.
+    PortPreview(crate::forward::Stamp, u64, Value),
+    PortHints(crate::forward::Scan, crate::forward::PortList),
     /// The reconnected control socket can close dial blocks again.
     ForwardCleanupReady(u64),
     /// Actions a script's `client.action` asked this client to perform.
@@ -1905,7 +1906,8 @@ impl Workspace {
                     let _ = ready.send(());
                 }
             }
-            Msg::PortHints(request, list, seq) => self.receive_forward_hints(request, list, seq),
+            Msg::PortPreview(request, seq, preview) => self.receive_forward_preview(request, seq, preview),
+            Msg::PortHints(scan, list) => self.receive_forward_hints(scan, list),
             Msg::ForwardCleanupReady(connection) => self.close_retired_open_forwards(connection),
             Msg::ClientActions(list) => self.client_actions(list, cx),
             Msg::ServerVersion(v) => self.publish_server_version(v, cx),

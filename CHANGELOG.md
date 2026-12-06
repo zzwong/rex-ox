@@ -115,6 +115,8 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- **Forward Port** in rex-gui and the listener picker in rex-tui show the
+  full list when Rex provides a stored copy of a truncated scan.
 - Both clients now decline unsupported cross-server callbacks without
   waiting for Rex to time out. rex-tui also declines unrecognized actions.
   If an unrecognized action reaches rex-gui, it returns `not_supported`

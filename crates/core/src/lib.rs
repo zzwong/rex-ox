@@ -16,6 +16,7 @@ pub mod keys;
 pub mod open_request;
 pub mod pane;
 pub mod paste;
+pub mod ports;
 pub mod probe;
 pub mod program;
 pub mod program_resume;

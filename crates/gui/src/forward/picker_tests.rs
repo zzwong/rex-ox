@@ -84,22 +84,70 @@ impl Fixture {
             .map(|frame| serde_json::from_str(frame.unwrap().unwrap().into_text().unwrap().as_str()).unwrap())
     }
 
+    fn expect_method(&mut self, method: &str) -> Value {
+        loop {
+            let request = self.next(WAIT).unwrap_or_else(|| panic!("expected {method} after a truncated scan"));
+            if request["method"] != "session.list" {
+                assert_eq!(request["method"], method);
+                return request;
+            }
+            self.answer_session_list(&request);
+        }
+    }
+
+    fn blob(&mut self, id: u64, offset: usize) -> Value {
+        let request = self.expect_method("com.superlogical.terminal.blob_read");
+        let payload = &request["payload"];
+        assert_eq!(payload["session_id"], "fixture");
+        assert_eq!(payload["block_id"], "b1");
+        assert_eq!(payload["args"]["id"], id);
+        assert_eq!(payload["args"]["offset"], offset);
+        request
+    }
+
+    fn describe_blob(&mut self, seq: u64, available: bool) {
+        let request = self.expect_method("session.describe_block");
+        assert_eq!(request["payload"], json!({"session_id":"fixture","block_id":"b1"}));
+        let methods = if available { json!({"blob_read":{}}) } else { json!({"ports":{}}) };
+        self.send(json!({"type":"response","id":request["id"],"seq":seq,"payload":{"api":{"methods":methods}}}));
+    }
+
     fn answer_session_list(&mut self, request: &Value) {
         assert_eq!(request["method"], "session.list", "unexpected request: {request}");
         self.send(json!({"type":"response", "seq":0, "id": request["id"], "payload":{"sessions":[]}}));
     }
 
-    fn response(&mut self, ws: &mut Workspace, request: &Value, seq: u64, payload: Value) {
+    fn reply(&mut self, request: &Value, seq: u64, payload: Value) {
         self.send(json!({"type":"response", "seq":seq, "id":request["id"], "payload":payload}));
+    }
+
+    fn reply_with_preview(&mut self, ws: &mut Workspace, request: &Value, seq: u64, id: u64) {
+        self.reply(request, seq, truncated(id));
+        loop {
+            let msg = self.rt.block_on(async { timeout(WAIT, self.messages.recv()).await }).unwrap().unwrap();
+            if let Msg::PortPreview(request, original_seq, preview) = msg {
+                assert_eq!(original_seq, seq);
+                ws.receive_forward_preview(request, original_seq, preview);
+                return;
+            }
+        }
+    }
+
+    fn response(&mut self, ws: &mut Workspace, request: &Value, seq: u64, payload: Value) {
+        self.reply(request, seq, payload);
         self.deliver_reply(ws);
     }
 
     fn deliver_reply(&mut self, ws: &mut Workspace) {
+        let (scan, list) = self.queued_reply();
+        ws.receive_forward_hints(scan, list);
+    }
+
+    fn queued_reply(&mut self) -> (Scan, PortList) {
         loop {
             let msg = self.rt.block_on(async { timeout(WAIT, self.messages.recv()).await }).unwrap().unwrap();
-            if let Msg::PortHints(stamp, list, seq) = msg {
-                ws.receive_forward_hints(stamp, list, seq);
-                return;
+            if let Msg::PortHints(scan, list) = msg {
+                return (scan, list);
             }
         }
     }
@@ -145,6 +193,332 @@ fn destination(ws: &Workspace, action: &Action) -> Option<(String, u16)> {
     }
 }
 
+fn truncated(id: u64) -> Value {
+    let mut prefix = snapshot(&[("127.0.0.1", 5173)]);
+    prefix["id"] = json!(id);
+    prefix["truncated"] = json!(true);
+    prefix
+}
+
+fn stored() -> String {
+    let mut full = snapshot(&[("127.0.0.1", 5173), ("127.0.0.1", 9000)]);
+    full["processes"] = json!([{"pid":1,"name":"écoute"}]);
+    full["ports"][1]["pid"] = json!(1);
+    full.to_string()
+}
+
+#[::core::prelude::v1::test]
+fn truncated_read_keeps_its_scan_sequence_while_the_blob_is_read() {
+    with_test_workspace(
+        module_path!(),
+        "truncated_read_keeps_its_scan_sequence_while_the_blob_is_read",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    let full = stored();
+                    let split = full.find("écoute").unwrap() + "é".len();
+                    for newer_event in [false, true] {
+                        open(ws, "b1", window, cx);
+                        let scan = peer.request();
+                        peer.reply_with_preview(ws, &scan, 1, 41);
+                        peer.describe_blob(1, true);
+                        let a = peer.blob(41, 0);
+                        peer.reply(&a, 1, json!({"id":41,"total":full.len(),"eof":false,"data":&full[..split]}));
+                        let b = peer.blob(41, split);
+                        peer.reply(&b, 3, json!({"id":41,"total":full.len(),"eof":true,"data":&full[split..]}));
+                        let (scan, list) = peer.queued_reply();
+                        assert!(matches!(scan, Scan::Read(_, Some(1))));
+                        if newer_event {
+                            peer.event(ws, "b1", 2, snapshot(&[("127.0.0.2", 9001)]));
+                        }
+                        ws.receive_forward_hints(scan, list);
+                        ws.sync_forward_picker(cx);
+                        let picker = ws.forward_picker().unwrap();
+                        assert_eq!(picker.list.message(), None);
+                        let ports: Vec<_> = picker.list.hints.iter().map(|hint| hint.listener.port).collect();
+                        if newer_event {
+                            assert_eq!(ports, [9001], "a blob page's sequence cannot make an old scan current");
+                        } else {
+                            assert_eq!(ports, [5173, 9000]);
+                            assert_eq!(picker.list.hints[1].program.as_deref(), Some("écoute"));
+                        }
+                        ws.dismiss_palette(window, cx);
+                    }
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn truncated_event_uses_its_own_blob_and_unavailable_recovery_keeps_the_prefix() {
+    with_test_workspace(
+        module_path!(),
+        "truncated_event_uses_its_own_blob_and_unavailable_recovery_keeps_the_prefix",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    open(ws, "b1", window, cx);
+                    let scan = peer.request();
+                    peer.reply_with_preview(ws, &scan, 1, 41);
+                    peer.describe_blob(1, false);
+                    peer.deliver_reply(ws);
+                    let picker = ws.forward_picker().unwrap();
+                    assert_eq!(picker.list.hints.len(), 1);
+                    assert!(picker.list.message().unwrap().contains("only some"));
+                    peer.assert_read_only(ws);
+
+                    peer.event(ws, "b1", 2, truncated(42));
+                    peer.describe_blob(2, true);
+                    let blob = peer.blob(42, 0);
+                    let full = stored();
+                    peer.response(ws, &blob, 2, json!({"id":42,"total":full.len(),"eof":true,"data":full}));
+                    let picker = ws.forward_picker().unwrap();
+                    assert_eq!(picker.list.hints.len(), 2);
+                    assert_eq!(picker.list.message(), None);
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_provisional_event_preserves_selection_until_recovery_settles() {
+    with_test_workspace(
+        module_path!(),
+        "a_provisional_event_preserves_selection_until_recovery_settles",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    let sockets = [("127.0.0.1", 5173), ("127.0.0.1", 9000)];
+                    for new_tail in [Some(9000), Some(9001), None] {
+                        open(ws, "b1", window, cx);
+                        let first = peer.request();
+                        peer.response(ws, &first, 1, snapshot(&sockets));
+                        ws.sync_forward_picker(cx);
+                        ws.palette.as_mut().unwrap().move_selection(1);
+                        let old = chosen(ws).unwrap();
+                        assert_eq!(destination(ws, &old), Some(("127.0.0.1".into(), 9000)));
+                        ws.palette_accept(window, cx);
+                        peer.event(ws, "b1", 2, truncated(42));
+                        assert_eq!(destination(ws, &old), None, "painted rows are stale before refiltering");
+                        ws.run_pending(window, cx);
+                        assert!(ws.palette.is_some(), "Enter queued before recovery cannot start a forward");
+                        ws.sync_forward_picker(cx);
+                        let pending = chosen(ws).unwrap();
+                        assert!(matches!((&old, &pending), (Action::ForwardHint(_, a), Action::ForwardHint(_, b)) if a == b));
+                        assert_eq!(ws.forward_picker().unwrap().message(), Some("Reading listeners…"));
+                        assert_eq!(destination(ws, &pending), None);
+                        ws.palette_accept(window, cx);
+
+                        peer.describe_blob(2, true);
+                        let page = peer.blob(42, 0);
+                        if let Some(port) = new_tail {
+                            let full = snapshot(&[sockets[0], ("127.0.0.1", port)]).to_string();
+                            peer.response(ws, &page, 3, json!({"id":42,"total":full.len(),"eof":true,"data":full}));
+                        } else {
+                            peer.send(json!({"type":"response","id":page["id"],"error":{"code":"not_found","message":"expired"}}));
+                            peer.deliver_reply(ws);
+                            assert!(ws.forward_picker().unwrap().message().unwrap().contains("only some"));
+                        }
+                        ws.sync_forward_picker(cx);
+                        assert_eq!(destination(ws, &pending), None);
+                        ws.run_pending(window, cx);
+                        assert!(ws.palette.is_some(), "Enter queued during recovery cannot start a forward");
+                        if new_tail == Some(9000) {
+                            assert_eq!(destination(ws, &chosen(ws).unwrap()), Some(("127.0.0.1".into(), 9000)));
+                        } else {
+                            assert_eq!(chosen(ws), None, "the final list no longer contains the selected row");
+                            peer.event(ws, "b1", 4, snapshot(&sockets));
+                            ws.sync_forward_picker(cx);
+                            assert_eq!(chosen(ws), None, "a later snapshot cannot re-arm a lost selection");
+                        }
+                        ws.dismiss_palette(window, cx);
+                    }
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn exact_manual_entry_is_available_beside_an_inert_suggestion() {
+    with_test_workspace(
+        module_path!(),
+        "exact_manual_entry_is_available_beside_an_inert_suggestion",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    open(ws, "b1", window, cx);
+                    let scan = peer.request();
+                    peer.response(ws, &scan, 1, snapshot(&[("127.0.0.1", 9000)]));
+                    let type_query = |ws: &mut Workspace, text, window: &mut Window, cx: &mut Context<Workspace>| {
+                        let palette = ws.palette.as_mut().unwrap();
+                        palette.input.update(cx, |i, cx| i.set_value(text, window, cx));
+                        palette.refilter(cx);
+                    };
+                    type_query(ws, "9000", window, cx);
+                    let prior = chosen(ws).unwrap();
+                    assert_eq!(destination(ws, &prior), Some(("127.0.0.1".into(), 9000)));
+                    ws.palette_accept(window, cx);
+
+                    peer.event(ws, "b1", 2, truncated(42));
+                    peer.describe_blob(2, true);
+                    let _held = peer.blob(42, 0);
+                    ws.sync_forward_picker(cx);
+                    let manual = Action::Forward("127.0.0.1".into(), 9000);
+                    let rows = ws.forward_picker().unwrap().rows("9000");
+                    assert_eq!(rows[0].action, manual);
+                    assert_eq!(rows[0].title, "Forward Port 9000");
+                    let inert = chosen(ws).unwrap();
+                    assert!(
+                        matches!((&prior, &inert), (Action::ForwardHint(_, a), Action::ForwardHint(_, b)) if a == b)
+                    );
+                    assert_eq!(destination(ws, &inert), None);
+                    ws.run_pending(window, cx);
+                    assert!(ws.palette.is_some(), "the queued suggestion does not turn into manual entry");
+                    ws.palette_accept(window, cx);
+                    ws.run_pending(window, cx);
+                    assert!(ws.palette.is_some(), "Enter on the retained suggestion remains inert");
+                    ws.palette.as_mut().unwrap().move_selection(-1);
+                    assert_eq!(chosen(ws), Some(manual.clone()));
+                    type_query(ws, "9", window, cx);
+                    type_query(ws, "9000", window, cx);
+                    assert_eq!(chosen(ws), Some(manual));
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn consecutive_truncated_events_show_the_latest_prefix_without_a_previous_list() {
+    with_test_workspace(
+        module_path!(),
+        "consecutive_truncated_events_show_the_latest_prefix_without_a_previous_list",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    open(ws, "b1", window, cx);
+                    let _scan = peer.request();
+                    for (seq, id, port) in [(1, 41, 5173), (2, 42, 7000)] {
+                        let mut prefix = truncated(id);
+                        prefix["ports"][0]["port"] = json!(port);
+                        peer.event(ws, "b1", seq, prefix);
+                        peer.describe_blob(seq, true);
+                        let _held = peer.blob(id, 0);
+                        ws.sync_forward_picker(cx);
+                        let picker = ws.forward_picker().unwrap();
+                        assert_eq!(picker.message(), Some("Reading listeners…"));
+                        let rows = picker.rows("");
+                        assert_eq!(
+                            rows.first().map(|row| row.title.as_str()),
+                            Some(format!("Forward 127.0.0.1:{port}").as_str())
+                        );
+                        assert!(matches!(rows[0].action, Action::ForwardHint(..)));
+                        assert_eq!(destination(ws, &rows[0].action), None);
+                    }
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn a_newer_event_stops_an_explicit_scan_after_its_held_page() {
+    with_test_workspace(module_path!(), "a_newer_event_stops_an_explicit_scan_after_its_held_page", |template, app| {
+        let (workspace, mut peer) = Fixture::open(&template, app);
+        workspace
+            .update(app, |ws, window, cx| {
+                open(ws, "b1", window, cx);
+                let scan = peer.request();
+                peer.reply_with_preview(ws, &scan, 1, 41);
+                peer.describe_blob(1, true);
+                let held = peer.blob(41, 0);
+                peer.event(ws, "b1", 2, snapshot(&[("127.0.0.1", 7000)]));
+                assert_eq!(ws.forward_picker().unwrap().list.hints[0].listener.port, 7000);
+                peer.reply(&held, 3, json!({"id":41,"total":stored().len(),"eof":false,"data":"{"}));
+                peer.assert_read_only(ws);
+
+                ws.dismiss_palette(window, cx);
+                open(ws, "b1", window, cx);
+                let scan = peer.request();
+                peer.event(ws, "b1", 1, snapshot(&[("127.0.0.1", 6000)]));
+                peer.reply_with_preview(ws, &scan, 3, 42);
+                peer.describe_blob(4, true);
+                let page = peer.blob(42, 0);
+                peer.event(ws, "b1", 2, snapshot(&[("127.0.0.1", 7000)]));
+                let full = stored();
+                peer.response(ws, &page, 5, json!({"id":42,"total":full.len(),"eof":true,"data":full}));
+                let ports: Vec<_> = ws.forward_picker().unwrap().hints().iter().map(|h| h.listener.port).collect();
+                assert_eq!(ports, [5173, 9000], "an earlier event cannot cancel a scan that beats its sequence");
+                peer.assert_read_only(ws);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn below_floor_repair_does_not_request_a_blob() {
+    with_test_workspace(module_path!(), "below_floor_repair_does_not_request_a_blob", |template, app| {
+        let (workspace, mut peer) = Fixture::open(&template, app);
+        workspace
+            .update(app, |ws, window, cx| {
+                open(ws, "b1", window, cx);
+                let _scan = peer.request();
+                deliver_test_event(ws, dropped_hint(peer.ctl.connection(), 4, "fixture", "b1"), window, cx);
+                let repair = peer.request();
+                peer.reply_with_preview(ws, &repair, 3, 41);
+                let picker = ws.forward_picker().unwrap();
+                assert!(picker.hints().is_empty());
+                assert_eq!(picker.message(), Some("Couldn't read listeners for this pane."));
+                peer.assert_read_only(ws);
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
+fn dismissed_or_superseded_explicit_scans_stop_paging() {
+    with_test_workspace(module_path!(), "dismissed_or_superseded_explicit_scans_stop_paging", |template, app| {
+        let (workspace, mut peer) = Fixture::open(&template, app);
+        workspace
+            .update(app, |ws, window, cx| {
+                for refresh in [false, true] {
+                    open(ws, "b1", window, cx);
+                    let scan = peer.request();
+                    if refresh {
+                        peer.event(ws, "b1", 1, snapshot(&[("127.0.0.1", 6000)]));
+                    }
+                    peer.reply_with_preview(ws, &scan, 2, 41);
+                    peer.describe_blob(2, true);
+                    let held = peer.blob(41, 0);
+                    if refresh {
+                        ws.refresh_forward_hints(ws.forward_picker().unwrap().stamp.input, cx);
+                        let next = peer.request();
+                        peer.response(ws, &next, 3, snapshot(&[("127.0.0.1", 7000)]));
+                    } else {
+                        ws.dismiss_palette(window, cx);
+                    }
+                    peer.reply(&held, 4, json!({"id":41,"total":stored().len(),"eof":false,"data":"{"}));
+                    peer.assert_read_only(ws);
+                    ws.dismiss_palette(window, cx);
+                }
+            })
+            .unwrap();
+    });
+}
+
 #[::core::prelude::v1::test]
 fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
     with_test_workspace(module_path!(), "ports_reply_and_rows_belong_to_one_picker_and_listener", |template, app| {
@@ -154,6 +528,8 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
                 open(ws, "b1", window, cx);
                 let a = peer.request();
                 assert_eq!(a["payload"], json!({"session_id":"fixture", "block_id":"b1", "args":{}}));
+                peer.reply(&a, 0, snapshot(&[("127.0.0.1", 1234)]));
+                let (stale, old_list) = peer.queued_reply();
                 ws.dismiss_palette(window, cx);
                 open(ws, "b2", window, cx);
                 let b = peer.request();
@@ -162,7 +538,7 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
                 peer.response(ws, &b, 0, snapshot(&sockets));
                 ws.sync_forward_picker(cx);
                 let selection = chosen(ws).unwrap();
-                peer.response(ws, &a, 0, snapshot(&[("127.0.0.1", 1234)]));
+                ws.receive_forward_hints(stale, old_list);
                 ws.sync_forward_picker(cx);
                 assert_eq!(chosen(ws), Some(selection));
                 let offered: Vec<_> =
@@ -194,6 +570,64 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
     });
 }
 
+fn dropped_hint(connection: u64, seq: u64, session: &str, block: &str) -> Event {
+    Event::Server {
+        connection,
+        seq,
+        received_at: std::time::Instant::now(),
+        event: json!({"type":"event_dropped", "payload":{
+            "event_type":"block_event", "creator_name":"com.superlogical.terminal",
+            "session_id":session, "block_id":block, "block_event_name":"ports_changed"
+        }}),
+    }
+}
+
+#[::core::prelude::v1::test]
+fn dropped_ports_hint_supersedes_held_pages_and_sets_the_scan_floor() {
+    with_test_workspace(
+        module_path!(),
+        "dropped_ports_hint_supersedes_held_pages_and_sets_the_scan_floor",
+        |template, app| {
+            let (workspace, mut peer) = Fixture::open(&template, app);
+            workspace
+                .update(app, |ws, window, cx| {
+                    for id in [41, 42] {
+                        open(ws, "b1", window, cx);
+                        let scan = peer.request();
+                        if id == 41 {
+                            peer.reply_with_preview(ws, &scan, 1, id);
+                        } else {
+                            peer.event(ws, "b1", 1, truncated(id));
+                        }
+                        peer.describe_blob(1, true);
+                        let held = peer.blob(id, 0);
+                        let connection = peer.ctl.connection();
+                        deliver_test_event(ws, dropped_hint(connection, 4, "fixture", "b1"), window, cx);
+                        let repair = peer.request();
+                        let full = stored();
+                        peer.reply(&held, 8, json!({"id":id,"total":full.len(),"eof":false,"data":"{"}));
+                        peer.assert_read_only(ws);
+                        assert_eq!(ws.forward_picker().unwrap().message(), Some("Reading listeners…"));
+                        peer.reply_with_preview(ws, &repair, 4, 44);
+                        peer.describe_blob(9, true);
+                        let page = peer.blob(44, 0);
+                        peer.response(ws, &page, 10, json!({"id":44,"total":full.len(),"eof":true,"data":full}));
+                        assert_eq!(
+                            ws.forward_picker().unwrap().list.hints.len(),
+                            2,
+                            "a repair at the floor is current"
+                        );
+                        peer.event(ws, "b1", 6, snapshot(&[("127.0.0.1", 7000)]));
+                        assert_eq!(ws.forward_picker().unwrap().list.hints[0].listener.port, 7000);
+                        ws.dismiss_palette(window, cx);
+                    }
+                    peer.assert_read_only(ws);
+                })
+                .unwrap();
+        },
+    );
+}
+
 #[::core::prelude::v1::test]
 fn dropped_ports_hint_repairs_only_the_matching_picker() {
     with_test_workspace(module_path!(), "dropped_ports_hint_repairs_only_the_matching_picker", |template, app| {
@@ -206,20 +640,11 @@ fn dropped_ports_hint_repairs_only_the_matching_picker() {
                 ws.sync_forward_picker(cx);
                 let old = chosen(ws).unwrap();
                 let connection = peer.ctl.connection();
-                let hint = |connection, seq, session, block| Event::Server {
-                    connection,
-                    seq,
-                    received_at: std::time::Instant::now(),
-                    event: json!({"type":"event_dropped", "payload":{
-                        "event_type":"block_event", "creator_name":"com.superlogical.terminal",
-                        "session_id": session, "block_id": block, "block_event_name":"ports_changed"
-                    }}),
-                };
                 for event in [
-                    hint(connection + 1, 3, "fixture", "b1"),
-                    hint(connection, 3, "other", "b1"),
-                    hint(connection, 3, "fixture", "b2"),
-                    hint(connection, 1, "fixture", "b1"),
+                    dropped_hint(connection + 1, 3, "fixture", "b1"),
+                    dropped_hint(connection, 3, "other", "b1"),
+                    dropped_hint(connection, 3, "fixture", "b2"),
+                    dropped_hint(connection, 1, "fixture", "b1"),
                 ] {
                     deliver_test_event(ws, event, window, cx);
                 }
@@ -227,7 +652,7 @@ fn dropped_ports_hint_repairs_only_the_matching_picker() {
                 peer.assert_read_only(ws);
 
                 ws.palette_accept(window, cx);
-                deliver_test_event(ws, hint(connection, 3, "fixture", "b1"), window, cx);
+                deliver_test_event(ws, dropped_hint(connection, 3, "fixture", "b1"), window, cx);
                 assert_eq!(destination(ws, &old), None, "a painted row becomes stale before the read completes");
                 ws.run_pending(window, cx);
                 assert!(ws.palette.is_some(), "a queued Enter cannot start a forward from a stale row");
@@ -240,16 +665,18 @@ fn dropped_ports_hint_repairs_only_the_matching_picker() {
                 peer.response(ws, &repair, 4, snapshot(&[("127.0.0.1", 4343)]));
                 assert_eq!(ws.forward_picker().unwrap().rows("")[0].title, "Forward 127.0.0.1:4545");
 
-                deliver_test_event(ws, hint(connection, 6, "fixture", "b1"), window, cx);
+                deliver_test_event(ws, dropped_hint(connection, 6, "fixture", "b1"), window, cx);
                 let older = peer.request();
-                deliver_test_event(ws, hint(connection, 7, "fixture", "b1"), window, cx);
+                peer.reply(&older, 6, snapshot(&[("127.0.0.1", 4242)]));
+                let (stale, old_list) = peer.queued_reply();
+                deliver_test_event(ws, dropped_hint(connection, 7, "fixture", "b1"), window, cx);
                 let repair = peer.request();
-                peer.response(ws, &older, 6, snapshot(&[("127.0.0.1", 4242)]));
+                ws.receive_forward_hints(stale, old_list);
                 assert!(ws.forward_picker().unwrap().list.hints.is_empty());
                 peer.response(ws, &repair, 7, snapshot(&[("127.0.0.1", 4343)]));
                 assert_eq!(ws.forward_picker().unwrap().rows("")[0].title, "Forward 127.0.0.1:4343");
                 ws.dismiss_palette(window, cx);
-                deliver_test_event(ws, hint(connection, 8, "fixture", "b1"), window, cx);
+                deliver_test_event(ws, dropped_hint(connection, 8, "fixture", "b1"), window, cx);
                 peer.assert_read_only(ws);
             })
             .unwrap();
@@ -276,7 +703,6 @@ fn refresh_coalesces_events_and_reports_incomplete_and_failed_reads() {
                     ]);
                     reply["status"] = json!("partial");
                     reply["truncated"] = json!(true);
-                    reply["id"] = json!(123);
                     peer.response(ws, &first, 0, reply);
                     ws.sync_forward_picker(cx);
                     let picker = ws.forward_picker().unwrap();
