@@ -8,7 +8,8 @@ import re
 
 from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_verify import (BUNDLE_ERROR, GITHUB_ACTIONS_ISSUER, MAX_BUNDLE_BYTES, MAX_TRUSTED_ROOT_BYTES,
-                            _json_object, _require_blob_proof, _verify_blob_signature, asset_record, pinned_cosign)
+                            _check_cosign, _json_object, _require_blob_proof, _verify_blob_signature, asset_record,
+                            pinned_cosign)
 
 
 DISCOVERY_POLICY_ID = "sigstore-discovery-v1"
@@ -131,13 +132,23 @@ def _der_utf8(text):
     return bytes((0x0c, 0x80 | width)) + size.to_bytes(width, "big") + data
 
 
-def _verified_source_commit(leaf, repository, ref):
-    # Load the system X.509 reader only for discovery. It interprets the same
-    # leaf Cosign just authenticated; it is not a second signature verifier.
+def _x509_reader():
     try:
         from cryptography import x509
     except ImportError:
         raise ValueError("Update checks need the system Python cryptography package. Install it and try again.") from None
+    return x509
+
+
+def require_discovery_prerequisites():
+    """Check local dependencies without running Cosign or writing a snapshot."""
+    _check_cosign()
+    _x509_reader()
+
+
+def _verified_source_commit(leaf, repository, ref):
+    # Interpret the same leaf Cosign just authenticated.
+    x509 = _x509_reader()
     try:
         cert = x509.load_der_x509_certificate(leaf)
         claims = {ext.oid.dotted_string: ext.value.value for ext in cert.extensions

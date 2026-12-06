@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Interrupt fixture tarball enrollment without using release services."""
 
+from dataclasses import replace
+from datetime import datetime
 import errno
 from hashlib import sha256
 import json
@@ -21,8 +23,11 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 GEN = runpy.run_path(str(SCRIPTS / "test-release-generations.py"))
 SIGNED = GEN["signed"]
+from release_discovery_trust import DiscoveryTrust, DiscoveredRelease, discovery_policy_identity
 import release_enrollment as enrollment
+import release_generations as generations
 import release_install_status as install_status
+import release_payload as payload
 from release_ownership import destinations, receipt_bytes
 
 
@@ -134,6 +139,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def setUp(self):
         self.f = SIGNED["SignedInstallTests"]()
+        self.f.installer_timeout = 90
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
         self.env = self.f.env
@@ -172,8 +178,10 @@ class EnrollmentTests(unittest.TestCase):
     def install(self, step="", fault=""):
         self.events.unlink(missing_ok=True)
         self.env.update(REX_TEST_STEP=step, REX_TEST_FAULT=fault)
-        result = self.f.run_installer(TAG, installer=self.injected)
-        self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
+        try:
+            result = self.f.run_installer(TAG, installer=self.injected)
+        finally:
+            self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
         if not step:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -193,9 +201,10 @@ class EnrollmentTests(unittest.TestCase):
         env = {"HOME": self.env["HOME"], "PATH": str(tools), "TMPDIR": "/dev/null"}
         if external:
             env.update(REX_OX_BIN=str(self.f.bin), XDG_DATA_HOME=str(self.f.data))
-        return subprocess.run([*cmd, *args], env=env, cwd=self.f.root, capture_output=True, text=True, timeout=20)
+        return SIGNED["run_install_command"]([*cmd, *args], cwd=self.f.root, env=env,
+                                             timeout=self.f.installer_timeout)
 
-    def status(self):
+    def status(self, release=None, **inputs):
         images = sorted(self.store.glob("object-*/bin/rex-gui"))
         if not images:
             self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
@@ -210,7 +219,610 @@ class EnrollmentTests(unittest.TestCase):
                 patch.object(socket, "socket", side_effect=AssertionError("network I/O")), \
                 patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
                 image.open("rb") as stream:
-            return install_status.inspect(stream.fileno())
+            if release is not None:
+                return install_status.check_discovered_release(stream.fileno(), release, **inputs)
+            return install_status.inspect(stream.fileno(), **inputs)
+
+    def discovery_inputs(self):
+        root = self.f.root / "discovery-root.json"
+        root.write_bytes(b"{}")
+        policy = self.f.root / "discovery-policy.json"
+        policy.write_bytes(receipt_bytes({
+            "schema": 1, "purpose": "discovery", "profile": "test", "expires": "2039-01-01",
+            "repository": "release-fixture/rex-ox", "issuer": "https://token.actions.githubusercontent.com",
+            "workflow": ".github/workflows/release.yml", "ref_rule": "refs/tags/v*",
+            "trusted_root_sha256": sha256(root.read_bytes()).hexdigest(),
+        }))
+        digest = sha256(policy.read_bytes()).hexdigest()
+        return DiscoveryTrust("test", policy.read_bytes(), root.read_bytes(), digest), [
+            "--discovery-policy", policy, "--discovery-trusted-root", root, "--approved-discovery-sha256", digest,
+        ]
+
+    def render_bound(self, flags, *, check=True):
+        output = self.f.root / "bound.sh"
+        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py",
+                                 "--enroll-test-tarball", "--sigstore-policy", self.trust, "--trusted-root",
+                                 self.f.root / "fixture-root.json", *flags, output], env=self.env,
+                                capture_output=True, text=True)
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.installer = output
+            self.injected.write_text(output.read_text().replace("\n\nRELEASES = ", "\n" + GEN["HOOKS"]
+                                     + ENROLLMENT_HOOKS + VERIFICATION_HOOK + "\n\nRELEASES = "))
+        return result
+
+    def add_fixture_admission(self, managed, version, policy_digest):
+        manifest, archive, _ = GEN["GenerationTests"].release(self, version)
+        origin = enrollment.Origin(f"v{version}", ARCH, GEN["COMMIT"], sha256(manifest.read_bytes()).hexdigest(),
+                                   sha256(archive.read_bytes()).hexdigest())
+        with archive.open("rb") as stream, managed.staging() as staging:
+            staged = payload.stage_payload(stream, staging, version=version, arch=ARCH)
+            key = managed.seal(staged, version, origin.tarball_sha256, ARCH, origin.commit)
+        admitted = enrollment.admission(managed, key, origin, policy_digest)
+        enrollment.publish_record(managed, enrollment.admission_name(key), admitted)
+        enrollment.publish_record(managed, *enrollment.floor_binding(admitted))
+        return admitted
+
+    def fixture_status(self, trust, release=None):
+        with patch("release_discovery_trust.require_discovery_prerequisites", return_value=None):
+            return self.status(release, bootstrap_policy_sha256=sha256(self.trust.read_bytes()).hexdigest(),
+                               discovery_trust=trust)
+
+    def test_discovery_is_bound_from_independent_build_input(self):
+        trust, flags = self.discovery_inputs()
+        bad = self.render_bound([*flags[:-1], sha256(self.trust.read_bytes()).hexdigest()], check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("update trust policy is invalid", bad.stderr)
+        self.render_bound(flags)
+        self.install()
+        record = json.loads(self.record.read_bytes())
+        self.assertEqual(record["discovery"], vars(discovery_policy_identity(trust)))
+        self.assertNotEqual(record["discovery"]["policy_sha256"], record["bootstrap"]["sha256"])
+        self.assertTrue(self.fixture_status(trust)["capabilities"]["update"])
+        self.assertFalse(self.status()["capabilities"]["update"])
+        other = trust.policy.replace(b"release.yml", b"other.yml")
+        wrong = replace(trust, policy=other, approved_policy_sha256=sha256(other).hexdigest())
+        self.assertFalse(self.fixture_status(wrong)["capabilities"]["update"])
+        self.assertFalse(self.status(discovery_trust=trust, bootstrap_policy_sha256="f" * 64)["capabilities"]["update"])
+        status = self.status(discovery_trust=trust, bootstrap_policy_sha256=record["bootstrap"]["sha256"])
+        self.assertFalse(status["capabilities"]["update"])
+        self.assertIn("Cosign", status["guidance"])
+        with patch("release_discovery_trust.datetime") as clock:
+            clock.now.side_effect = lambda tz: datetime(2040, 1, 1, tzinfo=tz)
+            status = self.fixture_status(trust)
+        self.assertFalse(status["capabilities"]["update"])
+        self.assertIn("expired", status["guidance"])
+        self.assertEqual(status["recovery"], "verified")
+        self.installer.write_text(self.installer.read_text().replace(
+            'def load_embedded(name):',
+            'def load_embedded(name):\n    assert name != "release_discovery_trust", "offline loaded discovery"'))
+        self.assertEqual(self.offline("--status").returncode, 0)
+        self.assertEqual(self.offline("--confirm", external=True).returncode, 0)
+
+    def test_null_discovery_stays_ineligible_with_approved_check_inputs(self):
+        self.install()
+        trust, _ = self.discovery_inputs()
+        self.assertEqual(self.fixture_status(trust)["capabilities"], {"recover": True, "update": False})
+
+    def test_original_installer_must_match_prepared_discovery_binding(self):
+        unbound = self.installer
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        original = self.installer
+        self.install("before:rename_noreplace:recovery-v1.sh:1", "kill")
+        prep = self.prep.read_bytes()
+        self.installer = unbound
+        result = self.offline("--recover", external=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.prep.read_bytes(), prep)
+        self.assertFalse(self.rescue.exists() or self.record.exists())
+        self.installer = original
+        self.assertEqual(self.offline("--recover", external=True).returncode, 0)
+        self.assertTrue(self.fixture_status(trust)["capabilities"]["update"])
+
+    def test_unbound_enrollment_cannot_adopt_another_admission(self):
+        self.install()
+        managed = generations.Install(self.f.bin, self.f.data)
+        with managed.open():
+            base = managed.current()
+            a = managed.view(base)["object"]
+            b = self.add_fixture_admission(managed, GEN["B"], sha256(self.trust.read_bytes()).hexdigest())
+            target = managed.reserve_update(b["object"], {"version": GEN["B"], "digest": b["tarball_sha256"]}, ARCH, a)
+            managed.journal(target, base=base)
+        # Without a discovery binding, a second object cannot receive authority
+        # from the bootstrap policy digest copied into its local admission.
+        result = self.offline("--rollback")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.store / generations.PLAN).exists())
+
+    def test_effective_floor_resolves_admission_after_offline_rollback_or_cancellation(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                self.roots(f"floor-{cancelled}")
+                self.install()
+                original_enrollment = self.record.read_bytes()
+                managed = generations.Install(self.f.bin, self.f.data)
+                with managed.open():
+                    base = managed.current()
+                    a = managed.view(base)["object"]
+                    b = self.add_fixture_admission(managed, GEN["B"], trust.approved_policy_sha256)
+                    release = DiscoveredRelease(b["tag"], b["commit"], ARCH, b["manifest_sha256"], "unused",
+                                                b["tarball_sha256"], "2.17", discovery_policy_identity(trust))
+                status = self.fixture_status(trust)
+                self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["A"])
+                self.assertEqual(self.fixture_status(trust, release), status["identity"])
+                with self.assertRaisesRegex(ValueError, "conflicting"):
+                    self.fixture_status(trust, replace(release, manifest_sha256="d" * 64))
+                for mismatched in (replace(release.policy, policy_sha256="c" * 64),
+                                   replace(release.policy, profile="production"),
+                                   replace(release.policy, policy_id="sigstore-exact-tag-v1")):
+                    with self.assertRaisesRegex(ValueError, "policy"):
+                        self.fixture_status(trust, replace(release, policy=mismatched))
+                with managed.open():
+                    floor = {"version": GEN["B"], "digest": b["tarball_sha256"]}
+                    target = managed.reserve_update(b["object"], floor, ARCH, a)
+                    managed.journal(target, base=base)
+                self.assertFalse(self.fixture_status(trust)["capabilities"]["update"])
+                if not cancelled:
+                    result = self.offline("--recover")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertFalse(self.fixture_status(trust)["capabilities"]["update"])
+                    previous = self.offline("--previous-bin")
+                    self.assertEqual(previous.returncode, 0, previous.stderr)
+                    self.assertEqual(previous.stdout.strip(), str(self.store / f"object-{a}" / "bin"))
+                    result = self.offline("--confirm")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(self.fixture_status(trust)["capabilities"]["update"])
+                if cancelled:
+                    self.env.update(REX_TEST_STEP="after:replace:cancelled:1", REX_TEST_FAULT="kill")
+                    result = self.f.run_installer("--rollback", installer=self.injected)
+                    self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
+                    self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+                    self.assertEqual(self.fixture_status(trust)["pending"], "interrupted")
+                    result = self.offline("--recover")
+                else:
+                    result = self.offline("--rollback")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                status = self.fixture_status(trust)
+                self.assertEqual(status["selected_version"], GEN["A"])
+                self.assertTrue(status["capabilities"]["update"], status)
+                self.assertEqual(self.record.read_bytes(), original_enrollment)
+                effective = status["identity"]["effective_floor"]
+                self.assertEqual(effective, {"version": GEN["B"], "arch": ARCH, "commit": b["commit"],
+                                             "archive_sha256": b["tarball_sha256"],
+                                             "manifest_sha256": b["manifest_sha256"]})
+                with self.assertRaisesRegex(ValueError, "already verified"):
+                    self.fixture_status(trust, release)
+                for substitution in (replace(release, manifest_sha256="d" * 64),
+                                     replace(release, tarball_sha256="e" * 64)):
+                    with self.assertRaisesRegex(ValueError, "conflicting"):
+                        self.fixture_status(trust, substitution)
+                with self.assertRaisesRegex(ValueError, "older"):
+                    self.fixture_status(trust, replace(release, tag=TAG))
+                if cancelled:
+                    # A contradictory plan must not replace a higher cancelled floor.
+                    with managed.open():
+                        base = managed.current()
+                        initial = managed.view(base)["floor"]
+                        target = managed.reserve_update(a, initial, ARCH, a)
+                        managed.journal(target, base=base)
+                    cancelled_selector = (self.store / generations.CANCELLED).readlink()
+                    result = self.offline("--rollback")
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertEqual((self.store / generations.CANCELLED).readlink(), cancelled_selector)
+                    (self.store / generations.PLAN).unlink()
+                floor_name, record = enrollment.floor_binding(b)
+                # Same tuple with an inconsistent admission digest must not pass.
+                path = self.store / floor_name
+                path.unlink()
+                with managed.open():
+                    enrollment.publish_record(managed, floor_name, {**record, "admission_sha256": "f" * 64})
+                invalid = self.fixture_status(trust)
+                self.assertFalse(invalid["capabilities"]["update"])
+                self.assertEqual(invalid["reason"], "invalid_enrollment")
+
+    def bound_install(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        self.install()
+        return trust, generations.Install(self.f.bin, self.f.data)
+
+    def journal_fixture_update(self, managed, version, trust):
+        with managed.open():
+            base = managed.current()
+            previous = managed.view(base)["object"]
+            admitted = self.add_fixture_admission(managed, version, trust.approved_policy_sha256)
+            floor = {"version": version, "digest": admitted["tarball_sha256"]}
+            target = managed.reserve_update(admitted["object"], floor, ARCH, previous)
+            managed.journal(target, base=base)
+        return admitted, target
+
+    def run_offline(self, *actions):
+        for action in actions:
+            result = self.offline(action)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def referenced_state(self):
+        state = []
+        for name in ("current", generations.PLAN, generations.CANCELLED):
+            path = self.store / name
+            if not os.path.lexists(path):
+                state.append(None)
+            else:
+                state.append((path.lstat().st_ino, path.readlink() if path.is_symlink() else path.read_bytes()))
+        return state
+
+    def assert_refuses_referenced_state(self, trust):
+        before = self.referenced_state()
+        for action in ("--status", "--recover", "--rollback", "--confirm", "--previous-bin"):
+            with self.subTest(action=action):
+                result = self.offline(action)
+                self.assertEqual(self.referenced_state(), before, result.stdout)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+        status = self.fixture_status(trust)
+        self.assertEqual(self.referenced_state(), before)
+        self.assertEqual(status["reason"], "invalid_enrollment", status)
+        self.assertEqual(status["capabilities"], {"recover": False, "update": False}, status)
+        release = DiscoveredRelease(f"v{GEN['C']}", GEN["COMMIT"], ARCH, "a" * 64, "unused", "b" * 64,
+                                    "2.17", discovery_policy_identity(trust))
+        with self.assertRaisesRegex(install_status.DiscoveryRefusal, "enrollment evidence does not match"):
+            self.fixture_status(trust, release)
+        self.assertEqual(self.referenced_state(), before)
+
+    def test_cancelled_pointer_must_name_a_moved_activation(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for role in ("undo", "confirm", "reserved activation"):
+            with self.subTest(role=role):
+                self.roots(role)
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                with managed.open():
+                    a = managed.view(managed.current())["object"]
+                    b = self.add_fixture_admission(managed, GEN["B"], trust.approved_policy_sha256)
+                    target = managed.reserve_update(b["object"], {"version": GEN["B"], "digest": b["tarball_sha256"]},
+                                                    ARCH, a)
+                    key = managed.view(target).get(role, target)
+                    if role != "reserved activation":
+                        (self.store / f"ready-{key}").rename(self.store / generations.CANCELLED)
+                    else:
+                        (self.store / generations.CANCELLED).symlink_to(f"view-{key}")
+                self.assert_refuses_referenced_state(trust)
+
+    def test_unconfirmed_journal_base_cannot_be_lost(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for switched in (False, True):
+            with self.subTest(switched=switched):
+                self.roots(f"journal-base-{switched}")
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                self.journal_fixture_update(managed, GEN["B"], trust)
+                self.run_offline("--recover")
+                self.assertEqual(self.fixture_status(trust)["reason"], "unconfirmed_generation")
+                _, target = self.journal_fixture_update(managed, GEN["C"], trust)
+                if switched:
+                    with managed.open():
+                        managed.switch(target)
+                self.assert_refuses_referenced_state(trust)
+
+    def test_newer_cancellation_cannot_coexist_with_unconfirmed_selection(self):
+        trust, managed = self.bound_install()
+        self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover")
+        _, target = self.journal_fixture_update(managed, GEN["C"], trust)
+        (self.store / f"ready-{target}").rename(self.store / generations.CANCELLED)
+        (self.store / generations.PLAN).unlink()
+        self.assert_refuses_referenced_state(trust)
+
+    def test_newer_cancellation_must_match_settled_base(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for phase in ("idle", "journaled", "switched"):
+            with self.subTest(phase=phase):
+                self.roots(phase)
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                with managed.open():
+                    a = managed.view(managed.current())["object"]
+                    c = self.add_fixture_admission(managed, GEN["C"], trust.approved_policy_sha256)
+                    floor = {"version": GEN["C"], "digest": c["tarball_sha256"]}
+                    unused = managed.reserve_update(c["object"], floor, ARCH, a)
+                self.journal_fixture_update(managed, GEN["B"], trust)
+                self.run_offline("--recover", "--confirm")
+                status = self.fixture_status(trust)
+                self.assertEqual(status["reason"], "fixture_discovery_ready", status)
+                self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+                if phase != "idle":
+                    _, target = self.journal_fixture_update(managed, GEN["D"], trust)
+                    if phase == "switched":
+                        with managed.open():
+                            managed.switch(target)
+                (self.store / f"ready-{unused}").rename(self.store / generations.CANCELLED)
+                self.assert_refuses_referenced_state(trust)
+
+    def test_cancellation_from_confirmed_selection_survives_its_rollback(self):
+        trust, managed = self.bound_install()
+        self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover", "--confirm")
+        _, cancelled = self.journal_fixture_update(managed, GEN["C"], trust)
+        # The first rollback cancels C. The second rolls B back to A.
+        for selected in (GEN["B"], GEN["A"]):
+            self.run_offline("--rollback", "--status")
+            status = self.fixture_status(trust)
+            self.assertEqual(status["reason"], "fixture_discovery_ready", status)
+            self.assertEqual(status["selected_version"], selected, status)
+            self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["C"], status)
+            self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{cancelled}"))
+
+        # C is still newer than the journal base's floor, even after D switches.
+        _, target = self.journal_fixture_update(managed, GEN["D"], trust)
+        self.run_offline("--status")
+        self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
+        with managed.open():
+            managed.switch(target)
+        self.run_offline("--status")
+        self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
+        self.run_offline("--recover", "--confirm")
+        status = self.fixture_status(trust)
+        self.assertEqual(status["reason"], "fixture_discovery_ready", status)
+        self.assertEqual(status["selected_version"], GEN["D"], status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["D"], status)
+
+    def test_plan_cannot_replay_or_replace_a_cancelled_floor(self):
+        trust, managed = self.bound_install()
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--rollback")
+        c, cancelled = self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--rollback", "--status")
+        self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{cancelled}"))
+        self.assertEqual(self.fixture_status(trust)["identity"]["effective_floor"]["version"], GEN["C"])
+        with managed.open():
+            base = managed.current()
+            a = managed.view(base)["object"]
+        for admitted in (b, c):
+            with self.subTest(version=admitted["tag"]):
+                with managed.open():
+                    floor = {"version": admitted["tag"][1:], "digest": admitted["tarball_sha256"]}
+                    target = managed.reserve_update(admitted["object"], floor, ARCH, a)
+                    managed.journal(target, base=base)
+                self.assert_refuses_referenced_state(trust)
+                with managed.open():
+                    managed.switch(target)
+                self.assert_refuses_referenced_state(trust)
+                # Remove the contradictory plan and restore the synthetic base for the next probe.
+                (self.store / generations.PLAN).unlink()
+                current = self.store / "current"
+                current.unlink()
+                current.symlink_to(f"view-{base}")
+
+    def test_missing_admission_for_previous_selection(self):
+        trust, managed = self.bound_install()
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover", "--confirm")
+        self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--recover", "--confirm")
+        status = self.fixture_status(trust)
+        self.assertEqual(status["capabilities"], {"recover": True, "update": True}, status)
+        with managed.open():
+            undo = managed.view(managed.current())["undo"]
+        admission = self.store / enrollment.admission_name(b["object"])
+        for owned in (admission, self.store / enrollment.floor_binding(b)[0],
+                      self.store / f"object-{b['object']}" / ".files.json",
+                      self.store / f"view-{undo}" / "receipt.json", self.store / f"view-{undo}" / "payload",
+                      self.store / f"ready-{undo}"):
+            with self.subTest(owned=owned.name), patch.object(install_status.PackageQueries, "owner",
+                                                            side_effect=lambda path: "pacman" if path == owned else None):
+                status = self.fixture_status(trust)
+                self.assertEqual(status["reason"], "mixed_ownership", status)
+                self.assertEqual(status["capabilities"], {"update": False, "recover": False})
+        admission.unlink()
+        self.assert_refuses_referenced_state(trust)
+
+    def test_recovery_refuses_contradictory_update_views(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for variant in ("undo target", "wrong undo object", "inconsistent confirmation", "missing reserved undo",
+                        "missing reserved target", "selected cancellation"):
+            with self.subTest(variant=variant):
+                self.roots(variant)
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+                result = self.offline("--rollback")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with managed.open():
+                    base = managed.current()
+                    a = managed.view(base)["object"]
+                    c = self.add_fixture_admission(managed, GEN["C"], trust.approved_policy_sha256)
+                    floor = {"version": GEN["C"], "digest": c["tarball_sha256"]}
+                    target = managed.reserve_update(c["object"], floor, ARCH, a)
+                    undo = managed.view(target)["undo"]
+                    if variant == "undo target":
+                        target = undo
+                    elif variant == "wrong undo object":
+                        target = managed.reserve_update(c["object"], floor, ARCH, b["object"])
+                    elif variant == "inconsistent confirmation":
+                        confirm = managed.new_view(c["object"], floor, ARCH)
+                        target = managed.new_view(c["object"], floor, ARCH, undo=undo, confirm=confirm)
+                    elif variant == "missing reserved undo":
+                        (self.store / f"ready-{undo}").unlink()
+                    elif variant == "missing reserved target":
+                        (self.store / f"ready-{target}").unlink()
+                    else:
+                        managed.switch(target)
+                        cancelled = self.store / generations.CANCELLED
+                        cancelled.unlink()
+                        cancelled.symlink_to(f"view-{target}")
+                    managed.journal(target, base=base)
+                self.assert_refuses_referenced_state(trust)
+
+    def test_current_reservations_must_match_without_a_journal(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for variant in ("undo with another floor", "confirmation with another undo", "missing ready confirmation",
+                        "rollback selection with its own undo", "confirmed selection without undo"):
+            with self.subTest(variant=variant):
+                self.roots(variant)
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                _, target = self.journal_fixture_update(managed, GEN["B"], trust)
+                self.run_offline("--recover")
+                with managed.open():
+                    view = managed.view(target)
+                    a = managed.view(view["undo"])["object"]
+                    b, floor = view["object"], view["floor"]
+                    if variant == "missing ready confirmation":
+                        (self.store / f"ready-{view['confirm']}").unlink()
+                    else:
+                        if variant == "undo with another floor":
+                            c = self.add_fixture_admission(managed, GEN["C"], trust.approved_policy_sha256)
+                            other_floor = {"version": GEN["C"], "digest": c["tarball_sha256"]}
+                            undo = managed.new_view(a, other_floor, ARCH)
+                            replacement = managed.new_view(b, floor, ARCH, undo=undo)
+                        elif variant == "confirmation with another undo":
+                            undo = managed.new_view(a, floor, ARCH)
+                            confirm = managed.new_view(b, floor, ARCH, undo=undo)
+                            replacement = managed.new_view(b, floor, ARCH, undo=view["undo"], confirm=confirm)
+                        elif variant == "rollback selection with its own undo":
+                            replacement = managed.new_view(a, floor, ARCH, undo=view["undo"])
+                        else:
+                            replacement = managed.new_view(b, floor, ARCH)
+                        managed.switch(replacement)
+                self.assert_refuses_referenced_state(trust)
+
+    def test_switched_journal_still_checks_base_floor_and_reservations(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for damage in ("rolled-back base floor", "confirmed base undo", "duplicate target reservation"):
+            with self.subTest(damage=damage):
+                self.roots(damage)
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+                self.run_offline("--recover", "--rollback" if damage == "rolled-back base floor" else "--confirm")
+                _, target = self.journal_fixture_update(managed, GEN["C"], trust)
+                with managed.open():
+                    base = managed.view(managed.current())
+                    managed.switch(target)
+                self.run_offline("--status")
+                self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
+                if damage == "rolled-back base floor":
+                    (self.store / enrollment.floor_binding(b)[0]).unlink()
+                elif damage == "confirmed base undo":
+                    (self.store / f"ready-{base['undo']}").unlink()
+                else:
+                    (self.store / f"ready-{target}").symlink_to(f"view-{target}")
+                self.assert_refuses_referenced_state(trust)
+
+    def test_historical_cancellation_does_not_have_to_match_current_selection(self):
+        trust, managed = self.bound_install()
+        b, target = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--rollback")
+        self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--recover", "--status")
+        self.assertEqual(self.fixture_status(trust)["reason"], "unconfirmed_generation")
+        self.run_offline("--confirm")
+        self.journal_fixture_update(managed, GEN["D"], trust)
+        self.run_offline("--status")
+        self.assertEqual(self.fixture_status(trust)["reason"], "interrupted_install")
+        self.run_offline("--recover", "--confirm")
+        self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{target}"))
+        client = self.store / f"object-{b['object']}" / "bin/rex-tui"
+        client.parent.chmod(0o700)
+        client.unlink()
+        client.parent.chmod(0o500)
+        self.run_offline("--status")
+        status = self.fixture_status(trust)
+        self.assertEqual(status["selected_version"], GEN["D"], status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["D"], status)
+        evidence = self.store / enrollment.floor_binding(b)[0]
+        with patch.object(install_status.PackageQueries, "owner",
+                          side_effect=lambda path: "pacman" if path == evidence else None):
+            self.assertEqual(self.fixture_status(trust)["reason"], "mixed_ownership")
+        evidence.unlink()
+        self.assert_refuses_referenced_state(trust)
+
+    def test_discarded_floor_payload_can_be_missing_after_rollback(self):
+        trust, managed = self.bound_install()
+        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        result = self.offline("--recover")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        client = self.store / f"object-{admitted['object']}" / "bin/rex-tui"
+        client.parent.chmod(0o700)
+        client.unlink()
+        client.parent.chmod(0o500)
+        result = self.offline("--rollback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.offline("--status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.fixture_status(trust)
+        self.assertEqual(status["selected_version"], GEN["A"], status)
+        self.assertEqual(status["capabilities"], {"update": True, "recover": True}, status)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["B"])
+
+    def test_current_floor_evidence_is_required_even_with_a_higher_cancelled_floor(self):
+        trust, managed = self.bound_install()
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        for action in ("--recover", "--rollback"):
+            result = self.offline(action)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.journal_fixture_update(managed, GEN["C"], trust)
+        result = self.offline("--rollback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.fixture_status(trust)
+        self.assertEqual(status["identity"]["effective_floor"]["version"], GEN["C"])
+        index = self.store / enrollment.floor_binding(b)[0]
+        for owned in (index, self.store / enrollment.admission_name(b["object"]),
+                      self.store / f"object-{b['object']}" / ".files.json"):
+            with self.subTest(owned=owned.name), patch.object(install_status.PackageQueries, "owner",
+                                                            side_effect=lambda path: "pacman" if path == owned else None):
+                status = self.fixture_status(trust)
+                self.assertEqual(status["reason"], "mixed_ownership", status)
+                self.assertEqual(status["capabilities"], {"update": False, "recover": False})
+        index.unlink()
+        result = self.offline("--status")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        status = self.fixture_status(trust)
+        self.assertEqual(status["reason"], "invalid_enrollment", status)
+        self.assertEqual(status["capabilities"], {"update": False, "recover": False})
+
+    def test_cancellation_flushes_floor_before_removing_journal(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for fault in ("", "EIO"):
+            with self.subTest(fault=fault):
+                self.roots(fault or "flush")
+                self.install()
+                managed = generations.Install(self.f.bin, self.f.data)
+                _, target = self.journal_fixture_update(managed, GEN["B"], trust)
+                journal = self.store / generations.PLAN
+                before = journal.read_bytes()
+                selector = (self.store / "current").readlink()
+                self.events.unlink()
+                self.env.update(REX_TEST_STEP="before:fsync:store:2" if fault else "", REX_TEST_FAULT=fault)
+                result = self.f.run_installer("--rollback", installer=self.injected)
+                self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
+                events = self.events.read_text().splitlines()
+                renamed = events.index("after:replace:cancelled:1")
+                self.assertEqual((self.store / generations.CANCELLED).readlink(), Path(f"view-{target}"))
+                if fault:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("An install file could not be read or saved", result.stderr)
+                    self.assertIn("before:fsync:store:2", events[renamed + 1:])
+                    self.assertNotIn("after:unlink:transaction.json:1", events)
+                    self.assertEqual(journal.read_bytes(), before)
+                    result = self.offline("--recover")
+                else:
+                    removed = events.index("after:unlink:transaction.json:1", renamed + 1)
+                    self.assertIn("after:fsync:store:2", events[renamed + 1:removed])
+                    self.assertIn("after:fsync:store:3", events[removed + 1:])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.store / "current").readlink(), selector)
+                self.assertFalse(journal.exists())
+                self.assertEqual(self.fixture_status(trust)["identity"]["effective_floor"]["version"], GEN["B"])
 
     def assert_complete(self):
         status = self.status()
@@ -337,6 +949,8 @@ class EnrollmentTests(unittest.TestCase):
         ordered(events[offset:], "fsync:store")
 
     def test_interruption_at_publication_and_flush_boundaries(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
         self.install()
         events = self.events.read_text().splitlines()
         self.assert_durable_publication(events)
@@ -359,36 +973,45 @@ class EnrollmentTests(unittest.TestCase):
         faults += [(step, "EIO") for step in steps if step.startswith("before:fsync:store:")]
         print(f"\nChecking {len(faults)} interrupted enrollment attempts.", file=sys.stderr)
         for number, (step, fault) in enumerate(faults):
+            timed_out = False
             with self.subTest(step=step, fault=fault):
-                self.roots(f"stop-{number}")
-                result = self.install(step, fault)
-                if fault == "kill":
-                    self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
-                elif fault == "ENOSPC":
-                    self.assertIn("disk is full", result.stderr)
-                else:
-                    self.assertIn("An install file could not be read or saved", result.stderr)
-                status = self.status()
-                if status is not None:
-                    self.assertFalse(status["capabilities"]["update"])
-                    if self.prep.exists() or not self.record.exists():
-                        self.assertFalse(status["capabilities"]["recover"])
-                        if self.prep.exists():
-                            self.assertEqual(status["pending"], "interrupted", status)
-                requests = self.f.requests()
-                can_finish = self.prep.exists() or self.record.exists()
-                original = not self.rescue.exists() or number % 2 == 0
-                result = self.offline("--recover", external=original)
-                self.assertEqual(self.f.requests(), requests)
-                if can_finish:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assert_complete()
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Nothing was adopted", result.stderr)
-                    self.assertFalse(self.record.exists())
-                    self.assertFalse(os.path.lexists(self.store / "current"))
-                    self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
+                try:
+                    self.check_interrupted_install(trust, number, step, fault)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    raise
+            if timed_out:
+                return
+
+    def check_interrupted_install(self, trust, number, step, fault):
+        self.roots(f"stop-{number}")
+        result = self.install(step, fault)
+        if fault == "kill":
+            self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+        elif fault == "ENOSPC":
+            self.assertIn("disk is full", result.stderr)
+        else:
+            self.assertIn("An install file could not be read or saved", result.stderr)
+        status = self.fixture_status(trust)
+        if status is not None and (self.prep.exists() or not self.record.exists()):
+            self.assertFalse(status["capabilities"]["update"])
+            self.assertFalse(status["capabilities"]["recover"])
+            if self.prep.exists():
+                self.assertEqual(status["pending"], "interrupted", status)
+        requests = self.f.requests()
+        can_finish = self.prep.exists() or self.record.exists()
+        original = not self.rescue.exists() or number % 2 == 0
+        result = self.offline("--recover", external=original)
+        self.assertEqual(self.f.requests(), requests)
+        if can_finish:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(self.fixture_status(trust)["capabilities"]["update"])
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Nothing was adopted", result.stderr)
+            self.assertFalse(self.record.exists())
+            self.assertFalse(os.path.lexists(self.store / "current"))
+            self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
 
     def test_object_seals_every_directory_without_scanning(self):
         self.env["REX_TEST_SCAN_FAILURE"] = "1"

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -91,9 +92,15 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
         policy.write_bytes(canonical(dict(PROFILE, trusted_root_sha256=sha256(root.read_bytes()).hexdigest(), **changes)))
         return policy, root
 
-    def render(self, policy, root, name="sigstore.sh", *, enroll=False):
+    def render(self, policy, root, name="sigstore.sh", *, enroll=False, discovery=None):
         output = self.f.root / name
         flags = ["--enroll-test-tarball"] if enroll else []
+        if discovery is not None:
+            discovery_policy, discovery_root = self.f.root / "discovery.json", self.f.root / "discovery-root.json"
+            discovery_policy.write_bytes(discovery.policy)
+            discovery_root.write_bytes(discovery.trusted_root)
+            flags.extend(["--discovery-policy", discovery_policy, "--discovery-trusted-root", discovery_root,
+                          "--approved-discovery-sha256", discovery.approved_policy_sha256])
         result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", *flags,
                                  "--sigstore-policy", policy, "--trusted-root", root, output],
                                 env=self.env, capture_output=True, text=True)
@@ -182,6 +189,33 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
                                 text=True, env={"HOME": str(self.f.home), "TMPDIR": "/dev/null", "PATH": str(self.f.tools)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Fixture enrollment: {TAG}", result.stdout)
+
+    def test_bound_install_checks_authentic_unlisted_release_without_archive(self):
+        import release_install_status as status
+        from release_discovery_trust import PRODUCTION_DISCOVERY_TRUST
+
+        policy, root = self.policy(tags={TAG: COMMIT})
+        discovery = self.discovery_trust()
+        installer = self.render(policy, root, enroll=True, discovery=discovery)
+        self.release()
+        result = self.run_install(installer, TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data, proof = self.make_discovery_release()
+        (self.f.release / f"rex-ox-{NEXT_TAG[1:]}-linux-{ARCH}.tar.gz").unlink()
+        newer = self.discover(data, proof, trust=discovery)
+        requests, before = self.f.requests(), self.f.tree()
+        inputs = {"bootstrap_policy_sha256": sha256(policy.read_bytes()).hexdigest(), "discovery_trust": discovery}
+        with patch.dict(os.environ, self.env, clear=True), patch.object(status, "PACKAGE_DATABASES", {}), \
+                patch.object(status, "PACKAGE_TOOL_PATH", str(self.f.tools)), \
+                (self.f.bin / "rex-gui").open("rb") as image:
+            fd = image.fileno()
+            report = status.inspect(fd, **inputs)
+            self.assertTrue(report["capabilities"]["update"], report)
+            self.assertEqual(report["identity"], status.check_discovered_release(fd, newer, **inputs))
+            self.assertFalse(status.inspect(fd, bootstrap_policy_sha256=inputs["bootstrap_policy_sha256"],
+                                            discovery_trust=PRODUCTION_DISCOVERY_TRUST)["capabilities"]["update"])
+        self.assertEqual(self.f.requests(), requests)
+        self.assertEqual(self.f.tree(), before)
 
     def test_install_uses_checked_cosign_after_path_replacement(self):
         installer = self.render(*self.policy())

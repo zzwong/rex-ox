@@ -16,6 +16,7 @@ ENROLLMENT, PREPARATION, RESCUE = generations.ENROLLMENT_RESERVED
 ABI = 1
 MAX_RESCUE = 512 * 1024
 BOOTSTRAP = "sigstore-exact-tag-v1"
+DISCOVERY = "sigstore-discovery-v1"
 BLOCKED = ("The enrollment evidence does not match. Leave the files in place and use the original "
            "trusted installer with the original roots, or choose empty roots.")
 MISSING = ("There is no validated enrollment preparation at these paths. Nothing was adopted. "
@@ -91,21 +92,25 @@ def admission(install, key, origin, policy_digest):
             "object": key, "files_sha256": files_digest, **origin._asdict()}
 
 
+def floor_name(arch, version, archive_sha256):
+    return f"floor-{record_digest({'arch': arch, 'version': version, 'archive_sha256': archive_sha256})}.json"
+
+
 def floor_binding(admitted):
-    release = {"arch": admitted["arch"], "version": admitted["tag"][1:], "archive_sha256": admitted["tarball_sha256"]}
-    return (f"floor-{record_digest(release)}.json",
-            {"schema": 1, **release, "admission": admitted["object"], "admission_sha256": record_digest(admitted)})
+    arch, version, digest = admitted["arch"], admitted["tag"][1:], admitted["tarball_sha256"]
+    return (floor_name(arch, version, digest), {"schema": 1, "arch": arch, "version": version, "archive_sha256": digest,
+            "admission": admitted["object"], "admission_sha256": record_digest(admitted)})
 
 
-def enrollment(install, admitted, recovery_digest):
+def enrollment(install, admitted, recovery_digest, discovery):
     initial = {key: admitted[key] for key in (*Origin._fields, "object")}
     return {"schema": 1, "kind": "tarball", "roots": root_identity(install),
             "bootstrap": {"id": BOOTSTRAP, "sha256": admitted["policy_sha256"]},
-            "discovery": None, "initial": {**initial, "admission_sha256": record_digest(admitted)},
+            "discovery": discovery, "initial": {**initial, "admission_sha256": record_digest(admitted)},
             "recovery": {"name": RESCUE, "abi": ABI, "sha256": recovery_digest}}
 
 
-def validate_origin(install, admitted):
+def validate_origin(install, admitted, *, verify=True):
     if (not isinstance(admitted, dict) or admitted.keys() != {
             "schema", "profile", "policy_sha256", "object", "files_sha256", *Origin._fields}
             or type(admitted["schema"]) is not int or admitted["schema"] != 1 or admitted["profile"] != "test"
@@ -116,7 +121,7 @@ def validate_origin(install, admitted):
                    for name in ("policy_sha256", "manifest_sha256", "tarball_sha256", "files_sha256"))):
         raise ValueError(BLOCKED)
     key = admitted["object"]
-    obj = install.object(key, verify=True)
+    obj = install.object(key, verify=verify)
     if (obj["files"].keys() != set(payload.FILES) or obj["arch"] != admitted["arch"]
             or obj["version"] != admitted["tag"][1:] or obj["digest"] != admitted["tarball_sha256"]
             or not admitted["commit"].startswith(obj["commit"])
@@ -127,11 +132,18 @@ def validate_origin(install, admitted):
 
 def validate_record(install, record, admitted, recovery_digest):
     validate_origin(install, admitted)
-    if not generations.same_record(record, enrollment(install, admitted, recovery_digest)):
+    discovery = record.get("discovery") if isinstance(record, dict) else None
+    if discovery is not None and (not isinstance(discovery, dict)
+            or discovery.keys() != {"policy_id", "profile", "policy_sha256"}
+            or discovery["policy_id"] != DISCOVERY or discovery["profile"] != admitted["profile"]
+            or not matches(ownership.SHA256, discovery["policy_sha256"])
+            or discovery["policy_sha256"] == admitted["policy_sha256"]):
+        raise ValueError(BLOCKED)
+    if not generations.same_record(record, enrollment(install, admitted, recovery_digest, discovery)):
         raise ValueError(BLOCKED)
 
 
-def validate_view(install, target, admitted):
+def validate_prepared_view(install, target, admitted):
     view = install.view(target)
     if (view["object"] != admitted["object"] or view["arch"] != admitted["arch"]
             or view["floor"] != {"version": admitted["tag"][1:], "digest": admitted["tarball_sha256"]}
@@ -161,9 +173,143 @@ def check_record(install, name, expected, *, missing=False):
     return True
 
 
-def validate_complete(install, digest, *, authorize=None):
-    if read_optional(install, PREPARATION) is not None or install.plan() is not None:
-        raise ValueError("Enrollment was interrupted. Run --recover with the original trusted installer.")
+def read_floor(install, floor, arch, record, *, missing=False):
+    version, digest = floor["version"], floor["digest"]
+    name = floor_name(arch, version, digest)
+    try:
+        binding = generations.read_state(install.fd, name)
+    except FileNotFoundError:
+        if missing:
+            return None
+        raise
+    key = binding.get("admission")
+    if ((binding.get("arch"), binding.get("version"), binding.get("archive_sha256")) != (arch, version, digest)
+            or not generations.valid_id(key)):
+        raise ValueError(BLOCKED)
+    admitted = generations.read_state(install.fd, admission_name(key))
+    validate_origin(install, admitted, verify=False)
+    expected_name, expected = floor_binding(admitted)
+    if name != expected_name or key != admitted["object"] or not generations.same_record(binding, expected):
+        raise ValueError(BLOCKED)
+    initial = record["initial"]
+    if arch != initial["arch"]:
+        raise ValueError(BLOCKED)
+    if key == initial["object"]:
+        if binding["admission_sha256"] != initial["admission_sha256"]:
+            raise ValueError(BLOCKED)
+    elif (record["discovery"] is None or admitted["policy_sha256"] != record["discovery"]["policy_sha256"]
+          or generations.version_key(version) <= generations.version_key(initial["tag"][1:])):
+        raise ValueError(BLOCKED)
+    return admitted
+
+
+def require_reservation(install, key, *, ready):
+    name = f"ready-{key}"
+    if install.pointer(name) != (key if ready else None):
+        raise ValueError(BLOCKED)
+    return name
+
+
+class ReferencedViews(NamedTuple):
+    current: dict
+    selected: dict
+    effective_floor: dict
+    evidence: set
+
+
+def validate_referenced_views(install, record, current, plan):
+    """Check roles and sealed metadata without inspecting any payload files."""
+    evidence = {"current"}
+    admissions = {}
+
+    def bound(floor, arch):
+        name = floor_name(arch, floor["version"], floor["digest"])
+        if name not in admissions:
+            admitted = read_floor(install, floor, arch, record)
+            key = admitted["object"]
+            evidence.update((name, admission_name(key), f"object-{key}/.files.json"))
+            admissions[name] = admitted
+        return admissions[name]
+
+    def read_view(key, *, ready):
+        view = install.view(key)
+        evidence.update((f"view-{key}/receipt.json", f"view-{key}/payload"))
+        name = require_reservation(install, key, ready=ready)
+        if ready:
+            evidence.add(name)
+        obj = install.selected(view, verify=False)
+        selected = bound({"version": obj["version"], "digest": obj["digest"]}, view["arch"])
+        floor = bound(view["floor"], view["arch"])
+        if selected["object"] != view["object"]:
+            raise ValueError(BLOCKED)
+
+        # Only a rollback view selects an older object. It cannot carry
+        # reservations of its own or be used as an activation.
+        older = selected["object"] != floor["object"]
+        if older or selected["object"] == record["initial"]["object"]:
+            if view["undo"] is not None or view["confirm"] is not None:
+                raise ValueError(BLOCKED)
+            role = "undo" if older else "initial"
+        else:
+            if view["undo"] is None:
+                raise ValueError(BLOCKED)
+            role = "activation" if view["confirm"] is not None else "confirmed"
+        return view, selected, floor, role
+
+    def check(key, *, ready=False, roles):
+        view, selected, floor, role = read_view(key, ready=ready)
+        if role not in roles:
+            raise ValueError(BLOCKED)
+        previous = None
+        if view["undo"] is not None:
+            undo, _, _, undo_role = read_view(view["undo"], ready=True)
+            if undo_role != "undo" or undo["floor"] != view["floor"] or undo["arch"] != view["arch"]:
+                raise ValueError(BLOCKED)
+            previous = undo["object"]
+        if view["confirm"] is not None:
+            confirm, _, _, confirm_role = read_view(view["confirm"], ready=True)
+            if confirm_role != "confirmed" or not generations.same_record(confirm, {**view, "confirm": None}):
+                raise ValueError(BLOCKED)
+        return view, selected, floor, previous
+
+    settled = ("initial", "undo", "confirmed")
+    view, selected, floor, _ = check(current, roles=(*settled, "activation"))
+    base_view, base_floor = view, floor
+    effective = floor
+    cancelled = install.pointer(generations.CANCELLED)
+    current_version = base_version = generations.version_key(view["floor"]["version"])
+    cancelled_version = None
+    if cancelled is not None:
+        evidence.add(generations.CANCELLED)
+        saved, _, saved_floor, saved_previous = check(cancelled, roles=("activation",))
+        cancelled_version = generations.version_key(saved["floor"]["version"])
+        if cancelled_version == current_version:
+            raise ValueError(BLOCKED)
+        if cancelled_version > current_version:
+            effective = saved_floor
+
+    if plan is not None:
+        evidence.add(generations.PLAN)
+        base, target = plan["base"], plan["target"]
+        if base is None or current not in (base, target):
+            raise ValueError(BLOCKED)
+        base_view, _, base_floor, _ = check(base, roles=settled)
+        base_version = generations.version_key(base_view["floor"]["version"])
+        target_view, _, _, previous = check(target, ready=target not in (current, cancelled), roles=("activation",))
+        new = generations.version_key(target_view["floor"]["version"])
+        if (previous != base_view["object"] or new <= base_version
+                or (cancelled_version is not None and target != cancelled and new <= cancelled_version)):
+            raise ValueError(BLOCKED)
+
+    if cancelled_version is not None and cancelled_version > base_version:
+        # A later switch does not change the journal's settled base. A rollback
+        # can select an older object after cancellation, while retaining its floor.
+        if base_view["confirm"] is not None or saved_previous not in (base_view["object"], base_floor["object"]):
+            raise ValueError(BLOCKED)
+    return ReferencedViews(view, selected, effective, evidence)
+
+
+def validate_initial(install, digest, *, authorize=None):
     record = read_optional(install, ENROLLMENT)
     if record is None:
         raise ValueError(MISSING)
@@ -173,22 +319,22 @@ def validate_complete(install, digest, *, authorize=None):
     admitted = read_optional(install, admission_name(initial["object"]))
     validate_record(install, record, admitted, digest)
     if authorize is not None:
-        authorize(admitted)
+        authorize(admitted, record)
     check_rescue(install, digest)
     check_record(install, *floor_binding(admitted))
-    validate_view(install, install.current(), admitted)
     install.verify_links()
-    return record
+    return record, admitted
 
 
-def prepare(install, key, origin, policy_digest, rescue):
+def prepare(install, key, origin, policy_digest, rescue, *, discovery):
     admitted = admission(install, key, origin, policy_digest)
     floor = {"version": origin.tag[1:], "digest": origin.tarball_sha256}
     target = install.reserve_update(key, floor, origin.arch, None)
     # The view and sealed object must survive independently of the preparation.
     os.fsync(install.fd)
     publish_record(install, PREPARATION, {"schema": 1, "target": target, "admission": admitted,
-                                         "enrollment": enrollment(install, admitted, sha256(rescue).hexdigest())})
+                                         "enrollment": enrollment(install, admitted, sha256(rescue).hexdigest(),
+                                                                  discovery)})
 
 
 def recover(install, prep, digest, *, rescue=None, authorize=None):
@@ -198,8 +344,8 @@ def recover(install, prep, digest, *, rescue=None, authorize=None):
     target, admitted, record = (prep[name] for name in ("target", "admission", "enrollment"))
     validate_record(install, record, admitted, digest)
     if authorize is not None:
-        authorize(admitted)
-    validate_view(install, target, admitted)
+        authorize(admitted, record)
+    validate_prepared_view(install, target, admitted)
     plan, current = install.plan(), install.current()
     if (current not in (None, target) or (plan is not None and not generations.same_record(plan, {
             "target": target, "base": None, "bootstrap": None, "old": None, "install": install.marker}))):
@@ -207,8 +353,7 @@ def recover(install, prep, digest, *, rescue=None, authorize=None):
     published = check_record(install, ENROLLMENT, record, missing=True)
     if published and (plan is not None or current is None):
         raise ValueError(BLOCKED)
-    if current is None and install.pointer(f"ready-{target}") != target:
-        raise ValueError(BLOCKED)
+    require_reservation(install, target, ready=current is None)
 
     # Once the journal or selector exists, absent evidence is damage, not unfinished preparation.
     missing = current is None and plan is None
@@ -256,9 +401,19 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
         recover(install, prep, digest, rescue=rescue, authorize=authorize)
         print("Finished fixture enrollment offline. Check --status before opening the clients.")
         return
-    record = validate_complete(install, digest, authorize=authorize)
+    record, _ = validate_initial(install, digest, authorize=authorize)
+    plan, current = install.plan(), install.current()
+    # Generation recovery verifies the files it is about to select. Damaged
+    # incoming files must not prevent rollback.
+    view = validate_referenced_views(install, record, current, plan).current
     if action == "--status":
-        print(f"Fixture enrollment: {record['initial']['tag']}. Update authorization is not enabled.")
+        print(f"Fixture enrollment: {record['initial']['tag']}.")
+        if record["discovery"] is None:
+            print("Update authorization is not enabled.")
+        if plan is not None:
+            print("An update was interrupted. Run --recover to finish it or --rollback to keep the earlier release.")
+        elif view["confirm"] is not None:
+            print("Open both clients, then run --confirm or --rollback.")
         print(f"Bin root: {install.bin}\nData root: {install.data}")
     elif action == "--previous-bin":
         install.previous()

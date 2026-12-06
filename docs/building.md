@@ -395,8 +395,15 @@ v1 tarball receipt cannot tell you whether the original bytes were signed.
 For a completed [enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
 `identity.enrollment` shows its recorded origin. `capabilities.recover` is
 true only after the helper checks both roots, the selected files, and the
-pinned recovery script. The helper does not run recovery. Update capability
-stays false for every install.
+pinned recovery script. The helper does not run recovery.
+
+A fixture checker built with matching bootstrap and discovery inputs can
+report `capabilities.update: true` for a current, confirmed install with a
+valid policy and the local verification tools. This permits a check. It
+says nothing about whether a newer release exists. The helper reports the
+effective floor in `identity.effective_floor`, including after cancellation
+or rollback. The command above has no trusted discovery inputs and keeps
+update capability false. Status makes no release requests.
 
 ### Rehearse a signed tarball update
 

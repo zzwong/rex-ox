@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Bind a discovery policy to a fresh test tarball install and reject signed releases at or below its replay floor, even after rollback.
 - Rehearse offline recovery of a fresh, exact-tag Linux tarball install with test-only Sigstore enrollment.
 - Rehearse offline verification of signed Linux release manifests before the installer unpacks or runs either client. Production signing is not enabled.
 - Rehearse checking a newer signed Linux release without downloading its package or changing the install. Production update checks remain disabled.

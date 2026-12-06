@@ -138,32 +138,37 @@ def sigstore_policy(policy_bytes, root_bytes):
     return policy
 
 
-@contextmanager
-def pinned_cosign():
+def _check_cosign(copy=None):
     path = shutil.which("cosign")
     message = f"Release verification needs Cosign {COSIGN_VERSION}. Install the reviewed Linux build before trying again."
     expected = COSIGN_SHA256.get(platform.machine())
     if path is None or expected is None:
         raise ValueError(message)
+    digest = hashlib.sha256()
+    try:
+        with open_regular(Path(path).resolve()) as source:
+            remaining = MAX_COSIGN_BYTES
+            while chunk := source.read(min(CHUNK_BYTES, remaining + 1)):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError(message)
+                digest.update(chunk)
+                if copy is not None:
+                    copy.write(chunk)
+    except (OSError, ValueError, RuntimeError):
+        raise ValueError(message) from None
+    if digest.hexdigest() != expected:
+        raise ValueError(message)
 
-    # Check the private copy, so replacing or rewriting the PATH entry cannot
-    # change the executable between the pin check and the proof check.
+
+@contextmanager
+def pinned_cosign():
+    # Hash the same bytes copied to the private executable; do not run the
+    # PATH entry, which could change before the proof check.
     with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=SNAPSHOT_BASE) as tmp:
         snapshot = Path(tmp).resolve() / "cosign"
-        try:
-            with open_regular(Path(path).resolve()) as source, snapshot.open("xb") as output:
-                remaining = MAX_COSIGN_BYTES
-                while chunk := source.read(min(CHUNK_BYTES, remaining + 1)):
-                    remaining -= len(chunk)
-                    if remaining < 0:
-                        raise ValueError(message)
-                    output.write(chunk)
-            with open_regular(snapshot) as stream:
-                actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        except (OSError, ValueError):
-            raise ValueError(message) from None
-        if actual != expected:
-            raise ValueError(message)
+        with snapshot.open("xb") as output:
+            _check_cosign(output)
         snapshot.chmod(0o500)
         yield snapshot
 

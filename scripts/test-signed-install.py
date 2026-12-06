@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the standalone candidate and offline verifier using local releases."""
 
+from contextlib import suppress
 import hashlib
 import io
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -29,7 +31,23 @@ PAYLOAD_FIXTURE = runpy.run_path(str(SCRIPTS / "test-release-payload.py"))["Rele
 EXECUTION_SENTINEL = b'#!/bin/sh\nprintf "executed\\n" > "$REX_TEST_EXECUTED"\n'
 
 
+def run_install_command(command, *, cwd, env, timeout):
+    with subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            # The installer child, not its wrapper shell, may hold the HOME lock.
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            error.stdout, error.stderr = process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 class SignedInstallTests(unittest.TestCase):
+    installer_timeout = 20
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-signed-test-")))
         self.home = self.root / "clean home"
@@ -152,8 +170,8 @@ esac
     def run_installer(self, *args, installer=None):
         self.downloads.unlink(missing_ok=True)
         self.staged.unlink(missing_ok=True)
-        result = subprocess.run(["/bin/sh", installer or self.installer, *args], cwd=self.root, env=self.env,
-                                capture_output=True, text=True, timeout=20)
+        result = run_install_command(["/bin/sh", installer or self.installer, *args], cwd=self.root,
+                                     env=self.env, timeout=self.installer_timeout)
         self.assertFalse(list(self.root.glob("rex-ox-signed-install.*")))
         self.assertFalse(self.executed.exists())
         return result

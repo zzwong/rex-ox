@@ -40,12 +40,19 @@ from types import ModuleType
 
 scratch = Path(sys.argv[1]).resolve() if sys.argv[1] else None
 # @EMBED_TRUSTED_FILES@
-for name in ("release_manifest", "release_payload", "release_ownership", "release_verify", "release_generations",
-             "release_enrollment"):
+
+
+def load_embedded(name):
     module = ModuleType(name)
     module.__file__ = f"<embedded {name}>"
     sys.modules[name] = module
     exec(compile(trusted_files[f"{name}.py"], module.__file__, "exec"), module.__dict__)
+    return module
+
+
+for name in ("release_manifest", "release_payload", "release_ownership", "release_verify", "release_generations",
+             "release_enrollment"):
+    load_embedded(name)
 import release_enrollment as enrollment
 import release_generations as generations
 import release_manifest as manifest
@@ -58,6 +65,7 @@ RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
 SIGSTORE_POLICY = trusted_files.get("sigstore-policy-v1.json")
 RESCUE = trusted_files.get("recovery-v1.sh")
+DISCOVERY_BINDING = json.loads(trusted_files.get("discovery-identity.json", b"null"))
 if trusted_files.get("sigstore-profile") == b"test":
     RELEASES = "https://release.example.invalid/download"
 
@@ -254,11 +262,24 @@ def update_generation(managed, args, *, is_open, already=()):
                 install_generation(managed, stream, (signed, record), state, old)
 
 
-def authorize_fixture(admitted):
-    # Compare the independently rendered exact-tag map without checking current certificate or policy time.
+def authorize_fixture(admitted, record):
+    # Recovery checks the original build's bindings, even after the policies expire.
     if (admitted["policy_sha256"] != sha256(SIGSTORE_POLICY).hexdigest()
-            or json.loads(SIGSTORE_POLICY)["tags"].get(admitted["tag"]) != admitted["commit"]):
+            or json.loads(SIGSTORE_POLICY)["tags"].get(admitted["tag"]) != admitted["commit"]
+            or not generations.same_record(record["discovery"], DISCOVERY_BINDING)):
         raise ValueError(enrollment.BLOCKED)
+
+
+def fresh_discovery_binding():
+    if DISCOVERY_BINDING is None:
+        return None
+    discovery = load_embedded("release_discovery_trust")
+    identity = discovery.discovery_policy_identity(discovery.DiscoveryTrust(
+        "test", trusted_files["discovery-policy.json"], trusted_files["discovery-root.json"],
+        DISCOVERY_BINDING["policy_sha256"]))
+    if not generations.same_record(vars(identity), DISCOVERY_BINDING):
+        raise ValueError(enrollment.BLOCKED)
+    return vars(identity)
 
 
 def enroll_fixture(args, roots):
@@ -280,6 +301,7 @@ def enroll_fixture(args, roots):
                 enrollment.offline(managed, action, sha256(RESCUE).hexdigest(),
                                    rescue=RESCUE, authorize=authorize_fixture)
             return
+        discovery = fresh_discovery_binding()
         with managed.lock_roots(skip_missing=True) as locked:
             ownership.require_install("tarball", *roots)
             if managed.present():
@@ -294,7 +316,8 @@ def enroll_fixture(args, roots):
                     staged = payload.stage_payload(stream, staging, version=signed["version"], arch=origin.arch)
                     key = managed.seal(staged, signed["version"], origin.tarball_sha256, origin.arch, origin.commit,
                                        exclusive=True)
-                enrollment.prepare(managed, key, origin, sha256(SIGSTORE_POLICY).hexdigest(), RESCUE)
+                enrollment.prepare(managed, key, origin, sha256(SIGSTORE_POLICY).hexdigest(), RESCUE,
+                                   discovery=discovery)
                 enrollment.offline(managed, "--recover", sha256(RESCUE).hexdigest(),
                                    rescue=RESCUE, authorize=authorize_fixture)
             ownership.warn_shadowing(managed.bin)

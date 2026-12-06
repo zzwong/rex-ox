@@ -31,7 +31,7 @@ from release_manifest import KINDS, parse_manifest
 from release_ownership import receipt_bytes
 
 signed = runpy.run_path(str(SCRIPTS / "test-signed-install.py"))
-A, B, C = "1.2.3", "1.2.10", "1.3.0"
+A, B, C, D = "1.2.3", "1.2.10", "1.3.0", "1.4.0"
 APP = signed["APP"]
 ARCH = os.uname().machine
 RECEIPT = ".rex-ox-install-v1.json"
@@ -133,7 +133,7 @@ class GenerationTests(unittest.TestCase):
         root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="rex-ox-client-fixtures-")))
         cls.clients = {}
         for version, fail, commit in ((A, False, COMMIT), (B, False, COMMIT), (B, True, COMMIT),
-                                      (B, False, "b" * 40), (C, False, COMMIT)):
+                                      (B, False, "b" * 40), (C, False, COMMIT), (D, False, COMMIT)):
             executable = root / f"{version}-{fail}-{commit[0]}"
             subprocess.run(["cc", "-x", "c", "-", f'-DVERSION="{version}"', f'-DCOMMIT="{commit}"',
                             f"-DFAIL={int(fail)}", "-o", executable], input=CLIENT, text=True, check=True)

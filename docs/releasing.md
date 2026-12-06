@@ -435,11 +435,18 @@ lowercase Git commit and match the manifest. The optional legacy SHA at `.3`
 is raw ASCII and must agree. Build signer and workflow definition digests
 are not source digests.
 
-The enrolled checker must match the independently bound policy identity
-against the install and compare the authenticated release with the effective
-floor, even after cancellation or rollback. Policy expiry stops new checks
-but does not stop offline rollback. A valid proof does not show whether the
-feed is current.
+The fixture checker matches the independently approved discovery policy
+and the policy used to verify the new release against the enrollment. It
+then refuses releases at or below the effective replay floor, including a
+release the user cancelled or rolled back. An admission written before a
+selection starts does not raise the floor. The checker refuses conflicting
+signed details for the same architecture, version and archive digest.
+Status and offline recovery check the admission and floor for each view
+that the store references. A cancellation must name a cancelled activation,
+and an interrupted update must start from a confirmed selection. These
+checks use the sealed file index without opening a discarded release's
+payload. Policy expiry stops new checks but does not stop offline rollback.
+A valid proof does not show whether the feed is current.
 
 Before enabling discovery, verify a public-safe proof from the approved
 workflow on clean recipients of each supported architecture. Show that the
@@ -467,11 +474,17 @@ create enrollment records. This mode cannot migrate or update an install.
 
 The enrollment ties the exact tag, full signed commit, manifest and archive
 hashes to the first installed generation. It records the SHA-256 of the
-exact policy bytes embedded in the installer. Its discovery field is `null`.
-This grants no discovery authority and matches no discovery policy. To
-turn on discovery for these roots, use an independently authorized new
-enrollment or an explicit trust-binding migration. The receipt, admission,
-and floor records do not supply verifier keys or commands.
+exact bootstrap policy bytes. To bind a separate discovery policy at render
+time, supply `--discovery-policy`, `--discovery-trusted-root`, and
+`--approved-discovery-sha256`. Obtain the approved discovery digest
+independently of the release and the bootstrap policy. The installer
+records `sigstore-discovery-v1`, the profile, and the exact discovery
+policy digest. It does not read discovery settings at install time.
+
+Without these inputs, the discovery field is `null` and grants no
+permission to check. Use an independently authorized fresh enrollment to
+rehearse discovery. There is no trust-binding migration. The receipt,
+admission, and floor records do not supply verifier keys or commands.
 
 Check `--status` with the original installer or `recovery-v1.sh` under the
 bin root's `.rex-ox-releases-v1` directory. If the first install stops, use
