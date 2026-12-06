@@ -49,7 +49,7 @@ if os.environ.get("REX_TEST_EXPIRE"):
 '''
 
 
-class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
+class ReleaseProofFixture:
     @classmethod
     def setUpClass(cls):
         cosign = shutil.which("cosign")
@@ -157,6 +157,8 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
         self.assertEqual(self.f.requests(), [f"{tag} {name}" for name in requests])
         self.assertEqual(list(self.f.root.glob("rex-ox-cosign-*")), [])
 
+
+class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
     def test_install_with_expired_leaf_and_trusted_signing_time(self):
         installer = self.render(*self.policy())
         manifest, bundle, archive = self.release()

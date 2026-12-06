@@ -33,14 +33,14 @@ def load_embedded(name):
 
 
 for name in ("release_manifest", "release_payload", "release_ownership", "release_generations", "release_enrollment",
-             "release_verify", "release_discovery_trust", "release_install_status"):
+             "release_verify", "release_discovery_trust", "release_install_status", "release_update_feed"):
     load_embedded(name)
 sys.modules["release_install_status"].embedded_main(sys.argv[1:], trusted_files)
 '''
 
 
 def status_program(inputs):
-    return render(ENTRY, status_sources(inputs))
+    return render(ENTRY, status_sources(inputs) | module_sources(("release_update_feed",)))
 
 
 if __name__ == "__main__":

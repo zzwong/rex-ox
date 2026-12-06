@@ -81,10 +81,10 @@ fn enabled_primary_server_action_reenters_tab_order_after_being_disabled() {
 }
 
 #[::core::prelude::v1::test]
-fn general_tab_cycle_reaches_changelog_and_label_save() {
+fn general_tab_cycle_reaches_changelog_updates_and_label_save() {
     crate::workspace::tests::with_test_clipboard_workspace(
         module_path!(),
-        "general_tab_cycle_reaches_changelog_and_label_save",
+        "general_tab_cycle_reaches_changelog_updates_and_label_save",
         |_, app| {
             let settings = app.update(|cx| {
                 let local =
@@ -118,6 +118,7 @@ fn general_tab_cycle_reaches_changelog_and_label_save() {
                         assert!(matches!(page, Some(super::page_list::PageOption::Section(Section::General))));
                         for expected in [
                             sw.control_focus("general-changelog", cx),
+                            sw.control_focus("general-updates", cx),
                             label,
                             sw.control_focus("general-client-label-save", cx),
                             sw.control_focus("general-remote-control", cx),
@@ -129,6 +130,46 @@ fn general_tab_cycle_reaches_changelog_and_label_save() {
                         }
                     })
                     .unwrap();
+            });
+        },
+    );
+}
+
+#[::core::prelude::v1::test]
+fn updates_opens_and_reuses_about_from_the_keyboard() {
+    crate::workspace::tests::with_test_clipboard_workspace(
+        module_path!(),
+        "updates_opens_and_reuses_about_from_the_keyboard",
+        |_, app| {
+            app.update(|cx| {
+                let settings = open_at(Page::Section(Section::General), Settings::default(), cx);
+                let about = |cx: &App| {
+                    cx.windows()
+                        .into_iter()
+                        .filter_map(|w| w.downcast::<crate::about::AboutWindow>())
+                        .collect::<Vec<_>>()
+                };
+                let activate = |cx: &mut App| {
+                    settings
+                        .update(cx, |sw, window, cx| {
+                            window.activate_window();
+                            sw.control_focus("general-updates", cx).focus(window, cx);
+                        })
+                        .unwrap();
+                    cx.update_window(settings.into(), |_, window, cx| {
+                        let _ = window.draw(cx);
+                    })
+                    .unwrap();
+                    press_enter(&settings, cx);
+                };
+                assert!(about(cx).is_empty());
+                activate(cx);
+                let first = about(cx);
+                assert_eq!(first.len(), 1);
+                activate(cx);
+                let second = about(cx);
+                assert_eq!(second.len(), 1);
+                assert_eq!(*first[0], *second[0]);
             });
         },
     );

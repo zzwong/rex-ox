@@ -80,7 +80,7 @@ pub const ROWS: &[Row] = &[
     row(SERVER, Some("Tailscale"), "Tags", "The tailnet tags this device carries"),
     row(SERVER, Some("Tailscale"), "Device Name", "The MagicDNS hostname, with Rename"),
     row(GENERAL, Some("App Version"), "Version", "The version of rex-gui running now"),
-    row(GENERAL, Some("App Version"), "Updates", "How to upgrade to a newer rex-gui; no automatic updates"),
+    row(GENERAL, Some("App Version"), "Updates", "About Rex, how to update or check for a newer Linux release"),
     row(GENERAL, Some("Client Info"), "Label", "Shared label for all rex-gui windows in connected client lists"),
     row(GENERAL, Some("Client Info"), "Remote Control", "Let Rex and other clients perform actions in this app"),
     row(GENERAL, Some("Launch"), "Reopen the last session on launch", "Start on the host and session last on screen"),

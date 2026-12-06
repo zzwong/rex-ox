@@ -162,13 +162,13 @@ def _check_cosign(copy=None, *, search_path=None):
 
 
 @contextmanager
-def pinned_cosign():
+def pinned_cosign(*, search_path=None):
     # Hash the same bytes copied to the private executable; do not run the
     # PATH entry, which could change before the proof check.
     with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=SNAPSHOT_BASE) as tmp:
         snapshot = Path(tmp).resolve() / "cosign"
         with snapshot.open("xb") as output:
-            _check_cosign(output)
+            _check_cosign(output, search_path=search_path)
         snapshot.chmod(0o500)
         yield snapshot
 

@@ -251,17 +251,7 @@ impl Workspace {
     /// Shows About, or brings the window already showing it forward: one
     /// About serves every workspace, since its facts are the same for all.
     pub(super) fn open_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open: Vec<WindowHandle<crate::about::AboutWindow>> =
-            cx.windows().into_iter().filter_map(|w| w.downcast()).collect();
-        if crate::about::show(open.len()) == crate::about::Show::Raise {
-            // A window in the list can close before it is reached.
-            for handle in open {
-                if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
-                    return;
-                }
-            }
-        }
-        if let Err(error) = crate::about::open(self.report(window), self.saved_theme.clone(), cx) {
+        if let Err(error) = crate::about::open_or_raise(self.report(window), self.saved_theme.clone(), cx) {
             self.toast(crate::window_open::report_failure("About", &error), true);
             cx.notify();
         }

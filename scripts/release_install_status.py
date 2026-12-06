@@ -11,9 +11,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import socket
 import stat
 import subprocess
 import sys
+import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,6 +29,7 @@ import release_payload as payload
 FLATPAK_INFO = Path("/.flatpak-info")
 NIX_OUTPUT = re.compile(r"[0123456789abcdfghijklmnpqrsvwxyz]{32}-.+")
 PACKAGE_TOOL_PATH = ownership.SYSTEM_TOOL_PATH
+PUBLICATION_NS = 2_000_000_000
 NIX_TOOL_PATH = f"{PACKAGE_TOOL_PATH}:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 RPM_DATABASE_FILES = {"sqlite": "rpmdb.sqlite", "bdb": "Packages", "bdb_ro": "Packages", "ndb": "Packages.db"}
 PACKAGE_DATABASES = {
@@ -38,7 +42,7 @@ DATABASE_FILES = {"dpkg": ("status",), "rpm": tuple(RPM_DATABASE_FILES.values())
 GUIDANCE = {
     "architecture_mismatch": "Use an installation built for this machine's architecture.",
     "fixture_enrollment": "Update checks are not enabled. Use the original trusted installer with your install paths.",
-    "fixture_discovery_ready": "This copy is ready for update checks. This window does not check for updates.",
+    "fixture_discovery_ready": "Check GitHub for a newer Linux release.",
     "discovery_not_approved": "This build does not support the update policy for this copy. Use the original trusted installer.",
     "install_busy": "Wait for the installer to finish, then reopen this window.",
     "interrupted_install": ("The install did not finish. Use the original trusted installer with your install paths to "
@@ -407,7 +411,7 @@ def enrollment_recovery_actions(install, plan, prep, selector, view, queries, ar
 
 
 def inspect_generation(status, path, info, install, key, queries, arch, bootstrap_policy_sha256, discovery_trust,
-                       release, rescue_digest, bootstrap_tags, launch_path):
+                       compare_release, rescue_digest, bootstrap_tags, launch_path):
     ownership.require_destinations("tarball", install.bin, install.data)
     with install.open(lock=False):
         plan = install.plan()
@@ -509,8 +513,8 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
                             reason = "discovery_unavailable"
                             status["guidance"] = str(error)
                         else:
-                            if release is not None:
-                                require_newer_release(install, record, identity["effective_floor"], release, policy)
+                            if compare_release is not None:
+                                compare_release(install, record, admitted, identity["effective_floor"], policy)
                             reason, update = "fixture_discovery_ready", True
         if not same_file(path, info):
             raise Refusal("running_image_unavailable")
@@ -532,7 +536,7 @@ def require_policy_binding(record, trust):
     return identity
 
 
-def require_newer_release(install, record, floor, release, policy):
+def compare_discovered(install, record, selected, floor, release, policy):
     if release.policy != policy:
         raise DiscoveryRefusal("The release was not verified with this install's update policy.")
     if release.arch != floor["arch"]:
@@ -540,12 +544,15 @@ def require_newer_release(install, record, floor, release, policy):
     version = generations.version_key(release.tag[1:])
     minimum = generations.version_key(floor["version"])
     if version < minimum:
-        raise DiscoveryRefusal("This release is older than the effective replay floor.")
+        return "older"
     signed_details = (release.tarball_sha256, release.manifest_sha256, release.commit)
     if version == minimum:
         if signed_details != (floor["archive_sha256"], floor["manifest_sha256"], floor["commit"]):
-            raise DiscoveryRefusal("This release has conflicting signed details at the replay floor.")
-        raise DiscoveryRefusal("This release was already verified and is at the replay floor.")
+            return "conflict"
+        if selected["tag"] == release.tag and signed_details == (
+                selected["tarball_sha256"], selected["manifest_sha256"], selected["commit"]):
+            return "current"
+        return "replay"
 
     # A reserved admission can predate the journal. It cannot raise the floor,
     # but it must not assign different signed details to the same archive key.
@@ -555,7 +562,8 @@ def require_newer_release(install, record, floor, release, policy):
     except (OSError, ValueError, RecursionError) as error:
         raise DiscoveryRefusal("This release has an inconsistent local floor binding.") from error
     if same_archive is not None and signed_details[1:] != (same_archive["manifest_sha256"], same_archive["commit"]):
-        raise DiscoveryRefusal("This release has conflicting signed details in a reserved admission.")
+        return "reserved_conflict"
+    return "available"
 
 
 def path_shadowed(bin_dir, search_path):
@@ -567,9 +575,10 @@ def path_shadowed(bin_dir, search_path):
 
 
 def inspect(fd, *, arch=None, bootstrap_policy_sha256=None, discovery_trust=None, rescue_digest=None,
-            bootstrap_tags=None, launch_path=None):
-    # The caller may supply independent build inputs, never settings or feed data.
-    return _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, None, rescue_digest, bootstrap_tags, launch_path)
+            bootstrap_tags=None, launch_path=None, compare_release=None, capture_publication=None):
+    # Compare authenticated metadata only while the same local evidence is locked.
+    return _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest,
+                    bootstrap_tags, launch_path, capture_publication)
 
 
 def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_trust):
@@ -578,13 +587,26 @@ def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_
 
     if not isinstance(release, DiscoveredRelease):
         raise DiscoveryRefusal("Authenticate this release before checking its replay floor.")
-    status = _inspect(fd, None, bootstrap_policy_sha256, discovery_trust, release, None, None, None)
+    def require_newer(install, record, selected, floor, policy):
+        result = compare_discovered(install, record, selected, floor, release, policy)
+        if result != "available":
+            raise DiscoveryRefusal({
+                "older": "This release is older than the effective replay floor.",
+                "conflict": "This release has conflicting signed details at the replay floor.",
+                "reserved_conflict": "This release has conflicting signed details in a reserved admission.",
+                "current": "This release was already verified and is at the replay floor.",
+                "replay": "This release was already verified and is at the replay floor.",
+            }[result])
+
+    status = inspect(fd, bootstrap_policy_sha256=bootstrap_policy_sha256, discovery_trust=discovery_trust,
+                     compare_release=require_newer)
     if status["capabilities"]["update"] is not True:
         raise DiscoveryRefusal(status["guidance"])
     return status["identity"]
 
 
-def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue_digest, bootstrap_tags, launch_path):
+def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest, bootstrap_tags,
+             launch_path, capture_publication):
     status = {"schema": 1, "kind": "unknown", "reason": "invalid_install",
               "guidance": "Rex could not verify these install files. Back them up or reinstall in a different location.",
               "running_version": None, "selected_version": None, "pending": "unknown", "recovery": "unverified",
@@ -635,7 +657,10 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue
         arch = arch or os.uname().machine
         if arch not in payload.ELF_MACHINE:
             raise Refusal("architecture_mismatch")
-        with locked_roots(bin_dir, data_dir) as roots:
+        # A slow PATH lookup must not spend any of the publication window.
+        shadowed = path_shadowed(bin_dir, launch_path) if capture_publication is not None else None
+        with ExitStack() as locks:
+            roots = locks.enter_context(locked_roots(bin_dir, data_dir))
             if key:
                 if not generations.same_record(marker, install.marker):
                     raise ValueError("Invalid generation marker.")
@@ -644,8 +669,8 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue
                     from recovery_release import recovery_bytes
                     digest = hashlib.sha256(recovery_bytes()).hexdigest()
                 identity = inspect_generation(status, path, info, install, key, queries, arch,
-                                              bootstrap_policy_sha256, discovery_trust, release, digest, bootstrap_tags,
-                                              launch_path)
+                                              bootstrap_policy_sha256, discovery_trust, compare_release, digest,
+                                              bootstrap_tags, launch_path)
             else:
                 identity = inspect_regular(status, path, info, install, marker, queries, arch)
             try:
@@ -657,7 +682,9 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue
                 raise Refusal("selector_changed")
             status["identity"] = {"bin": str(bin_dir), "data": str(data_dir), "roots": roots,
                                   "running": file_id(info), **identity}
-        status["path_shadowed"] = path_shadowed(bin_dir, launch_path)
+            if capture_publication is not None:
+                capture_publication(status, locks)
+        status["path_shadowed"] = shadowed if capture_publication is not None else path_shadowed(bin_dir, launch_path)
     except Refusal as error:
         status["reason"] = error.reason
         if error.reason == "install_busy":
@@ -676,19 +703,24 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, release, rescue
     return status
 
 
-def parse_fd(argv):
+def parse_args(argv, *, embedded=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--exe-fd", type=int, required=True, help="inherited executable descriptor (3 or higher)")
+    if embedded:
+        parser.add_argument("--check-fd", type=int, help="inherited descriptor with the previous install identity")
     args = parser.parse_args(argv)
     if args.exe_fd < 3:
         parser.error("--exe-fd must be at least 3")
-    return args.exe_fd
+    if embedded and args.check_fd is not None and (args.check_fd < 3 or args.check_fd == args.exe_fd):
+        parser.error("--check-fd must be distinct and at least 3")
+    return args
 
 
 def embedded_main(argv, trusted_files):
     from release_discovery_trust import DiscoveryTrust
 
-    fd = parse_fd(argv)
+    args = parse_args(argv, embedded=True)
+    fd = args.exe_fd
     os.set_inheritable(fd, False)
     policy = trusted_files.get("sigstore-policy-v1.json")
     binding = json.loads(trusted_files.get("discovery-identity.json", b"null"))
@@ -698,13 +730,55 @@ def embedded_main(argv, trusted_files):
                   "bootstrap_tags": json.loads(policy)["tags"],
                   "discovery_trust": DiscoveryTrust(binding["profile"], trusted_files["discovery-policy.json"],
                                                     trusted_files["discovery-root.json"], binding["policy_sha256"])}
-    report = inspect(fd, rescue_digest=trusted_files["rescue-sha256"].decode("ascii"),
-                     launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"), **inputs)
-    print(json.dumps(report, sort_keys=True))
+    inputs.update(rescue_digest=trusted_files["rescue-sha256"].decode("ascii"),
+                  launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"))
+    if args.check_fd is None:
+        print(json.dumps(inspect(fd, **inputs), sort_keys=True))
+        return
+
+    from release_update_feed import check
+
+    def terminate(*_):
+        # Unwind verifier snapshots and locks before the parent's hard kill deadline.
+        raise SystemExit(1)
+
+    signal.signal(signal.SIGTERM, terminate)
+    with os.fdopen(args.check_fd, "rb") as identity:
+        expected = identity.read(16 * 1024 + 1)
+    if len(expected) > 16 * 1024:
+        raise ValueError("invalid expected identity")
+    # The socket carries the reply and lets the GUI acknowledge it or abandon it.
+    with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel, ExitStack() as locks:
+        deadline = None
+
+        def retain(roots):
+            nonlocal deadline
+            # The GUI uses the same Linux CLOCK_MONOTONIC, including time in its queue.
+            deadline = time.monotonic_ns() + PUBLICATION_NS
+            locks.enter_context(roots.pop_all())
+
+        report = check(fd, json.loads(expected), retain_for_publication=retain, **inputs)
+        send_check_reply(channel, report, deadline)
+
+
+def send_check_reply(channel, report, deadline):
+    report["publish_by_ns"] = deadline
+    response = json.dumps(report, sort_keys=True).encode()
+    try:
+        channel.settimeout(2 if deadline is None else max(0, (deadline - time.monotonic_ns()) / 1e9))
+        channel.sendall(response)
+        channel.shutdown(socket.SHUT_WR)
+        if deadline is not None:
+            remaining = (deadline - time.monotonic_ns()) / 1e9
+            if remaining > 0:
+                channel.settimeout(remaining)
+                channel.recv(1)
+    except (TimeoutError, BlockingIOError, ConnectionError):
+        pass
 
 
 def main():
-    print(json.dumps(inspect(parse_fd(None)), sort_keys=True))
+    print(json.dumps(inspect(parse_args(None).exe_fd), sort_keys=True))
 
 
 if __name__ == "__main__":

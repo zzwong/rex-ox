@@ -1,6 +1,9 @@
-//! The About Rex window: versions, local update guidance and the project changelog.
+//! The About Rex window: versions, manual update checks and the project changelog.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{prelude::*, *};
 
@@ -55,14 +58,23 @@ pub struct AboutWindow {
     /// Which copy button last ran, while its confirmation shows.
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
+    update_focus: FocusHandle,
     install: InstallGuidance,
     _install_task: Task<()>,
+    check: Option<CheckTask>,
+    outcome: Option<updates::Outcome>,
+    expiry: Option<Task<()>>,
+}
+
+struct CheckTask {
+    cancel: updates::Cancellation,
+    _task: Task<()>,
 }
 
 enum InstallGuidance {
     Reading,
     Unavailable,
-    Ready(Box<updates::Status>),
+    Ready(Arc<updates::Status>),
 }
 
 impl AboutWindow {
@@ -74,7 +86,7 @@ impl AboutWindow {
             let status = cx.background_executor().spawn(async { updates::inspect() }).await;
             let _ = this.update(cx, |about, cx| {
                 about.install =
-                    status.map_or(InstallGuidance::Unavailable, |status| InstallGuidance::Ready(Box::new(status)));
+                    status.map_or(InstallGuidance::Unavailable, |status| InstallGuidance::Ready(Arc::new(status)));
                 cx.notify();
             });
         });
@@ -84,8 +96,87 @@ impl AboutWindow {
             _editor_theme_sub: editor_theme_sub,
             copied: None,
             focus,
+            update_focus: cx.focus_handle(),
             install: InstallGuidance::Reading,
             _install_task: task,
+            check: None,
+            outcome: None,
+            expiry: None,
+        }
+    }
+
+    fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(status) = &self.install else { return };
+        if self.check.is_some() || !status.can_check() {
+            return;
+        }
+        let expected = status.clone();
+        let cancel = updates::Cancellation::default();
+        let flag = cancel.flag();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let (deliver, result) = futures::channel::oneshot::channel();
+            cx.background_executor()
+                .spawn(async move {
+                    updates::check(expected, &flag, |checked| {
+                        let _ = deliver.send(checked);
+                    });
+                })
+                .detach();
+            let Ok(checked) = result.await else { return };
+            let _ = this.update_in(cx, |about, window, cx| {
+                // Keep Cancellation alive through the acknowledgement so its Drop
+                // cannot stop the helper during publication.
+                let Some(task) = about.check.take() else { return };
+                if task.cancel.cancelled() {
+                    drop(checked);
+                    about.set_outcome(updates::Outcome::text("Check canceled."), cx);
+                    return;
+                }
+                let mut previous = None;
+                if !checked.publish(|status, outcome| {
+                    if let Some(status) = status {
+                        let fresh = InstallGuidance::Ready(Arc::new(status));
+                        previous = Some(std::mem::replace(&mut about.install, fresh));
+                    }
+                    about.set_outcome(outcome, cx);
+                }) {
+                    if let Some(previous) = previous {
+                        about.install = previous;
+                    }
+                    about.set_outcome(updates::Outcome::expired(), cx);
+                }
+                if matches!(&about.install, InstallGuidance::Ready(status) if !status.can_check())
+                    && about.update_focus.is_focused(window)
+                {
+                    about.focus.focus(window, cx);
+                }
+            });
+        });
+        self.expiry = None;
+        self.outcome = None;
+        self.check = Some(CheckTask { cancel, _task: task });
+        cx.notify();
+    }
+
+    fn set_outcome(&mut self, outcome: updates::Outcome, cx: &mut Context<Self>) {
+        self.expiry = outcome.expires_at().map(|deadline| {
+            let timer = cx.background_executor().timer(deadline.saturating_duration_since(Instant::now()));
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |about, cx| {
+                    about.outcome = Some(updates::Outcome::expired());
+                    cx.notify();
+                });
+            })
+        });
+        self.outcome = Some(outcome);
+        cx.notify();
+    }
+
+    fn cancel_check(&mut self, cx: &mut Context<Self>) {
+        if let Some(check) = &self.check {
+            check.cancel.cancel();
+            cx.notify();
         }
     }
 
@@ -123,6 +214,8 @@ impl AboutWindow {
         if escape || close {
             window.remove_window();
             cx.stop_propagation();
+        } else if crate::a11y::dialog_tab(ev, &self.focus, window, cx) {
+            cx.notify();
         }
     }
 
@@ -141,7 +234,7 @@ impl AboutWindow {
             .into_any_element()
     }
 
-    fn render_install(&self, theme: &Theme) -> impl IntoElement {
+    fn render_install(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let text = match &self.install {
             InstallGuidance::Reading => "Checking how this copy was installed…",
             InstallGuidance::Unavailable => {
@@ -151,6 +244,7 @@ impl AboutWindow {
         };
         let mut details = div().flex().flex_col().gap(px(4.0)).child(text.to_owned());
         if let InstallGuidance::Ready(status) = &self.install {
+            details = details.child(format!("Install method: {}", status.install_method()));
             if let Some(version) = status.selected_version() {
                 details = details.child(format!("Selected release: {version}"));
             }
@@ -171,6 +265,67 @@ impl AboutWindow {
             .text_size(px(12.0))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("How to update"))
             .child(details.text_color(color(theme.muted)))
+            .children(self.render_check(theme, cx))
+    }
+
+    fn render_check(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let InstallGuidance::Ready(status) = &self.install else { return None };
+        let running = self.check.is_some();
+        let canceling = self.check.as_ref().is_some_and(|task| task.cancel.cancelled());
+        let message = if canceling {
+            "Canceling check…".into()
+        } else if running {
+            "Checking for updates…".into()
+        } else {
+            self.outcome.as_ref().map(|outcome| outcome.message(status)).unwrap_or_default()
+        };
+        let accent = color(theme.accent);
+        let button_focus = color(theme.text);
+        let controls = status.can_check().then(|| {
+            div()
+                .flex()
+                .justify_center()
+                .gap(px(6.0))
+                .child(
+                    kit::dialog_button(
+                        "about-check-updates",
+                        "Check for updates",
+                        ButtonStyle::Primary,
+                        !running,
+                        theme,
+                        cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
+                    )
+                    .map_element(|d| {
+                        d.when(!running, |d| d.track_focus(&self.update_focus.clone().tab_stop(true)))
+                            .focus_visible(move |d| d.border_color(button_focus))
+                    }),
+                )
+                .children(running.then(|| {
+                    kit::dialog_button(
+                        "about-cancel-check",
+                        "Cancel check",
+                        ButtonStyle::Neutral,
+                        !canceling,
+                        theme,
+                        cx.listener(|about, _, _, cx| about.cancel_check(cx)),
+                    )
+                    // Keep one dispatch target as the enabled action moves between buttons.
+                    .map_element(|d| {
+                        d.track_focus(&self.update_focus.clone().tab_stop(!canceling))
+                            .focus_visible(move |d| d.border_color(accent))
+                    })
+                }))
+        });
+        (controls.is_some() || !message.is_empty()).then(|| {
+            div().flex().flex_col().gap(px(5.0)).mt(px(4.0)).children(controls).child(
+                div()
+                    .id("about-update-status")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+                    .child(message),
+            )
+        })
     }
 
     fn render_changelog(&self, theme: &Theme) -> AnyElement {
@@ -264,7 +419,7 @@ impl Render for AboutWindow {
                     .child(div().mt(px(12.0)).text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child("Rex"))
                     .child(line(version))
                     .child(line(server))
-                    .child(self.render_install(&theme))
+                    .child(self.render_install(&theme, cx))
                     .child(div().mt(px(4.0)).child(self.render_changelog(&theme)))
                     .child(
                         div()
@@ -296,9 +451,21 @@ impl Render for AboutWindow {
     }
 }
 
-/// Opens About, or brings the open one forward: the caller checks
-/// [`show`] against the About windows the app has.
-pub fn open(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<WindowHandle<AboutWindow>> {
+/// Bring the same About window forward from any local entry point.
+pub(crate) fn open_or_raise(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<()> {
+    let open: Vec<WindowHandle<AboutWindow>> =
+        cx.windows().into_iter().filter_map(|window| window.downcast()).collect();
+    if show(open.len()) == Show::Raise {
+        for handle in open {
+            if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    open_window(report, theme, cx).map(|_| ())
+}
+
+fn open_window(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<WindowHandle<AboutWindow>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
         window_min_size: Some(size(px(WIDTH), px(HEIGHT))),
@@ -341,6 +508,66 @@ mod tests {
                     .unwrap()
             },
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn keyboard_can_cancel_or_close_about_while_check_is_held() {
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_status()));
+            about
+        });
+        let press = |app: &mut TestAppContext, key| {
+            app.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let keystroke = Keystroke::parse(key).unwrap();
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                if key == "enter" {
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                }
+            })
+            .unwrap();
+        };
+        // Keep scheduled work parked while exercising the in-flight dispatch tree.
+        press(&mut app, "tab");
+        press(&mut app, "enter");
+        let flag = handle.update(&mut app, |about, _, _| about.check.as_ref().unwrap().cancel.flag()).unwrap();
+        press(&mut app, "tab");
+        press(&mut app, "shift-tab");
+        press(&mut app, "enter");
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "Enter reaches Cancel check");
+        press(&mut app, "escape");
+        assert!(app.windows().is_empty(), "Escape closes About Rex");
+    }
+
+    #[::core::prelude::v1::test]
+    fn idle_about_drops_the_offer_at_its_deadline() {
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            AboutWindow::new(
+                crate::diagnostics::from_parts(|_| None, None, None, "", false, true),
+                Theme::kiln(),
+                window,
+                cx,
+            )
+        });
+        app.run_until_parked();
+        let lifetime = Duration::from_secs(2);
+        handle
+            .update(&mut app, |about, _, cx| {
+                let status = Arc::new(updates::fixture_status());
+                about.install = InstallGuidance::Ready(status.clone());
+                about.set_outcome(updates::fixture_offer(status, lifetime), cx);
+            })
+            .unwrap();
+        app.run_until_parked();
+        app.background_executor.advance_clock(lifetime);
+        app.run_until_parked();
+        handle.update(&mut app, |about, _, _| {
+            assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Message(message)) if message.contains("expired")));
+        }).unwrap();
     }
 
     /// A second About would only repeat the first, so invoking it again

@@ -3,9 +3,13 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, Write},
-    os::unix::{fs::MetadataExt, io::AsRawFd, process::CommandExt},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
+    },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -14,7 +18,7 @@ use rustix::{
     io::{FdFlags, fcntl_setfd},
     process::{Pid, Signal, kill_process_group},
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 const PYTHON: &str = "/usr/bin/python3";
 const NIX_PYTHON: &str = "/run/current-system/sw/bin/python3";
@@ -25,15 +29,71 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const RESTORE: &str = ".rex-ox-releases-v1/recovery-v1.sh";
 
 pub(crate) fn inspect() -> Option<Status> {
+    let (sandbox, image, file_id, python) = launch_target().ok()?;
+    let response = run_helper(python, HELPER, image, TIMEOUT, None, None).ok()?;
+    Status::decode(&response, file_id)
+        .filter(|status| !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown))
+}
+
+pub(super) fn query(expected: &Identity, cancelled: &AtomicBool, lock: &File) -> io::Result<(CheckHelper, CheckReply)> {
+    let (sandbox, image, file_id, python) = launch_target()?;
+    if sandbox || file_id != expected.running {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let identity = sealed_file("rex-update-identity", &serde_json::to_vec(expected)?)?;
+    let check = CheckFds { identity, lock: lock.try_clone()? };
+    check_reply(python, HELPER, image, check, file_id, cancelled)
+}
+
+pub(super) struct CheckReply {
+    pub(super) bytes: Vec<u8>,
+    pub(super) file_id: FileId,
+    pub(super) publication: UnixStream,
+}
+
+pub(super) struct CheckHelper {
+    child: Child,
+    deadline: Instant,
+}
+
+impl CheckHelper {
+    pub(super) fn finish(mut self, cancelled: &AtomicBool) {
+        if wait_until(&mut self.child, self.deadline, Some(cancelled)).is_err() {
+            stop_helper(&mut self.child, true);
+        }
+    }
+}
+
+fn check_reply(
+    python: &str,
+    program: &[u8],
+    image: File,
+    check: CheckFds,
+    file_id: FileId,
+    cancelled: &AtomicBool,
+) -> io::Result<(CheckHelper, CheckReply)> {
+    let (mut publication, channel) = UnixStream::pair()?;
+    publication.set_nonblocking(true)?;
+    let stdout = Stdio::from(OwnedFd::from(channel));
+    let mut child = spawn_helper(python, program, image, stdout, Some(check), Some(cancelled))?;
+    let deadline = Instant::now() + Duration::from_secs(65);
+    match read_payload(&mut publication, deadline, Some(cancelled)) {
+        Ok(bytes) => Ok((CheckHelper { child, deadline }, CheckReply { bytes, file_id, publication })),
+        Err(error) => {
+            stop_helper(&mut child, true);
+            Err(error)
+        }
+    }
+}
+
+fn launch_target() -> io::Result<(bool, File, FileId, &'static str)> {
     let sandbox = std::env::var_os("FLATPAK_ID").is_some() || !missing("/.flatpak-info");
     // Do not open even our own image in a sandbox. The helper only reads the
     // sandbox marker in this case; it cannot classify the placeholder fd.
-    let image = File::open(if sandbox { "/dev/null" } else { "/proc/self/exe" }).ok()?;
-    let metadata = image.metadata().ok()?;
+    let image = File::open(if sandbox { "/dev/null" } else { "/proc/self/exe" })?;
+    let metadata = image.metadata()?;
     let python = if !sandbox && missing(PYTHON) { NIX_PYTHON } else { PYTHON };
-    let response = run(python, HELPER, image, TIMEOUT).ok()?;
-    Status::decode(&response, FileId { device: metadata.dev(), inode: metadata.ino() })
-        .filter(|status| !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown))
+    Ok((sandbox, image, FileId { device: metadata.dev(), inode: metadata.ino() }, python))
 }
 
 fn missing(path: &str) -> bool {
@@ -54,11 +114,56 @@ fn absolute_search_path(path: OsString) -> Option<OsString> {
     env::join_paths(entries).ok().filter(|path| path.len() <= MAX_LAUNCH_PATH)
 }
 
+fn sealed_file(name: &str, data: &[u8]) -> io::Result<File> {
+    let mut file = File::from(memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    file.write_all(data)?;
+    file.rewind()?;
+    fcntl_add_seals(&file, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL)?;
+    Ok(file)
+}
+
+#[cfg(test)]
 fn run(python: &str, program: &[u8], image: File, timeout: Duration) -> io::Result<Vec<u8>> {
-    let mut code = File::from(memfd_create("rex-install-status", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
-    code.write_all(program)?;
-    code.rewind()?;
-    fcntl_add_seals(&code, SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL)?;
+    run_helper(python, program, image, timeout, None, None)
+}
+
+struct CheckFds {
+    identity: File,
+    lock: File,
+}
+
+fn run_helper(
+    python: &str,
+    program: &[u8],
+    image: File,
+    timeout: Duration,
+    check: Option<CheckFds>,
+    cancelled: Option<&AtomicBool>,
+) -> io::Result<Vec<u8>> {
+    let mut child = spawn_helper(python, program, image, Stdio::piped(), check, cancelled)?;
+    let deadline = Instant::now() + timeout;
+    let result: io::Result<_> = (|| {
+        let mut pipe = child.stdout.take().expect("piped stdout");
+        fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+        let bytes = read_payload(&mut pipe, deadline, cancelled)?;
+        let status = wait_until(&mut child, deadline, cancelled)?;
+        Ok(status.success().then_some(bytes))
+    })();
+    if result.is_err() {
+        stop_helper(&mut child, cancelled.is_some());
+    }
+    result?.ok_or_else(|| io::Error::other("install status helper failed"))
+}
+
+fn spawn_helper(
+    python: &str,
+    program: &[u8],
+    image: File,
+    stdout: Stdio,
+    check: Option<CheckFds>,
+    cancelled: Option<&AtomicBool>,
+) -> io::Result<Child> {
+    let code = sealed_file("rex-install-status", program)?;
     let fd = image.as_raw_fd().to_string();
     let mut command = Command::new(python);
     command
@@ -69,7 +174,7 @@ fn run(python: &str, program: &[u8], image: File, timeout: Duration) -> io::Resu
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C")
         .stdin(code)
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::null())
         .process_group(0);
     if std::env::var_os("FLATPAK_ID").is_some() {
@@ -80,46 +185,80 @@ fn run(python: &str, program: &[u8], image: File, timeout: Duration) -> io::Resu
     if let Some(path) = env::var_os("PATH") {
         command.env("REX_OX_STATUS_LAUNCH_PATH", absolute_search_path(path).unwrap_or_default());
     }
-    // SAFETY: fcntl is async-signal-safe. Clear CLOEXEC only in this child;
-    // another concurrent launch cannot inherit the executable descriptor.
-    unsafe { command.pre_exec(move || Ok(fcntl_setfd(&image, FdFlags::empty())?)) };
-    let mut child = command.spawn()?;
-    drop(command);
-    let result = read_reply(&mut child, Instant::now() + timeout);
-    if result.is_err() {
-        // A failed read hasn't reaped the leader. Kill its private group
-        // before reaping it so a timed-out package query cannot outlive it.
-        if let Some(pid) = Pid::from_raw(child.id() as i32) {
-            let _ = kill_process_group(pid, Signal::KILL);
-        }
-        let _ = child.wait();
+    if let Some(check) = &check {
+        command.args(["--check-fd", &check.identity.as_raw_fd().to_string()]);
     }
-    result?.ok_or_else(|| io::Error::other("install status helper failed"))
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    // SAFETY: fcntl is async-signal-safe. Clear CLOEXEC only in this child;
+    // another concurrent launch cannot inherit the descriptors.
+    unsafe {
+        command.pre_exec(move || {
+            fcntl_setfd(&image, FdFlags::empty())?;
+            if let Some(check) = &check {
+                fcntl_setfd(&check.identity, FdFlags::empty())?;
+                // The helper must keep the flock even if the GUI process dies.
+                fcntl_setfd(&check.lock, FdFlags::empty())?;
+            }
+            Ok(())
+        })
+    };
+    command.spawn()
 }
 
-fn read_reply(child: &mut Child, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
-    let mut pipe = child.stdout.take().expect("piped stdout");
-    fcntl_setfl(&pipe, OFlags::NONBLOCK)?;
+fn stop_helper(child: &mut Child, unwind: bool) {
+    // A failed read hasn't reaped the leader. Stop its private group so a
+    // package query or verifier cannot outlive it. Give verifier scratch a
+    // short chance to unwind first.
+    if let Some(pid) = Pid::from_raw(child.id() as i32) {
+        if unwind {
+            let _ = kill_process_group(pid, Signal::TERM);
+            for _ in 0..25 {
+                if child.try_wait().is_ok_and(|status| status.is_some()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
+    let _ = child.wait();
+}
+
+fn read_payload(pipe: &mut impl Read, deadline: Instant, cancelled: Option<&AtomicBool>) -> io::Result<Vec<u8>> {
     let mut response = Vec::new();
     let mut buffer = [0; 4096];
-    let mut eof = false;
+    until(deadline, cancelled, || {
+        loop {
+            match pipe.read(&mut buffer)? {
+                0 => return Ok(Some(std::mem::take(&mut response))),
+                count if response.len() + count <= MAX_RESPONSE => response.extend_from_slice(&buffer[..count]),
+                _ => return Err(io::Error::other("install status reply is too large")),
+            }
+        }
+    })
+}
+
+fn wait_until(child: &mut Child, deadline: Instant, cancelled: Option<&AtomicBool>) -> io::Result<ExitStatus> {
+    until(deadline, cancelled, || child.try_wait())
+}
+
+fn until<T>(
+    deadline: Instant,
+    cancelled: Option<&AtomicBool>,
+    mut step: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<T> {
     while Instant::now() < deadline {
-        if eof {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status.success().then_some(response));
-            }
-        } else {
-            match pipe.read(&mut buffer) {
-                Ok(0) => eof = true,
-                Ok(count) if response.len() + count <= MAX_RESPONSE => {
-                    response.extend_from_slice(&buffer[..count]);
-                    continue;
-                }
-                Ok(_) => return Err(io::Error::other("install status reply is too large")),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
-                Err(error) => return Err(error),
-            }
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        match step() {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => (),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+            Err(error) => return Err(error),
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -240,38 +379,46 @@ struct Capabilities {
     recover: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Identity {
+pub(super) struct Identity {
     bin: String,
     data: String,
     roots: Roots<FileId>,
     running: FileId,
+    #[serde(skip_serializing_if = "Option::is_none")]
     receipt_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     selected_object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     selector: Option<Selector>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     enrollment: Option<Enrollment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     enrollment_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     selected_admission_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     effective_floor: Option<Floor>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Roots<T> {
     bin: T,
     data: T,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct FileId {
-    device: u64,
-    inode: u64,
+pub(super) struct FileId {
+    pub(super) device: u64,
+    pub(super) inode: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Selector {
     device: u64,
@@ -279,7 +426,7 @@ struct Selector {
     view: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Enrollment {
     schema: u32,
@@ -292,7 +439,7 @@ struct Enrollment {
     recovery: Rescue,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct RootRecord {
     path: String,
@@ -300,22 +447,22 @@ struct RootRecord {
     ino: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Bootstrap {
     id: String,
     sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Policy {
+pub(super) struct Policy {
     policy_id: String,
     profile: String,
     policy_sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Admission {
     object: String,
@@ -327,7 +474,7 @@ struct Admission {
     admission_sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Rescue {
     name: String,
@@ -335,7 +482,7 @@ struct Rescue {
     sha256: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Floor {
     version: String,
@@ -345,11 +492,11 @@ struct Floor {
     manifest_sha256: String,
 }
 
-fn hex(value: &str, len: usize) -> bool {
+pub(super) fn hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn version(value: &str) -> Option<[u64; 3]> {
+pub(super) fn version(value: &str) -> Option<[u64; 3]> {
     let parts = value.split('.').map(|part| {
         (!part.is_empty() && (part.len() == 1 || !part.starts_with('0')) && part.bytes().all(|b| b.is_ascii_digit()))
             .then(|| part.parse().ok())
@@ -367,6 +514,21 @@ fn absolute(path: &str) -> bool {
 }
 
 impl Identity {
+    pub(super) fn install_key(&self) -> String {
+        // The roots identify the install even across a selector or floor change.
+        let Roots { bin, data } = &self.roots;
+        format!("{:x}-{:x}-{:x}-{:x}", bin.device, bin.inode, data.device, data.inode)
+    }
+
+    pub(super) fn floor_version(&self) -> Option<&str> {
+        self.effective_floor.as_ref().map(|floor| floor.version.as_str())
+    }
+
+    pub(super) fn matches_target(&self, arch: &str, policy: &Policy) -> bool {
+        self.effective_floor.as_ref().is_some_and(|floor| floor.arch == arch)
+            && self.enrollment.as_ref().and_then(|record| record.discovery.as_ref()) == Some(policy)
+    }
+
     fn valid(&self, status: &Status, image: FileId) -> bool {
         if self.running != image
             || !absolute(&self.bin)
@@ -464,12 +626,12 @@ impl RootRecord {
 impl Status {
     fn decode(response: &[u8], image: FileId) -> Option<Self> {
         let status: Self = serde_json::from_slice(response).ok()?;
-        (status.schema == 1 && status.valid(image)).then_some(status)
+        status.valid(image).then_some(status)
     }
 
-    fn valid(&self, image: FileId) -> bool {
+    pub(super) fn valid(&self, image: FileId) -> bool {
         use {Kind as K, Pending as P, Reason as R, Recovery as V};
-        if self.guidance.is_empty() || self.guidance.chars().any(char::is_control) {
+        if self.schema != 1 || self.guidance.is_empty() || self.guidance.chars().any(char::is_control) {
             return false;
         }
         let known = self.identity.is_some();
@@ -557,6 +719,32 @@ impl Status {
         &self.guidance
     }
 
+    pub(crate) fn install_method(&self) -> &'static str {
+        match self.kind {
+            Kind::Flatpak => "Flatpak",
+            Kind::Nix => "Nix",
+            Kind::Rpm => "RPM package",
+            Kind::Dpkg => "Debian package",
+            Kind::Pacman => "Arch package",
+            Kind::Source => "Source build",
+            Kind::Generation | Kind::TarballV1 => "Linux tarball",
+            Kind::Unknown | Kind::Unmanaged => "Unknown",
+        }
+    }
+
+    pub(crate) fn can_check(&self) -> bool {
+        self.capabilities.update
+    }
+
+    pub(super) fn check_identity(&self) -> Option<&Identity> {
+        self.can_check().then_some(self.identity.as_ref()).flatten()
+    }
+
+    pub(super) fn is_current_tag(&self, tag: &str) -> bool {
+        self.selected_version.as_deref().is_some_and(|version| tag.strip_prefix('v') == Some(version))
+            && self.check_identity().and_then(|id| id.floor_version()) == tag.strip_prefix('v')
+    }
+
     pub(crate) fn selected_version(&self) -> Option<&str> {
         (self.reason == Reason::StaleRunningGeneration).then_some(self.selected_version.as_deref()).flatten()
     }
@@ -577,11 +765,11 @@ impl Status {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    fn report() -> Value {
+    pub(in crate::updates) fn report() -> Value {
         let h = "a".repeat(64);
         let p = "b".repeat(64);
         let commit = "a".repeat(40);
@@ -611,8 +799,43 @@ mod tests {
         })
     }
 
-    fn decode(bytes: &[u8]) -> Option<Status> {
+    pub(in crate::updates) fn decode(bytes: &[u8]) -> Option<Status> {
         Status::decode(bytes, FileId { device: 1, inode: 4 })
+    }
+
+    pub(in crate::updates) fn publication_reply(report: &Value, cancelled: &AtomicBool) -> (CheckHelper, CheckReply) {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let path = serde_json::to_string(scripts.to_str().unwrap()).unwrap();
+        let code = format!(
+            r#"
+import json, os, socket, sys, time
+from contextlib import ExitStack
+from pathlib import Path
+sys.path.insert(0, {path})
+from release_install_status import PUBLICATION_NS, locked_roots, send_check_reply
+with os.fdopen(int(sys.argv[4]), 'rb') as stream:
+    report = json.load(stream)
+identity = report['status']['identity']
+with ExitStack() as locks, socket.socket(fileno=1) as channel:
+    deadline = None
+    if report['result']['kind'] in ('current', 'available'):
+        locks.enter_context(locked_roots(Path(identity['bin']), Path(identity['data'])))
+        deadline = time.monotonic_ns() + PUBLICATION_NS
+    send_check_reply(channel, report, deadline)
+"#
+        );
+        check_reply(
+            PYTHON,
+            code.as_bytes(),
+            File::open("/proc/self/exe").unwrap(),
+            CheckFds {
+                identity: sealed_file("rex-test-reply", &serde_json::to_vec(report).unwrap()).unwrap(),
+                lock: tempfile::tempfile().unwrap(),
+            },
+            FileId { device: 1, inode: 4 },
+            cancelled,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -645,6 +868,75 @@ mod tests {
         let mut value = report();
         value.as_object_mut().unwrap().remove("identity");
         assert!(decode(value.to_string().as_bytes()).is_none());
+    }
+
+    #[test]
+    fn check_carries_the_exact_local_identity_through_a_private_descriptor() {
+        let value = report();
+        let status = decode(value.to_string().as_bytes()).unwrap();
+        let identity = serde_json::to_vec(status.check_identity().unwrap()).unwrap();
+        let code = br#"
+import os, sys
+assert sys.argv[3] == '--check-fd' and len(sys.argv) == 5
+with os.fdopen(int(sys.argv[4]), 'rb') as stream:
+    sys.stdout.buffer.write(stream.read())
+"#;
+        let image = File::open("/proc/self/exe").unwrap();
+        let check = CheckFds {
+            identity: sealed_file("rex-test-identity", &identity).unwrap(),
+            lock: tempfile::tempfile().unwrap(),
+        };
+        let cancelled = AtomicBool::new(false);
+        let reply = run_helper(PYTHON, code, image, TIMEOUT, Some(check), Some(&cancelled)).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap(), value["identity"]);
+    }
+
+    #[test]
+    fn cancel_stops_the_check_helper_and_releases_its_lock() {
+        use rustix::fs::{FlockOperation::NonBlockingLockExclusive, flock};
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("checking");
+        let lock_path = dir.path().join("lock");
+        let lock = File::create(&lock_path).unwrap();
+        flock(&lock, NonBlockingLockExclusive).unwrap();
+        let contender = File::open(&lock_path).unwrap();
+        let code = br#"
+import os, signal, sys, time
+from pathlib import Path
+with os.fdopen(int(sys.argv[4]), 'rb') as stream:
+    marker = Path(os.fsdecode(stream.read()))
+def cancel(*_):
+    raise SystemExit(1)
+signal.signal(signal.SIGTERM, cancel)
+try:
+    marker.touch()
+    time.sleep(30)
+finally:
+    marker.unlink()
+"#;
+        let check = CheckFds {
+            identity: sealed_file("rex-test-identity", marker.as_os_str().as_encoded_bytes()).unwrap(),
+            lock,
+        };
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let helper = scope.spawn(|| {
+                let image = File::open("/proc/self/exe").unwrap();
+                run_helper(PYTHON, code, image, TIMEOUT, Some(check), Some(&cancelled))
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let started = marker.exists();
+            let contention = flock(&contender, NonBlockingLockExclusive);
+            cancelled.store(true, Ordering::Relaxed);
+            assert_eq!(helper.join().unwrap().unwrap_err().kind(), io::ErrorKind::Interrupted);
+            assert!(started);
+            assert_eq!(contention, Err(rustix::io::Errno::WOULDBLOCK));
+            assert!(!marker.exists());
+            flock(&contender, NonBlockingLockExclusive).unwrap();
+        });
     }
 
     #[test]

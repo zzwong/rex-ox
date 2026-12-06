@@ -37,6 +37,7 @@ run_step() {
             python3 -I -B scripts/test-package-cache.py
             python3 -I -B scripts/test-release-manifest.py
             python3 -I -B scripts/test-release-proof-prereqs.py
+            python3 -I -B scripts/test-update-feed.py
             python3 -I -B scripts/test-release-ownership.py
             python3 -I -B scripts/test-release-payload.py
             python3 -I -B scripts/test-smoke-linux-pixels.py

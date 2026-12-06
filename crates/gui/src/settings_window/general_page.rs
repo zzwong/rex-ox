@@ -48,10 +48,24 @@ impl SettingsWindow {
                 self.row("Version", None, version_control, theme).into_any_element(),
                 self.row(
                     "Updates",
-                    Some("rex-gui doesn't update itself. If you installed from source, run scripts/install-local.sh from a newer checkout. If you run the build directly, rebuild from the newer checkout and open the new binary. If you installed a package, update it the same way you installed it."),
-                    div(),
+                    Some("See how to update the copy of Rex you opened."),
+                    self.primary_button(
+                        "Updates",
+                        "general-updates",
+                        "About Rex",
+                        ButtonStyle::Neutral,
+                        true,
+                        theme,
+                        cx,
+                        cx.listener(|settings, _, _, cx| {
+                            if about::open_or_raise(settings.report.clone(), settings.theme.clone(), cx).is_err() {
+                                settings.toast("Couldn't open About Rex.", cx);
+                            }
+                        }),
+                    ),
                     theme,
-                ).into_any_element(),
+                )
+                .into_any_element(),
             ],
         ));
 
