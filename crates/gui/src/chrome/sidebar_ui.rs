@@ -602,16 +602,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hosts = self.sidebar_hosts();
-        let online: HashSet<String> =
-            hosts.iter().filter(|host| self.sidebar_host_is_online(host)).map(|host| host.canonical.clone()).collect();
-        let rows = host_filter_menu_rows(&hosts, self.sidebar_state.host_filter(), &online);
-        // The Mac puts the menu above the field, not over it.
-        self.open_context_menu(rows, None, point(at.x, at.y - px(16.0)), cx);
-        self.host_filter_menu = true;
-        crate::tooltip::forget("show-tab-filter");
-        // The field is where the button was, and takes the text at once.
-        self.focus_sidebar_filter(window, cx);
+        self.after_focusing_sidebar_filter(window, cx, |ws, _, cx| {
+            let hosts = ws.sidebar_hosts();
+            let online = hosts
+                .iter()
+                .filter(|host| ws.sidebar_host_is_online(host))
+                .map(|host| host.canonical.clone())
+                .collect();
+            let rows = host_filter_menu_rows(&hosts, ws.sidebar_state.host_filter(), &online);
+            ws.open_context_menu(rows, None, point(at.x, at.y - px(16.0)), cx);
+            ws.host_filter_menu = true;
+            crate::tooltip::forget("show-tab-filter");
+        });
     }
 
     /// Opens the menu of `host` at the pointer.

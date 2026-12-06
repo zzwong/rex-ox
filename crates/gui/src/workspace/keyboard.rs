@@ -839,10 +839,12 @@ impl Workspace {
             self.sidebar_filter_move(if back { -1 } else { 1 }, cx);
             return;
         }
-        if let Some(p) = self.palette.as_mut() {
-            p.move_selection(if back { -1 } else { 1 });
-            self.preview_selected(cx);
-            cx.notify();
+        if self.palette.is_some() {
+            if let Some(p) = self.palette_input(cx) {
+                p.move_selection(if back { -1 } else { 1 });
+                self.preview_selected(cx);
+                cx.notify();
+            }
             return;
         }
         if self.switcher.as_ref().is_some_and(|s| !s.reveal.closing) {

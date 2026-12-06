@@ -78,8 +78,10 @@ impl Render for Workspace {
             Some(crate::rename::Target::Pane(b)) => self.snapshot().block(b).is_none(),
             _ => false,
         };
-        if gone {
-            self.rename = None;
+        if gone
+            && let Some(rename) = self.rename.take()
+            && rename.input.read(cx).focus_handle(cx).is_focused(window)
+        {
             self.surface.focus.focus(window, cx);
         }
         // A menu outlives neither its pane nor the tab it was opened in.

@@ -100,7 +100,7 @@ fn same_host_session_switch_keeps_the_shown_question_and_focus() {
                     assert!(question_focus.is_focused(window));
                 })
                 .unwrap();
-                workspace.update(cx, |ws, window, cx| ws.close_palette(window, cx)).unwrap();
+                workspace.update(cx, |ws, window, cx| ws.dismiss_palette(window, cx)).unwrap();
                 ctl.send("fixture.after", Value::Null);
                 assert_eq!(
                     rt.block_on(replies_before_marker(&mut peer, Some("fixture.after"))),

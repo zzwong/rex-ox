@@ -58,7 +58,9 @@ impl PickerSurface {
     fn close(self, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
         match self {
             Self::Popover => ws.close_switcher(window, cx),
-            Self::Palette => ws.close_palette(window, cx),
+            Self::Palette => {
+                ws.dismiss_palette(window, cx);
+            }
         }
     }
 }
@@ -86,11 +88,13 @@ impl Switcher {
 
 impl Workspace {
     pub fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switcher.as_ref().is_some_and(|s| !s.reveal.closing) {
-            self.close_switcher(window, cx);
-        } else {
-            self.open_switcher(window, cx);
-        }
+        self.after_palette_closed(window, cx, |ws, window, cx| {
+            if ws.switcher_is_open() {
+                ws.close_switcher(window, cx);
+            } else {
+                ws.activate_switcher(window, cx);
+            }
+        });
     }
 
     /// Whether the session picker is open, or still fading away.
@@ -99,13 +103,14 @@ impl Workspace {
     }
 
     pub fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_palette_closed(window, cx, Self::activate_switcher);
+    }
+
+    fn activate_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_activity(window, cx);
         self.close_tab_menu(cx);
         if self.surface.find.is_some() {
             self.close_find(window, cx);
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
         }
         self.refresh_sessions();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(SESSION_PLACEHOLDER));
@@ -156,7 +161,9 @@ impl Workspace {
         self.host_sessions.cancel_in_flight();
         s.speech.cancel(None);
         s.reveal.close();
-        self.surface.focus.focus(window, cx);
+        if s.input.read(cx).focus_handle(cx).is_focused(window) {
+            self.surface.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -407,6 +414,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            ws.run_picker_entry(entry, surface, window, cx);
+        });
+    }
+
+    fn run_picker_entry(&mut self, entry: Entry, surface: PickerSurface, window: &mut Window, cx: &mut Context<Self>) {
         // Stop pending speech, not selection or dispatch. Some host actions leave the picker open.
         match surface {
             PickerSurface::Popover => {

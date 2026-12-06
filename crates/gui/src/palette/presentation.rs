@@ -182,6 +182,8 @@ impl Workspace {
         let look = crate::anything::Look::of(self, now);
         let availability = self.palette_availability();
         let close_session_asks = self.needs_session_close_confirmation(self.shown_id());
+        let reply_notice = self.script_question_reply_notice();
+        let submitting = self.script_question_submitting();
         let p = self.palette.as_mut()?;
         p.stale = false;
         p.fit_view(viewport, availability);
@@ -290,35 +292,40 @@ impl Workspace {
                         d.role(AccessibleRole::Button).aria_label(item.title.clone())
                     })
                     .when(flashing, |d| d.opacity(0.85))
-                    .on_mouse_move(cx.listener(move |ws, ev: &MouseMoveEvent, _, cx| {
-                        if let Some(p) = ws.palette.as_mut()
-                            && p.keyboard_pointer != Some(ev.position)
-                            && p.matches_rendered_row(&hovered, cx)
-                        {
-                            p.keyboard_pointer = None;
-                            if p.selected != n {
-                                p.selected = n;
-                                ws.preview_selected(cx);
-                                cx.notify();
+                    .when(submitting, |d| d.cursor(CursorStyle::Arrow))
+                    .when(!submitting, |d| {
+                        d.on_mouse_move(cx.listener(move |ws, ev: &MouseMoveEvent, _, cx| {
+                            if let Some(p) = ws.palette_input(cx)
+                                && p.keyboard_pointer != Some(ev.position)
+                                && p.matches_rendered_row(&hovered, cx)
+                            {
+                                p.keyboard_pointer = None;
+                                if p.selected != n {
+                                    p.selected = n;
+                                    ws.preview_selected(cx);
+                                    cx.notify();
+                                }
                             }
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |ws, _, _, cx| {
-                            if let Some(p) = ws.palette.as_mut() {
-                                p.pressed_row = p.matches_rendered_row(&pressed, cx).then(|| pressed.clone());
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |ws, _, _, cx| {
+                                if let Some(p) = ws.palette_input(cx) {
+                                    p.pressed_row = p.matches_rendered_row(&pressed, cx).then(|| pressed.clone());
+                                }
+                            }),
+                        )
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            let pressed = ws.palette_input(cx).and_then(|p| p.pressed_row.take());
+                            if pressed.is_some_and(|row| {
+                                row.input == rendered.input
+                                    && row.mode == rendered.mode
+                                    && row.action == rendered.action
+                            }) {
+                                ws.accept_rendered_palette_row(&rendered, window, cx);
                             }
-                        }),
-                    )
-                    .on_click(cx.listener(move |ws, _, window, cx| {
-                        let pressed = ws.palette.as_mut().and_then(|p| p.pressed_row.take());
-                        if pressed.is_some_and(|row| {
-                            row.input == rendered.input && row.mode == rendered.mode && row.action == rendered.action
-                        }) {
-                            ws.accept_rendered_palette_row(&rendered, window, cx);
-                        }
-                    }))
+                        }))
+                    })
                     .map(|d| {
                         if crate::bounds::enabled() {
                             crate::bounds::watching(d, format!("palette-row-{n}"))
@@ -348,7 +355,9 @@ impl Workspace {
                         })
                         .into_any_element()
                 } else if commands || question_picks {
-                    result_option(row, item.title.clone().into(), lit, unavailable).into_any_element()
+                    result_option(row, item.title.clone().into(), lit, unavailable, !submitting).into_any_element()
+                } else if submitting {
+                    Control::new(row, false).into_any_element()
                 } else {
                     row.into_any_element()
                 }
@@ -356,11 +365,13 @@ impl Workspace {
             .collect();
         let empty = p.lines.is_empty();
         let empty_text = p.empty_text(cx);
-        let message = p.list_message(cx);
-        let host_failed = p.message_is_error();
+        let (message, message_is_error) = match reply_notice {
+            Some((text, error)) => (Some(text.into()), error),
+            None => (p.list_message(cx), p.message_is_error()),
+        };
         let thumb = thumb_geometry(p.lines.len(), first, visible, max_first, list_viewport_h);
         let card_w = card_width(viewport);
-        let mut hints = p.footer_hints(availability, close_session_asks);
+        let mut hints = if submitting { Vec::new() } else { p.footer_hints(availability, close_session_asks) };
         let dim_footer = empty_footer(&p.mode, &mut hints, empty);
         if p.mode == Mode::AddHost && p.host_save.action(&p.query(cx)).is_some() {
             hints.push(("Save".into(), "↩"));
@@ -381,8 +392,19 @@ impl Workspace {
             .rounded(radius)
             .bg(field_fill(theme))
             .child(field_lead(p.chip(), theme))
-            .child(
-                div().flex_1().min_w_0().child(
+            .child(div().flex_1().min_w_0().map(|d| {
+                if submitting {
+                    // Keep the focus ID, but leave the editor off the dispatch path. Read-only
+                    // editors still handle selection, whether it comes from keys or the pointer.
+                    return d
+                        .track_focus(&p.input.read(cx).focus_handle(cx))
+                        .px(px(4.0))
+                        .text_size(px(13.0))
+                        .text_color(color(if has_text { theme.text } else { theme.faint }))
+                        .truncate()
+                        .child(if has_text { query.clone() } else { p.placeholder.clone() });
+                }
+                d.child(
                     Input::new(&p.input)
                         .when_some(field_label, |input, title| input.aria_label(title))
                         .appearance(false)
@@ -391,8 +413,8 @@ impl Workspace {
                         .text_size(px(13.0))
                         .h(px(FIELD_H))
                         .px(px(4.0)),
-                ),
-            )
+                )
+            }))
             .when(browsing && has_text, |d| {
                 d.child(
                     div()
@@ -433,7 +455,7 @@ impl Workspace {
             .on_scroll(cx.listener(move |ws, ev: &ScrollEvent, _, cx| {
                 let dy = ev.delta.pixel_delta(px(ROW_H)).y.as_f32();
                 let y = (ev.position.y - list_top.get()).as_f32();
-                if let Some(p) = ws.palette.as_mut()
+                if let Some(p) = ws.palette_input(cx)
                     && p.wheel(-dy / ROW_H, y)
                 {
                     ws.preview_selected(cx);
@@ -501,7 +523,7 @@ impl Workspace {
                     d.child(row)
                 }
             })
-            .children(message.map(|text| host_message(text, host_failed, theme)));
+            .children(message.map(|text| host_message(text, message_is_error, theme)));
         if status_moving {
             self.status_tick();
         }
@@ -516,7 +538,7 @@ impl Workspace {
                 .occlude()
                 .on_any_mouse_down(cx.listener(|ws, _, window, cx| {
                     cx.stop_propagation();
-                    ws.close_palette(window, cx);
+                    ws.dismiss_palette(window, cx);
                 }))
                 .child(
                     div()
@@ -543,11 +565,12 @@ impl Workspace {
                                             return;
                                         };
                                         if let Some(error) = startup_paste_error(&text) {
-                                            ws.close_palette(window, cx);
-                                            ws.toast(error, true);
-                                            cx.notify();
-                                        } else if let Some(p) = &ws.palette {
-                                            p.input.update(cx, |input, cx| input.replace(text, window, cx));
+                                            ws.after_palette_closed(window, cx, |ws, _, cx| {
+                                                ws.toast(error, true);
+                                                cx.notify();
+                                            });
+                                        } else if let Some(p) = ws.palette_input(cx) {
+                                            p.input.clone().update(cx, |input, cx| input.replace(text, window, cx));
                                         }
                                     }))
                                 })
@@ -760,13 +783,19 @@ fn transfer_status(row: Div, id: &'static str, text: impl Into<SharedString>) ->
     })
 }
 
-fn result_option(row: Stateful<Div>, title: SharedString, selected: bool, unavailable: Option<&str>) -> Control {
+fn result_option(
+    row: Stateful<Div>,
+    title: SharedString,
+    selected: bool,
+    unavailable: Option<&str>,
+    interactive: bool,
+) -> Control {
     let row = row
         .role(AccessibleRole::ListBoxOption)
         .aria_label(title)
         .aria_selected(selected)
         .when_some(unavailable, |row, reason| row.aria_description(reason.to_owned()));
-    Control::new(row, unavailable.is_none())
+    Control::new(row, interactive && unavailable.is_none())
 }
 
 /// One row. The selected row owns both the highlight and its ink.

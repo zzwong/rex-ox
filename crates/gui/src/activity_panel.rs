@@ -243,18 +243,26 @@ fn activity_shortcut(
 
 impl Workspace {
     pub fn toggle_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_narrow_sidebar(crate::chrome::frame_viewport(window).width.as_f32());
-        if self.settings.toolbar_layout.has_sidebar() {
-            if self.activity_sidebar && self.sidebar_open {
-                self.close_activity(window, cx);
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            ws.sync_narrow_sidebar(crate::chrome::frame_viewport(window).width.as_f32());
+            let sidebar = ws.settings.toolbar_layout.has_sidebar();
+            let open = if sidebar {
+                ws.activity_sidebar && ws.sidebar_open
             } else {
-                self.open_sidebar_activity(window, cx);
+                ws.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing)
+            };
+            if open {
+                ws.close_activity(window, cx);
+            } else {
+                ws.after_palette_closed(window, cx, |ws, window, cx| {
+                    if sidebar {
+                        ws.open_sidebar_activity(window, cx);
+                    } else {
+                        ws.open_activity(window, cx);
+                    }
+                });
             }
-        } else if self.activity_panel.as_ref().is_some_and(|p| !p.reveal.closing) {
-            self.close_activity(window, cx);
-        } else {
-            self.open_activity(window, cx);
-        }
+        });
     }
 
     /// Whether the Activity list is open, as a popover or in the sidebar.
@@ -263,14 +271,11 @@ impl Workspace {
     }
 
     /// The popover under the eye, for the layouts without a sidebar.
-    pub fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_tab_menu(cx);
         if self.surface.find.is_some() {
             self.close_find(window, cx);
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
         }
         self.activity_sidebar = false;
         let selected = front_line(&self.activity_groups(cx));
@@ -299,14 +304,11 @@ impl Workspace {
     }
 
     /// The Activity list in the sidebar's place, for the layouts that have one.
-    pub fn open_sidebar_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_sidebar_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_tab_menu(cx);
         if self.surface.find.is_some() {
             self.close_find(window, cx);
-        }
-        if self.palette.is_some() {
-            self.close_palette(window, cx);
         }
         self.reveal_sidebar(window, cx);
         self.activity_panel = None;
@@ -316,6 +318,10 @@ impl Workspace {
     }
 
     pub fn view_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_palette_closed(window, cx, Self::focus_activity);
+    }
+
+    fn focus_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_narrow_sidebar(crate::chrome::frame_viewport(window).width.as_f32());
         if self.activity_sidebar && self.sidebar_open {
             self.open_sidebar_activity(window, cx);
@@ -330,8 +336,10 @@ impl Workspace {
 
     /// Opens the list grouped this way, or regroups it when it's open.
     pub fn show_activity_by(&mut self, grouping: Grouping, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_activity_grouping(grouping, cx);
-        self.view_activity(window, cx);
+        self.after_palette_closed(window, cx, |ws, window, cx| {
+            ws.set_activity_grouping(grouping, cx);
+            ws.focus_activity(window, cx);
+        });
     }
 
     fn set_activity_grouping(&mut self, grouping: Grouping, cx: &mut Context<Self>) {
@@ -346,16 +354,16 @@ impl Workspace {
     pub fn close_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let closing = self.activity_panel.as_mut().filter(|p| !p.reveal.closing);
         let sidebar = std::mem::take(&mut self.activity_sidebar);
-        let Some(p) = closing else {
-            if !sidebar {
-                return;
-            }
-            self.surface.focus.focus(window, cx);
-            cx.notify();
+        let mut had_focus = sidebar && self.activity_focus.is_focused(window);
+        if let Some(panel) = closing {
+            had_focus |= panel.filter.read(cx).focus_handle(cx).is_focused(window);
+            panel.reveal.close();
+        } else if !sidebar {
             return;
-        };
-        p.reveal.close();
-        self.surface.focus.focus(window, cx);
+        }
+        if had_focus {
+            self.surface.focus.focus(window, cx);
+        }
         cx.notify();
     }
 

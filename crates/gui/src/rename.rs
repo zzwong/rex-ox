@@ -90,6 +90,10 @@ impl Workspace {
     }
 
     pub fn start_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_palette_focus_change(window, cx, |ws, window, cx| ws.activate_rename(target, window, cx));
+    }
+
+    fn activate_rename(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let current = match &target {
             Target::Tab(id) => self
                 .snapshot()
@@ -264,7 +268,9 @@ impl Workspace {
         {
             self.renamed = Some((r.target.row_key(), Instant::now()));
         }
-        self.surface.focus.focus(window, cx);
+        if r.input.read(cx).focus_handle(cx).is_focused(window) {
+            self.surface.focus.focus(window, cx);
+        }
         cx.notify();
     }
 

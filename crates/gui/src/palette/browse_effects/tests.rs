@@ -198,9 +198,9 @@ fn path_browser_only_records_submitted_input_with_its_kind() {
                         open_fixture_browser(ws, Purpose::Insert, "src", window, cx);
                         accept(ws, false, window, cx);
                         assert_eq!(ws.palette.as_ref().unwrap().query(cx), "~/src/");
-                        ws.close_palette(window, cx);
+                        ws.dismiss_palette(window, cx);
                         open_fixture_browser(ws, Purpose::Insert, "review's notes.txt", window, cx);
-                        ws.close_palette(window, cx);
+                        ws.dismiss_palette(window, cx);
                         open_fixture_browser(ws, Purpose::Insert, "bad\nname.txt", window, cx);
                         accept(ws, false, window, cx);
                         open_fixture_browser(ws, Purpose::Go, "fixture", window, cx);
@@ -337,7 +337,7 @@ fn path_browser_refresh_preserves_selection() {
                         ws.settings.recent_paths = !ws.settings.recent_paths;
                         ws.refresh_status_palette(window, cx);
                         assert_eq!(ws.palette.as_ref().unwrap().chosen_item().unwrap().title, "src", "{purpose:?}");
-                        ws.close_palette(window, cx);
+                        ws.dismiss_palette(window, cx);
                     }
                 })
                 .unwrap();

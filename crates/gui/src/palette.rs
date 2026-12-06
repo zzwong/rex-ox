@@ -377,7 +377,7 @@ impl Palette {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         input.update(cx, |i, cx| i.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, |ws, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => {
+            InputEvent::Change if ws.palette_input(cx).is_some() => {
                 ws.refresh_anything_items(cx);
                 if let Some(p) = ws.palette.as_mut() {
                     if matches!(p.host_save, HostSave::Failed(_)) {
@@ -621,10 +621,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn cancel_prompt(&mut self) {
+    fn cancel_prompt(&mut self, cx: &mut Context<Self>) {
         if self.has_script_question_card() {
             self.pending_action = None;
-            self.answer_prompt(&Answer::Cancelled);
+            self.cancel_shown_question(cx);
         }
     }
 
@@ -677,19 +677,19 @@ impl Workspace {
     }
 
     pub fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_palette_at(mode, None, window, cx);
+        self.with_palette_focus_change(window, cx, |ws, window, cx| ws.replace_palette(mode, None, window, cx));
     }
 
     pub(crate) fn open_quick_switcher(&mut self, route: QuickSwitch, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_switcher(window, cx);
-        self.close_activity(window, cx);
-        if self.surface.find.is_some() {
-            self.close_find(window, cx);
-        }
-        self.open_palette_at(Mode::Anything, Some(route), window, cx);
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            ws.close_switcher(window, cx);
+            ws.close_activity(window, cx);
+            ws.close_find(window, cx);
+            ws.replace_palette(Mode::Anything, Some(route), window, cx);
+        });
     }
 
-    fn open_palette_at(
+    fn replace_palette(
         &mut self,
         mode: Mode,
         quick_switch: Option<QuickSwitch>,
@@ -697,7 +697,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.palette.as_ref().is_some_and(|p| p.mode == mode && p.quick_switch == quick_switch && p.depth() == 0) {
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
             return;
         }
         self.refresh_sessions();
@@ -706,7 +706,7 @@ impl Workspace {
             return;
         };
         self.cancel_tiled_drag();
-        self.cancel_prompt();
+        self.cancel_prompt(cx);
         self.leave_palette_sessions();
         let viewport = crate::chrome::frame_viewport(window);
         let mut palette = Palette::new(mode.clone(), items, typed_only, placeholder, viewport, window, cx);
@@ -752,7 +752,7 @@ impl Workspace {
             return None;
         }
         self.open_palette(Mode::CheckingRestart, window, cx);
-        self.palette.as_ref().map(|p| p.input.entity_id())
+        self.palette.as_ref().filter(|p| p.mode == Mode::CheckingRestart).map(|p| p.input.entity_id())
     }
 
     pub(crate) fn finish_restart_check(
@@ -769,10 +769,7 @@ impl Workspace {
         }
         match result {
             Ok(target) => self.open_palette(Mode::RestartServer(target), window, cx),
-            Err(why) => {
-                self.close_palette(window, cx);
-                self.toast(why.message(), false);
-            }
+            Err(why) => self.after_palette_closed(window, cx, |ws, _, _| ws.toast(why.message(), false)),
         }
     }
 
@@ -892,10 +889,55 @@ impl Workspace {
         true
     }
 
-    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Check the live reply state at dispatch, even if the event targets a frame painted before submission.
+    pub(crate) fn palette_input(&mut self, cx: &mut Context<Self>) -> Option<&mut Palette> {
+        if self.script_question_submitting() {
+            cx.stop_propagation();
+            return None;
+        }
+        self.palette.as_mut()
+    }
+
+    /// A competing surface must leave the question focused so a rejected answer can be corrected.
+    pub(crate) fn with_palette_focus_change<T>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> T,
+    ) -> Option<T> {
+        if self.stage_input_in(window) && self.script_question_submitting() {
+            return None;
+        }
+        Some(change(self, window, cx))
+    }
+
+    /// Runs the next action only once the palette has yielded.
+    pub(crate) fn after_palette_closed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        next: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        if !self.stage_input_in(window) {
+            return;
+        }
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            if ws.palette.is_some() {
+                ws.close_palette(window, cx);
+            }
+            next(ws, window, cx);
+        });
+    }
+
+    /// Dismisses the palette without opening another surface or dispatching an action.
+    pub(crate) fn dismiss_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_palette_closed(window, cx, |_, _, _| {});
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore_focus = !self.has_script_question_card() || !self.question_modal(window);
         self.preview_theme(None, cx);
-        self.cancel_prompt();
+        self.cancel_prompt(cx);
         self.leave_palette_sessions();
         if let Some(mut p) = self.palette.take() {
             let viewport = crate::chrome::frame_viewport(window);
@@ -955,6 +997,9 @@ impl Workspace {
     pub fn palette_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::workspace::file_transfer::{Choice, HostChange, Page};
 
+        if self.palette_input(cx).is_none() {
+            return;
+        }
         self.refresh_anything_items(cx);
         let Some(action) = self.palette.as_ref().and_then(Palette::chosen) else { return };
         if self.palette_availability().why(&action).is_some() {
@@ -988,8 +1033,7 @@ impl Workspace {
             matches!(action, Action::Transfer(_)).then(|| self.palette.as_ref().map(|p| p.input.entity_id())).flatten();
         if action == Action::Run(Command::Paste) {
             let allow_image = self.surface.copy.is_none() && self.surface.find.is_none();
-            self.close_palette(window, cx);
-            self.queue_pane_clipboard(allow_image, cx);
+            self.after_palette_closed(window, cx, |ws, _, cx| ws.queue_pane_clipboard(allow_image, cx));
             return;
         }
         self.pending_action = self.palette_dispatch(action, cx);
@@ -1029,7 +1073,7 @@ impl Workspace {
     }
 
     fn accept_rendered_palette_row(&mut self, row: &RenderedRow, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.palette.as_mut().filter(|p| p.matches_rendered_row(row, cx)) else { return };
+        let Some(p) = self.palette_input(cx).filter(|p| p.matches_rendered_row(row, cx)) else { return };
         p.selected = row.index;
         self.preview_selected(cx);
         self.palette_accept(window, cx);
@@ -1069,6 +1113,9 @@ impl Workspace {
         let pending = self.pending_action.take();
         let transfer_input = self.pending_transfer_input.take();
         let tab_move_time = self.palette_tab_move_time.take();
+        if self.script_question_submitting() {
+            return;
+        }
         let action = match pending {
             Some(PendingAction::Run(action)) => action,
             Some(PendingAction::Path { identity, step, choice }) => {
@@ -1100,8 +1147,7 @@ impl Workspace {
             }
             Action::ForwardHint(stamp, listener) => {
                 if let Some((host, port)) = self.forward_hint_destination(*stamp, listener) {
-                    self.close_palette(window, cx);
-                    self.start_forward(host, port, cx);
+                    self.after_palette_closed(window, cx, |ws, _, cx| ws.start_forward(host, port, cx));
                 }
                 return;
             }
@@ -1127,8 +1173,9 @@ impl Workspace {
                     else {
                         return;
                     };
-                    self.close_palette(window, cx);
-                    self.open_add_host_settings(Some((list, id)), window, cx);
+                    self.after_palette_closed(window, cx, |ws, window, cx| {
+                        ws.open_add_host_settings(Some((list, id)), window, cx);
+                    });
                     return;
                 }
                 Action::AddHost(address) => {
@@ -1143,7 +1190,7 @@ impl Workspace {
                 }
                 Action::Back => {
                     if !self.pop_page(window, cx) {
-                        self.close_palette(window, cx);
+                        self.dismiss_palette(window, cx);
                     }
                     return;
                 }
@@ -1183,7 +1230,8 @@ impl Workspace {
             }
         }
         if let Action::Answer(answer) = &action {
-            self.answer_prompt(answer);
+            self.answer_prompt(answer, cx);
+            return;
         }
         if let Action::Theme(name) = &action
             && self.palette.as_ref().is_some_and(|p| p.mode == Mode::Themes)
@@ -1197,7 +1245,22 @@ impl Workspace {
             _ => None,
         });
         let rename_scope = self.palette.as_ref().map_or_else(RenameScope::default, |p| p.rename_scope.clone());
-        self.close_palette(window, cx);
+        self.after_palette_closed(window, cx, |ws, window, cx| {
+            ws.dispatch_closed_palette(action, tab_move_time, rename_scope, transfer, bound, window, cx);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_closed_palette(
+        &mut self,
+        action: Action,
+        tab_move_time: Option<u32>,
+        rename_scope: RenameScope,
+        transfer: Option<crate::workspace::file_transfer::Page>,
+        bound: Option<crate::workspace::file_transfer::BrowseTransfer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::Run(Command::MoveTabToNewWindow) => self.move_active_tab_to_new_window(tab_move_time, cx),
             Action::Run(cmd) => self.command_in(cmd, window, cx),
@@ -1417,7 +1480,7 @@ impl Workspace {
             Ok(message) => {
                 self.toast(message, false);
                 if in_step {
-                    return self.close_palette(window, cx);
+                    return self.dismiss_palette(window, cx);
                 }
             }
             Err(_) if in_step => {}
@@ -1538,6 +1601,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.palette_input(cx).is_none() {
+            return;
+        }
         if self.palette_role(&k.key, ctrl, window, cx) {
             cx.stop_propagation();
             return;
@@ -1642,7 +1708,7 @@ impl Workspace {
                 self.pop_page(window, cx);
             }
             (Some(Role::Clear), _) => self.browse_field(String::new(), window, cx),
-            (Some(Role::Close), _) => self.close_palette(window, cx),
+            (Some(Role::Close), _) => self.dismiss_palette(window, cx),
             (Some(Role::Up), _) => self.browse_up(window, cx),
             (Some(Role::Open), Some(Action::Dir(Step::Open(path) | Step::Pick { path, dir: true }))) => {
                 self.browse_to(&path, window, cx);
@@ -1671,9 +1737,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.palette.as_ref().is_some_and(|p| {
-            p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held)
-        }) {
+        let Some(p) = self.palette_input(cx) else { return };
+        if p.prompt.is_some() && !crate::workspace::script_questions::enter_allowed(p.opened, now, held) {
             return;
         }
         let browsing = self.palette.as_ref().is_some_and(|p| matches!(p.mode, Mode::Dirs(_)));
@@ -1720,7 +1785,8 @@ impl Workspace {
     /// A field editing action, offered to the list stack and the browser
     /// before the field takes it.
     fn palette_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.as_ref().is_some_and(|p| matches!(p.mode, Mode::Keybinding { .. })) {
+        let Some(p) = self.palette_input(cx) else { return };
+        if matches!(p.mode, Mode::Keybinding { .. }) {
             return;
         }
         if self.palette_role(key, false, window, cx) {

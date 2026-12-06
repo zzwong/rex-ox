@@ -258,7 +258,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
-            _ => self.close_palette(window, cx),
+            _ => self.dismiss_palette(window, cx),
         }
     }
 

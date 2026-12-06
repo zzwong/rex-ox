@@ -2740,7 +2740,7 @@ impl Workspace {
         self.drop_script_questions();
         self.close_resume_card(window, cx);
         self.close_switcher(window, cx);
-        self.close_palette(window, cx);
+        self.dismiss_palette(window, cx);
         self.close_tab_menu(cx);
         self.tab_reorder.disconnect();
         self.tab_transfers = Default::default();

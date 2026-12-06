@@ -384,6 +384,10 @@ impl Workspace {
     }
 
     pub(super) fn open_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_palette_focus_change(window, cx, Self::activate_resume_card);
+    }
+
+    fn activate_resume_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.resume_target() else { return };
         if self.surface.target.as_ref().is_some_and(|block| block != &target.block) {
             return;

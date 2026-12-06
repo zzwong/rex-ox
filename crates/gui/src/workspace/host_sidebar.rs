@@ -1214,12 +1214,27 @@ impl Workspace {
     }
 
     pub fn focus_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.after_focusing_sidebar_filter(window, cx, |_, _, _| {});
+    }
+
+    pub(crate) fn after_focusing_sidebar_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        next: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
         if !self.settings.toolbar_layout.has_sidebar() {
             self.toast(NO_SIDEBAR, false);
             cx.notify();
             return;
         }
-        self.close_palette(window, cx);
+        self.after_palette_closed(window, cx, |ws, window, cx| {
+            ws.activate_sidebar_filter(window, cx);
+            next(ws, window, cx);
+        });
+    }
+
+    fn activate_sidebar_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_switcher(window, cx);
         self.close_activity(window, cx);
         if self.surface.find.is_some() {
@@ -1266,8 +1281,9 @@ impl Workspace {
             self.surface.focus.focus(window, cx);
         } else if shortcut == Some(Command::Paste) || (k.modifiers.control && k.key == "v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                self.focus_sidebar_filter(window, cx);
-                self.sidebar_filter.update(cx, |input, cx| input.replace_all(text, window, cx));
+                self.after_focusing_sidebar_filter(window, cx, |ws, window, cx| {
+                    ws.sidebar_filter.update(cx, |input, cx| input.replace_all(text, window, cx));
+                });
             }
         } else if let Some(
             cmd @ (Command::OpenPalette
@@ -1285,8 +1301,9 @@ impl Workspace {
             && !k.modifiers.platform
             && let Some(text) = &k.key_char
         {
-            self.focus_sidebar_filter(window, cx);
-            self.sidebar_filter.update(cx, |input, cx| input.replace_all(text.clone(), window, cx));
+            self.after_focusing_sidebar_filter(window, cx, |ws, window, cx| {
+                ws.sidebar_filter.update(cx, |input, cx| input.replace_all(text.clone(), window, cx));
+            });
         }
         cx.stop_propagation();
     }

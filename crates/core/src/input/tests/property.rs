@@ -191,6 +191,7 @@ async fn run(seed: u64) {
         // A refused key is not a failed write. Its queued successor still reaches Rex.
         if other_actions[0].1 {
             refuse_key(&mut case.socket, unrelated).await;
+            check(SUITE, seed, &case.trace, Some(KEY_PANE_GONE), reports.recv().await.as_deref());
         } else {
             answer(&mut case.socket, unrelated, json!({})).await;
         }

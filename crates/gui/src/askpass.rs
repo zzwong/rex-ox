@@ -127,9 +127,9 @@ pub fn route(mut rx: mpsc::UnboundedReceiver<AskRequest>, cx: &mut App) {
                     Some(w) => {
                         let mut req = Some(req);
                         let _ = w.update(cx, |ws, window, cx| {
-                            if let Some(req) = req.take() {
-                                ws.ask_ssh(req, window, cx);
-                            }
+                            ws.with_palette_focus_change(window, cx, |ws, window, cx| {
+                                ws.ask_ssh(req.take().unwrap(), window, cx);
+                            });
                         });
                         if let Some(req) = req {
                             let _ = req.reply.send(None);
@@ -148,7 +148,7 @@ pub fn route(mut rx: mpsc::UnboundedReceiver<AskRequest>, cx: &mut App) {
 impl Workspace {
     /// Shows ssh's question. One question shows at a time; a second one
     /// while the first is up is cancelled, and ssh asks again.
-    pub fn ask_ssh(&mut self, req: AskRequest, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_ssh(&mut self, req: AskRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.ssh_ask.is_some() || req.probe.is_some_and(|p| !self.host_sessions.probe_is_active(p.request)) {
             let _ = req.reply.send(None);
             return;

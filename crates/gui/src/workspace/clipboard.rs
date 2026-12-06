@@ -620,7 +620,7 @@ pub(super) mod tests {
             handle.update(cx, |ws, window, cx| ws.open_palette(Mode::Commands, window, cx)).unwrap();
             assert_blocked(cx);
             assert_eq!(take_toast(&workspace, cx).as_deref(), Some("Blocked a clipboard write from a background pane"));
-            handle.update(cx, |ws, window, cx| ws.close_palette(window, cx)).unwrap();
+            handle.update(cx, |ws, window, cx| ws.dismiss_palette(window, cx)).unwrap();
 
             handle
                 .update(cx, |ws, window, cx| {
@@ -1021,7 +1021,7 @@ pub(super) mod tests {
             })
             .unwrap();
             assert_eq!(input.read(cx).unmask_value().as_ref(), if cut && copied { "" } else { TEXT });
-            handle.update(cx, |ws, window, cx| ws.close_palette(window, cx)).unwrap();
+            handle.update(cx, |ws, window, cx| ws.dismiss_palette(window, cx)).unwrap();
             copied.then(|| TEXT.into())
         });
     }

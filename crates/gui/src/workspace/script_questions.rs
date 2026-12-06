@@ -2,11 +2,13 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{Context, InputPreference, KeystrokeEvent, Subscription, Task, Window};
 use rex_core::{
+    control::{is_outcome_unknown, rpc_error_code},
     prompt::{self, Answer, Prompt},
     server::permission_endpoint,
 };
@@ -42,7 +44,7 @@ enum GrantTarget {
     Attachment,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Call {
     source: Source,
     id: String,
@@ -65,10 +67,22 @@ struct Question {
     explicit: bool,
 }
 
+struct Shown {
+    call: Rc<Call>,
+    reply: ReplyState,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReplyState {
+    Editing,
+    Submitting,
+    Rejected,
+}
+
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Question>,
-    shown: Option<Call>,
+    shown: Option<Shown>,
     last_key: Option<Instant>,
 }
 
@@ -78,7 +92,7 @@ impl Queue {
     }
 
     fn contains(&self, source: &Source, id: &str) -> bool {
-        self.shown.iter().chain(self.waiting.iter().map(|q| &q.call)).any(|c| &c.source == source && c.id == id)
+        self.calls().any(|call| &call.source == source && call.id == id)
     }
 
     fn enqueue(&mut self, call: Call, prompt: Prompt, overlay: bool, now: Instant) -> Result<(), Call> {
@@ -98,23 +112,30 @@ impl Queue {
             return None;
         }
         let question = self.waiting.pop_front()?;
-        self.shown = Some(question.call);
+        self.shown = Some(Shown { call: Rc::new(question.call), reply: ReplyState::Editing });
         Some(question.prompt)
     }
 
     fn end(&mut self, source: &Source, id: &str) {
         let matches = |c: &Call| &c.source == source && c.id == id;
         self.waiting.retain(|q| !matches(&q.call));
-        self.shown.take_if(|c| matches(c));
+        self.shown.take_if(|shown| matches(&shown.call));
     }
 
     fn reconcile(&mut self, source: Option<&Source>, allowed: bool, now: Instant) -> Vec<Call> {
         self.waiting.retain(|q| q.call.live(source, now));
-        self.shown.take_if(|c| !c.live(source, now));
+        self.shown.take_if(|shown| !shown.call.live(source, now));
         if allowed {
             Vec::new()
         } else {
-            self.shown.take().into_iter().chain(self.waiting.drain(..).map(|q| q.call)).collect()
+            // Revoking permission removes the question, but can't take back an answer already sent.
+            self.shown
+                .take()
+                .filter(|shown| shown.reply != ReplyState::Submitting)
+                .map(|shown| Rc::unwrap_or_clone(shown.call))
+                .into_iter()
+                .chain(self.waiting.drain(..).map(|q| q.call))
+                .collect()
         }
     }
 
@@ -127,8 +148,12 @@ impl Queue {
         self.shown = None;
     }
 
+    fn calls(&self) -> impl Iterator<Item = &Call> {
+        self.shown.iter().map(|shown| shown.call.as_ref()).chain(self.waiting.iter().map(|q| &q.call))
+    }
+
     fn deadline(&self) -> Option<Instant> {
-        self.shown.iter().chain(self.waiting.iter().map(|q| &q.call)).filter_map(|c| c.deadline).min()
+        self.calls().filter_map(|c| c.deadline).min()
     }
 }
 
@@ -418,7 +443,7 @@ impl Workspace {
         let now = Instant::now();
         self.reconcile_questions(now, false);
         if self.has_script_question_card() && self.script_questions.queue.shown.is_none() {
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
         }
         let overlay = !self.script_questions.queue.waiting.is_empty() && self.question_overlays(window, cx);
         if let Some(prompt) = self.script_questions.queue.open(false, overlay, now) {
@@ -482,12 +507,86 @@ impl Workspace {
         Some(if n == 1 { format!("Question from {host}") } else { format!("Question from {host} ({n})") })
     }
 
-    pub(crate) fn answer_prompt(&mut self, answer: &Answer) {
-        self.reconcile_questions(Instant::now(), true);
-        if let Some(call) = self.script_questions.queue.shown.take() {
-            let payload = prompt::reply(&call.id, answer);
-            self.send_question_reply(call, payload);
+    pub(crate) fn script_question_submitting(&self) -> bool {
+        self.script_questions.queue.shown.as_ref().is_some_and(|shown| shown.reply == ReplyState::Submitting)
+    }
+
+    pub(crate) fn script_question_reply_notice(&self) -> Option<(&'static str, bool)> {
+        match self.script_questions.queue.shown.as_ref()?.reply {
+            ReplyState::Editing => None,
+            ReplyState::Submitting => Some(("Sending your answer…", false)),
+            ReplyState::Rejected => Some(("Rex rejected your answer. Change it and submit again.", true)),
         }
+    }
+
+    pub(crate) fn answer_prompt(&mut self, answer: &Answer, cx: &mut Context<Self>) {
+        self.reconcile_questions(Instant::now(), true);
+        let ctl = self.installed_control().cloned();
+        let Some(shown) =
+            self.script_questions.queue.shown.as_mut().filter(|shown| shown.reply != ReplyState::Submitting)
+        else {
+            cx.notify();
+            return;
+        };
+        let Some(ctl) = ctl else { return };
+        shown.reply = ReplyState::Submitting;
+        let call = shown.call.clone();
+        // Component actions and IME commits can arrive before the next card frame.
+        if let Some(p) = &self.palette {
+            p.input.update(cx, |input, cx| input.set_disabled(true, cx));
+        }
+        // The action asking the question may be waiting at the head of the ordered queue.
+        let response =
+            ctl.request_on_connection(call.source.connection, "client.reply", prompt::reply(&call.id, answer));
+        let answer = self.rt.spawn(response);
+        cx.spawn(async move |this, cx| {
+            let result = answer.await.unwrap_or_else(|err| Err(err.into()));
+            let _ = this.update(cx, |ws, cx| ws.question_reply_finished(&call, result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn question_reply_finished(&mut self, call: &Rc<Call>, result: anyhow::Result<Value>, cx: &mut Context<Self>) {
+        if self.question_attachment() != call.source {
+            return;
+        }
+        self.reconcile_questions(Instant::now(), true);
+        let shown = &mut self.script_questions.queue.shown;
+        let same = shown.as_ref().is_some_and(|shown| Rc::ptr_eq(&shown.call, call));
+        let notice = match result {
+            Ok(_) => None,
+            Err(err) => Some(match rpc_error_code(&err) {
+                Some("bad_request") => {
+                    if let Some(shown) = shown.as_mut().filter(|_| same) {
+                        shown.reply = ReplyState::Rejected;
+                        if let Some(p) = &self.palette {
+                            p.input.update(cx, |input, cx| input.set_disabled(false, cx));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "Rex rejected your answer. Ask the script to show the question again."
+                }
+                Some("not_found") => "That question ended. Ask the script to show it again.",
+                _ if is_outcome_unknown(&err) => "Couldn't confirm your answer. Check what the script did.",
+                _ => "Rex didn't accept your answer. Ask the script to show the question again.",
+            }),
+        };
+        if same {
+            *shown = None;
+        }
+        if let Some(notice) = notice {
+            self.toast(notice, true);
+        }
+        self.schedule_question_check(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_shown_question(&mut self, cx: &mut Context<Self>) {
+        self.answer_prompt(&Answer::Cancelled, cx);
+        self.script_questions.queue.shown = None;
+        self.schedule_question_check(cx);
     }
 
     fn decline_question(&self, call: Call, reason: &str) {
@@ -545,11 +644,13 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::App;
+    use gpui_kit::{App, AppContext, Focusable};
     use serde_json::json;
 
     use super::*;
-    use crate::workspace::tests::{test_workspace_root_at, with_test_workspace, with_test_workspace_at};
+    use crate::workspace::tests::{
+        TestPeer, test_workspace_root_at, with_test_clipboard_workspace_at, with_test_workspace, with_test_workspace_at,
+    };
 
     #[::core::prelude::v1::test]
     fn reply_prepared_before_reconnect_is_not_written_on_the_new_socket() {
@@ -728,7 +829,7 @@ mod tests {
                                 ws.palette.as_ref().unwrap().test_section().unwrap().as_ref(),
                                 format!("From {}", row.name),
                             );
-                            ws.close_palette(window, cx);
+                            ws.dismiss_palette(window, cx);
                             expect_reply(&rt, &mut first_peer, prompt::reply("later", &Answer::Cancelled));
                         })
                         .unwrap();
@@ -784,8 +885,8 @@ mod tests {
                         }
                         assert_eq!(ws.script_questions.queue.waiting.len(), 1);
                         assert!(ws.open_waiting_question(window, cx));
-                        ws.answer_prompt(&Answer::Cancelled);
-                        ws.answer_prompt(&Answer::Cancelled);
+                        ws.answer_prompt(&Answer::Cancelled, cx);
+                        ws.answer_prompt(&Answer::Cancelled, cx);
                     })
                     .unwrap();
                 let frame = rt.block_on(async {
@@ -797,6 +898,386 @@ mod tests {
                 assert!(
                     rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), peer.next()).await }).is_err()
                 );
+            },
+        );
+    }
+
+    fn allow_local_questions() {
+        let path = write_hosts(json!([]));
+        std::fs::write(path, json!({"script_questions_version":1,"local_allow_script_questions":true}).to_string())
+            .unwrap();
+    }
+
+    fn show_question(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        show_prompt(ws, json!({"kind":"input", "title":"Lab question"}), window, cx);
+    }
+
+    fn show_prompt(ws: &mut Workspace, prompt: Value, window: &mut Window, cx: &mut Context<Workspace>) {
+        let request = json!({"call_id":"question", "prompt": prompt});
+        ws.prompt_requested(ws.accepted_epoch(), &request, Instant::now(), window, cx);
+        assert!(ws.open_waiting_question(window, cx));
+    }
+
+    fn type_keys(owner: gpui_kit::WindowHandle<Workspace>, app: &mut gpui_kit::TestApp, keys: &[&'static str]) {
+        app.update(|cx| {
+            cx.update_window(owner.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                for key in keys {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                }
+            })
+            .unwrap();
+        });
+    }
+
+    async fn receive_answer(peer: &mut TestPeer, text: &str) -> Value {
+        receive_question_reply(peer, &Answer::Text(text.into())).await
+    }
+
+    async fn receive_question_reply(peer: &mut TestPeer, answer: &Answer) -> Value {
+        use futures::StreamExt;
+        let frame = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.unwrap().unwrap().unwrap();
+        let wire: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(wire["method"], "client.reply");
+        assert_eq!(wire["payload"], prompt::reply("question", answer));
+        wire["id"].clone()
+    }
+
+    async fn reply_result(peer: &mut TestPeer, id: Value, code: Option<&str>) {
+        use futures::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let mut result = json!({"type":"response","id":id,"seq":0,"payload":{}});
+        if let Some(code) = code {
+            result["error"] = json!({"code":code,"message":"fixture-only detail"});
+        }
+        peer.send(Message::text(result.to_string())).await.unwrap();
+    }
+
+    fn settle_reply(
+        rt: &tokio::runtime::Runtime,
+        app: &mut gpui_kit::TestApp,
+        owner: gpui_kit::WindowHandle<Workspace>,
+        settled: impl Fn(&Workspace) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            rt.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            app.run_until_parked();
+            if app.update(|cx| settled(owner.read(cx).unwrap())) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the answer never settled");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn rejected_answer_keeps_the_same_question_editable() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "rejected_answer_keeps_the_same_question_editable",
+            "/lab/question.sock",
+            |owner, app| {
+                use futures::StreamExt;
+                allow_local_questions();
+                let (rt, mut peer, field) = app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let (rt, _, peer) = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                            show_question(ws, window, cx);
+                            let field = ws.palette.as_ref().unwrap().input.clone();
+                            field.update(cx, |input, cx| input.set_value("invalid", window, cx));
+                            ws.answer_prompt(&Answer::Text("invalid".into()), cx);
+                            ws.answer_prompt(&Answer::Text("extra".into()), cx);
+                            ws.dismiss_palette(window, cx);
+                            assert!(ws.has_script_question_card());
+                            (rt, peer, field.entity_id())
+                        })
+                        .unwrap()
+                });
+                rt.block_on(async {
+                    let id = receive_answer(&mut peer, "invalid").await;
+                    assert!(tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err());
+                    reply_result(&mut peer, id, Some("bad_request")).await;
+                });
+                settle_reply(&rt, app, owner, |ws| ws.script_question_reply_notice().is_some_and(|(_, danger)| danger));
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, _, cx| {
+                            let p = ws.palette.as_ref().unwrap();
+                            assert_eq!(p.input.entity_id(), field);
+                            assert_eq!(p.query(cx), "invalid");
+                            ws.answer_prompt(&Answer::Text("Lab Beta".into()), cx);
+                        })
+                        .unwrap()
+                });
+                rt.block_on(async {
+                    let id = receive_answer(&mut peer, "Lab Beta").await;
+                    reply_result(&mut peer, id, None).await;
+                });
+                settle_reply(&rt, app, owner, |ws| ws.script_questions.queue.shown.is_none());
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            ws.settle_prompts(window, cx);
+                            assert!(!ws.has_script_question_card());
+                        })
+                        .unwrap()
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_delayed_success_keeps_the_submitted_answer_and_selection_visible() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "a_delayed_success_keeps_the_submitted_answer_and_selection_visible",
+            "/lab/question.sock",
+            |owner, app| {
+                use futures::StreamExt;
+                allow_local_questions();
+                let (rt, mut peer) = app.update(|cx| {
+                    crate::workspace::bind_keys(cx);
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let (rt, _, peer) = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                            let prompt = json!({"kind":"pick", "title":"Lab question", "value":"Lab",
+                                "items":[{"id":"one","title":"Lab One"}, {"id":"two","title":"Lab Two"}]});
+                            show_prompt(ws, prompt, window, cx);
+                            (rt, peer)
+                        })
+                        .unwrap()
+                });
+                type_keys(owner, app, &["tab"]);
+                app.update(|cx| assert_eq!(owner.read(cx).unwrap().palette.as_ref().unwrap().selected, 1));
+                type_keys(owner, app, &["shift-tab"]);
+                let answer = Answer::Ids(vec!["one".into()]);
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let p = ws.palette.as_ref().unwrap();
+                            assert_eq!(p.selected, 0);
+                            assert_eq!(p.chosen(), Some(crate::palette::Action::Answer(answer.clone())));
+                            ws.palette_accept(window, cx);
+                            ws.run_pending(window, cx);
+                        })
+                        .unwrap()
+                });
+                let id = rt.block_on(receive_question_reply(&mut peer, &answer));
+                let selection = app.update(|cx| {
+                    let p = owner.read(cx).unwrap().palette.as_ref().unwrap();
+                    p.input.read(cx).selected_range()
+                });
+                app.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Lab Beta".into())));
+                for key in [
+                    "tab",
+                    "shift-tab",
+                    "up",
+                    "down",
+                    "home",
+                    "end",
+                    "left",
+                    "shift-left",
+                    "ctrl-a",
+                    "ctrl-v",
+                    "d",
+                    "enter",
+                ] {
+                    type_keys(owner, app, &[key]);
+                    app.update(|cx| {
+                        let p = owner.read(cx).unwrap().palette.as_ref().unwrap();
+                        assert_eq!(p.selected, 0, "highlight after {key}");
+                        assert_eq!(p.query(cx), "Lab", "text after {key}");
+                        assert_eq!(p.input.read(cx).selected_range(), selection, "text selection after {key}");
+                    });
+                }
+                rt.block_on(async {
+                    assert!(tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err());
+                    reply_result(&mut peer, id, None).await;
+                });
+                settle_reply(&rt, app, owner, |ws| ws.script_questions.queue.shown.is_none());
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            ws.settle_prompts(window, cx);
+                            assert!(!ws.has_script_question_card());
+                        })
+                        .unwrap();
+                });
+            },
+        );
+    }
+
+    fn check_question_focus_during_reply(test: &'static str, command: Command, layout: crate::settings::ToolbarLayout) {
+        with_test_clipboard_workspace_at(module_path!(), test, "/lab/question.sock", move |owner, app| {
+            allow_local_questions();
+            let (rt, mut peer, field) = app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let (rt, _, peer) = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                        ws.settings.toolbar_layout = layout;
+                        if command == Command::FocusTabFilter {
+                            ws.sidebar_open = false;
+                        }
+                        if command == Command::Find {
+                            let terminal = ghostty_vt::terminal::Terminal::new(Default::default()).unwrap();
+                            let pane = rex_core::pane::Pane::for_terminal(terminal).unwrap();
+                            crate::workspace::tests::install_test_mirror(ws, "b1", pane);
+                            assert_eq!(ws.main_focused_block(), Some("b1"));
+                            assert!(ws.terminals.contains("b1"));
+                        }
+                        show_question(ws, window, cx);
+                        let field = ws.palette.as_ref().unwrap().input.clone();
+                        field.update(cx, |input, cx| input.set_value("invalid", window, cx));
+                        ws.answer_prompt(&Answer::Text("invalid".into()), cx);
+                        (rt, peer, field)
+                    })
+                    .unwrap()
+            });
+            let id = rt.block_on(receive_answer(&mut peer, "invalid"));
+            app.update(|cx| {
+                owner
+                    .update(cx, |ws, window, cx| {
+                        let sidebar_was_open = ws.sidebar_open;
+                        ws.command_in(command, window, cx);
+                        assert!(field.read(cx).focus_handle(cx).is_focused(window));
+                        assert_eq!(ws.sidebar_open, sidebar_was_open);
+                        assert!(!ws.activity_open());
+                        assert!(!ws.switcher_is_open());
+                        assert!(!ws.sidebar_state.filter_focused);
+                        assert!(ws.stage_rename().is_none());
+                        assert!(ws.surface.find.is_none());
+                    })
+                    .unwrap();
+            });
+            rt.block_on(reply_result(&mut peer, id, Some("bad_request")));
+            settle_reply(&rt, app, owner, |ws| ws.script_question_reply_notice().is_some_and(|(_, danger)| danger));
+            type_keys(owner, app, &["ctrl-a", "x"]);
+            app.update(|cx| assert_eq!(field.read(cx).value().as_ref(), "x"));
+        });
+    }
+
+    #[::core::prelude::v1::test]
+    fn activity_does_not_take_focus_from_a_sending_question() {
+        use crate::settings::ToolbarLayout;
+        for layout in [ToolbarLayout::Above, ToolbarLayout::Left] {
+            check_question_focus_during_reply(
+                "activity_does_not_take_focus_from_a_sending_question",
+                Command::ViewActivity,
+                layout,
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn session_switcher_does_not_take_focus_from_a_sending_question() {
+        check_question_focus_during_reply(
+            "session_switcher_does_not_take_focus_from_a_sending_question",
+            Command::OpenSessions,
+            crate::settings::ToolbarLayout::Above,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn sidebar_filter_does_not_take_focus_from_a_sending_question() {
+        check_question_focus_during_reply(
+            "sidebar_filter_does_not_take_focus_from_a_sending_question",
+            Command::FocusTabFilter,
+            crate::settings::ToolbarLayout::Left,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn inline_rename_does_not_take_focus_from_a_sending_question() {
+        check_question_focus_during_reply(
+            "inline_rename_does_not_take_focus_from_a_sending_question",
+            Command::RenameSession,
+            crate::settings::ToolbarLayout::Left,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn find_does_not_take_focus_from_a_sending_question() {
+        check_question_focus_during_reply(
+            "find_does_not_take_focus_from_a_sending_question",
+            Command::Find,
+            crate::settings::ToolbarLayout::Above,
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn late_answer_cannot_close_a_replacement_question() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "late_answer_cannot_close_a_replacement_question",
+            "/lab/question.sock",
+            |owner, app| {
+                allow_local_questions();
+                let (rt, mut peer) = app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let (rt, _, peer) = crate::workspace::tests::bootstrap_test_terminal_peer(ws);
+                            show_question(ws, window, cx);
+                            ws.answer_prompt(&Answer::Text("late".into()), cx);
+                            ws.prompt_ended(ws.accepted_epoch(), &json!({"call_id":"question"}), cx);
+                            ws.settle_prompts(window, cx);
+                            show_question(ws, window, cx);
+                            (rt, peer)
+                        })
+                        .unwrap()
+                });
+                rt.block_on(async {
+                    let id = receive_answer(&mut peer, "late").await;
+                    reply_result(&mut peer, id, Some("not_found")).await;
+                });
+                settle_reply(&rt, app, owner, |ws| {
+                    ws.toast.as_ref().is_some_and(|t| t.text.starts_with("That question ended"))
+                });
+                app.update(|cx| {
+                    let ws = owner.read(cx).unwrap();
+                    assert!(ws.has_script_question_card());
+                    assert!(ws.script_question_reply_notice().is_none());
+                });
+            },
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_unanswered_reply_is_not_sent_again() {
+        with_test_clipboard_workspace_at(
+            module_path!(),
+            "an_unanswered_reply_is_not_sent_again",
+            "/lab/question.sock",
+            |owner, app| {
+                use futures::StreamExt;
+                allow_local_questions();
+                let (rt, mut peer) = app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            let (rt, peer) =
+                                crate::workspace::tests::install_test_terminal_peer_with_short_reply_deadline(ws);
+                            show_question(ws, window, cx);
+                            ws.answer_prompt(&Answer::Text("unanswered".into()), cx);
+                            (rt, peer)
+                        })
+                        .unwrap()
+                });
+                rt.block_on(receive_answer(&mut peer, "unanswered"));
+                settle_reply(&rt, app, owner, |ws| {
+                    ws.toast.as_ref().is_some_and(|t| t.text.starts_with("Couldn't confirm your answer"))
+                });
+                app.update(|cx| {
+                    owner
+                        .update(cx, |ws, window, cx| {
+                            ws.settle_prompts(window, cx);
+                            assert!(!ws.has_script_question_card());
+                            ws.answer_prompt(&Answer::Text("unanswered".into()), cx);
+                        })
+                        .unwrap()
+                });
+                rt.block_on(async {
+                    assert!(tokio::time::timeout(Duration::from_millis(50), peer.next()).await.is_err());
+                });
             },
         );
     }
@@ -930,7 +1411,7 @@ mod tests {
             assert!(q.open(false, false, now).is_none(), "an earlier question was waiting at receipt");
             let answered = q.open(true, false, now).unwrap();
             assert_eq!(answered.call_id, i.to_string());
-            assert_eq!(q.shown.take().unwrap().id, answered.call_id);
+            assert_eq!(q.shown.take().unwrap().call.id, answered.call_id);
             assert!(q.shown.take().is_none(), "close has no second reply to send");
         }
         assert!(q.open(true, false, now).is_none());
@@ -955,6 +1436,20 @@ mod tests {
         assert!(q.reconcile(Some(&s), true, deadline).is_empty());
         assert_eq!(q.deadline(), None);
         assert_eq!(q.open(true, false, deadline).unwrap().call_id, "last");
+    }
+
+    #[test]
+    fn revocation_does_not_decline_a_question_with_an_answer_in_flight() {
+        let now = Instant::now();
+        let s = source(1, 1);
+        let mut q = Queue::default();
+        add(&mut q, &s, "answering", false, now).unwrap();
+        q.open(false, false, now).unwrap();
+        q.shown.as_mut().unwrap().reply = ReplyState::Submitting;
+        add(&mut q, &s, "waiting", false, now).unwrap();
+        let declined = q.reconcile(Some(&s), false, now);
+        assert_eq!(declined.iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["waiting"]);
+        assert!(q.is_empty());
     }
 
     #[test]

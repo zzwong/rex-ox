@@ -43,7 +43,7 @@ fn ask_while_palette_open(workspace: WindowHandle<Workspace>, cx: &mut App) {
             ws.open_palette(crate::palette::Mode::Commands, window, cx);
             ask(ws, window, cx);
             assert!(ws.has_waiting_question());
-            ws.close_palette(window, cx);
+            ws.dismiss_palette(window, cx);
         })
         .unwrap();
 }

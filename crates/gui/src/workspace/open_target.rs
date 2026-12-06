@@ -639,10 +639,13 @@ impl Workspace {
             let permitted = if let Some(consent) = consent {
                 let prompt = handle.and_then(|h| {
                     h.update(cx, |ws, window, cx| {
-                        (open.source.current(ws)
-                            && may_ask(window.has_active_prompt(), ws.pending_terminal_link.is_some())
-                            && deadline.check().is_ok())
-                        .then(|| consent.show(window, cx))
+                        if !open.source.current(ws)
+                            || !may_ask(window.has_active_prompt(), ws.pending_terminal_link.is_some())
+                            || deadline.check().is_err()
+                        {
+                            return None;
+                        }
+                        ws.with_palette_focus_change(window, cx, |_, window, cx| consent.show(window, cx))
                     })
                     .ok()
                     .flatten()

@@ -1049,7 +1049,7 @@ mod report_dispatch {
             workspace
                 .update(cx, |ws, window, cx| {
                     ws.settings.toolbar_layout = ToolbarLayout::Left;
-                    ws.open_sidebar_activity(window, cx);
+                    ws.toggle_activity(window, cx);
                 })
                 .unwrap();
             draw(workspace, cx);

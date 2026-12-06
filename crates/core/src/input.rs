@@ -58,6 +58,7 @@ const QUEUE_FULL: &str = "terminal input was dropped: the Rex server is too far 
 const CONNECTION_LOST: &str = "terminal input was dropped: the connection to the Rex server was lost";
 pub const KEY_NOT_SENT: &str = "Key not sent. Wait for Rex to reconnect, then try again.";
 pub const KEY_UNCONFIRMED: &str = "Couldn't confirm the key was received. Check the pane before typing it again.";
+const KEY_PANE_GONE: &str = "That pane is gone. Focus another pane.";
 
 /// One ordered path for terminal input on a connection. Clones share it.
 #[derive(Clone)]
@@ -1338,6 +1339,16 @@ impl Shared {
         capture: Option<u64>,
     ) {
         let failure = capture.and_then(|_| result.as_ref().err().map(InputFailure::classify));
+        let key_notice = if kind == Kind::Key {
+            result.as_ref().err().and_then(rpc_error_code).map(|code| match code {
+                "not_found" if matches!(id.target, LaneTarget::Block(_)) => KEY_PANE_GONE,
+                "timeout" => "The shortcut took too long. Check its script.",
+                "internal" => "The shortcut failed. Check its script.",
+                _ => "Rex rejected the key. Check the pane and try again.",
+            })
+        } else {
+            None
+        };
         let (report, discarded) = {
             let mut state = self.state.lock().unwrap();
             if let Some(press) = press {
@@ -1367,8 +1378,8 @@ impl Shared {
                     *told = false;
                     None
                 }
-                // A key the server refused did nothing, so what follows it
-                // still arrives in order.
+                // A settled refusal doesn't break ordering. Report it without
+                // discarding the inputs that follow or replaying the key.
                 Err(e) if kind != Kind::Write && rpc_error_code(&e).is_some() => None,
                 Err(_) if refused_key => Some(KEY_NOT_SENT.into()),
                 Err(_) if uncertain_key => Some(KEY_UNCONFIRMED.into()),
@@ -1417,7 +1428,7 @@ impl Shared {
             observer.recovered(id.connection, capture);
         }
         self.failure(id.connection, discarded, InputFailure::WaitingDiscarded);
-        if let Some(msg) = report {
+        if let Some(msg) = report.or_else(|| key_notice.filter(|_| self.is_live(id.connection)).map(str::to_owned)) {
             (self.report)(msg);
         }
     }
@@ -2229,6 +2240,7 @@ mod tests {
         physical_press(&input, 'a').release(released('a'));
         input.key("s", Some("b"), typed('b'), &[]);
         settled(&input).await;
+        assert_eq!(reports.try_recv().as_deref(), Ok("That pane is gone. Focus another pane."));
         assert!(reports.try_recv().is_err());
         failures.check(if observed { &[InputFailure::Refused] } else { &[] });
         ctl.close();
@@ -2285,9 +2297,52 @@ mod tests {
         input.key_to_block("s", "b", typed('k'));
         input.write("s", "b", b"following write");
         settled(&input).await;
-        assert!(reports.try_recv().is_err());
+        assert_eq!(
+            reports.try_recv().as_deref(),
+            Ok("That pane is gone. Focus another pane."),
+            "an addressed key refused because its pane disappeared needs a notice"
+        );
         ctl.close();
         tokio::time::timeout(Duration::from_secs(5), peer).await.expect("peer did not close").unwrap();
+    }
+
+    #[tokio::test]
+    async fn script_failures_report_without_replaying_the_key_or_echoing_server_details() {
+        let (endpoint, peer) = serve_one(|mut ws| async move {
+            for (c, code) in [('k', "internal"), ('t', "timeout")] {
+                let request = next_request(&mut ws).await;
+                assert_eq!(request["method"], "client.key");
+                assert_eq!(request["payload"]["key"], typed(c));
+                ws.send(Message::text(
+                    json!({"type":"response", "id":request["id"], "seq":0,
+                    "error":{"code":code, "message":"fixture-only detail"}})
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+            }
+            let next = next_request(&mut ws).await;
+            assert_eq!(next["payload"]["key"], typed('s'));
+            answer(&mut ws, &next, json!({"handled": true})).await;
+            until_closed(ws).await;
+        })
+        .await;
+        let (ctl, _events) = Control::connect(&endpoint).await.unwrap();
+        let (input, mut reports) = input(&ctl);
+        for (c, notice) in
+            [('k', "The shortcut failed. Check its script."), ('t', "The shortcut took too long. Check its script.")]
+        {
+            input.key("s", Some("b"), typed(c), &[]);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), reports.recv()).await.unwrap().as_deref(),
+                Some(notice)
+            );
+        }
+        input.key("s", Some("b"), typed('s'), &[]);
+        settled(&input).await;
+        assert!(reports.try_recv().is_err());
+        ctl.close();
+        peer.await.unwrap();
     }
 
     #[tokio::test]

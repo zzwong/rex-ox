@@ -11,17 +11,20 @@ fn command_option_exports_selection_and_availability_without_changing_row_id() {
     let title = "Move Tab to New Window";
     let action = Action::Run(Command::MoveTabToNewWindow);
     let availability = CommandAvailability { tab_move: Some(TabMoveUnavailable::OnlyTab), ..Default::default() };
-    for (reason, selected) in [(availability.why(&action), true), (None, false)] {
-        let row = result_option(div().id("command").on_click(|_, _, _| {}), title.into(), selected, reason);
+    for (reason, selected, interactive) in
+        [(availability.why(&action), true, true), (None, false, true), (None, true, false)]
+    {
+        let row =
+            result_option(div().id("command").on_click(|_, _, _| {}), title.into(), selected, reason, interactive);
         assert_eq!(Element::id(&row), Some("command".into()));
         let mut node = accesskit::Node::new(row.a11y_role().unwrap());
         row.write_a11y_info(&mut node);
         assert_eq!(node.role(), accesskit::Role::ListBoxOption);
         assert_eq!(node.label(), Some(title));
         assert_eq!(node.is_selected(), Some(selected));
-        assert_eq!(node.is_disabled(), reason.is_some());
+        assert_eq!(node.is_disabled(), !interactive || reason.is_some());
         assert_eq!(node.description(), reason);
-        assert_eq!(node.supports_action(accesskit::Action::Click), reason.is_none());
+        assert_eq!(node.supports_action(accesskit::Action::Click), interactive && reason.is_none());
     }
 }
 

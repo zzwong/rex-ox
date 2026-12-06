@@ -509,6 +509,23 @@ impl Workspace {
         cx: &mut Context<Self>,
         from_activity: bool,
     ) {
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            ws.activate_tab_menu(host, session, window_id, place, position, window, cx, from_activity);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn activate_tab_menu(
+        &mut self,
+        host: Option<crate::sidebar_hosts::SidebarHost>,
+        session: &str,
+        window_id: Option<&str>,
+        place: Place,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        from_activity: bool,
+    ) {
         self.close_switcher(window, cx);
         if !from_activity {
             self.close_activity(window, cx);

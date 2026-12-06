@@ -308,6 +308,18 @@ impl Workspace {
         if (self.surface.key == SurfaceKey::Main && !self.stage_input_in(window)) || !self.terminals.contains(&block) {
             return;
         }
+        self.with_palette_focus_change(window, cx, |ws, window, cx| {
+            ws.start_pane_find(block, copy_search, window, cx);
+        });
+    }
+
+    fn start_pane_find(
+        &mut self,
+        block: String,
+        copy_search: Option<CopySearch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_tiled_drag();
         self.reset_scrolling();
         if let Some(copy) = self.surface.copy.as_mut().filter(|c| c.block == block) {
@@ -379,7 +391,9 @@ impl Workspace {
     }
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_find(cx) {
+        let had_focus =
+            self.surface.find.as_ref().is_some_and(|f| f.input.read(cx).focus_handle(cx).is_focused(window));
+        if self.dismiss_find(cx) && had_focus {
             self.surface.focus.focus(window, cx);
         }
     }

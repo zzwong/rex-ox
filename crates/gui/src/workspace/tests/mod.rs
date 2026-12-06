@@ -1826,7 +1826,7 @@ fn quick_switcher_routes_only_when_both_settings_are_on() {
                         assert_eq!(ws.palette.as_ref().unwrap().chosen(), current);
                     }
                     ws.close_switcher(window, cx);
-                    ws.close_palette(window, cx);
+                    ws.dismiss_palette(window, cx);
 
                     ws.command_in(Command::ViewActivity, window, cx);
                     assert_eq!(ws.activity_open(), !enabled);
@@ -1835,13 +1835,13 @@ fn quick_switcher_routes_only_when_both_settings_are_on() {
                         assert_eq!(ws.palette.as_ref().unwrap().chosen(), current);
                     }
                     ws.close_activity(window, cx);
-                    ws.close_palette(window, cx);
+                    ws.dismiss_palette(window, cx);
                 }
 
                 ws.activity.apply(&session, "b1", "program_status_changed", &json!({"record":{"state":"blocked"}}));
                 ws.command_in(Command::ViewActivity, window, cx);
                 assert_eq!(ws.palette.as_ref().unwrap().chosen(), tab);
-                ws.close_palette(window, cx);
+                ws.dismiss_palette(window, cx);
 
                 ws.command_in(Command::ShowActivity, window, cx);
                 assert!(ws.activity_open());

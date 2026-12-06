@@ -24,7 +24,7 @@ impl Workspace {
         };
         let Some(block) = block else {
             self.toast("No pane to browse from", false);
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
             return;
         };
         let ctl = match binding {
@@ -32,12 +32,12 @@ impl Workspace {
             None => self.installed_control().cloned(),
         };
         let Some(ctl) = ctl else {
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
             return;
         };
         let session = binding.map_or_else(|| self.shown_id().to_owned(), |b| b.session.clone());
         let Some(connection) = self.path_browser_connection(&session, &block) else {
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
             return;
         };
         let host = (!purpose.transfers()).then(|| permission_endpoint(self.endpoint())).flatten();
@@ -78,7 +78,7 @@ impl Workspace {
             if matches!(self.pending_action, Some(PendingAction::Path { .. })) {
                 self.pending_action = None;
             }
-            self.close_palette(window, cx);
+            self.dismiss_palette(window, cx);
         }
     }
 
@@ -287,28 +287,29 @@ impl Workspace {
         let Some(b) = self.matching_browse(identity).filter(|b| !b.purpose.transfers()) else { return };
         let (connection, session, block, record) =
             (b.connection, b.session.clone(), b.block.clone(), b.host.clone().zip(choice));
-        self.close_palette(window, cx);
-        if self.path_browser_connection(&session, &block) != Some(connection) {
-            self.toast("The pane changed; reopen the path browser", false);
-            return;
-        }
-        let go = matches!(step, Step::Go(_));
-        let path = match step {
-            Step::Go(path) => RecentPath { path, kind: PathKind::Directory },
-            Step::Insert(path) => path,
-            _ => return,
-        };
-        if !dirs::typeable(&path.path) {
-            self.toast("That name has control characters; it can't be typed safely", true);
-            return;
-        }
-        if go {
-            self.confirm_go_to_directory(connection, session, block, path, record, cx);
-        } else if let Some(receipt) =
-            self.write_path_text(connection, &session, &block, &dirs::shell_word(&path.path), cx)
-        {
-            Self::record_recent_path_write(receipt, path, record, cx);
-        }
+        self.after_palette_closed(window, cx, |ws, _, cx| {
+            if ws.path_browser_connection(&session, &block) != Some(connection) {
+                ws.toast("The pane changed; reopen the path browser", false);
+                return;
+            }
+            let go = matches!(step, Step::Go(_));
+            let path = match step {
+                Step::Go(path) => RecentPath { path, kind: PathKind::Directory },
+                Step::Insert(path) => path,
+                _ => return,
+            };
+            if !dirs::typeable(&path.path) {
+                ws.toast("That name has control characters; it can't be typed safely", true);
+                return;
+            }
+            if go {
+                ws.confirm_go_to_directory(connection, session, block, path, record, cx);
+            } else if let Some(receipt) =
+                ws.write_path_text(connection, &session, &block, &dirs::shell_word(&path.path), cx)
+            {
+                Self::record_recent_path_write(receipt, path, record, cx);
+            }
+        });
     }
 
     pub(crate) fn record_recent_path_write(

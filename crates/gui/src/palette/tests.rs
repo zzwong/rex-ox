@@ -171,7 +171,7 @@ fn a_stale_command_row_cannot_accept_paste_at_the_same_filtered_position() {
                     ws.accept_rendered_palette_row(&replaced, window, cx);
                     assert!(ws.pending_action.is_none());
 
-                    ws.close_palette(window, cx);
+                    ws.dismiss_palette(window, cx);
                     ws.open_palette(Mode::Commands, window, cx);
                     let p = ws.palette.as_mut().unwrap();
                     p.input.update(cx, |input, cx| input.set_value("Paste into Pane", window, cx));
@@ -991,7 +991,7 @@ fn script_question_enter_dispatch_respects_the_guard() {
         ] {
             workspace
                 .update(cx, |ws, window, cx| {
-                    ws.close_palette(window, cx);
+                    ws.dismiss_palette(window, cx);
                     request_question(ws, prompt, window, cx);
                     assert!(ws.has_script_question_card());
                 })

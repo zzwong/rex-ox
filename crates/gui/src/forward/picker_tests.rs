@@ -151,7 +151,7 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
                 open(ws, "b1", window, cx);
                 let a = peer.request();
                 assert_eq!(a["payload"], json!({"session_id":"fixture", "block_id":"b1", "args":{}}));
-                ws.close_palette(window, cx);
+                ws.dismiss_palette(window, cx);
                 open(ws, "b2", window, cx);
                 let b = peer.request();
                 assert_eq!(b["payload"]["block_id"], "b2");
@@ -181,7 +181,7 @@ fn ports_reply_and_rows_belong_to_one_picker_and_listener() {
                 ws.palette_accept(window, cx);
                 ws.run_pending(window, cx);
 
-                ws.close_palette(window, cx);
+                ws.dismiss_palette(window, cx);
                 peer.event(ws, "b2", 3, snapshot(&sockets));
                 ws.sync_forward_picker(cx);
                 assert!(ws.palette.is_none());
@@ -247,7 +247,7 @@ fn refresh_coalesces_events_and_reports_incomplete_and_failed_reads() {
                         ),
                         (snapshot(&[]), "No TCP listeners in this pane."),
                     ] {
-                        ws.close_palette(window, cx);
+                        ws.dismiss_palette(window, cx);
                         open(ws, "b1", window, cx);
                         let request = peer.request();
                         peer.response(ws, &request, 2, reply);
@@ -266,7 +266,7 @@ fn refresh_coalesces_events_and_reports_incomplete_and_failed_reads() {
                         ("unsupported_method", "This server can't list listeners for this pane."),
                         ("forbidden", "Couldn't read listeners for this pane."),
                     ] {
-                        ws.close_palette(window, cx);
+                        ws.dismiss_palette(window, cx);
                         open(ws, "b1", window, cx);
                         let request = peer.request();
                         peer.send(json!({"type":"response", "id":request["id"], "seq":2, "error":{"code":code, "message":"fixture"}}));

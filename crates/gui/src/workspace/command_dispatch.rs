@@ -325,16 +325,16 @@ impl Workspace {
             | Command::OpenAnything
             | Command::ChooseTheme
             | Command::OpenAddHostStep
+            | Command::GoToDirectory
+            | Command::InsertPath
+            | Command::UploadToPane
+            | Command::DownloadFromPane
                 if self.surface.find.is_some() =>
             {
-                self.close_find(window, cx);
-                self.command_in_with_intent(cmd, intent, window, cx);
-            }
-            Command::GoToDirectory | Command::InsertPath | Command::UploadToPane | Command::DownloadFromPane
-                if self.surface.find.is_some() =>
-            {
-                self.close_find(window, cx);
-                self.command_in_with_intent(cmd, intent, window, cx);
+                self.with_palette_focus_change(window, cx, |ws, window, cx| {
+                    ws.close_find(window, cx);
+                    ws.command_in_with_intent(cmd, intent, window, cx);
+                });
             }
             Command::OpenPalette => self.open_palette(Mode::Commands, window, cx),
             Command::OpenSettings => self.open_settings(None, window, cx),
@@ -425,12 +425,7 @@ impl Workspace {
                 self.open_quick_switcher(crate::palette::QuickSwitch::Session, window, cx);
             }
             // With the toolbar above, sessions change from the chip's dropdown.
-            Command::OpenSessions => {
-                if self.palette.is_some() {
-                    self.close_palette(window, cx);
-                }
-                self.toggle_switcher(window, cx);
-            }
+            Command::OpenSessions => self.toggle_switcher(window, cx),
             Command::ShowActivity => self.toggle_activity(window, cx),
             Command::ViewActivity if self.quick_switcher_enabled() => {
                 self.open_quick_switcher(crate::palette::QuickSwitch::Activity, window, cx);
@@ -465,7 +460,9 @@ impl Workspace {
             }
             Command::GoToDirectory => self.open_palette(Mode::Dirs(crate::dirs::Purpose::Go), window, cx),
             Command::InsertPath => self.open_palette(Mode::Dirs(crate::dirs::Purpose::Insert), window, cx),
-            Command::InsertFile => self.insert_file(cx),
+            Command::InsertFile => {
+                self.with_palette_focus_change(window, cx, |ws, _, cx| ws.insert_file(cx));
+            }
             Command::UploadToPane => self.start_transfer(file_transfer::Direction::Upload, window, cx),
             Command::DownloadFromPane => self.start_transfer(file_transfer::Direction::Download, window, cx),
             Command::ForwardPort => self.open_forward_port(window, cx),

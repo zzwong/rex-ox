@@ -184,7 +184,7 @@ fn a_late_prefix_cannot_replace_the_listing_for_a_different_pane() {
             app.update(|cx| {
                 window
                     .update(cx, |ws, win, cx| {
-                        ws.close_palette(win, cx);
+                        ws.dismiss_palette(win, cx);
                         ws.open_palette(Mode::Dirs(Purpose::Insert), win, cx);
                     })
                     .unwrap()

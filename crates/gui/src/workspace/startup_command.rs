@@ -68,6 +68,11 @@ impl Workspace {
         if window.has_active_prompt() || self.pending_terminal_link.is_some() {
             return true;
         }
+        self.with_palette_focus_change(window, cx, |ws, window, cx| ws.ask_startup_command(proposal, window, cx));
+        true
+    }
+
+    fn ask_startup_command(&mut self, proposal: Proposal, window: &mut Window, cx: &mut Context<Self>) {
         let previous = self.settings.startup_command.clone();
         let prompt = cx.new(|cx| ConfirmPrompt {
             preview: proposal.preview(),
@@ -90,7 +95,6 @@ impl Workspace {
             });
         })
         .detach();
-        true
     }
 }
 
