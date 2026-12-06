@@ -7,6 +7,7 @@ use gpui_kit::{
     WindowHandle, point, px,
 };
 use rex_core::pane::PanePoint;
+use serde_json::json;
 use tokio::{runtime::Runtime, time::timeout};
 
 use super::{
@@ -18,7 +19,9 @@ use crate::{
     header::HeaderBtn,
     settings::{CustomSchemes, HeaderMode, LinkHandling, Settings},
     workspace::{
-        Command, ordered_queue,
+        Command,
+        keyboard::{EmptyPreedit, TypedBy},
+        ordered_queue,
         tests::{
             TestPeer, install_test_terminal_peer, show_test_snapshot, with_test_clipboard_workspace,
             with_test_clipboard_workspace_configured_at, with_test_workspace,
@@ -115,6 +118,59 @@ fn parked_stage_does_not_take_text_before_or_after_retirement() {
         stages.assert_no_request();
         assert!(!live, "the live parked stage registered a text handler");
         assert!(!retired, "a retired stage kept its text handler");
+    });
+}
+
+#[test]
+fn view_focus_clears_parked_preedit_but_preserves_pinned_main() {
+    with_test_workspace(module_path!(), "view_focus_clears_parked_preedit_but_preserves_pinned_main", |main, cx| {
+        let mut incoming = view();
+        incoming["windows"][1]["layers"][0] = json!({
+            "layer_id": "base", "kind": "tiled", "layout": {"split": {
+                "direction": "horizontal", "ratio": 0.5,
+                "before": {"block_id": "other-pane"}, "after": {"block_id": "other-next"},
+            }}, "blocks": [{"block_id": "other-pane"}, {"block_id": "other-next"}],
+        });
+        let (workspace, _peer) = main
+            .update(cx, |ws, _, cx| {
+                let peer = install_test_terminal_peer(ws);
+                show_test_snapshot(ws, incoming.clone());
+                (cx.entity(), peer)
+            })
+            .unwrap();
+        let second = second_stage(&workspace, cx);
+        let key = park(second, Scope::Tab("other".into()), cx);
+        main.update(cx, |ws, window, cx| {
+            ws.choose_main_tab("main");
+            assert_eq!(ws.main_surface_target(cx).unwrap().block, "left");
+            ws.replace_and_mark_text_in_range(None, "", None, window, cx);
+            assert!(ws.surface.typed_by.is_some() && ws.surface.empty_preedit == EmptyPreedit::ComposingKey);
+            ws.with_surface(key, |ws| {
+                assert_eq!(ws.stage_focused_block(), Some("other-pane"));
+                // Parked stages do not register a native IME handler.
+                ws.surface.typed_by = Some(TypedBy::new(None, false));
+                ws.surface.empty_preedit = EmptyPreedit::ComposingKey;
+            })
+            .unwrap();
+
+            incoming["revision"] = json!(2);
+            incoming["active_window_id"] = json!("other");
+            incoming["windows"][0]["focused_block_id"] = json!("right");
+            incoming["windows"][1]["focused_block_id"] = json!("other-next");
+            ws.on_view(incoming);
+
+            assert_eq!(ws.snapshot().revision(), 2);
+            assert_eq!(ws.main_tab_id(), Some("main"));
+            assert_eq!(ws.stage_focused_block(), Some("right"));
+            assert!(ws.surface.typed_by.is_some() && ws.surface.empty_preedit == EmptyPreedit::ComposingKey);
+            ws.with_surface(key, |ws| {
+                assert_eq!(ws.stage_focused_block(), Some("other-next"));
+                assert!(ws.surface.typed_by.is_none());
+                assert!(ws.surface.empty_preedit == EmptyPreedit::Idle);
+            })
+            .unwrap();
+        })
+        .unwrap();
     });
 }
 

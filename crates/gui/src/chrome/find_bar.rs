@@ -9,7 +9,7 @@ use crate::{
     icons::{IconName, compact},
     motion::ease_out_cubic,
     theme::{Theme, alpha, color},
-    workspace::Workspace,
+    workspace::{SurfaceKey, Workspace},
 };
 
 pub const FIND_BAR_H: f32 = 38.0;
@@ -66,7 +66,7 @@ impl Workspace {
             size(px(bar_w), px(FIND_BAR_H)),
             avoid,
             viewport,
-            if self.surface.scope.is_none() {
+            if self.surface.key == SurfaceKey::Main {
                 self.settings.toolbar_layout
             } else {
                 crate::settings::ToolbarLayout::Left
@@ -125,7 +125,7 @@ impl Workspace {
                         .bg(color(theme.raised))
                         .border_1()
                         .border_color(if none { alpha(theme.danger, 0.6) } else { alpha(theme.faint, 0.22) })
-                        .when(self.surface.scope.is_none(), |frame| frame.capture_key_down(cx.listener(Self::find_key)))
+                        .when(key == SurfaceKey::Main, |frame| frame.capture_key_down(cx.listener(Self::find_key)))
                         .child(
                             div()
                                 .flex_1()
@@ -170,7 +170,7 @@ fn find_button(id: &'static str, glyph: IconName, label: &'static str, enabled: 
 fn find_action(
     button: Stateful<Div>,
     input: EntityId,
-    key: crate::workspace::SurfaceKey,
+    key: SurfaceKey,
     cx: &Context<Workspace>,
     run: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Copy + 'static,
 ) -> Stateful<Div> {
@@ -179,7 +179,7 @@ fn find_action(
         ws.with_surface_in(key, window, |ws, window| {
             if ws.active_find().is_some_and(|find| find.input.entity_id() == input) {
                 run(ws, window, cx);
-                if ws.surface.scope.is_some() {
+                if matches!(ws.surface.key, SurfaceKey::Presenter(_)) {
                     ws.redraw_entered_stage(cx);
                 }
             }

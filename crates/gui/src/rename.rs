@@ -13,7 +13,7 @@ use serde_json::json;
 
 use crate::{
     theme::{Theme, alpha, color},
-    workspace::{ShownCommandTarget, Workspace},
+    workspace::{ShownCommandTarget, SurfaceKey, Workspace},
 };
 
 pub(crate) fn field_metrics(layout: crate::settings::ToolbarLayout, sidebar_px: f32) -> (f32, f32) {
@@ -149,7 +149,10 @@ impl Workspace {
     }
 
     pub(crate) fn stage_rename(&self) -> Option<&Rename> {
-        if self.surface.scope.is_none() { self.rename.as_ref() } else { self.surface.presenter_rename.as_ref() }
+        match self.surface.key {
+            SurfaceKey::Main => self.rename.as_ref(),
+            SurfaceKey::Presenter(_) => self.surface.presenter_rename.as_ref(),
+        }
     }
 
     pub(crate) fn session_name_restore_binding(&self) -> Option<RestoreBinding> {

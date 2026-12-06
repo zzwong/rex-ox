@@ -2620,7 +2620,7 @@ impl Workspace {
                 return;
             }
             // A commit already carries its captured target while the main tab is pinned.
-            let focus_moved = (ws.surface.scope.is_some()
+            let focus_moved = (matches!(ws.surface.key, SurfaceKey::Presenter(_))
                 || (ws.post_restore.is_none() && !ws.presenters.keeps_main_tab()))
                 && ws.stage_focus_in(arriving) != ws.stage_focused_block();
             if focus_moved {

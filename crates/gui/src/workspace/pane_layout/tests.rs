@@ -10,7 +10,7 @@ use gpui_kit::{
     AccessibleAction, App, AppContext, Bounds, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement, Pixels, PlatformInput, Render, Styled, Window, WindowHandle, WindowOptions, canvas, div, px, size,
 };
-use rex_core::pane::Pane;
+use rex_core::{pane::Pane, view::SessionView};
 use serde_json::{Value, json};
 
 use super::Workspace;
@@ -182,69 +182,118 @@ fn review_focus_minimize_finds_the_main_float_under_peer_focus() {
 
 #[test]
 fn explicit_stage_scope() {
-    with_test_workspace(module_path!(), "explicit_stage_scope", |handle, cx| {
-        handle
-            .update(cx, |ws, _, _| {
+    with_test_workspace(module_path!(), "explicit_stage_scope", |main, cx| {
+        let workspace = main
+            .update(cx, |ws, _, cx| {
                 ws.motion = Style::Off;
                 show_test_snapshot(ws, view());
+                cx.entity()
             })
             .unwrap();
-
-        for (scope, tab, pane) in [
-            (Scope::Tab("other".into()), Some("other"), Some("other-pane")),
-            (layer_scope(), Some("main"), Some("far")),
-            (Scope::Tab("missing".into()), None, None),
-        ] {
-            handle
-                .update(cx, |ws, _, _| {
-                    ws.surface.initial_layer_pane =
-                        if matches!(scope, Scope::Layer { .. }) { pane.map(str::to_owned) } else { None };
-                    ws.surface.scope = Some(scope);
-                })
-                .unwrap();
-            draw(handle, cx);
-            let ws = handle.read(cx).unwrap();
+        let check_stage = |ws: &Workspace, tab: &str, pane: &str| {
             assert_eq!(ws.snapshot().active_window_id(), Some("main"));
-            assert_eq!(ws.surface.stage_window.as_deref(), tab);
-            assert_eq!(ws.stage_focused_block(), pane);
-            assert_eq!(ws.pane_under(ws.surface.stage_area.center()), pane);
+            assert_eq!(ws.main_tab_id(), Some("main"));
+            assert_eq!(ws.surface.stage_window.as_deref(), Some(tab));
+            assert_eq!(ws.stage_focused_block(), Some(pane));
+            assert_eq!(ws.pane_under(ws.surface.stage_area.center()), Some(pane));
             assert!(ws.surface.placement.floats.is_empty(), "the layer must not become a floating card");
             assert!(ws.surface.placement.dividers.is_empty());
             assert!(ws.surface.float_shelf.slots().is_empty());
-            let expected: Vec<_> = pane.into_iter().map(|block| (block.to_owned(), ws.surface.stage_area)).collect();
-            assert_eq!(ws.surface.placement.panes, expected);
-        }
+            assert_eq!(ws.surface.placement.panes, [(pane.to_owned(), ws.surface.stage_area)]);
+        };
+        draw(main, cx);
+        assert_eq!(workspace.read(cx).surface.stage_window.as_deref(), Some("main"));
+        let second = second_stage(&workspace, cx);
+        let scope = Scope::Tab("other".into());
+        let tab = park(second, scope.clone(), cx);
+        draw_second(second, cx);
+        workspace.update(cx, |ws, _| {
+            ws.with_surface(tab, |ws| check_stage(ws, "other", "other-pane")).unwrap();
+            assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
+
+            let mut removed = view();
+            removed["revision"] = json!(2);
+            removed["windows"].as_array_mut().unwrap().pop();
+            ws.with_surface(tab, |ws| {
+                let incoming = SessionView::of(&removed);
+                assert!(ws.stage_tab_entry_in(incoming).is_none());
+                assert!(ws.stage_focus_in(incoming).is_none());
+            })
+            .unwrap();
+            ws.on_view(removed);
+            assert_eq!(ws.snapshot().revision(), 2);
+            assert!(ws.presented_tab("other").is_none(), "the view did not retire the assignment");
+            assert!(!ws.has_surface(tab), "the retired key was still accepted");
+            let identity = Identity::new(ws.incarnation(), ws.endpoint(), ws.shown_id());
+            assert!(ws.presenters.assign(scope, identity, ws.displayed.snapshot()).is_none());
+        });
+        second
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |ws, _| {
+                    let hit = ws.with_surface_in(tab, window, |ws, _| {
+                        ws.pane_under(ws.surface.stage_area.center()).map(str::to_owned)
+                    });
+                    assert!(hit.is_none(), "a retired callback must not enter any stage");
+                });
+            })
+            .unwrap();
+        draw_second(second, cx);
+        assert_eq!(workspace.read(cx).surface.stage_window.as_deref(), Some("main"));
+
+        let layer = park(second, layer_scope(), cx);
+        workspace.update(cx, |ws, _| {
+            ws.with_surface(layer, |ws| ws.surface.initial_layer_pane = Some("far".into())).unwrap();
+        });
+        draw(main, cx);
+        draw_second(second, cx);
+        workspace.update(cx, |ws, _| {
+            ws.with_surface(layer, |ws| check_stage(ws, "main", "far")).unwrap();
+            assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
+            assert_eq!(ws.stage_focused_block(), Some("left"));
+        });
+        retire(&workspace, layer, cx);
     });
 }
 
 #[test]
 fn shelf_press_on_a_background_stage_uses_its_tab() {
-    use crate::float_shelf::{Press, Tab, Target, shelf_layout};
+    use crate::float_shelf::{Press, Target};
 
     with_test_workspace(module_path!(), "shelf_press_on_a_background_stage_uses_its_tab", |main, cx| {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (ctl, _, _peer) = rt.block_on(test_control_peer());
-        main.update(cx, |ws, window, _| {
-            install_test_terminal_control(ws, ctl, rt.handle().clone(), |_| {});
-            let mut snapshot = view();
-            snapshot["revision"] = json!(100);
-            snapshot["windows"][1]["layers"].as_array_mut().unwrap().push(json!({
-                "layer_id": "card", "kind": "floating", "state": "minimized",
-                "layout": {"block_id": "parked-pane"}, "blocks": [{"block_id": "parked-pane"}],
-            }));
-            show_test_snapshot(ws, snapshot);
-            let accepted = Tab::new(ws.accepted_epoch(), ws.endpoint(), ws.shown_id(), "main");
-            ws.surface.float_shelf.accept_tab(Some(accepted.clone()));
-            ws.surface.scope = Some(Scope::Tab("other".into()));
-
-            let stage_tab = ws.stage_shelf_tab("other").unwrap();
-            let corner = ws.settings.minimized_float_corner;
-            let slots = shelf_layout(window.bounds(), corner, 32., [Target::Layer("card".into())].into_iter());
-            let slot = &slots[0];
-            assert!(ws.valid_shelf_press(&Press::new(stage_tab, slot, slot.bounds.center(), corner)));
-            assert!(!ws.valid_shelf_press(&Press::new(accepted, slot, slot.bounds.center(), corner)));
-        })
-        .unwrap();
+        let workspace = main
+            .update(cx, |ws, _, cx| {
+                install_test_terminal_control(ws, ctl, rt.handle().clone(), |_| {});
+                let mut snapshot = view();
+                snapshot["revision"] = json!(100);
+                snapshot["windows"][1]["layers"].as_array_mut().unwrap().push(json!({
+                    "layer_id": "card", "kind": "floating", "state": "minimized",
+                    "layout": {"block_id": "parked-pane"}, "blocks": [{"block_id": "parked-pane"}],
+                }));
+                show_test_snapshot(ws, snapshot);
+                ws.sync_main_tab_shelf();
+                cx.entity()
+            })
+            .unwrap();
+        let second = second_stage(&workspace, cx);
+        let key = park(second, Scope::Tab("other".into()), cx);
+        draw(main, cx);
+        draw_second(second, cx);
+        workspace.update(cx, |ws, _| {
+            assert_eq!(ws.surface.stage_window.as_deref(), Some("main"));
+            let accepted = ws.stage_shelf_tab("main").unwrap();
+            ws.with_surface(key, |ws| {
+                let stage_tab = ws.stage_shelf_tab("other").unwrap();
+                let corner = ws.settings.minimized_float_corner;
+                let [slot] = ws.surface.float_shelf.slots() else { panic!("expected one minimized card") };
+                assert_eq!(slot.target, Target::Layer("card".into()));
+                assert!(ws.valid_shelf_press(&Press::new(stage_tab, slot, slot.bounds.center(), corner)));
+                assert!(!ws.valid_shelf_press(&Press::new(accepted, slot, slot.bounds.center(), corner)));
+            })
+            .unwrap();
+        });
+        retire(&workspace, key, cx);
     });
 }
 

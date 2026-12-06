@@ -24,7 +24,7 @@ use rex_core::{
 use crate::{
     float_shelf::{FindRestore, RestoreStatus},
     term::CopyStep,
-    workspace::{Command, Workspace},
+    workspace::{Command, SurfaceKey, Workspace},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,8 +274,10 @@ impl Workspace {
     pub(crate) fn active_find(&self) -> Option<&Find> {
         let find = self.surface.find.as_ref()?;
         // A pending focus request isn't proof that the pane on screen changed.
-        let focused =
-            if self.surface.scope.is_none() { self.main_focused_block()? } else { self.stage_focused_block()? };
+        let focused = match self.surface.key {
+            SurfaceKey::Main => self.main_focused_block()?,
+            SurfaceKey::Presenter(_) => self.stage_focused_block()?,
+        };
         (find.block == focused && self.terminals.contains(focused)).then_some(find)
     }
 
@@ -303,7 +305,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if (self.surface.scope.is_none() && !self.stage_input_in(window)) || !self.terminals.contains(&block) {
+        if (self.surface.key == SurfaceKey::Main && !self.stage_input_in(window)) || !self.terminals.contains(&block) {
             return;
         }
         self.cancel_tiled_drag();
@@ -322,7 +324,7 @@ impl Workspace {
             ws.with_surface(key, |ws| match ev {
                 InputEvent::Change => ws.find_restart(cx),
                 InputEvent::PressEnter { shift, .. }
-                    if ws.surface.scope.is_some() || ws.overlay_action_takes_key("enter") =>
+                    if matches!(ws.surface.key, SurfaceKey::Presenter(_)) || ws.overlay_action_takes_key("enter") =>
                 {
                     ws.find_step(FindDirection::for_enter(*shift), cx);
                 }
@@ -450,7 +452,7 @@ impl Workspace {
         if term.restart_find(f) {
             cx.notify();
         }
-        if self.surface.scope.is_some() {
+        if matches!(self.surface.key, SurfaceKey::Presenter(_)) {
             self.redraw_entered_stage(cx);
         }
     }
@@ -465,7 +467,7 @@ impl Workspace {
         f.feedback_timer = None;
         term.step_find(f, direction);
         cx.notify();
-        if self.surface.scope.is_some() {
+        if matches!(self.surface.key, SurfaceKey::Presenter(_)) {
             self.redraw_entered_stage(cx);
         }
     }
