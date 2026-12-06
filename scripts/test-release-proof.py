@@ -15,7 +15,8 @@ import unittest
 
 
 SCRIPTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS / "fixtures"))
+sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
+from release_discovery_proof_tests import DiscoveryCases
 from release_proof_fixture import Authority, canonical, trusted_root
 
 
@@ -47,7 +48,7 @@ if os.environ.get("REX_TEST_EXPIRE"):
 '''
 
 
-class ReleaseProofTests(unittest.TestCase):
+class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cosign = shutil.which("cosign")
@@ -368,8 +369,7 @@ exec "{download}" "$@"
 def offline_suite():
     cosign = shutil.which("cosign")
     if not cosign:
-        print("SKIP: The release proof tests need the pinned Cosign on PATH.")
-        return 0
+        sys.exit("The release proof tests need the pinned Cosign on PATH.")
     bwrap = shutil.which("bwrap")
     if not bwrap:
         sys.exit("The release proof tests need Bubblewrap (bwrap) on PATH.")

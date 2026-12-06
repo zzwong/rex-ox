@@ -214,6 +214,31 @@ esac
         self.assert_requests()
         self.assertEqual(self.tree(), before)
 
+    def test_installer_verification_ignores_unsafe_tmpdir(self):
+        _, _, files = self.fixture()
+        shared = self.root / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)
+        unsafe = shared / "temp"
+        unsafe.mkdir(mode=0o700)
+        self.env["TMPDIR"] = str(unsafe)
+        observed = self.root / "verification-paths"
+        ssh_keygen = (self.tools / "ssh-keygen").resolve()
+        (self.tools / "ssh-keygen").unlink()
+        self.stub("ssh-keygen", f'''printf '%s\\n' "$4" "${{10}}" > "{observed}"
+exec "{ssh_keygen}" "$@"
+''')
+
+        result = self.run_installer(TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_installed(files)
+        paths = [Path(line) for line in observed.read_text().splitlines()]
+        self.assertEqual([path.name for path in paths], ["allowed-signers-v1", "manifest.sig"])
+        for path in paths:
+            with self.subTest(snapshot=path.name):
+                self.assertEqual(path.parent.parent, Path("/var/tmp"))
+                self.assertFalse(path.parent.exists())
+
     def test_occupied_roots_stop_before_download_or_staging(self):
         for path in (self.bin / "rex-gui", self.data / "applications" / f"{APP}.desktop",
                      self.data / "icons/hicolor/16x16/apps" / f"{APP}.png"):

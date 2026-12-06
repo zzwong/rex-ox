@@ -14,8 +14,8 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 class ReleaseProofPrerequisiteTests(unittest.TestCase):
-    def test_entry_points_skip_without_cosign(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_entry_points_fail_without_cosign(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
             tools = Path(tmp) / "bin"
             tools.mkdir()
             (tools / "python3").symlink_to(sys.executable)
@@ -29,9 +29,9 @@ class ReleaseProofPrerequisiteTests(unittest.TestCase):
             for command in commands:
                 with self.subTest(entry_point=command[-1]):
                     result = subprocess.run(command, env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertRegex(result.stdout, r"(?m)^SKIP: .*Cosign.*$")
-                    self.assertEqual(result.stderr, "")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("SKIP", result.stdout)
+                    self.assertIn("need the pinned Cosign", result.stderr)
 
 
 if __name__ == "__main__":

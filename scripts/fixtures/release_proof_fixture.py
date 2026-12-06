@@ -1,6 +1,6 @@
 """Disposable CA, certificate log and Rekor v1 for release-proof tests only."""
 
-from base64 import b64encode
+from base64 import b64encode, encodebytes
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -31,19 +31,29 @@ def digest(data):
     return sha256(data).digest()
 
 
-def first_der_child(sequence):
-    """Return the TBSCertificate from the unsigned-precertificate fixture."""
-    def bounds(data, pos):
-        size = data[pos + 1]
-        if size < 128:
-            return pos + 2, pos + 2 + size
-        width = size - 128
-        start = pos + 2 + width
-        return start, start + int.from_bytes(data[pos + 2:start], "big")
+def tlv_bounds(data, pos):
+    size = data[pos + 1]
+    if size < 128:
+        return pos + 2, pos + 2 + size
+    width = size - 128
+    start = pos + 2 + width
+    return start, start + int.from_bytes(data[pos + 2:start], "big")
 
-    start, _ = bounds(sequence, 0)
-    _, end = bounds(sequence, start)
-    return sequence[start:end]
+
+def der_children(sequence):
+    pos, stop = tlv_bounds(sequence, 0)
+    while pos < stop:
+        _, end = tlv_bounds(sequence, pos)
+        yield sequence[pos:end]
+        pos = end
+
+
+def der(tag, data):
+    size = len(data)
+    if size < 128:
+        return bytes((tag, size)) + data
+    length = size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes((tag, 128 | len(length))) + length + data
 
 
 class Authority:
@@ -110,20 +120,47 @@ commonName = supplied
                 "certChain": {"certificates": [{"rawBytes": b64(cert)}]},
                 "validFor": {"start": "2023-01-01T00:00:00Z", "end": "2035-01-01T00:00:00Z"}}
 
-    def leaf(self, repo, workflow, tag, issuer, commit, source_ref, source_repo):
+    def duplicate_source(self, cert):
+        # OpenSSL's config replaces extensions with the same OID. Duplicate the
+        # already encoded fixture extension, then sign the resulting certificate.
+        tbs, algorithm, _ = der_children(cert)
+        *fields, explicit = der_children(tbs)
+        assert explicit[0] == 0xa3
+        extensions = list(der_children(next(der_children(explicit))))
+        source, = (ext for ext in extensions if next(der_children(ext)) == bytes.fromhex("060a2b0601040183bf30010d"))
+        fields.append(der(0xa3, der(0x30, b"".join([*extensions, source]))))
+        tbs = der(0x30, b"".join(fields))
+        return der(0x30, tbs + algorithm + der(0x03, b"\x00" + self.sign("ca", tbs)))
+
+    def leaf(self, repo, workflow, tag, issuer, commit, source_ref, source_repo, fulcio_claims, with_sct, duplicate):
         ref = f"refs/tags/{tag}"
         identity = f"https://github.com/{repo}/{workflow}@{ref}"
         extensions = ("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                       f"extendedKeyUsage=codeSigning\nsubjectAltName=URI:{identity}\n")
-        for oid, value in {3: commit, 5: source_repo, 6: source_ref}.items():
-            extensions += f"1.3.6.1.4.1.57264.1.{oid}=DER:{value.encode().hex()}\n"
-        extensions += f"1.3.6.1.4.1.57264.1.8=ASN1:UTF8String:{issuer}\n"
+        claims = {oid: f"DER:{value.encode().hex()}" for oid, value in
+                  {3: commit, 5: source_repo, 6: source_ref}.items()}
+        claims[8] = f"ASN1:UTF8String:{issuer}"
+        claims.update(fulcio_claims or {})
+        for oid, encoding in claims.items():
+            if encoding is not None:
+                extensions += f"1.3.6.1.4.1.57264.1.{oid}={encoding}\n"
+
+        def issue_leaf(name, ext):
+            cert = self.issue("leaf", name, ext, START, END)
+            if duplicate:
+                cert = self.duplicate_source(cert)
+                (self.path / f"{name}.pem").write_bytes(
+                    b"-----BEGIN CERTIFICATE-----\n" + encodebytes(cert) + b"-----END CERTIFICATE-----\n")
+            return cert
+
+        if not with_sct:
+            return issue_leaf("leaf", extensions)
         # Preserve the serial and all other TBS fields when embedding the SCT.
         state = {name: (self.path / name).read_bytes() for name in ("index", "serial")}
-        precert = self.issue("leaf", "pre", extensions, START, END)
+        precert = issue_leaf("pre", extensions)
         for name, data in state.items():
             (self.path / name).write_bytes(data)
-        tbs = first_der_child(precert)
+        tbs = next(der_children(precert))
         stamp = struct.pack(">Q", SIGNED * 1000)
         entry = b"\x00\x00" + stamp + b"\x00\x01" + digest(self.public("ca"))
         entry += len(tbs).to_bytes(3, "big") + tbs + b"\x00\x00"
@@ -132,12 +169,14 @@ commonName = supplied
         sct += struct.pack(">H", len(signature)) + signature
         sct_list = struct.pack(">HH", len(sct) + 2, len(sct)) + sct
         extensions += f"1.3.6.1.4.1.11129.2.4.2=DER:04{len(sct_list):02x}{sct_list.hex()}\n"
-        return self.issue("leaf", "leaf", extensions, START, END)
+        return issue_leaf("leaf", extensions)
 
     def bundle(self, data, tag="v1.2.3", *, repo=REPOSITORY, workflow=WORKFLOW, issuer=ISSUER,
-               commit="a" * 40, source_ref=None, source_repo=None, signed=SIGNED, log=None):
+               commit="a" * 40, source_ref=None, source_repo=None, signed=SIGNED, log=None, fulcio_claims=None,
+               sct=True, duplicate=False):
         log = log or self
-        cert = self.leaf(repo, workflow, tag, issuer, commit, source_ref or f"refs/tags/{tag}", source_repo or repo)
+        cert = self.leaf(repo, workflow, tag, issuer, commit, source_ref or f"refs/tags/{tag}", source_repo or repo,
+                         fulcio_claims, sct, duplicate)
         signature = self.sign("leaf", data)
         kind = {"kind": "hashedrekord", "version": "0.0.1"}
         body = canonical({"apiVersion": "0.0.1", "kind": "hashedrekord", "spec": {
@@ -165,3 +204,12 @@ commonName = supplied
 def trusted_root(*authorities):
     return canonical({"mediaType": ROOT_TYPE, "tlogs": [ca.log("rekor") for ca in authorities],
                       "ctlogs": [ca.log("ct") for ca in authorities], "certificateAuthorities": [ca.ca() for ca in authorities]})
+
+
+def fixture_discovery_trust(authority, **changes):
+    from release_discovery_trust import DiscoveryTrust
+
+    root = trusted_root(authority)
+    template = json.loads(Path(__file__).with_name("discovery-proof-policy.json").read_bytes())
+    policy = canonical(template | {"trusted_root_sha256": digest(root).hex()} | changes)
+    return DiscoveryTrust("test", policy, root, digest(policy).hex())

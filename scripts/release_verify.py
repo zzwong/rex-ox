@@ -41,6 +41,9 @@ COSIGN_SHA256 = {
 }
 POLICY_ERROR = "The release trust policy is invalid. Get a reviewed policy from the release maintainers."
 BUNDLE_ERROR = "The release proof could not be verified. Get the manifest and its proof for the exact release."
+# A private child of the system's sticky directory cannot be renamed by
+# another user. TMPDIR can put the same child under a writable ancestor.
+SNAPSHOT_BASE = "/var/tmp"
 
 
 def open_regular(path):
@@ -68,7 +71,7 @@ def verify_manifest(manifest, signature, allowed_signers, *, version, arch):
     signed = _read_bounded(signature, MAX_SIGNATURE_BYTES, "signature")
 
     # Give OpenSSH the same bounded signature bytes even for mutable local inputs.
-    with tempfile.TemporaryDirectory(prefix="rex-ox-signature-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rex-ox-signature-", dir=SNAPSHOT_BASE) as tmp:
         checked_signature = Path(tmp) / "manifest.sig"
         checked_signature.write_bytes(signed)
         result = subprocess.run(
@@ -145,7 +148,7 @@ def pinned_cosign():
 
     # Check the private copy, so replacing or rewriting the PATH entry cannot
     # change the executable between the pin check and the proof check.
-    with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=SNAPSHOT_BASE) as tmp:
         snapshot = Path(tmp).resolve() / "cosign"
         try:
             with open_regular(Path(path).resolve()) as source, snapshot.open("xb") as output:
@@ -193,6 +196,33 @@ def _require_blob_proof(data):
     # inclusion proof as well; Cosign validates both against the pinned log.
     if not valid:
         raise ValueError(BUNDLE_ERROR)
+    return bundle
+
+
+def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identities, certificate_options=()):
+    """Use only the bounded, validated snapshots and the reviewed executable."""
+    with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=SNAPSHOT_BASE) as tmp:
+        scratch = Path(tmp).resolve()
+        metadata, checked_proof, root = (scratch / name for name in ("manifest.json", "proof.json", "root.json"))
+        metadata.write_bytes(data)
+        checked_proof.write_bytes(proof)
+        root.write_bytes(trusted_root)
+        # The pinned Cosign's bundle path uses only the explicit local root.
+        # Do not inherit its environment overrides or the user's cached trust.
+        env = {"LC_ALL": "C", **dict.fromkeys(("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"), str(scratch))}
+        for identity in identities:
+            try:
+                result = subprocess.run(
+                    [cosign, "verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", checked_proof,
+                     "--certificate-oidc-issuer", issuer, "--certificate-identity", identity,
+                     *certificate_options, "--", metadata],
+                    cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=env,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                raise ValueError("Cosign could not run. Check the reviewed verifier and try again.") from None
+            if result.returncode == 0:
+                return
+    raise ValueError(BUNDLE_ERROR)
 
 
 def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch):
@@ -204,34 +234,17 @@ def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, 
     _require_blob_proof(proof)
     ref = f"refs/tags/{tag}"
     repo = policy["repository"]
-    with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
-        scratch = Path(tmp).resolve()
-        metadata, checked_proof, root = (scratch / name for name in ("manifest.json", "proof.json", "root.json"))
-        metadata.write_bytes(data)
-        checked_proof.write_bytes(proof)
-        root.write_bytes(trusted_root)
-        # The pinned Cosign's bundle path uses only the explicit local root.
-        # Do not inherit its environment overrides or the user's cached trust.
-        env = {"LC_ALL": "C", **dict.fromkeys(("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"), str(scratch))}
-        for workflow in policy["workflows"]:
-            try:
-                result = subprocess.run(
-                    [cosign, "verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", checked_proof,
-                     "--certificate-oidc-issuer", GITHUB_ACTIONS_ISSUER,
-                     "--certificate-identity", f"https://github.com/{repo}/{workflow}@{ref}",
-                     "--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref,
-                     "--certificate-github-workflow-sha", commit, "--", metadata],
-                    cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=env,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                raise ValueError("Cosign could not run. Check the reviewed verifier and try again.") from None
-            if result.returncode == 0:
-                try:
-                    return parse_manifest(data, version=version, arch=arch, commit=commit)
-                except ValueError:
-                    raise ValueError("The signed release details do not match this package. "
-                                     "Choose the manifest for the exact tag and architecture.") from None
-    raise ValueError(BUNDLE_ERROR)
+    _verify_blob_signature(
+        data, proof, trusted_root, cosign, issuer=GITHUB_ACTIONS_ISSUER,
+        identities=(f"https://github.com/{repo}/{workflow}@{ref}" for workflow in policy["workflows"]),
+        certificate_options=("--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref,
+                             "--certificate-github-workflow-sha", commit),
+    )
+    try:
+        return parse_manifest(data, version=version, arch=arch, commit=commit)
+    except ValueError:
+        raise ValueError("The signed release details do not match this package. "
+                         "Choose the manifest for the exact tag and architecture.") from None
 
 
 def asset_record(manifest, kind):

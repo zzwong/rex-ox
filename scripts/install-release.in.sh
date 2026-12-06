@@ -6,7 +6,9 @@ scratch=
 case ${1:-} in
     --status|--recover|--rollback|--confirm|--previous-bin) ;;
     *)
-        scratch=$(mktemp -d -- "${TMPDIR:-/var/tmp}/rex-ox-signed-install.XXXXXX")
+        # The embedded signers and verified payload must stay in a private
+        # directory whose parent cannot be replaced through TMPDIR.
+        scratch=$(mktemp -d -- /var/tmp/rex-ox-signed-install.XXXXXX)
         trap 'rm -rf -- "$scratch"' EXIT
         ;;
 esac

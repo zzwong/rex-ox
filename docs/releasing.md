@@ -356,8 +356,9 @@ Linux binary on `PATH` separately. Use `cosign-linux-amd64` on x86-64 or
 `cosign_checksums.txt` and the independently reviewed SHA-256 pin in
 `scripts/release_verify.py` before naming it `cosign`. The installer and
 verifier run a private copy only if its digest matches the pin. They remove
-it after verification. Use a `TMPDIR` (default `/var/tmp`) with enough space
-for the copy and permission to run executables. The clients do not need
+it after verification. Verification uses private directories under the
+system's sticky `/var/tmp`, regardless of `TMPDIR`. `/var/tmp` needs space
+for the copy and must allow executables to run. The clients do not need
 Cosign.
 
 To render a candidate from reviewed inputs, or check a local tarball without
@@ -404,6 +405,55 @@ transition must authenticate the manifest and check the precise version,
 commit, architecture, archive name and digest before staging those same
 bytes in a private build directory. Qualify each wrapper again before
 switching its pins.
+
+### Authenticate a newly discovered tag
+
+The offline discovery rehearsal checks a later release without downloading
+its tarball or changing the install. It does not change bootstrap: a first
+install still needs an independently approved exact tag and full commit.
+The package verification commands still use their existing trust inputs.
+There is no production update check yet.
+
+Discovery uses a separate policy with purpose `discovery`, its own approved
+policy SHA-256, and a pinned trusted root SHA-256. The build binds those bytes
+independently of the feed, environment, settings and local receipts. The
+policy pins one repository, the GitHub Actions issuer, one exact workflow
+path, the `refs/tags/v*` rule, and the first invalid UTC date (`expires`).
+For an exact `vX.Y.Z` candidate, the verifier builds the exact tag ref and
+workflow certificate identity. It never uses a path from the release.
+The synthetic binding is for tests only. The production approval digest is
+unset.
+
+Discovery uses the same pinned Cosign v3.1.6 and Rekor v1 blob proof as
+bootstrap. It also uses the trusted system Python `cryptography` X.509 reader
+(checked offline with Fedora 44's `python3-cryptography` 50.0.0). Use the
+system interpreter in isolated mode, not modules supplied with a release.
+The reader checks the exact leaf from the bundle Cosign verified. Fulcio
+encodes the source repository URI, digest and ref as DER UTF8Strings at
+`1.3.6.1.4.1.57264.1.12`, `.13` and `.14`. The digest must be one full
+lowercase Git commit and match the manifest. The optional legacy SHA at `.3`
+is raw ASCII and must agree. Build signer and workflow definition digests
+are not source digests.
+
+The enrolled checker must match the independently bound policy identity
+against the install and compare the authenticated release with the effective
+floor, even after cancellation or rollback. Policy expiry stops new checks
+but does not stop offline rollback. A valid proof does not show whether the
+feed is current.
+
+Before enabling discovery, verify a public-safe proof from the approved
+workflow on clean recipients of each supported architecture. Show that the
+right to push tags alone cannot run altered workflow contents at the
+accepted path with the accepted identity. Keep production disabled if the
+forge controls and certificate claims cannot establish that boundary. The
+owner must check the exact digest, tag and commit against the build record
+before approving signing. Approval cannot make a compromised signer safe.
+
+For a planned signer or root change, independently review the replacement
+binding. Set an end date for using both bindings, verify both approved paths,
+and retire the old binding. If signing trust is compromised, stop signing
+and checking for updates. Rebootstrap through the independent channel with
+replacement trust. Do not accept a replacement policy from the feed.
 
 ### Rehearse signed release verification
 

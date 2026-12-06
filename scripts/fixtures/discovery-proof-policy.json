@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "purpose": "discovery",
+  "profile": "test",
+  "expires": "2035-01-01",
+  "repository": "release-fixture/rex-ox",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "workflow": ".github/workflows/sign-release.yml",
+  "ref_rule": "refs/tags/v*"
+}
