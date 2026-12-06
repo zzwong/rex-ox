@@ -1288,30 +1288,6 @@ pub fn theme_thumbnail(
     ui_theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    theme_thumbnail_inner(id, preview, label, selected, ui_theme)
-        .group(TILE_GROUP)
-        .role(Role::RadioButton)
-        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
-        .cursor_pointer()
-        .on_click(on_click)
-}
-
-pub fn followed_theme_thumbnail(
-    id: impl Into<ElementId>,
-    preview: &Theme,
-    label: &str,
-    ui_theme: &Theme,
-) -> Stateful<Div> {
-    theme_thumbnail_inner(id, preview, label, false, ui_theme)
-}
-
-fn theme_thumbnail_inner(
-    id: impl Into<ElementId>,
-    preview: &Theme,
-    label: &str,
-    selected: bool,
-    ui_theme: &Theme,
-) -> Stateful<Div> {
     let card_border = if preview.dark { alpha(0xffffff, 0.12) } else { alpha(0x000000, 0.14) };
     let inner_panel = mix(preview.bg, preview.fg, 0.07);
     let mut dots = div().flex().items_center().justify_center().pt(px(6.0));
@@ -1328,7 +1304,12 @@ fn theme_thumbnail_inner(
     }
     div()
         .id(id)
+        .group(TILE_GROUP)
+        .role(Role::RadioButton)
         .aria_label(label.to_owned())
+        .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+        .cursor_pointer()
+        .on_click(on_click)
         .w(px(THEME_TILE_W))
         .flex_shrink_0()
         .flex()

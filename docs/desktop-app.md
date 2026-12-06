@@ -1236,13 +1236,15 @@ its eligible attached blocks; programs can still use explicit colors.
    Direct color settings in the config and includes override the selected
    theme; a config with direct colors can also stand on its own.
 
-An explicitly selected light or dark theme wins for that slot. Auto color
-scheme uses the window's system appearance to choose a slot; fixed Light or
-Dark uses that slot and still follows its palette. Picker and editor previews
-stay on top of source updates until accepted or cancelled. **Tint with
-theme** mixes window chrome from the active palette; turning it off gives
-neutral chrome without changing terminal colors. The extended palette switch
-below also applies to followed themes.
+An explicitly selected light or dark theme wins for that slot. To follow
+Ghostty again, open **Settings > Themes** and select **Following Ghostty**
+at the start of the **Light Mode** or **Dark Mode** strip. The other slot
+keeps its choice. Auto color scheme uses the window's system appearance to
+choose a slot; fixed Light or Dark uses that slot and still follows its
+palette. Picker and editor previews stay on top of source updates until
+accepted or cancelled. **Tint with theme** mixes window chrome from the
+active palette; turning it off gives neutral chrome without changing terminal
+colors. The extended palette switch below also applies to followed themes.
 
 If the source disappears or is invalid, `rex-gui` keeps the last complete
 valid pair and watches for recovery. On a fresh start without a valid source

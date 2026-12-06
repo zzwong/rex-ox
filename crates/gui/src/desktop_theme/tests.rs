@@ -230,8 +230,8 @@ fn color_equivalence_covers_effective_extended_colors_and_both_slots() {
     let settings = Settings { theme_dark: Some("Paper".into()), ..Default::default() };
     let choice = Choices { settings: &settings, base: Arc::new(next) };
     assert!(choice.followed(true).is_none());
-    assert_eq!(choice.catalog_name(true), Some("Paper"));
-    assert_eq!(choice.catalog_name(false), None);
+    assert_eq!(choice.name(true), "Paper");
+    assert!(choice.followed(false).is_some());
     assert_eq!(choice.theme(true), Theme::paper());
     assert_ne!(choice.theme(false).selection, Theme::paper().selection);
 }

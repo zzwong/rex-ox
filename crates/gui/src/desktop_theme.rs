@@ -75,10 +75,6 @@ impl<'a> Choices<'a> {
         self.settings.explicit_theme(dark).unwrap_or(&self.base.slot(dark).theme.name)
     }
 
-    pub(crate) fn catalog_name(&self, dark: bool) -> Option<&str> {
-        self.settings.explicit_theme(dark).or_else(|| self.base.slot(dark).catalog_name())
-    }
-
     pub(crate) fn theme(&self, dark: bool) -> Theme {
         match self.settings.explicit_theme(dark) {
             Some(name) => themes::load(name).unwrap_or_else(|| Theme::for_appearance(dark)),

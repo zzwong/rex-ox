@@ -18,8 +18,9 @@ use super::{
     kit::{self, ButtonStyle, text_field_box},
     model::{
         AnimationStyle, BlinkSpeed, ColorScheme, CustomSchemes, Fade, FontFaceInfo, HeaderMode, LinkHandling, Page,
-        PaneStyle, TerminalCursorStyle, fade_amount_shown, highlight_rows_shown, is_custom_theme, weight_stepper,
+        PaneStyle, TerminalCursorStyle, fade_amount_shown, highlight_rows_shown, weight_stepper,
     },
+    theme_actions::{ThemeTile, theme_strip_stop},
 };
 use crate::icons::{IconName, compact};
 
@@ -132,16 +133,18 @@ pub(crate) fn strip_groups(list: &[Theme], is_custom: impl Fn(&str) -> bool) -> 
 }
 
 /// A tile's distance from the left edge, including group dividers and gaps.
-pub fn strip_offset(list: &[Theme], selected: &str) -> f32 {
-    strip_offset_by(list, selected, is_custom_theme)
+pub(crate) fn strip_offset_by(list: &[Theme], selected: &str, is_custom: impl Fn(&str) -> bool) -> f32 {
+    catalog_tile_offset(list, selected, is_custom).unwrap_or(0.0)
 }
 
-pub(crate) fn strip_offset_by(list: &[Theme], selected: &str, is_custom: impl Fn(&str) -> bool) -> f32 {
+pub(super) fn settings_strip_offset(list: &[Theme], name: Option<&str>, is_custom: impl Fn(&str) -> bool) -> f32 {
+    name.and_then(|name| catalog_tile_offset(list, name, is_custom))
+        .map_or(0.0, |offset| kit::THEME_TILE_W + STRIP_GROUP_GAP + offset)
+}
+
+fn catalog_tile_offset(list: &[Theme], name: &str, is_custom: impl Fn(&str) -> bool) -> Option<f32> {
     strip_groups(list, is_custom)
-        .find_map(|group| {
-            group.tiles.iter().position(|t| t.name == selected).map(|i| group.x + i as f32 * STRIP_TILE_STEP)
-        })
-        .unwrap_or(0.0)
+        .find_map(|group| group.tiles.iter().position(|t| t.name == name).map(|i| group.x + i as f32 * STRIP_TILE_STEP))
 }
 
 /// The Toolbar layout segments, in the Mac's order, each with the icon of
@@ -1135,7 +1138,7 @@ impl SettingsWindow {
     }
 
     pub fn render_themes_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let choice = self.data.themes();
+        let palettes = crate::desktop_theme::snapshot();
         let active_is_dark = self.data.effective_dark(self.system_dark);
 
         let build_strip = |strip_id: &'static str,
@@ -1144,14 +1147,29 @@ impl SettingsWindow {
                            handle: &ScrollHandle,
                            cx: &mut Context<Self>| {
             let mark = if dark { "Dark Mode" } else { "Light Mode" };
-            let selected_name = choice.catalog_name(dark);
+            let selected = ThemeTile::choice(self.data.explicit_theme(dark));
             let groups: Vec<_> = strip_groups(list, |name| self.custom_themes.contains(name)).collect();
-            let names: Vec<_> =
-                groups.iter().flat_map(|group| group.tiles.iter().map(|tile| tile.name.as_str())).collect();
-            let cursor = self.theme_tile_cursor[usize::from(dark)].as_deref();
-            let tab_stop = super::theme_actions::theme_strip_stop(&names, cursor, selected_name).map(|i| names[i]);
-            let missing =
-                choice.followed(dark).filter(|_| !list.iter().any(|t| Some(t.name.as_str()) == selected_name));
+            let tiles: Vec<_> = std::iter::once(ThemeTile::Follow)
+                .chain(
+                    groups.iter().flat_map(|group| group.tiles.iter().map(|tile| ThemeTile::Named(tile.name.as_str()))),
+                )
+                .collect();
+            let cursor = self.theme_tile_cursor[usize::from(dark)].as_ref();
+            let tab_stop = tiles[theme_strip_stop(&tiles, cursor, selected)];
+            let focus_tile = |tile: Stateful<Div>, is_tab_stop, cx: &mut Context<Self>| {
+                tile.when(is_tab_stop, |tile| {
+                    let focus = self.primary_focus(mark, strip_id, cx);
+                    let focus_bg = kit::control_hover(theme);
+                    focus.track(tile).focus_visible(move |s| s.rounded(px(8.0)).bg(focus_bg)).on_key_down(cx.listener(
+                        move |sw, ev: &KeyDownEvent, w, cx| {
+                            if !ev.keystroke.modifiers.modified() && sw.move_theme_tile(dark, &ev.keystroke.key, cx) {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                })
+            };
             let tile_group = |group: StripGroup<'_>, cx: &mut Context<Self>| {
                 div()
                     .flex()
@@ -1160,34 +1178,30 @@ impl SettingsWindow {
                     .flex_shrink_0()
                     .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(group.label))
                     .child(div().flex().items_start().gap(px(STRIP_TILE_GAP)).children(group.tiles.iter().map(|t| {
-                        let selected = Some(t.name.as_str()) == selected_name;
+                        let choice = ThemeTile::Named(t.name.as_str());
                         let tile = self.theme_tile(
                             SharedString::from(format!("{strip_id}-{}", t.name)),
                             t,
-                            selected,
-                            choice.followed(dark).filter(|_| selected),
+                            choice == selected,
                             theme,
                             cx,
                         );
-                        if tab_stop == Some(t.name.as_str()) {
-                            let focus = self.primary_focus(mark, strip_id, cx);
-                            let focus_bg = kit::control_hover(theme);
-                            focus.track(tile).focus_visible(move |s| s.rounded(px(8.0)).bg(focus_bg)).on_key_down(
-                                cx.listener(move |sw, ev: &KeyDownEvent, w, cx| {
-                                    if ev.keystroke.modifiers.modified() {
-                                        return;
-                                    }
-                                    if sw.move_theme_tile(dark, &ev.keystroke.key, cx) {
-                                        w.prevent_default();
-                                        cx.stop_propagation();
-                                    }
-                                }),
-                            )
-                        } else {
-                            tile
-                        }
+                        focus_tile(tile, choice == tab_stop, cx)
                     })))
             };
+            const FOLLOW_LABEL: &str = "Following Ghostty";
+            let slot = palettes.slot(dark);
+            let followed = kit::theme_thumbnail(
+                (strip_id, 0_u32),
+                &slot.theme,
+                &slot.label,
+                selected == ThemeTile::Follow,
+                theme,
+                cx.listener(move |sw, _, _, cx| sw.select_following_ghostty(dark, cx)),
+            )
+            .aria_label(FOLLOW_LABEL)
+            .aria_description(slot.label.clone());
+            let followed = focus_tile(followed, ThemeTile::Follow == tab_stop, cx);
             let mut strip = div()
                 .id(strip_id)
                 .role(Role::RadioGroup)
@@ -1201,22 +1215,16 @@ impl SettingsWindow {
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .items_start()
-                .gap(px(STRIP_GROUP_GAP));
-            if let Some(slot) = missing {
-                strip = strip.child(
+                .gap(px(STRIP_GROUP_GAP))
+                .child(
                     div()
                         .flex()
                         .flex_col()
+                        .flex_shrink_0()
                         .gap(px(6.0))
-                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child("Following Ghostty"))
-                        .child(kit::followed_theme_thumbnail(
-                            SharedString::from(format!("{strip_id}-followed")),
-                            &slot.theme,
-                            &slot.label,
-                            theme,
-                        )),
+                        .child(div().text_size(px(11.0)).text_color(color(theme.muted)).child(FOLLOW_LABEL))
+                        .child(followed),
                 );
-            }
             for (i, group) in groups.into_iter().enumerate() {
                 if i > 0 {
                     strip = strip.child(
@@ -1229,9 +1237,6 @@ impl SettingsWindow {
         };
 
         let new_btn = |id: &'static str, dark: bool, cx: &mut Context<Self>| {
-            let mark = if dark { "Dark Mode" } else { "Light Mode" };
-            let list = if dark { &self.themes_dark } else { &self.themes_light };
-            let has_tiles = !list.is_empty();
             let button = div()
                 .id(id)
                 .role(Role::Button)
@@ -1252,12 +1257,7 @@ impl SettingsWindow {
                     sw.open_new_theme(dark, window, cx);
                 }))
                 .child("⊕ New");
-            let button = if has_tiles {
-                self.detail_focus(self.control_focus(id, cx)).track(button)
-            } else {
-                self.primary_element(mark, button, cx)
-            };
-            button.into_any_element()
+            self.detail_focus(self.control_focus(id, cx)).track(button).into_any_element()
         };
 
         let mut col = div().flex().flex_col();

@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Select **Following Ghostty** in **Settings > Themes** to return either the light or dark theme to live Ghostty colors.
 - Install a verified update from **About Rex** on enrolled test tarballs. Choose **Restart Rex**, then **Restart now**, without stopping your sessions or a running `rex-tui`. Restart waits for transfers to finish. If another installer switches versions after you quit, Rex opens the selected version. If an earlier version cannot restart automatically, close Rex and reopen it from your launcher. Try both clients before keeping the version.
 - Open **About Rex** from **Settings > General > App Version > Updates**. Enrolled test tarballs can check for a signed Linux release without downloading or installing it. Use Enter on **Cancel check** or press Escape to close the window while a check runs. Only one Rex process can check the same install at a time, even when launched from different environments. If the selected release changes during a check, **About Rex** discards the old result. If **About Rex** cannot show a verified result within two seconds of the final local check, it asks you to check again.
 - See how to update the copy you opened in **About Rex**, including offline recovery guidance. If the previous release is missing or changed, **About Rex** does not offer rollback. Opening **About Rex** does not check for a new release.

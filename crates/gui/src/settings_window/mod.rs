@@ -140,7 +140,7 @@ pub struct SettingsWindow {
     /// The catalog has loaded once, so the strips took their opening offsets.
     theme_catalog_loaded: bool,
     themes_page_visible: bool,
-    theme_tile_cursor: [Option<String>; 2],
+    theme_tile_cursor: [Option<theme_actions::ThemeTile<String>>; 2],
     /// Scroll positions of the Light and Dark theme strips, kept per window so
     /// the strip can bring the selected theme back into view.
     pub light_strip: ScrollHandle,
@@ -1240,7 +1240,7 @@ impl SettingsWindow {
             self.theme = active.clone();
             self.sync_component_theme(cx);
             cx.notify();
-        } else if refresh_tiles {
+        } else if self.themes_page_visible {
             cx.notify();
         }
     }

@@ -10,7 +10,6 @@ use super::{
     ScrollId, SettingsWindow, kit,
     model::{Page, Section},
     page_list::{PageOption, navigation_focus_style},
-    pages_core::strip_offset,
     search,
 };
 use crate::{
@@ -54,11 +53,7 @@ impl SettingsWindow {
             self.check_ssh_agent(cx);
         } else if page == Page::Section(Section::Themes) {
             self.theme_tile_cursor = Default::default();
-            let choice = self.data.themes();
-            let light = strip_offset(&self.themes_light, choice.catalog_name(false).unwrap_or_default());
-            let dark = strip_offset(&self.themes_dark, choice.catalog_name(true).unwrap_or_default());
-            self.light_strip.set_offset(point(px(-light), px(0.0)));
-            self.dark_strip.set_offset(point(px(-dark), px(0.0)));
+            self.scroll_to_saved_theme_tiles();
         }
         self.sync_server_uptime_timer(cx);
         cx.notify();

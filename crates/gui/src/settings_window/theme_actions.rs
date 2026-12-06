@@ -11,7 +11,7 @@ use super::{
         Modal, ThemeFileVersion, custom_theme_names, format_ghostty_theme, is_custom_theme, load_all_themes,
         read_theme_import, sanitize_theme_name, save_custom_theme, user_themes_dir,
     },
-    pages_core::{STRIP_GROUP_GAP, STRIP_PADDING, strip_groups, strip_offset, strip_offset_by},
+    pages_core::{STRIP_PADDING, settings_strip_offset, strip_groups},
     theme_editor::error_text,
     theme_portal,
 };
@@ -23,12 +23,32 @@ use crate::{
     themes::{self, GhosttyThemeLine, read_theme_file},
 };
 
-pub(super) fn theme_strip_stop(names: &[&str], cursor: Option<&str>, selected: Option<&str>) -> Option<usize> {
-    [cursor, selected]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ThemeTile<Name> {
+    Follow,
+    Named(Name),
+}
+
+impl<Name> ThemeTile<Name> {
+    pub(super) fn choice(name: Option<Name>) -> Self {
+        name.map_or(Self::Follow, Self::Named)
+    }
+}
+
+pub(super) fn theme_strip_stop(
+    tiles: &[ThemeTile<&str>],
+    cursor: Option<&ThemeTile<String>>,
+    selected: ThemeTile<&str>,
+) -> usize {
+    let cursor = cursor.map(|tile| match tile {
+        ThemeTile::Follow => ThemeTile::Follow,
+        ThemeTile::Named(name) => ThemeTile::Named(name.as_str()),
+    });
+    cursor
         .into_iter()
-        .flatten()
-        .find_map(|name| names.iter().position(|tile| *tile == name))
-        .or_else(|| (!names.is_empty()).then_some(0))
+        .chain([selected])
+        .find_map(|candidate| tiles.iter().position(|tile| *tile == candidate))
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,7 +230,6 @@ impl SettingsWindow {
         id: impl Into<ElementId>,
         preview: &Theme,
         selected: bool,
-        followed: Option<&crate::ghostty_config::source::follow::Slot>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -219,10 +238,8 @@ impl SettingsWindow {
         let menu_name = preview.name.clone();
         kit::theme_thumbnail(
             id,
-            followed.map_or(preview, |s| &s.theme),
-            self.theme_labels
-                .get(&preview.name)
-                .map_or_else(|| followed.map_or(preview.name.as_str(), |s| &s.label), String::as_str),
+            preview,
+            self.theme_label(&preview.name),
             selected,
             theme,
             cx.listener(move |sw, _, _, cx| {
@@ -243,15 +260,15 @@ impl SettingsWindow {
         let (list, handle) =
             if dark { (&self.themes_dark, &self.dark_strip) } else { (&self.themes_light, &self.light_strip) };
         let custom = |name: &str| self.custom_themes.contains(name);
-        let names: Vec<_> = strip_groups(list, custom)
-            .flat_map(|group| group.tiles.into_iter().map(|tile| tile.name.as_str()))
+        let tiles: Vec<_> = std::iter::once(ThemeTile::Follow)
+            .chain(
+                strip_groups(list, custom)
+                    .flat_map(|group| group.tiles.into_iter().map(|tile| ThemeTile::Named(tile.name.as_str()))),
+            )
             .collect();
         let cursor = &mut self.theme_tile_cursor[usize::from(dark)];
-        let choice = self.data.themes();
-        let Some(current) = theme_strip_stop(&names, cursor.as_deref(), choice.catalog_name(dark)) else {
-            return false;
-        };
-        let last = names.len() - 1;
+        let current = theme_strip_stop(&tiles, cursor.as_ref(), ThemeTile::choice(self.data.explicit_theme(dark)));
+        let last = tiles.len() - 1;
         let next = match key {
             "left" => current.saturating_sub(1),
             "right" => (current + 1).min(last),
@@ -259,22 +276,33 @@ impl SettingsWindow {
             "end" => last,
             _ => return false,
         };
-        let name = names[next];
-        *cursor = Some(name.to_owned());
-        // A followed palette that's not in the catalog has its own preview before the tiles.
-        let preview =
-            if choice.followed(dark).is_some() && !names.contains(&choice.catalog_name(dark).unwrap_or_default()) {
-                kit::THEME_TILE_W + STRIP_GROUP_GAP
-            } else {
-                0.0
-            };
-        let x = px(strip_offset_by(list, name, custom) + preview);
+        let (tile, name) = match tiles[next] {
+            ThemeTile::Follow => (ThemeTile::Follow, None),
+            ThemeTile::Named(name) => (ThemeTile::Named(name.to_owned()), Some(name)),
+        };
+        *cursor = Some(tile);
+        let x = px(settings_strip_offset(list, name, custom));
         let offset = handle.offset();
         let width = (handle.bounds().size.width - px(2.0 * STRIP_PADDING)).max(px(0.0));
         let reveal = (-offset.x).clamp((x + px(kit::THEME_TILE_W) - width).min(x), x);
         handle.set_offset(point(-reveal.clamp(px(0.0), handle.max_offset().x), offset.y));
         cx.notify();
         true
+    }
+
+    pub(super) fn select_following_ghostty(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.theme_tile_cursor[usize::from(dark)] = None;
+        let slot = if dark { &mut self.data.theme_dark } else { &mut self.data.theme_light };
+        if slot.take().is_none() {
+            cx.notify();
+            return;
+        }
+        if dark == self.data.effective_dark(self.system_dark) {
+            self.apply_theme_from_data(cx);
+        }
+        if self.save_and_notify_result(cx).is_err() {
+            self.toast("Could not save the theme choice. Try again.", cx);
+        }
     }
 
     fn select_theme(&mut self, name: &str, dark: bool, cx: &mut Context<Self>) {
@@ -406,20 +434,30 @@ impl SettingsWindow {
                 let first_load = !sw.theme_catalog_loaded;
                 sw.theme_catalog_loaded = true;
                 if first_load {
-                    let choice = sw.data.themes();
-                    let light = strip_offset(&sw.themes_light, choice.catalog_name(false).unwrap_or_default());
-                    let dark = strip_offset(&sw.themes_dark, choice.catalog_name(true).unwrap_or_default());
-                    sw.light_strip.set_offset(point(px(-light), px(0.0)));
-                    sw.dark_strip.set_offset(point(px(-dark), px(0.0)));
+                    sw.scroll_to_saved_theme_tiles();
                 }
                 if let Some(t) = selected {
-                    let (list, strip) =
-                        if t.dark { (&sw.themes_dark, &sw.dark_strip) } else { (&sw.themes_light, &sw.light_strip) };
-                    strip.set_offset(point(px(-strip_offset(list, &t.name)), px(0.0)));
+                    sw.scroll_to_theme_tile(t.dark, Some(&t.name));
                 }
                 cx.notify();
             });
         }));
+    }
+
+    pub(super) fn scroll_to_saved_theme_tiles(&self) {
+        for dark in [false, true] {
+            self.scroll_to_theme_tile(dark, self.data.explicit_theme(dark));
+        }
+    }
+
+    fn scroll_to_theme_tile(&self, dark: bool, name: Option<&str>) {
+        let (list, strip) =
+            if dark { (&self.themes_dark, &self.dark_strip) } else { (&self.themes_light, &self.light_strip) };
+        let x = px(settings_strip_offset(list, name, |name| self.custom_themes.contains(name)));
+        let width = strip.bounds().size.width - px(2.0 * STRIP_PADDING);
+        // Keep the first tile in view when the selection already fits beside it.
+        let offset = (x + px(kit::THEME_TILE_W) - width).clamp(px(0.0), x);
+        strip.set_offset(point(-offset, px(0.0)));
     }
 
     fn remove_theme(&mut self, name: &str, version: ThemeFileVersion, cx: &mut Context<Self>) {
@@ -839,8 +877,8 @@ mod tests {
     use gpui_kit::{AppContext, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
 
     use super::{
-        SettingsWindow, format_ghostty_theme, keep_other_options, needs_confirmation, saved_theme_message,
-        store_saved_theme,
+        SettingsWindow, ThemeTile, format_ghostty_theme, keep_other_options, needs_confirmation, saved_theme_message,
+        store_saved_theme, theme_strip_stop,
     };
     use crate::{
         settings::{ColorScheme, Settings},
@@ -885,7 +923,7 @@ mod tests {
                 })
                 .unwrap();
             cx.update_window(settings.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
-            let position = strip.bounds_for_item(0).unwrap().center();
+            let position = strip.bounds_for_item(1).unwrap().center();
             fs::rename(&file, dir.join("Replacement Fixture Day")).unwrap();
 
             cx.update_window(settings.into(), |_, window, cx| {
@@ -918,6 +956,95 @@ mod tests {
                 Some("That theme is no longer available in this appearance.")
             );
         });
+    }
+
+    #[test]
+    fn following_ghostty_clears_only_the_clicked_slot() {
+        with_test_workspace(module_path!(), "following_ghostty_clears_only_the_clicked_slot", |workspace, cx| {
+            let path = Settings::settings_path().unwrap();
+            let config = path.parent().unwrap().with_file_name("ghostty");
+            fs::create_dir_all(&config).unwrap();
+            fs::write(config.join("config.ghostty"), "config-file = palette.conf\n").unwrap();
+            fs::write(config.join("palette.conf"), "background = #243648\nforeground = #ffffff\n").unwrap();
+            let (_observer, updates) = crate::desktop_theme::start();
+            updates.install(cx);
+
+            let explicit = config.join("pinned.conf");
+            fs::write(&explicit, "background = #481a31\nforeground = #ffffff\n").unwrap();
+            let data = Settings {
+                color_scheme: ColorScheme::Dark,
+                theme_dark: Some(explicit.to_str().unwrap().to_owned()),
+                theme_light: Some("Paper".to_owned()),
+                ..Settings::default()
+            };
+            data.save_to_path(&path).unwrap();
+            workspace
+                .update(cx, |ws, window, cx| {
+                    ws.apply_settings_from_window(Settings::load(), window, cx);
+                    ws.open_settings(Some(Section::Themes), window, cx);
+                })
+                .unwrap();
+            assert_eq!(workspace.read(cx).unwrap().theme.bg, 0x481a31);
+            let settings = cx.windows().into_iter().find_map(|w| w.downcast::<SettingsWindow>()).unwrap();
+            settings
+                .update(cx, |sw, _, cx| {
+                    sw.themes_page_visible = true;
+                    sw.theme_catalog_task = None;
+                    sw.themes_dark = vec![Theme::kiln()];
+                    sw.themes_light = vec![Theme::paper()];
+                    cx.notify();
+                })
+                .unwrap();
+            for dark in [true, false] {
+                cx.update_window(settings.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                let sw = settings.read(cx).unwrap();
+                let strip = if dark { &sw.dark_strip } else { &sw.light_strip };
+                let position = strip.bounds_for_item(0).unwrap().center();
+                cx.update_window(settings.into(), |_, window, cx| {
+                    let modifiers = Modifiers::none();
+                    let button = MouseButton::Left;
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            position,
+                            modifiers,
+                            button,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent { position, modifiers, button, click_count: 1 }),
+                        cx,
+                    );
+                })
+                .unwrap();
+
+                let saved = Settings::load();
+                assert_eq!(saved.explicit_theme(dark), None, "clicking Following Ghostty clears the slot");
+                assert_eq!(saved.theme_light.as_deref(), dark.then_some("Paper"), "leave the other slot alone");
+                assert_eq!(saved.color_scheme, ColorScheme::Dark);
+                assert_eq!(settings.read(cx).unwrap().theme.bg, 0x243648);
+                assert_eq!(workspace.read(cx).unwrap().theme.bg, 0x243648);
+            }
+        });
+    }
+
+    #[test]
+    fn the_follow_tile_is_selected_only_for_an_unset_slot() {
+        let tiles = [ThemeTile::Follow, ThemeTile::Named("Kiln"), ThemeTile::Named("Following Ghostty")];
+        for name in [None, Some("Kiln"), Some("Following Ghostty"), Some("/fixture/pinned.conf")] {
+            let data = Settings { theme_dark: name.map(str::to_owned), ..Settings::default() };
+            let selected = ThemeTile::choice(data.explicit_theme(true));
+            assert_eq!(selected == ThemeTile::Follow, name.is_none());
+            let initial_stop = match name {
+                Some("Kiln") => 1,
+                Some("Following Ghostty") => 2,
+                _ => 0,
+            };
+            assert_eq!(theme_strip_stop(&tiles, None, selected), initial_stop);
+            assert_eq!(theme_strip_stop(&tiles, Some(&ThemeTile::Follow), selected), 0);
+        }
     }
 
     #[test]
