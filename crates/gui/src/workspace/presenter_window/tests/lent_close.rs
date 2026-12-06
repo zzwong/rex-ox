@@ -13,7 +13,7 @@ fn queue_close(ws: &mut Workspace) {
 }
 
 fn pending(ws: &Workspace) -> bool {
-    ws.presenter_windows.closes.pane_pending(&ws.presenter_identity(), TARGET)
+    ws.presenter_closes.pane_pending(&ws.presenter_identity(), TARGET)
 }
 
 fn held_close(name: &str, lost_reply: bool) {
@@ -232,8 +232,8 @@ fn pane_window_close_receipt_settles_only_for_exact_undo_or_ticket() {
                 let Ordered::Close(_, _) = rx.try_recv().unwrap() else { panic!("expected close") };
                 let attachment = ws.presenter_identity();
                 // Exercise settlement using the same receipt carried by the close job's replies.
-                let ticket = ws.presenter_windows.closes.next_ticket();
-                ws.presenter_windows.closes.track_pane(ticket, attachment.clone(), "second-pane".into());
+                let ticket = ws.presenter_closes.next_ticket();
+                ws.presenter_closes.track_pane(ticket, attachment.clone(), "second-pane".into());
                 ws.presented_close_settled(ticket, cx);
                 assert!(pending(ws), "a late reply for another close cannot clear this receipt");
                 ws.settle_presenter_undo("different", None, Some(TARGET));

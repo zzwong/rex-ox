@@ -97,12 +97,13 @@ pub use pane_gestures::{Drag, SelectionDrag};
 mod pane_layout;
 mod pane_write;
 pub(crate) use pane_write::PointerWriteTarget;
+mod presenter_closes;
 mod presenter_frames;
 mod presenter_layout;
 mod presenter_window;
 pub(crate) use presenter_window::surface_target::SurfaceTarget;
 mod presenters;
-pub(crate) use presenter_window::CloseTicket;
+pub(crate) use presenter_closes::CloseTicket;
 pub(crate) use presenters::Token as PresenterToken;
 mod remote_control;
 pub(crate) mod resume_card;
@@ -446,6 +447,7 @@ pub struct Workspace {
     displayed: Displayed,
     presenters: presenters::Presenters,
     presenter_windows: presenter_window::Windows,
+    presenter_closes: presenter_closes::CloseGuards,
     remote_control: remote_control::State,
     pane_drop_methods: Option<tiled_drag::protocol::MethodCache>,
     pane_drop_pending: tiled_drag::protocol::PendingDrops,
@@ -1200,6 +1202,7 @@ impl Workspace {
             displayed: Displayed::default(),
             presenters: Default::default(),
             presenter_windows: presenter_window::Windows::new(cx),
+            presenter_closes: presenter_closes::CloseGuards::default(),
             remote_control,
             pane_drop_methods: None,
             pane_drop_pending: Default::default(),

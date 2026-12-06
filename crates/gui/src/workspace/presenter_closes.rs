@@ -1,6 +1,6 @@
 //! Close receipts outlive the native window that initiated them.
 
-use super::{Identity, Workspace};
+use super::presenters::Identity;
 use rex_core::{server::canonical_address, view::SessionView};
 
 #[derive(Clone, Copy)]
@@ -113,25 +113,21 @@ impl CloseGuards {
     pub(super) fn fresh_client(&mut self) {
         self.pending.clear();
     }
-}
 
-impl Workspace {
-    pub(in crate::workspace) fn settle_presenter_undo(
+    pub(super) fn settle_undo(
         &mut self,
+        endpoint: &str,
         session: &str,
+        attachment: &Identity,
         tab: Option<&str>,
         block: Option<&str>,
     ) {
-        if self.presenter_windows.closes.pending.is_empty() {
-            return;
-        }
-        let attachment = Identity::new(self.incarnation(), self.endpoint(), session);
-        let endpoint = canonical_address(self.endpoint());
-        self.presenter_windows.closes.pending.retain(|(_, address)| match address {
+        let endpoint = canonical_address(endpoint);
+        self.pending.retain(|(_, address)| match address {
             Address::Tab { endpoint: host, session: owner, tab: id } => {
                 !(block.is_none() && *host == endpoint && owner == session && tab == Some(id))
             }
-            Address::Pane { attachment: owner, block: id, .. } => !(*owner == attachment && block == Some(id)),
+            Address::Pane { attachment: owner, block: id, .. } => !(owner == attachment && block == Some(id)),
         });
     }
 }

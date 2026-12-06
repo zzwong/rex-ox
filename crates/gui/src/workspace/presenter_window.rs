@@ -6,7 +6,7 @@ use gpui_kit::{prelude::*, *};
 use rex_core::{input::PhysicalKey, view::first_leaf};
 
 use super::{
-    Msg, SurfaceKey,
+    CloseTicket, Msg, SurfaceKey,
     drag_geometry::GeometryCapture,
     keyboard::{EmptyPreedit, TypedBy},
     presenters::{Identity, Presenter, Presenters, ResolvedScope, Scope, Token, layer_contains, visit_leaves},
@@ -26,9 +26,7 @@ use crate::{
 };
 use surface_target::SurfaceTarget;
 
-mod close_guards;
 mod commands;
-pub(crate) use close_guards::CloseTicket;
 #[path = "surface_target.rs"]
 pub(super) mod surface_target;
 
@@ -118,7 +116,6 @@ impl InitialPlacement {
 pub(super) struct Windows {
     handles: BTreeMap<Token, WindowHandle<PresenterWindow>>,
     hinted: bool,
-    closes: close_guards::CloseGuards,
     pending_focus: BTreeMap<Token, commands::PendingFocus>,
     close_focus: FocusHandle,
     used_close_focus: bool,
@@ -131,7 +128,6 @@ impl Windows {
         Self {
             handles: BTreeMap::new(),
             hinted: false,
-            closes: close_guards::CloseGuards::default(),
             pending_focus: BTreeMap::new(),
             close_focus: cx.focus_handle(),
             used_close_focus: false,
@@ -237,6 +233,20 @@ pub(super) fn retire_closed_workspace(workspace: WeakEntity<Workspace>, cx: &mut
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn settle_presenter_undo(
+        &mut self,
+        session: &str,
+        tab: Option<&str>,
+        block: Option<&str>,
+    ) {
+        if !self.presenter_closes.has_pending() {
+            return;
+        }
+        let attachment = Identity::new(self.incarnation(), self.endpoint(), session);
+        let endpoint = self.endpoint().to_owned();
+        self.presenter_closes.settle_undo(&endpoint, session, &attachment, tab, block);
+    }
+
     pub(crate) fn activate_presented_header(&mut self, hit: &crate::header::BtnHit, cx: &mut Context<Self>) {
         use crate::header::HeaderBtn;
         use serde_json::json;
@@ -481,7 +491,7 @@ impl Workspace {
 
     pub(crate) fn presented_tab_close_pending(&self, token: PresenterToken) -> bool {
         matches!(self.presenters.scope(token), Some(Scope::Tab(tab))
-            if self.presenter_windows.closes.tab_pending(self.endpoint(), self.shown_id(), tab))
+            if self.presenter_closes.tab_pending(self.endpoint(), self.shown_id(), tab))
     }
 
     pub(crate) fn presented_tab_close_enabled(&self, token: PresenterToken) -> bool {
@@ -512,7 +522,7 @@ impl Workspace {
     }
 
     pub(super) fn presented_close_settled(&mut self, ticket: CloseTicket, cx: &mut Context<Self>) {
-        if self.presenter_windows.closes.settle(ticket) {
+        if self.presenter_closes.settle(ticket) {
             cx.notify();
         }
     }
@@ -549,14 +559,14 @@ impl Workspace {
     }
 
     pub(super) fn queue_presented_tab_close(&mut self, session: &str, tab: &str, connection: u64) -> bool {
-        if self.presenter_windows.closes.tab_pending(self.endpoint(), session, tab) {
+        if self.presenter_closes.tab_pending(self.endpoint(), session, tab) {
             return true;
         }
         let Some(token) = (session == self.shown_id()).then(|| self.presented_tab(tab)).flatten() else { return false };
         if self.presented_close_connection(token, tab) != Some(connection) {
             return true;
         }
-        let ticket = self.presenter_windows.closes.next_ticket();
+        let ticket = self.presenter_closes.next_ticket();
         let close = crate::closing::UndoableClose::new(
             "session.close_window",
             serde_json::json!({"session_id": session, "window_id": tab}),
@@ -565,7 +575,7 @@ impl Workspace {
         .for_presenter(ticket);
         if self.queue_close(close) {
             let endpoint = self.endpoint().to_owned();
-            self.presenter_windows.closes.track_tab(ticket, &endpoint, session.into(), tab.into());
+            self.presenter_closes.track_tab(ticket, &endpoint, session.into(), tab.into());
         }
         true
     }
@@ -595,7 +605,7 @@ impl Workspace {
         {
             let attachment = self.presenter_identity();
             // The receipt outlives Restore; bulk and inline closes must check it too.
-            if self.presenter_windows.closes.pane_pending(&attachment, block) {
+            if self.presenter_closes.pane_pending(&attachment, block) {
                 return false;
             }
             let presented = self.lent_pane_presenter(block).is_some()
@@ -607,7 +617,7 @@ impl Workspace {
                 {
                     return false;
                 }
-                let ticket = self.presenter_windows.closes.next_ticket();
+                let ticket = self.presenter_closes.next_ticket();
                 pending = Some((ticket, attachment, block.to_owned()));
                 close = close.for_presenter(ticket);
             }
@@ -615,21 +625,21 @@ impl Workspace {
         let focus = close.may_change_stage_focus(self).then(|| self.expect_compound_focus()).flatten();
         let queued = tx.send(super::Ordered::Close(close, focus)).is_ok();
         if queued && let Some((ticket, attachment, block)) = pending {
-            self.presenter_windows.closes.track_pane(ticket, attachment, block);
+            self.presenter_closes.track_pane(ticket, attachment, block);
         }
         queued
     }
 
     fn reconcile_presenter_closes(&mut self) {
-        if self.presenter_windows.closes.has_pending() && self.last_direct_epoch() == self.accepted_epoch() {
+        if self.presenter_closes.has_pending() && self.last_direct_epoch() == self.accepted_epoch() {
             let attachment = self.presenter_identity();
             let endpoint = self.endpoint().to_owned();
-            self.presenter_windows.closes.admit(&endpoint, &attachment, self.displayed.snapshot());
+            self.presenter_closes.admit(&endpoint, &attachment, self.displayed.snapshot());
         }
     }
 
     pub(super) fn presented_pane_closed(&mut self, ticket: CloseTicket) {
-        self.presenter_windows.closes.pane_closed(ticket);
+        self.presenter_closes.pane_closed(ticket);
         self.reconcile_presenter_closes();
     }
 
@@ -697,14 +707,14 @@ impl Workspace {
             Transition::Bootstrap | Transition::AcceptedBack { continuous: false } => {
                 // A fresh attachment retires the held window. Main sizes the
                 // pane as part of ordinary attachment sizing, not the loan.
-                self.presenter_windows.closes.fresh_client();
+                self.presenter_closes.fresh_client();
                 self.presenters.on_fresh_client_accepted()
             }
             Transition::Switched { different_session: false } => return,
             Transition::Destroyed => {
                 let (endpoint, session, attachment) =
                     (self.endpoint().to_owned(), self.shown_id().to_owned(), self.presenter_identity());
-                self.presenter_windows.closes.session_destroyed(&endpoint, &session, &attachment);
+                self.presenter_closes.session_destroyed(&endpoint, &session, &attachment);
                 self.presenters.on_shown_session_changed()
             }
             Transition::Switched { different_session: true } | Transition::Gone => {
@@ -712,7 +722,7 @@ impl Workspace {
             }
             Transition::Lost => self.presenters.on_connection_lost(),
             Transition::AcceptedBack { continuous: true } => {
-                self.presenter_windows.closes.connection_replaced();
+                self.presenter_closes.connection_replaced();
                 self.presenters.on_same_client_resumed()
             }
         };
