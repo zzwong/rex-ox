@@ -14,23 +14,27 @@ reports one below the client floor. Stable Rex Server
 1.0.1 advertises r0–r31 and selects r30 with both clients. Snapshot.2742
 selects r27, and Settings reports it as compatible with fewer features.
 
-If a server omits the upper bound, the clients use its selected revision as
-that bound. The selection still has to fit the client's offer. When the
+Unlike a server's general omitted-field default of zero, rex-ox deliberately
+uses the selected revision as the upper bound when WELCOME omits
+`api_server_revision`. The selection still has to fit the client's offer,
+and Version Info notes that the server did not report its range. When the
 welcome includes neither a client ID nor a reconnect token, the clients can
 list and open sessions, but cannot take pane ownership, check which sessions
 they joined after a missing reply, or resume a lost control connection. Open
 the session again after a connection loss. The clients address terminal keys
 to the displayed pane when they know the destination. In `rex-gui`, wait for
 the pane to gain focus after a relative focus move before typing if the
-server cannot route keys by client focus. `rex-gui` uses local shortcuts when
-the server doesn't identify the client.
+server cannot route keys by client focus. `rex-gui` uses local shortcuts
+when the server doesn't identify the client.
 
-See the [current Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md).
-
-A running server serves the reference for its own build at `/llms.txt`.
-Revision r10 adds optional Tailscale `control_url` metadata. `rex-ox`
-ignores that field, so neither new calls nor capability gates are needed for
-r10.
+For general method semantics and discovery, use Rex's own documentation: the
+[Server API guide](https://www.superlogical.com/rex/docs/automate/server-api.md)
+(`rex api list`, `rex api describe`, and `rex api call`), the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md),
+and a running server's `GET /llms.txt` for that build's wire envelopes,
+events, and schemas. This page records what is specific to rex-ox:
+negotiated ranges and pins, client policy, qualification results, and
+observed server quirks.
 
 Do not increase the advertised maximum only because a server accepts a HELLO.
 Qualify each newly selectable revision against the client's requests, responses,
@@ -73,7 +77,7 @@ all other event shapes and counts matched between adjacent pins.
 
 | Revision | What changes for this client |
 | --- | --- |
-| r10 | Optional Tailscale `control_url`. Ignored. |
+| r10 | Optional Tailscale `control_url`. Ignored; no new calls or capability gates are needed. |
 | r11 | The terminal's `upload_begin` stops failing with `revision_too_low`. |
 | r12 | `server.status` and `session.bootstrap` gain `listeners`. Server Details and Add Remote Host's Test show `server.status` listeners; `session.bootstrap` listeners are ignored. |
 | r13 | The terminal's `download_begin` becomes available. |
@@ -83,7 +87,7 @@ all other event shapes and counts matched between adjacent pins.
 | r17 | A `rex.ui` call sends an app client `client_prompt_requested` and waits for `client.reply`. |
 | r18 | Nothing in those calls and events. |
 | r19 | `focus_history.reverse` becomes available. |
-| r20 | `block.close`, `session.close_window` and `session.destroy` accept `undoable`. `client.undo_close {}` restores the caller's most recent undoable close. Both clients opt in for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
+| r20 | `block.close`, `session.close_window` and `session.destroy` accept the qualified boolean field `undoable`, and `client.undo_close {}` restores the caller's most recent undoable close (see the [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md); the published reference documents `undoable_for_secs` instead, which is not qualified on the tested builds). Both clients send `undoable: true` for deliberate closes. Empty or expired history returns `not_found`. Restoring a session needs a new attachment to read its current view and reopen its data streams. |
 | r21 | A window view can carry `tiled_zoomed_block_id` even when a float has focus. Both clients draw the zoomed tile behind the floats. A separately zoomed float still fills the pane layout. |
 | r22 | `session.transfer_window` moves a tab and its running blocks to another session. Observers receive the existing close/create events. A transferred last tab must not destroy the emptied source session: `rex-gui` waits for its own close to succeed or for a `child_exited` event from the shell it typed into. `rex-gui`'s **Move Tab to New Window** creates an empty destination session, transfers the tab there, then attaches a new workspace window by session ID. `rex-tui` does not initiate transfers. |
 | r23 | The filesystem block's `com.superlogical.fs.download_begin` and `com.superlogical.fs.upload_begin` transfer tar streams. These are separate from the terminal's file methods. |
@@ -102,31 +106,53 @@ server and got the original object ID, without another creation. A new action
 added a second object. Keys are not object IDs: the clients do not persist
 keys, reuse them after a restart, or retry a create whose outcome is unknown.
 
-**Restore Generated Name** sends `session.set_label` with the selected session
-ID and an empty `label`. The session list, the session view, and the
-`session_label_changed` event agree on the generated name, including for
-sessions named at creation. The attached window refreshes its view when Rex
-announces the change. One selection sends one request; the app does not retry
-if Rex does not confirm it.
+**Restore Generated Name** calls `session.set_label` (see the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md))
+with the selected session ID and an empty `label`. On the tested servers,
+the session list, the session view, and `session_label_changed` agreed on
+the generated name, including for sessions named at creation. The attached
+window refreshes its view when Rex announces the change. One selection sends
+one request; the app does not retry if Rex does not confirm it.
 
 The reset is qualified on r20–r30. It was checked on preview.25 at r24,
 snapshot.2683 at r20 and r25, snapshot.2742 at r21–r23, r26 and r27, and
 1.0.1 at r28, r29 and r30. A reset chosen before the connection changes is
 discarded; reopen Rename Session on the current connection to choose it again.
 
-Revisions 11 to 16 only add to what r10 sends. The clients offered them without
-new code when they were supported. A method added after r20 is gated on the
-negotiated revision before use: at a lower one the server answers `revision_too_low`.
+Revisions 11 to 16 only add to what r10 sends. The clients offered them
+without new code when they were supported. Operations that depend on
+post-r20 methods or capabilities are gated on the negotiated revision, on
+the server's `help.all` or `block_creator.list` catalogs, or on both (for
+example, filesystem block transfers check both r23 and the filesystem
+creator flavor). Optional view fields such as r21's `tiled_zoomed_block_id`
+are read directly without a revision or catalog gate. When a client calls an
+unavailable method, a newer server pinned below its minimum can return
+`revision_too_low` while an older server without that method returns
+`method_not_found`, as observed for the non-opening `server.pairing.*`
+calls on stable 1.0.1 pinned below r30 versus snapshot.2742 and
+snapshot.2683 (see
+[Server API guide: Errors](https://www.superlogical.com/rex/docs/automate/server-api#errors)
+for `method_not_found`). `rex-core` treats `method_not_found`,
+`unknown_method`, `unsupported_method`, `not_supported`, `unsupported`, and
+`revision_too_low` as unavailable-method errors.
 
-From r17 a `rex.ui` call reaches app clients, which have to answer prompts
-with a call ID. An action waits out its timeout, 300 seconds by default,
-for an app that stays silent, where it gets `unsupported` in under 50 ms from
-apps below r17. `rex-gui` shows an allowed question in the palette with a
-**From** label separate from the script title. Recent pane input or another
-focused overlay, including the sidebar Activity list, leaves it in a
-**Question from &lt;host&gt;** toolbar chip. Click the chip, use the **Command Palette**
-shortcut, or press Leader then `p` to open it. Enter and Ctrl+Enter cannot
-answer in the first 300 ms, and held repeats cannot answer.
+From r17 a `rex.ui` call reaches eligible app clients, which answer prompts
+through `client.reply` (see `client.reply` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+for the prompt lifecycle; when multiple eligible apps are connected, another
+app can answer). Prompts default to a 300-second timeout. In qualification
+with one attached app peer and a six-second prompt (`rex.ui.input` with
+`timeout = 6`), an r16 peer did not receive prompts and the Lua action
+returned `why: "unsupported"` in 20 ms, a silent r17 peer caused the action
+to return `why: "timeout"` after the full 6 seconds, and an r19 peer that
+replied with `error.code: "not_supported"` caused the action to return
+`why: "unsupported"` in 70 ms. `rex-gui`
+shows an allowed question in the palette with a **From** label separate from
+the script title. Recent pane input or another focused overlay, including
+the sidebar Activity list, leaves it in a **Question from &lt;host&gt;**
+toolbar chip. Click the chip, use the **Command Palette** shortcut, or press
+Leader then `p` to open it. Enter and Ctrl+Enter cannot answer in the first
+300 ms, and held repeats cannot answer.
 
 **Allow script questions** in **Settings > Remote Hosts** applies on this
 desktop. This Computer allows questions by default; eligible hosts saved
@@ -143,34 +169,47 @@ keeps the open question. `rex-tui` shows an allowed question after Ctrl+] then
 `i`, and cancels it on a session switch. See the terminal client's
 [script question controls and permissions](terminal-client.md#script-questions).
 
-With a call ID, both clients decline prompts they cannot show, including
-prompts from unapproved hosts. A `not_supported` reply lets another app answer
-or the action fails at once.
+For a live prompt with a valid call ID, both clients decline prompts they
+cannot show (including prompts from unapproved hosts, unsupported or invalid
+prompts, and prompts that arrive while their queue or slot is full) by
+sending `client.reply` with error code `not_supported`; already-expired
+prompts are ignored without a reply. Another connected eligible app can
+still answer. In the single-peer qualification above, an explicit
+`not_supported` reply caused the waiting Lua action to return
+`why: "unsupported"` instead of waiting out its timeout; if an eligible peer
+stays silent without replying, the action can still wait out its timeout and
+return `why: "timeout"`.
 
 Revisions 18 and 19 add nothing to those calls and events besides
-`focus_history.reverse`. At the oldest cached stop, Navigate Back asks Rex
-for the previous pane visit for this identity, including visits in other tabs
-and sessions. The request moves focus and returns a cursor for the next older
-visit, so the clients don't send a second focus request. There is no
+`focus_history.reverse` (see the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)).
+At the oldest cached stop, Navigate Back asks Rex for the previous pane
+visit for this identity, including visits in other tabs and sessions. The
+request already moves focus and returns a cursor for the next older visit,
+so the clients don't send a second focus request. There is no
 `focus_history.go`; Navigate Forward starts empty and retraces the confirmed
 panes in this window, which caches up to 32 places including the current one.
 Choosing a pane, tab or session, or reconnecting, starts a new walk. An
 unanswered reverse isn't retried. Go to Anything ranks recent places
 separately. In `rex-tui`, Ctrl+] then `<` or `>` runs the same walk.
 
-On preview.25 the server's method descriptions (`rex api list`, `help.all`,
-`session.help`) describe the current build, even on a connection pinned below a
-method's minimum. Check a method on the pinned connection rather than
-inferring its availability from the list. For example, `session.move` already
-reorders sessions below r20; it isn't the r22 cross-session tab transfer.
+On preview.25, `help.all` (see the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)),
+`session.help`, and `rex api list` describe the current build even on a
+connection pinned below a method's minimum. Check a method on the pinned
+connection rather than inferring its availability from the list. For
+example, `session.move` already reorders sessions below r20; it isn't the
+r22 cross-session tab transfer.
 
-A tab transfer has no minimum tab count or expected-revision argument. `rex-gui`
-checks the source again before sending the transfer, but another client
-can remove the other tab after that check. In that race both programs stay
-running in their destinations and the empty source session stays open.
-`session.destroy` likewise has no empty-session precondition. An observed
-empty view is not permission to destroy the destination of a failed move.
-`rex-gui` leaves the destination alone when the move isn't confirmed.
+`session.transfer_window` (see the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md))
+has no minimum tab count or expected-revision argument. `rex-gui` checks the
+source again before sending the transfer, but another client can remove the
+other tab after that check. In that race both programs stay running in their
+destinations and the empty source session stays open. `session.destroy`
+likewise has no empty-session precondition. An observed empty view is not
+permission to destroy the destination of a failed move. `rex-gui` leaves the
+destination alone when the move isn't confirmed.
 
 No revision from r20 through r24 added a request that waits for the app to
 reply. The control message limit stayed at 1,048,576 bytes at all six pins
@@ -190,10 +229,12 @@ selects r31, even when the server offers it.
 
 ## Shared host edits
 
-On preview.25 at r24 and snapshot.2819 at r27, `hosts.put` replaces
-the whole entry. Rex sets `updated_at` and ignores a value sent by the
-client. The method accepts no expected timestamp, list hash, or other
-write precondition.
+See `hosts.put` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+for the published contract. On preview.25 at r24 and snapshot.2819 at r27,
+`hosts.put` replaced the whole entry, Rex set `updated_at` and ignored any
+value sent by the client, and the method accepted no expected timestamp,
+list hash, or other write precondition.
 
 Settings confirms the list again before submitting an edit, and keeps the
 draft open if either the confirmation or a newer list already seen by
@@ -426,23 +467,34 @@ node, sign-in or approval was used.
 
 ## Desktop launch targets
 
-On preview.25 (r24), snapshot.2683 (r25 and r20), and snapshot.2742
-(r27), `session.bootstrap` with `event_scope: "all"` and no attachments
-returned IDs and literal labels in session order. On the same pinned
-connection, `target.resolve` with `kinds: ["session"]` tried a full ID
-first, then a case-insensitive label, then a hexadecimal ID suffix. It
-reported `resolved`, `ambiguous`, or `not_found`, but did not say which
-matching rule won. Moving a session changed the bootstrap order, not the
-resolved IDs or which queries were ambiguous.
+See `target.resolve` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+for the published lookup contract (full ID, case-insensitive label, window
+position, then a four-to-32-hex-digit ID suffix; `resolved`, `ambiguous`, or
+`not_found`; empty-query defaults; and resolving a full block ID to its
+containing session).
 
-On all four pins, `case` and `Case` were ambiguous when both labels
-existed. ` SOURCE ` matched `source`, and `session:badge` and
-`block:badge` failed as malformed IDs even when those exact labels existed.
-A label equal to another session's 12-digit suffix won over that suffix.
-An unclaimed four-digit suffix matched, but suffixes of one to three digits
-did not. The server also accepted a hyphenated suffix and a full UUID with its
-hyphens removed. Empty and space-only queries selected the sole session
-on a one-session server. A full block ID selected its containing session.
+On preview.25 (r24), snapshot.2683 (r25 and r20), and snapshot.2742 (r27),
+`session.bootstrap` with `event_scope: "all"` and no attachments returned
+IDs and literal labels in session order. On the same pinned connections,
+`target.resolve` with `kinds: ["session"]` matched the published contract:
+moving a session changed the bootstrap order, not the resolved IDs or which
+queries were ambiguous; `case` and `Case` were ambiguous when both labels
+existed; `session:badge` and `block:badge` failed as malformed IDs even when
+those exact labels existed; a label equal to another session's 12-digit
+suffix won over that suffix; an unclaimed four-digit suffix matched while
+one-to-three-digit suffixes did not; empty and space-only queries selected
+the sole session on a one-session server; and a full block ID selected its
+containing session.
+
+Those four pinned runs also observed behaviors not stated in the published
+contract:
+
+- Leading and trailing spaces around a label matched (` SOURCE ` matched
+  `source`).
+- The server accepted a hyphenated ID suffix and a full UUID with its
+  hyphens removed, beyond the published four-to-32-hex-digit suffix rule.
+- Replies did not say which matching rule won.
 
 For a desktop launch with an argument, `rex-gui` uses the bootstrap list to
 apply its own precedence: literal full session ID, exact case-sensitive
@@ -478,25 +530,73 @@ address editable. **Save** does not require a successful Test.
 
 ## Tiled pane drops
 
-Drag a tiled pane by the four-arrow handle in its header. The blue preview shows a half-tile split at an edge or a swap at the center.
+Drag a tiled pane by the four-arrow handle in its header. In the same tab,
+the blue preview shows a half-tile split at an edge or a swap at the center.
 A short click focuses the pane. Escape, losing window focus, or switching
-sessions cancels the drag. Drops stay in the same tab and aren't available
-while zoomed. Dropping on an edge makes an equal split without rebalancing
-the others; a swap keeps the existing split ratios and focus.
+sessions cancels the drag. Dropping on an edge makes an equal split without
+rebalancing the others; a same-tab swap keeps the existing split ratios and
+focus.
 
-`rex-gui` checks `help.all` on the current connection for `session.move_block`
-(edge) and `session.swap_blocks` (center), rather than gating on a revision
-number. On release it checks the active tab and both panes against
-`session.view` before sending one ordered mutation. On refusal or an
-unconfirmed reply it reports the problem and refreshes the view without
-retrying.
+Within the same session, `rex-gui` also supports capability-gated cross-tab
+drops:
+
+- Hold over another tab in the tab strip for 600 ms to switch to it, then
+  split beside a tile there (center drops on another tab also split instead
+  of swapping). Hover switching is unavailable while a tab or pane is shown
+  in its own window.
+- Drop directly onto another tab in the tab strip to place the pane beside
+  that tab's layout.
+- Release over the session label or the empty space after the tabs in the
+  tab strip to move the pane into a new tab.
+
+Zoom blocks dragging from a zoomed source tab, dropping onto a tile in a
+zoomed tab, and hover switching into a zoomed destination tab. A direct drop
+onto another tab in the tab strip does not check whether the destination tab
+is zoomed.
+
+`rex-gui` uses `help.all` on the current connection for method gates instead
+of a revision number, and checks `block_creator.list` only for placeholder
+routes (see `help.all`, `block_creator.list`, `session.move_block`, and
+`session.swap_blocks` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)):
+
+- Same-tab drop previews and target checks gate only on `session.move_block`
+  (edge split) or `session.swap_blocks` (center swap).
+- Cross-tab tile drops and direct drops onto a single-tile destination tab
+  check `session.view`, `session.move_block`, and `session.focus_block` (a
+  single-tile tab uses `session.move_block` directly without a placeholder).
+- Hover switching between tabs also checks `session.focus_window` (with
+  `session.view`).
+- Wrapping a multi-pane destination tab also checks `block_creator.list` for
+  the shell creator flavor (`com.superlogical.terminal.shell`),
+  `block.close`, and `session.new_split`.
+- Dropping onto the new-tab target also checks `block_creator.list` for the
+  shell creator flavor (`com.superlogical.terminal.shell`), `block.close`,
+  and `session.new_window`.
+
+On release, every drop (including a same-tab drop) sends a `session.view`
+preflight read before submitting the drop. Placeholder routes send separate
+create, move, and close requests on the same connection; cleanup closes only
+the exact newly created placeholder block ID returned by the create reply
+(never an existing block, and never on a replacement connection). On refusal
+or an unconfirmed reply, `rex-gui` reports the failure and refreshes the
+view without retrying. A cross-tab drop can still leave a partial layout
+change when an error is reported: a create reply without a usable new block
+ID can leave an unidentified placeholder shell, and a failed or unanswered
+cleanup can leave the placeholder open after the pane has already moved.
+Check the refreshed layout before trying again.
 
 ## Terminal notification delivery (OSC 9 and 777)
 
 In the r20–r27 checks, the terminal's `desktop_notification` event carried
-`title` and `body`, but no occurrence ID shared across connections. The control `seq`
-is per connection and starts over on reconnect. Rex does not match alerts
-by text or time, so separate alerts with identical text are never merged.
+`title` and `body`, with no occurrence ID shared across connections. The
+control `seq` is per connection and resets on reconnect, including when
+client identity resumes (see **Reconnecting** in a server's `/llms.txt`), so
+it is not an alert occurrence ID. `rex-gui` deduplicates by electing one
+workspace to deliver its live events rather than matching alerts by text or
+time; in the recorded D-Bus check on X11 (preview.25 r24) and GNOME Wayland
+(snapshot.2683 r20 and r25), two identical OSC 9 alerts produced two desktop
+notifications.
 
 Within one `rex-gui` process, the lowest-numbered open workspace with a current
 control connection showing the reporting session sends its desktop alerts.
@@ -509,12 +609,17 @@ suppressed while any Rex window has focus.
 
 ## Terminal directory listings
 
-`com.superlogical.terminal.list_dir` takes `path`, `files`, optional `prefix`
-(a case-insensitive start of a name), and `limit`. The default limit is 2,000
-entries. A reply can contain fewer and still be `truncated: true`. Start with
-an unfiltered read. If it is truncated, pass `prefix` to search beyond the
-entries already returned. A prefixed reply can still be truncated; it is not
-a continuation page. Sorting and hiding dotfiles are up to the client.
+See [Block Methods](https://www.superlogical.com/rex/docs/automate/server-api#block-methods)
+in the Server API guide, and run
+`rex api describe com.superlogical.terminal.list_dir` against a server build
+for its full argument and reply schemas.
+
+The default limit is 2,000 entries, and a reply can contain fewer entries
+and still report `truncated: true`. Start with an unfiltered read. If it is
+truncated, pass `prefix` as a case-insensitive name-prefix search beyond the
+entries already returned. `prefix` is a search filter, not a continuation
+page, and a prefixed reply can still be truncated. Sorting and hiding
+dotfiles are up to the client.
 
 The lab directory held 2,105 files, 2,105 folders, and one dotfile. These
 counts describe the probe, not guaranteed response sizes or ordering:
@@ -537,6 +642,13 @@ transfers still require r23.
 
 ## Filesystem block transfers (r23)
 
+See [Block Methods](https://www.superlogical.com/rex/docs/automate/server-api#block-methods)
+in the Server API guide, plus `block.method` and `block_creator.list` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md).
+Run `rex api describe com.superlogical.fs.download_begin` and
+`rex api describe com.superlogical.fs.upload_begin` against a server build
+for the full input and output schemas.
+
 Use an attached control connection. Create a detached `com.superlogical.fs.fs`
 block with `session.new_block`, setting `options.working_dir` to the server
 directory against which relative paths should resolve. The reply gives the
@@ -546,18 +658,15 @@ directory against which relative paths should resolve. The reply gives the
 snapshot.2683 an unattached create failed with `conflict` (409); even with
 a block, both begin calls failed with `revision_too_low` at r20 and r22.
 
-| On the fs block | Arguments under `args` | Reply payload |
-| --- | --- | --- |
-| `com.superlogical.fs.download_begin` | `ref: "download:<uuid>"`, `paths`, `recursive: true` for directories | `ticket`, `expires_in_ms`, `roots`, `entries`, `size` |
-| `com.superlogical.fs.upload_begin` | `ref: "upload:<uuid>"`, `roots`, `entries`, `size`, optional destination `path` | `ticket`, `expires_in_ms`, absolute destination `path` |
-
-Both requests take `session_id` and `block_id` outside `args`. Choose a new
-canonical UUID for each ref. Use the returned ticket directly: no
-`data.connect`. Open `/api/data` with `rex.data.bytes.v1` and send binary
-`01` followed by the 16 decoded ticket bytes. Both tickets advertised
-60,000 ms. Reusing either after a successful transfer, or trying either
-unused ticket after 61 seconds, returned binary `82 01` (unknown or expired).
-The 32-byte WELCOME (`81` prefix) is not archive data.
+Both `com.superlogical.fs.download_begin` and
+`com.superlogical.fs.upload_begin` take `session_id` and `block_id` outside
+`args`, with a new canonical UUID in `args.ref` (`download:<uuid>` or
+`upload:<uuid>`). Use the returned ticket directly: no `data.connect`. Open
+`/api/data` with `rex.data.bytes.v1` and send binary `01` followed by the 16
+decoded ticket bytes. Both tickets advertised 60,000 ms. Reusing either
+after a successful transfer, or trying either unused ticket after 61 seconds,
+returned binary `82 01` (unknown or expired). The 32-byte WELCOME (`81`
+prefix) is not archive data.
 
 - **Download:** join the binary messages in order; there is one uncompressed
   tar, not one stream per path. Every match contributes its basename as a
@@ -688,12 +797,17 @@ before publishing the file. See [Review links and files from Rex](terminal-clien
 
 ## Forward Port listener suggestions
 
-`com.superlogical.terminal.ports` takes `session_id`, `block_id` and an
-empty `args` object on an attached connection. The reply has `status`,
-`ports` and `processes`. Each TCP entry has an IP literal `address` (no
-brackets), `protocol`, `port`, and `first_seen_at`; the optional `pid`
-links to a process in the same reply. `status: "ok"` with empty arrays is
-an empty scan, not a refusal.
+See [Block Methods](https://www.superlogical.com/rex/docs/automate/server-api#block-methods)
+in the Server API guide, and run
+`rex api describe com.superlogical.terminal.ports` (and
+`com.superlogical.terminal.blob_read`) against a server build for the full
+reply schema (`id`, `truncated`, optional `pid`, scoped IPv6 addresses, and
+process metadata).
+
+`status: "ok"` with empty `ports` and `processes` arrays and `truncated`
+false (or omitted) is a complete empty scan. Both clients treat an `ok`
+reply with `truncated: true` (even with empty arrays) as incomplete, distinct
+from an empty scan and from a partial or unsupported scan.
 
 Each pin was checked with two attached panes: one with two IPv4 addresses
 and an IPv6-only wildcard sharing a port, and one with a different port.
@@ -816,6 +930,12 @@ SSH-agent forwarding UI.
 
 ## Local pairing compatibility at r30
 
+See `server.pairing.open`, `server.pairing.confirm`, `server.pairing.reject`,
+`server.pairing.close`, `server.pairing.remove`, and `server.status` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+for the invitation lifecycle, status polling, local-transport permissions,
+and error semantics.
+
 On the same isolated Rex 1.0.1 server, peers offering r20–r29 and r20–r30
 selected r29 and r30, respectively. The server advertised r0–r31 and a
 1,048,576-byte control limit on both connections.
@@ -831,23 +951,22 @@ member, matching catalogs, the same rename and view events, and fresh terminal
 output before and after data-stream resume. The catalogs list the pairing
 methods even at r29; a listed method does not grant local authority.
 
-The server's description says `server.pairing.open` accepts an optional
-`name` and returns a one-time `link` and the current `pairing` status. Each
-call replaces the previous link and drops a waiting request. The link stops
-working after five minutes. The description limits management to the local
-Unix socket or Windows named pipe; other transports get 403, and servers that
-cannot pair return `not_supported`. A fake peer exercised those input, reply,
-replacement, expiry and error shapes. No live invitation, relay, approval,
-paired principal or Windows connection took part.
+The live probe (`crates/core/tests/api_compatibility.rs`) tests only the
+four non-opening calls (`close`, `confirm`, `reject`, and `remove`) on a
+closed lab server. A separate fake peer exercised `server.pairing.open`
+only: optional `name`, one-time link, replacement, five-minute expiry,
+`not_supported`, and 403. No live invitation, relay, approval, paired
+principal, or Windows connection took part.
 
-Pairing has no change event and imposes no reply obligation. A client that
-implements pairing would read status again only during an explicit pairing
-flow. Neither Linux client implements that flow. Bootstrap, Server Details,
-host Test and the Tailscale alert reader project their existing fields even
-when a synthetic reply contains a pending request or known or unknown pairing
-state. The API Console blocks pairing management and strips the pairing
-member from manual status and bootstrap replies. The current **Pair Device**
-QR still encodes the tailnet HTTPS address once its certificate is ready.
+Pairing has no change event and imposes no reply obligation on clients. If
+pairing is added later, a client should poll `server.status` only during an
+explicit pairing flow. Neither Linux client implements pairing or adds
+background status polling. Bootstrap, Server Details, host Test and the
+Tailscale alert reader project their existing fields even when a synthetic
+reply contains a pending request or known or unknown pairing state. The API
+Console blocks pairing management and strips the pairing member from manual
+status and bootstrap replies. The current **Pair Device** QR still encodes
+the tailnet HTTPS address once its certificate is ready.
 
 A synthetic `paired_device` principal with transport `pairing` does not pass
 the `peer`/`unix` check for `rex open`, even if it claims CLI origin. Ordinary
@@ -856,12 +975,14 @@ requester identity does not widen the grant. These are focused candidate
 checks, not a claim that a live paired device or an external relay works.
 Program Resume environment values belong to r31, not r30.
 
-## Byte streams the reference leaves out
+## Byte streams (`rex.data.bytes.v1`)
 
-`rex.data.bytes.v1` carries a file or a TCP connection's bytes, and the client
-sends on it too. The upstream reference describes data connections as
-server-to-client only, so these details come from probing preview.23 on an
-isolated socket.
+`rex.data.bytes.v1` carries a file or a TCP connection's bytes, and the
+client sends on it too. Typed filesystem and terminal `rex api describe`
+descriptions document byte directions for those streams, whereas the generic
+**Data Connections** section of a server's `/llms.txt` generalizes terminal
+server-to-client direction to all data streams. The EOF and half-close
+behavior below was tested by probing preview.23 on an isolated socket.
 
 - **Uploads (`upload_begin`, r11).** Send exactly `size` bytes in binary
   messages of at most 64 KiB, then one empty binary message. The server closes
@@ -882,17 +1003,27 @@ isolated socket.
 
 ## Terminal input order
 
-The reference says `block.method` doesn't wait for earlier requests. In
-practice the server reorders terminal `write`s sent back to back far more
-often than not. On preview.23 and the r9 build, two writes swapped places in
-60 to 84 percent of runs, and nearly every run of ten or more arrived out of
-order. A `client.key` sent right after a `write` overtook it in nearly every
-run. Waiting for each answer before sending the next request kept the order
-in every run, so the clients send a block's input through
-`crates/core/src/input.rs`, which keeps one `write` in flight per block and
-holds later keys behind it. Writes wait for earlier keys too, and queued
-input does not cross reconnects. `crates/core/tests/write_order.rs` is the
-opt-in check.
+See `client.key`, `client.action`, `block.method`, and `block.event` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+and **Order of Requests** in a server's `/llms.txt` for server-side request
+ordering (`client.key`, `client.action`, and `block.event` run in order on a
+connection; `block.method` does not wait for earlier requests).
+
+In practice, the server reorders terminal `write` calls sent back to back
+far more often than not. On preview.23 and the r9 build, two writes swapped
+places in 60 to 84 percent of runs, and nearly every run of ten or more
+arrived out of order. A `client.key` sent right after a `write` overtook it
+in nearly every run. Waiting for each answer before sending the next request
+kept the order in every run, so the clients send a block's input through a
+fenced queue in `crates/core/src/input.rs` that issues `client.key` and
+terminal `write`. Each block keeps one `write` in flight at a time and holds
+later keys behind it; writes wait for earlier keys too. Input queued behind
+an unanswered request is discarded, and queued input does not cross
+reconnects. The only exception is an unsent mouse release for a confirmed
+press, which may go out on a replacement connection only after the caller
+revalidates the pane and mouse encoder mode; an unanswered mouse press never
+authorizes a release, and an unanswered mouse release is never retried.
+`crates/core/tests/write_order.rs` is the opt-in check.
 
 ## Verification
 
@@ -910,14 +1041,24 @@ floor.
 | `0.1.0-preview.25` | `b070aae6` | 0–24 | 24 |
 | `0.1.0-snapshot.2683` | `8d139115` | 0–25 | 25 |
 | `0.1.0-snapshot.2742` | `96b88e29` | 0–27 | 25, 26, 27 |
+| `0.1.0-snapshot.2819` | `55e9b634` | 0–30 | 20, 25, 27 (substitution probes); 20, 30 (wire checks) |
 | `1.0.1` (stable) | `fd6318a2` | 0–31 | 27, 28, 29, 30 |
+
+`snapshot.2819` is recorded here for two narrower scopes rather than a
+separate full client qualification: substitution probes at r20, r25, and r27
+(in place of unavailable snapshot.2683 and snapshot.2742 binaries for the
+shared-host, ownership, two-GUI, late-reply, and last-tab probes), and
+pinned wire checks of WELCOME, `session.bootstrap`, and catalog visibility
+at r20 and r30.
 
 The stable r27 lab checked `rex-gui` on X11 and headless GNOME Wayland and
 `rex-tui` in a PTY. It exercised sessions, panes, input, clipboard, file
 transfer and Program Resume. The GUI also opened Onboarding and Settings.
 Both clients sent input over lab OpenSSH forwarding and through a TLS relay
 at a synthetic `.ts.net` address. These checks don't cover a live tailnet or
-pairing. File transfer and Program Resume are not available at the r20 floor.
+pairing. Filesystem (tar) transfers and Program Resume are not available at
+the r20 floor; terminal-channel uploads (r11) and downloads (r13) predate
+r20.
 
 Preview.14 (0–12) and snapshot.2531 (0–19) passed the same probe while the
 client offered r9–r10, selecting 10. They weren't run again.
@@ -1002,10 +1143,19 @@ remove the lab's directory. The probe never uses the default socket.
 ## Scripts and commands inside Rex
 
 Neither client reads `REX_SESSION`. Stable Rex sets `REX_BLOCK` in new
-terminals instead. For a script that invokes the Rex CLI in a pane, let the
-CLI pick its context or pass the full block ID where a session is expected.
-The lab strips both variables from its inherited environment so an outside
-session can't supply context to a fixture.
+terminals instead. The `session.transfer_window` note in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+about retaining `REX_SESSION` applies historically to shells that receive
+it. Ordinary `rex` CLI commands run inside a pane infer context from
+`REX_BLOCK`, whereas `rex api call` does not default to the current
+session; pass `rex api call -s "$REX_BLOCK" METHOD` when a method needs the
+containing session (see
+[Calling a Method](https://www.superlogical.com/rex/docs/automate/server-api#calling-a-method)
+in the Server API guide and `target.resolve` in the
+[Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+for resolving a block ID to its containing session). The lab strips both
+variables from its inherited environment so an outside session can't supply
+context to a fixture.
 
 Put Lua modules next to the script that uses `require`. Rex does not search
 `LUA_PATH` by default. In `init.lua`, return to end a successful configuration

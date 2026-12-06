@@ -406,17 +406,40 @@ for.
 
 ### Moving and resizing panes
 
-To move a tiled pane, hover over its header while another pane has focus,
-then drag the four-arrow handle. Drop near an edge of another tile to make
-an equal split there without rebalancing the others, or drop in the center
-to swap the two panes without changing split ratios or focus. The blue
-preview shows a half tile for a split and the whole tile for a swap.
-Clicking the handle without dragging focuses the pane. Drops stay in the
-same tab, need the corresponding move or swap method on the server, and
-aren't available while zoomed. Press Esc to cancel; switching sessions or
-losing window focus also cancels the drag. An invalid release leaves the
-layout unchanged. If Rex refuses or doesn't confirm a drop, `rex-gui` reports
-it and refreshes the view without sending it again.
+To move a tiled pane, hover over its header while another pane has focus
+(or in a single-pane tab), then drag the four-arrow handle. Drop near an
+edge of another tile to make an equal split there without rebalancing the
+others, or drop in the center of a tile in the same tab to swap the two
+panes without changing split ratios or focus. The blue preview shows a half
+tile for a split and the whole tile for a swap. Clicking the handle without
+dragging focuses the pane.
+
+Within the same session, you can also drag a pane to another tab:
+
+- Hold over another tab in the tab strip for 600 ms to switch to it, then
+  split beside a tile there. Hover switching isn't available while a tab or
+  pane is shown in its own window.
+- Drop directly onto another tab in the tab strip to place the pane beside
+  that tab's layout.
+- Release over the session label or the empty space after the tabs in the
+  tab strip to move the pane into a new tab.
+
+`rex-gui` gates each route on the methods the server advertises in
+`help.all`, and checks `block_creator.list` for the shell creator flavor
+only for placeholder routes. Same-tab drop previews check only the move or
+swap method, though releasing any drop still sends a `session.view`
+preflight read. Cross-tab drops onto a single-tile tab or a tile in a
+switched tab check view, move, and block focus (plus window focus for hover
+switching). Wrapping a multi-pane tab or opening a new tab also checks the
+shell creator flavor in `block_creator.list`, close, and new-split or
+new-window. You can't drag from a zoomed tab, drop onto a tile in a zoomed
+tab, or hover-switch into a zoomed tab; a direct drop onto a tab in the tab
+strip doesn't check whether the destination tab is zoomed. Press Esc to
+cancel; switching sessions or losing window focus also cancels the drag. An
+invalid release leaves the layout unchanged. If Rex refuses or doesn't
+confirm a drop, `rex-gui` reports it and refreshes the view without
+retrying; check the refreshed layout before trying a cross-tab drop again,
+because a multi-step route can leave a partial change.
 
 A pane that changes size can reflow before the server applies the new size:
 while a gap or the sidebar edge is dragged, a pane is split or zoomed, the

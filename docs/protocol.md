@@ -1,34 +1,62 @@
 # How a client talks to Rex
 
 A client and a Rex server talk over a versioned API on the server's control
-and data connections. This page summarizes it. [README.md](../README.md)
-covers what the clients do.
+and data connections. This page summarizes how rex-ox uses them.
+[README.md](../README.md) covers what the clients do.
 
 The default API offer is **r20–r30**; the clients use the highest shared
 revision. Rex Server 1.0.1 advertises r0–r31, so both clients select r30.
-See the [compatibility matrix](rex-api-compatibility.md) for tested
-builds and the
-[Rex API reference](https://www.superlogical.com/rex/docs/reference/api.md)
-for the current protocol. A running server serves the reference for its own
-build at `GET /llms.txt`:
+See [Rex server API compatibility](rex-api-compatibility.md) for negotiated
+pins, client policy, qualification results, and observed server quirks.
+
+For general method semantics and discovery, use Rex's own documentation:
+
+- [Server API guide](https://www.superlogical.com/rex/docs/automate/server-api#discovering-methods)
+  for discovering and calling methods (`rex api list`, `rex api describe`,
+  and `rex api call`), including
+  [block methods](https://www.superlogical.com/rex/docs/automate/server-api#block-methods).
+- [Server API reference](https://www.superlogical.com/rex/docs/reference/api.md)
+  for control method semantics.
+- A running server's `GET /llms.txt` for that build's wire reference:
+  control envelopes, events, error status codes, sequence numbers and
+  watermarks, reconnect and resume rules, binary data framing, and typed
+  block methods. When qualifying, start a named [lab](lab.md) (such as
+  `api`, or substitute another running lab name) and query its socket rather
+  than an installed desktop server:
 
 ```sh
-curl -s --unix-socket /run/user/$UID/rex/server.sock http://rex/llms.txt
+d=$(tools/lab/lab.py api path) && curl -s --unix-socket "$d/rex-run/server.sock" http://rex/llms.txt
 ```
 
-- **Control** is a WebSocket at `/api/control` with the subprotocol
-  `rex.control.v1`. It carries JSON: one `hello` and `welcome`, then `request`
-  messages answered by `response`, plus `event` messages that carry `seq`.
-- **Data** is one WebSocket per block at `/api/data` with the subprotocol
-  `rex.data.terminal.v1`. Get a ticket from `data.connect`, then send a 17-byte
-  binary HELLO and read a 32-byte WELCOME. After that the stream is a Ghostty
-  snapshot followed by raw program output. Rex's own messages (`resize`,
-  `theme`, `child_exited`) are interleaved as `ESC _ rex1;<nonce>;<json> ESC \`.
-- **Input** goes over the control connection (`client.key` or the terminal's
-  `write` method), never over the data connection.
+How rex-ox uses the connections:
 
-The snapshot byte format is versioned separately from `libghostty`'s ABI. If a
-Rex upgrade makes the snapshot fail to decode, move `ghostty-vt` to a release
-that matches the Ghostty commit the server links. Check `SnapshotRecords` in
-`../crates/core/src/pane.rs` when changing format versions: it reads the v1
-record headers to find FINISH before asking Ghostty to decode the snapshot.
+- **Control** is a WebSocket at `/api/control` with the subprotocol
+  `rex.control.v1`. It carries JSON `hello` and `welcome`, `request` and
+  `response` messages, and `event` messages with per-connection `seq`
+  numbers.
+- **Data** connections use `/api/data`. Opening a stream with a fresh ticket
+  sends a 17-byte binary HELLO, and resuming a dropped terminal stream sends
+  a 25-byte binary RESUME. The server answers both with a 32-byte binary
+  WELCOME:
+  - **Terminals** (`rex.data.terminal.v1`) open one terminal stream per
+    shown terminal block. The client gets a ticket from `data.connect`
+    (`data_ref_id: "terminal"`), then reads a Ghostty snapshot followed by
+    raw program output. Rex interleaves its own messages (`resize`, `theme`,
+    `child_exited`) as `ESC _ rex1;<nonce>;<json> ESC \`.
+  - **Byte streams** (`rex.data.bytes.v1`) carry tunnels and file transfers.
+    Tunnels multiplex by opening a new stream per accepted connection via
+    `data.connect` (`data_ref_id: "conn:<uuid>"`). Terminal uploads,
+    `rex open` downloads, and r23 filesystem transfers receive their tickets
+    directly from `*_begin` (`upload_begin` or `download_begin`) without
+    calling `data.connect`.
+- **Terminal input** (keystrokes and terminal writes) goes over the control
+  connection (`client.key` or the terminal's `write` method), never over a
+  data connection. File uploads and tunnels do send client-to-server bytes
+  over `rex.data.bytes.v1`.
+
+The snapshot byte format is versioned separately from `libghostty`'s ABI. If
+a Rex upgrade makes the snapshot fail to decode, move `ghostty-vt` to a
+release that matches the Ghostty commit the server links. Check
+`SnapshotRecords` in `crates/core/src/pane.rs` when changing format
+versions: it reads the v1 record headers to find FINISH before asking
+Ghostty to decode the snapshot.
