@@ -30,6 +30,7 @@ gpui-kit = "=0.11.0"
 gpui-pre-linux = { version = "=0.3.14", features = ["glyph-paint-cache"] }
 # GPUI's images are frames of this crate; the version is the one GPUI uses.
 image = { version = "0.25", default-features = false }
+# The file watcher GPUI's component kit uses; the version moves with it.
 notify = "=8.2.2"
 qrcode = { version = "0.15.0", default-features = false }
 # The portal's parent-window identifier takes the window's raw handles.
@@ -48,6 +49,7 @@ url = "2"
 # Glyph overrides are checked with the parser GPUI draws SVGs with.
 usvg = { version = "0.46", default-features = false }
 wayland-client = { version = "0.31.15", features = ["system"] }
+# The X11 client GPUI uses; a second version would link two.
 x11rb = { version = "0.13.2", features = ["allow-unsafe-code", "randr", "xinput"] }
 zbus = "6.5"
 

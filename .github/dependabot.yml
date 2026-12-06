@@ -7,13 +7,18 @@ updates:
     cooldown:
       default-days: 7
     # rex-gui uses GPUI's versions to avoid a second portal client, SVG
-    # parser or font stack. These move when GPUI's versions do.
+    # parser, font stack, file watcher or X11 client. These move when GPUI's
+    # versions do.
     ignore:
       - dependency-name: ashpd
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: usvg
         update-types: [version-update:semver-major, version-update:semver-minor]
       - dependency-name: skrifa
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: notify
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: x11rb
         update-types: [version-update:semver-major, version-update:semver-minor]
       # GPUI is vendored with patches through [patch.crates-io], which only
       # apply while the versions match. A bump would build the stock crates
