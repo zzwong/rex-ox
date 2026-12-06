@@ -162,11 +162,11 @@ def _check_cosign(copy=None, *, search_path=None):
 
 
 @contextmanager
-def pinned_cosign(*, search_path=None):
+def pinned_cosign(*, search_path=None, scratch_parent=None):
     # Hash the same bytes copied to the private executable; do not run the
     # PATH entry, which could change before the proof check.
-    with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=SNAPSHOT_BASE) as tmp:
-        snapshot = Path(tmp).resolve() / "cosign"
+    with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=scratch_parent or SNAPSHOT_BASE) as tmp:
+        snapshot = Path(tmp) / "cosign"
         with snapshot.open("xb") as output:
             _check_cosign(output, search_path=search_path)
         snapshot.chmod(0o500)
@@ -204,17 +204,18 @@ def _require_blob_proof(data):
     return bundle
 
 
-def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identities, certificate_options=()):
+def _verify_blob_signature(data, proof, trusted_root, cosign, *, issuer, identities, certificate_options=(),
+                           scratch_parent=None):
     """Use only the bounded, validated snapshots and the reviewed executable."""
-    with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=SNAPSHOT_BASE) as tmp:
-        scratch = Path(tmp).resolve()
+    with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=scratch_parent or SNAPSHOT_BASE) as tmp:
+        scratch = Path(tmp)
         metadata, checked_proof, root = (scratch / name for name in ("manifest.json", "proof.json", "root.json"))
         metadata.write_bytes(data)
         checked_proof.write_bytes(proof)
         root.write_bytes(trusted_root)
         # The pinned Cosign's bundle path uses only the explicit local root.
         # Do not inherit its environment overrides or the user's cached trust.
-        env = {"LC_ALL": "C", **dict.fromkeys(("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"), str(scratch))}
+        env = {"LC_ALL": "C", **dict.fromkeys(("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "TMPDIR"), str(scratch))}
         for identity in identities:
             try:
                 result = subprocess.run(

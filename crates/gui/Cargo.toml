@@ -39,7 +39,7 @@ raw-window-handle = "0.6"
 skrifa = "0.44"
 rex-core.workspace = true
 roxmltree = "0.21"
-rustix = { version = "1", features = ["fs", "net", "process", "time"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2 = "0.11"

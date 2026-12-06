@@ -17,6 +17,7 @@ use rustix::{
     fs::{MemfdFlags, OFlags, SealFlags, fcntl_add_seals, fcntl_setfl, memfd_create},
     io::{FdFlags, fcntl_setfd},
     process::{Pid, Signal, kill_process_group},
+    time::{ClockId, clock_gettime},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -35,54 +36,83 @@ pub(crate) fn inspect() -> Option<Status> {
         .filter(|status| !sandbox || matches!(status.reason, Reason::PackageManager | Reason::SandboxIdentityUnknown))
 }
 
-pub(super) fn query(expected: &Identity, cancelled: &AtomicBool, lock: &File) -> io::Result<(CheckHelper, CheckReply)> {
+pub(super) fn query(
+    expected: &Identity,
+    cancelled: &AtomicBool,
+    lock: &File,
+) -> io::Result<(FencedHelper, FencedReply)> {
     let (sandbox, image, file_id, python) = launch_target()?;
     if sandbox || file_id != expected.running {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let identity = sealed_file("rex-update-identity", &serde_json::to_vec(expected)?)?;
-    let check = CheckFds { identity, lock: lock.try_clone()? };
-    check_reply(python, HELPER, image, check, file_id, cancelled)
+    let check = RequestFds { mode: "--check-fd", request: identity, lock: Some(lock.try_clone()?), cancel: None };
+    fenced_reply(python, HELPER, image, check, file_id, Duration::from_secs(65), Some(cancelled))
 }
 
-pub(super) struct CheckReply {
+pub(super) struct FencedReply {
     pub(super) bytes: Vec<u8>,
     pub(super) file_id: FileId,
     pub(super) publication: UnixStream,
 }
 
-pub(super) struct CheckHelper {
+pub(super) struct FencedHelper {
     child: Child,
     deadline: Instant,
 }
 
-impl CheckHelper {
-    pub(super) fn finish(mut self, cancelled: &AtomicBool) {
-        if wait_until(&mut self.child, self.deadline, Some(cancelled)).is_err() {
+impl FencedHelper {
+    pub(super) fn finish(mut self, cancelled: Option<&AtomicBool>) {
+        if wait_until(&mut self.child, self.deadline, cancelled).is_err() {
             stop_helper(&mut self.child, true);
         }
     }
 }
 
-fn check_reply(
+fn fenced_reply(
     python: &str,
     program: &[u8],
     image: File,
-    check: CheckFds,
+    request: RequestFds,
     file_id: FileId,
-    cancelled: &AtomicBool,
-) -> io::Result<(CheckHelper, CheckReply)> {
+    timeout: Duration,
+    cancelled: Option<&AtomicBool>,
+) -> io::Result<(FencedHelper, FencedReply)> {
     let (mut publication, channel) = UnixStream::pair()?;
     publication.set_nonblocking(true)?;
     let stdout = Stdio::from(OwnedFd::from(channel));
-    let mut child = spawn_helper(python, program, image, stdout, Some(check), Some(cancelled))?;
-    let deadline = Instant::now() + Duration::from_secs(65);
-    match read_payload(&mut publication, deadline, Some(cancelled)) {
-        Ok(bytes) => Ok((CheckHelper { child, deadline }, CheckReply { bytes, file_id, publication })),
+    let mut child = spawn_helper(python, program, image, stdout, Some(request), cancelled)?;
+    let deadline = Instant::now() + timeout;
+    match read_payload(&mut publication, deadline, cancelled) {
+        Ok(bytes) => Ok((FencedHelper { child, deadline }, FencedReply { bytes, file_id, publication })),
         Err(error) => {
             stop_helper(&mut child, true);
             Err(error)
         }
+    }
+}
+
+pub(super) struct Publication {
+    channel: UnixStream,
+    deadline_ns: u64,
+}
+
+pub(super) fn monotonic_ns() -> u64 {
+    let now = clock_gettime(ClockId::Monotonic);
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+impl Publication {
+    pub(super) fn new(channel: UnixStream, deadline_ns: u64) -> Self {
+        Self { channel, deadline_ns }
+    }
+
+    pub(super) fn in_time(&self) -> bool {
+        monotonic_ns() < self.deadline_ns
+    }
+
+    pub(super) fn acknowledge(mut self) -> bool {
+        self.in_time() && self.channel.write_all(b"\x01").is_ok() && self.in_time()
     }
 }
 
@@ -127,9 +157,43 @@ fn run(python: &str, program: &[u8], image: File, timeout: Duration) -> io::Resu
     run_helper(python, program, image, timeout, None, None)
 }
 
-struct CheckFds {
-    identity: File,
-    lock: File,
+struct RequestFds {
+    mode: &'static str,
+    request: File,
+    lock: Option<File>,
+    cancel: Option<File>,
+}
+
+fn request_target(expected: &Identity) -> io::Result<(File, FileId, &'static str)> {
+    let (sandbox, image, file_id, python) = launch_target()?;
+    if sandbox || file_id != expected.running {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((image, file_id, python))
+}
+
+pub(super) fn mutate(
+    mode: &'static str,
+    request: impl Serialize,
+    expected: &Identity,
+    cancel: Option<File>,
+) -> io::Result<(FencedHelper, FencedReply)> {
+    let (image, file_id, python) = request_target(expected)?;
+    let bytes = serde_json::to_vec(&request)?;
+    if bytes.len() > MAX_RESPONSE {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let request = sealed_file("rex-update-request", &bytes)?;
+    let timeout = if mode == "--apply-fd" { Duration::from_secs(300) } else { Duration::from_secs(45) };
+    fenced_reply(python, HELPER, image, RequestFds { mode, request, lock: None, cancel }, file_id, timeout, None)
+}
+
+pub(super) fn restart_target<T: serde::de::DeserializeOwned>(expected: &Identity) -> io::Result<T> {
+    let (image, _, python) = request_target(expected)?;
+    let request = sealed_file("rex-restart-request", &serde_json::to_vec(expected)?)?;
+    let fds = RequestFds { mode: "--restart-fd", request, lock: None, cancel: None };
+    let reply = run_helper(python, HELPER, image, TIMEOUT, Some(fds), None)?;
+    serde_json::from_slice(&reply).map_err(io::Error::other)
 }
 
 fn run_helper(
@@ -137,7 +201,7 @@ fn run_helper(
     program: &[u8],
     image: File,
     timeout: Duration,
-    check: Option<CheckFds>,
+    check: Option<RequestFds>,
     cancelled: Option<&AtomicBool>,
 ) -> io::Result<Vec<u8>> {
     let mut child = spawn_helper(python, program, image, Stdio::piped(), check, cancelled)?;
@@ -160,7 +224,7 @@ fn spawn_helper(
     program: &[u8],
     image: File,
     stdout: Stdio,
-    check: Option<CheckFds>,
+    check: Option<RequestFds>,
     cancelled: Option<&AtomicBool>,
 ) -> io::Result<Child> {
     #[cfg(test)]
@@ -189,8 +253,15 @@ fn spawn_helper(
     if let Some(path) = env::var_os("PATH") {
         command.env("REX_OX_STATUS_LAUNCH_PATH", absolute_search_path(path).unwrap_or_default());
     }
-    if let Some(check) = &check {
-        command.args(["--check-fd", &check.identity.as_raw_fd().to_string()]);
+    if let Some(call) = &check {
+        command.args([call.mode, &call.request.as_raw_fd().to_string()]);
+        if let Some(cancel) = &call.cancel {
+            command.args(["--cancel-fd", &cancel.as_raw_fd().to_string()]);
+        }
+        if matches!(call.mode, "--apply-fd" | "--select-fd") {
+            let home = env::var_os("HOME").ok_or(io::ErrorKind::InvalidInput)?;
+            command.env("HOME", home);
+        }
     }
     if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(io::ErrorKind::Interrupted.into());
@@ -200,10 +271,15 @@ fn spawn_helper(
     unsafe {
         command.pre_exec(move || {
             fcntl_setfd(&image, FdFlags::empty())?;
-            if let Some(check) = &check {
-                fcntl_setfd(&check.identity, FdFlags::empty())?;
+            if let Some(call) = &check {
+                fcntl_setfd(&call.request, FdFlags::empty())?;
+                if let Some(cancel) = &call.cancel {
+                    fcntl_setfd(cancel, FdFlags::empty())?;
+                }
                 // The helper must keep the flock even if the GUI process dies.
-                fcntl_setfd(&check.lock, FdFlags::empty())?;
+                if let Some(lock) = &call.lock {
+                    fcntl_setfd(lock, FdFlags::empty())?;
+                }
             }
             Ok(())
         })
@@ -357,7 +433,7 @@ enum Recovery {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-enum Action {
+pub(super) enum Action {
     #[serde(rename = "--recover")]
     Recover,
     #[serde(rename = "--confirm")]
@@ -367,7 +443,7 @@ enum Action {
 }
 
 impl Action {
-    fn flag(self) -> &'static str {
+    pub(super) fn flag(self) -> &'static str {
         match self {
             Self::Recover => "--recover",
             Self::Confirm => "--confirm",
@@ -386,10 +462,10 @@ struct Capabilities {
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Identity {
-    bin: String,
-    data: String,
+    pub(super) bin: String,
+    pub(super) data: String,
     roots: Roots<FileId>,
-    running: FileId,
+    pub(super) running: FileId,
     #[serde(skip_serializing_if = "Option::is_none")]
     receipt_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -415,7 +491,7 @@ struct Roots<T> {
     data: T,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FileId {
     pub(super) device: u64,
@@ -517,7 +593,23 @@ fn absolute(path: &str) -> bool {
         && path[1..].split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+impl FileId {
+    pub(super) fn of(metadata: &fs::Metadata) -> Self {
+        Self { device: metadata.dev(), inode: metadata.ino() }
+    }
+}
+
 impl Identity {
+    pub(super) fn root_ids(&self) -> [(&Path, FileId); 2] {
+        [(Path::new(&self.bin), self.roots.bin), (Path::new(&self.data), self.roots.data)]
+    }
+
+    pub(super) fn matches_selector(&self, path: &Path) -> bool {
+        self.selector.as_ref().is_some_and(|selector| {
+            fs::symlink_metadata(path).is_ok_and(|m| m.dev() == selector.device && m.ino() == selector.inode)
+                && fs::read_link(path).is_ok_and(|target| target == Path::new(&format!("view-{}", selector.view)))
+        })
+    }
     pub(super) fn install_key(&self) -> String {
         // The roots identify the install even across a selector or floor change.
         let Roots { bin, data } = &self.roots;
@@ -753,6 +845,46 @@ impl Status {
         (self.reason == Reason::StaleRunningGeneration).then_some(self.selected_version.as_deref()).flatten()
     }
 
+    pub(crate) fn running_version(&self) -> Option<&str> {
+        self.running_version.as_deref()
+    }
+
+    pub(crate) fn needs_restart(&self) -> bool {
+        self.recovery == Recovery::Verified && self.reason == Reason::StaleRunningGeneration
+    }
+
+    pub(crate) fn can_keep(&self) -> bool {
+        self.reason == Reason::UnconfirmedGeneration && self.actions.contains(&Action::Confirm)
+    }
+
+    pub(crate) fn can_roll_back(&self) -> bool {
+        self.pending == Pending::Unconfirmed && self.actions.contains(&Action::Rollback)
+    }
+
+    pub(super) fn identity(&self) -> Option<&Identity> {
+        self.identity.as_ref()
+    }
+
+    pub(super) fn matches_installed_offer(&self, expected: &Identity, release: &super::check::Release) -> bool {
+        self.valid(expected.running)
+            && self.identity.as_ref().is_some_and(|id| {
+                id.bin == expected.bin
+                    && id.data == expected.data
+                    && id.roots == expected.roots
+                    && id.enrollment_sha256 == expected.enrollment_sha256
+                    && id.object == expected.object
+                    && id.effective_floor.as_ref().is_some_and(|floor| {
+                        Some(floor.version.as_str()) == release.tag.strip_prefix('v')
+                            && floor.arch == release.arch
+                            && floor.commit == release.commit
+                            && floor.archive_sha256 == release.tarball_sha256
+                            && floor.manifest_sha256 == release.manifest_sha256
+                    })
+            })
+            && self.needs_restart()
+            && self.pending == Pending::Unconfirmed
+    }
+
     pub(crate) fn path_shadowed(&self) -> bool {
         self.path_shadowed == Some(true)
     }
@@ -807,7 +939,7 @@ pub(super) mod tests {
         Status::decode(bytes, FileId { device: 1, inode: 4 })
     }
 
-    pub(in crate::updates) fn publication_reply(report: &Value, cancelled: &AtomicBool) -> (CheckHelper, CheckReply) {
+    pub(in crate::updates) fn publication_reply(report: &Value, cancelled: &AtomicBool) -> (FencedHelper, FencedReply) {
         let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
         let path = serde_json::to_string(scripts.to_str().unwrap()).unwrap();
         let code = format!(
@@ -828,16 +960,19 @@ with ExitStack() as locks, socket.socket(fileno=1) as channel:
     send_check_reply(channel, report, deadline)
 "#
         );
-        check_reply(
+        fenced_reply(
             PYTHON,
             code.as_bytes(),
             File::open("/proc/self/exe").unwrap(),
-            CheckFds {
-                identity: sealed_file("rex-test-reply", &serde_json::to_vec(report).unwrap()).unwrap(),
-                lock: tempfile::tempfile().unwrap(),
+            RequestFds {
+                mode: "--check-fd",
+                request: sealed_file("rex-test-reply", &serde_json::to_vec(report).unwrap()).unwrap(),
+                lock: Some(tempfile::tempfile().unwrap()),
+                cancel: None,
             },
             FileId { device: 1, inode: 4 },
-            cancelled,
+            Duration::from_secs(65),
+            Some(cancelled),
         )
         .unwrap()
     }
@@ -886,9 +1021,11 @@ with os.fdopen(int(sys.argv[4]), 'rb') as stream:
     sys.stdout.buffer.write(stream.read())
 "#;
         let image = File::open("/proc/self/exe").unwrap();
-        let check = CheckFds {
-            identity: sealed_file("rex-test-identity", &identity).unwrap(),
-            lock: tempfile::tempfile().unwrap(),
+        let check = RequestFds {
+            mode: "--check-fd",
+            request: sealed_file("rex-test-identity", &identity).unwrap(),
+            lock: Some(tempfile::tempfile().unwrap()),
+            cancel: None,
         };
         let cancelled = AtomicBool::new(false);
         let reply = run_helper(PYTHON, code, image, TIMEOUT, Some(check), Some(&cancelled)).unwrap();
@@ -918,9 +1055,11 @@ try:
 finally:
     marker.unlink()
 "#;
-        let check = CheckFds {
-            identity: sealed_file("rex-test-identity", marker.as_os_str().as_encoded_bytes()).unwrap(),
-            lock,
+        let check = RequestFds {
+            mode: "--check-fd",
+            request: sealed_file("rex-test-identity", marker.as_os_str().as_encoded_bytes()).unwrap(),
+            lock: Some(lock),
+            cancel: None,
         };
         let cancelled = AtomicBool::new(false);
         std::thread::scope(|scope| {

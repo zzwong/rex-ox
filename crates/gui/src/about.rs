@@ -59,12 +59,22 @@ pub struct AboutWindow {
     copied: Option<(Copied, Instant)>,
     focus: FocusHandle,
     update_focus: FocusHandle,
+    restart_cancel_focus: FocusHandle,
+    restart_confirm_focus: FocusHandle,
     install: InstallGuidance,
     _install_task: Task<()>,
     check: Option<CheckTask>,
     outcome: Option<updates::Outcome>,
     expiry: Option<Task<()>>,
+    mutation: Option<Task<()>>,
+    cancel_install: Option<updates::apply::CancelInstall>,
+    mutation_message: &'static str,
+    refresh_required: bool,
+    confirm_restart: bool,
+    manual_restart: bool,
 }
+
+type MutationDelivery = Box<dyn FnOnce(updates::apply::Result) + Send>;
 
 struct CheckTask {
     cancel: updates::Cancellation,
@@ -97,17 +107,25 @@ impl AboutWindow {
             copied: None,
             focus,
             update_focus: cx.focus_handle(),
+            restart_cancel_focus: cx.focus_handle(),
+            restart_confirm_focus: cx.focus_handle(),
             install: InstallGuidance::Reading,
             _install_task: task,
             check: None,
             outcome: None,
             expiry: None,
+            mutation: None,
+            cancel_install: None,
+            mutation_message: "",
+            refresh_required: false,
+            confirm_restart: false,
+            manual_restart: false,
         }
     }
 
     fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let InstallGuidance::Ready(status) = &self.install else { return };
-        if self.check.is_some() || !status.can_check() {
+        if self.check.is_some() || self.mutation.is_some() || self.refresh_required || !status.can_check() {
             return;
         }
         let expected = status.clone();
@@ -154,6 +172,7 @@ impl AboutWindow {
         });
         self.expiry = None;
         self.outcome = None;
+        self.mutation_message = "";
         self.check = Some(CheckTask { cancel, _task: task });
         cx.notify();
     }
@@ -170,6 +189,142 @@ impl AboutWindow {
             })
         });
         self.outcome = Some(outcome);
+        cx.notify();
+    }
+
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(status) = &self.install else { return };
+        if self.check.is_some() || self.mutation.is_some() || self.refresh_required {
+            return;
+        }
+        let Some(updates::Outcome::Available(offer)) = self.outcome.take() else { return };
+        if offer.version(status, Instant::now()).is_none() {
+            self.set_outcome(updates::Outcome::expired(), cx);
+            return;
+        }
+        self.expiry = None;
+        let Ok(cancel) = updates::apply::CancelInstall::new() else {
+            self.mutation_message = "Couldn't start the install. Check again and try again.";
+            cx.notify();
+            return;
+        };
+        self.cancel_install = Some(cancel.clone());
+        self.run_mutation("Installing update…", window, cx, move |deliver| {
+            updates::apply::apply(offer, cancel, deliver)
+        });
+    }
+
+    fn select_release(&mut self, selection: updates::apply::Select, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(status) = &self.install else { return };
+        if self.mutation.is_some() || self.refresh_required {
+            return;
+        }
+        let expected = status.clone();
+        self.run_mutation("Changing the installed version…", window, cx, move |deliver| {
+            updates::apply::select(expected, selection, deliver);
+        });
+    }
+
+    fn run_mutation(
+        &mut self,
+        message: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(MutationDelivery) + Send + 'static,
+    ) {
+        self.mutation_message = message;
+        // Closing About does not kill a writer that may already have switched versions.
+        let (send, receive) = futures::channel::oneshot::channel();
+        cx.background_executor()
+            .spawn(async move {
+                run(Box::new(move |result| {
+                    let _ = send.send(result);
+                }));
+            })
+            .detach();
+        self.mutation = Some(cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = receive.await else { return };
+            let _ = this.update_in(cx, |about, window, cx| {
+                about.mutation = None;
+                about.cancel_install = None;
+                let mut previous = None;
+                if !result.publish(|result| {
+                    about.mutation_message = result.message;
+                    about.refresh_required = result.refresh_required;
+                    if let Some(status) = result.status {
+                        previous =
+                            Some(std::mem::replace(&mut about.install, InstallGuidance::Ready(Arc::new(status))));
+                    }
+                }) {
+                    if let Some(previous) = previous {
+                        about.install = previous;
+                    }
+                    let lost = updates::apply::Result::lost();
+                    about.mutation_message = lost.message;
+                    about.refresh_required = lost.refresh_required;
+                }
+                about.focus.focus(window, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn restart_rex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(status) = &self.install else { return };
+        if self.confirm_restart
+            || self.mutation.is_some()
+            || self.refresh_required
+            || self.manual_restart
+            || !status.needs_restart()
+        {
+            return;
+        }
+        self.confirm_restart = true;
+        self.restart_cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn cancel_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_restart = false;
+        self.update_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn restart_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let InstallGuidance::Ready(status) = &self.install else { return };
+        if !self.confirm_restart || self.mutation.is_some() {
+            return;
+        }
+        self.confirm_restart = false;
+        self.mutation_message = "Checking the installed version…";
+        self.focus.focus(window, cx);
+        let status = status.clone();
+        self.mutation = Some(cx.spawn_in(window, async move |this, cx| {
+            let (status, eligible) = cx
+                .background_executor()
+                .spawn(async move {
+                    let eligible = updates::restart::preflight(&status);
+                    (status, eligible)
+                })
+                .await;
+            let _ = this.update_in(cx, |about, _, cx| {
+                use updates::restart::Eligibility;
+                about.mutation = None;
+                about.mutation_message = match eligible {
+                    Eligibility::Ready(prepared) => updates::restart::start(&status, prepared, cx).err().unwrap_or(""),
+                    Eligibility::Manual => {
+                        about.manual_restart = true;
+                        "This version cannot restart automatically. Close Rex and reopen it from your launcher."
+                    }
+                    Eligibility::Changed => {
+                        about.refresh_required = true;
+                        "Couldn't verify the installed version. Reopen About Rex to check which version is installed."
+                    }
+                };
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -211,7 +366,10 @@ impl AboutWindow {
         let (key, m) = (&ev.keystroke.key, ev.keystroke.modifiers);
         let escape = key == "escape" && m == Modifiers::default();
         let close = m.control && !m.alt && !m.shift && !m.platform && key.eq_ignore_ascii_case("w");
-        if escape || close {
+        if escape && self.confirm_restart {
+            self.cancel_restart(window, cx);
+            cx.stop_propagation();
+        } else if escape || close {
             window.remove_window();
             cx.stop_propagation();
         } else if crate::a11y::dialog_tab(ev, &self.focus, window, cx) {
@@ -240,21 +398,20 @@ impl AboutWindow {
             InstallGuidance::Unavailable => {
                 "Rex could not identify this copy. Update it the same way you installed it."
             }
+            InstallGuidance::Ready(status) if status.needs_restart() && status.can_roll_back() => "",
             InstallGuidance::Ready(status) => status.guidance(),
         };
-        let mut details = div().flex().flex_col().gap(px(4.0)).child(text.to_owned());
+        let mut details = div().flex().flex_col().gap(px(4.0)).children((!text.is_empty()).then(|| text.to_owned()));
         if let InstallGuidance::Ready(status) = &self.install {
             details = details.child(format!("Install method: {}", status.install_method()));
-            if let Some(version) = status.selected_version() {
-                details = details.child(format!("Selected release: {version}"));
-            }
             if status.path_shadowed() {
                 details = details.child("Your shell finds a different copy of Rex first.");
             }
-            for command in status.commands() {
-                details = details.child(div().font_family("monospace").child(command));
-            }
         }
+        let commands = match &self.install {
+            InstallGuidance::Ready(status) => status.commands().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         div()
             .w_full()
             .mt(px(10.0))
@@ -266,10 +423,165 @@ impl AboutWindow {
             .child(div().font_weight(FontWeight::SEMIBOLD).child("How to update"))
             .child(details.text_color(color(theme.muted)))
             .children(self.render_check(theme, cx))
+            .children(self.render_mutation(theme, cx))
+            .children(
+                commands
+                    .into_iter()
+                    .map(|command| div().font_family("monospace").text_color(color(theme.muted)).child(command)),
+            )
+    }
+
+    fn render_mutation(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let InstallGuidance::Ready(status) = &self.install else { return None };
+        let restart = status.needs_restart() && !self.refresh_required && !self.manual_restart;
+        let blocked = restart.then(|| updates::restart::blocked(cx)).flatten();
+        let message = if !self.mutation_message.is_empty() {
+            self.mutation_message.to_owned()
+        } else if let Some(version) = status.selected_version().filter(|_| restart) {
+            format!("Version {version} is installed. Restart Rex to use it. Your sessions keep running.")
+        } else if status.can_keep() && !self.refresh_required {
+            "Reopen rex-tui yourself and try both clients before keeping this version.".into()
+        } else {
+            String::new()
+        };
+        let mut controls = div().flex().justify_center().gap(px(6.0));
+        if let Some(cancel) = &self.cancel_install {
+            controls = controls.child(
+                kit::dialog_button(
+                    "about-cancel-install",
+                    "Cancel install",
+                    ButtonStyle::Neutral,
+                    !cancel.canceled(),
+                    theme,
+                    cx.listener(|about, _, _, cx| {
+                        if let Some(cancel) = &about.cancel_install {
+                            cancel.cancel();
+                            about.mutation_message = "Waiting for the install to stop or finish…";
+                            cx.notify();
+                        }
+                    }),
+                )
+                .map_element(|d| {
+                    d.track_focus(&self.update_focus.clone().tab_stop(!cancel.canceled()))
+                        .focus_visible(|d| d.border_color(color(theme.text)))
+                }),
+            );
+        } else if restart && self.confirm_restart {
+            let enabled = blocked.is_none() && self.mutation.is_none();
+            controls = controls
+                .child(
+                    kit::dialog_button(
+                        "about-restart-cancel",
+                        "Cancel",
+                        ButtonStyle::Neutral,
+                        true,
+                        theme,
+                        cx.listener(|about, _, window, cx| about.cancel_restart(window, cx)),
+                    )
+                    .map_element(|d| {
+                        d.debug_selector(|| "about-restart-cancel".into())
+                            .track_focus(&self.restart_cancel_focus.clone().tab_stop(true))
+                            .focus_visible(|d| d.border_color(color(theme.text)))
+                    }),
+                )
+                .child(
+                    kit::dialog_button(
+                        "about-restart-confirm",
+                        "Restart now",
+                        ButtonStyle::Primary,
+                        enabled,
+                        theme,
+                        cx.listener(|about, _, window, cx| about.restart_now(window, cx)),
+                    )
+                    .map_element(|d| {
+                        d.debug_selector(|| "about-restart-confirm".into())
+                            .track_focus(&self.restart_confirm_focus.clone().tab_stop(enabled))
+                            .focus_visible(|d| d.border_color(color(theme.text)))
+                    }),
+                );
+        } else if restart {
+            let enabled = blocked.is_none() && self.mutation.is_none();
+            controls = controls
+                .child(
+                    kit::dialog_button(
+                        "about-restart",
+                        "Restart Rex",
+                        ButtonStyle::Primary,
+                        enabled,
+                        theme,
+                        cx.listener(|about, _, window, cx| about.restart_rex(window, cx)),
+                    )
+                    .map_element(|d| {
+                        d.debug_selector(|| "about-restart".into())
+                            .track_focus(&self.update_focus.clone().tab_stop(enabled))
+                            .focus_visible(|d| d.border_color(color(theme.text)))
+                    }),
+                )
+                .child(kit::dialog_button(
+                    "about-restart-later",
+                    "Later",
+                    ButtonStyle::Neutral,
+                    true,
+                    theme,
+                    cx.listener(|_, _, window, _| window.remove_window()),
+                ));
+        } else if status.can_keep() && !self.refresh_required {
+            controls = controls.child(kit::dialog_button(
+                "about-keep-version",
+                "Keep this version",
+                ButtonStyle::Primary,
+                self.mutation.is_none(),
+                theme,
+                cx.listener(|about, _, window, cx| {
+                    about.select_release(updates::apply::Select::Keep, window, cx);
+                }),
+            ));
+            if status.can_roll_back() {
+                controls = controls.child(kit::dialog_button(
+                    "about-previous-version",
+                    "Use previous version",
+                    ButtonStyle::Neutral,
+                    self.mutation.is_none(),
+                    theme,
+                    cx.listener(|about, _, window, cx| {
+                        about.select_release(updates::apply::Select::Previous, window, cx);
+                    }),
+                ));
+            }
+        }
+        (!message.is_empty() || restart).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .id("about-update-write-status")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_live(accesskit::Live::Polite))
+                        .child(message),
+                )
+                .children(blocked.map(|reason| div().child(reason)))
+                .children(self.confirm_restart.then(|| {
+                    // Keep both confirmation buttons below the opener's hit area.
+                    div()
+                        .min_h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child("Restart now? Your running rex-tui stays open.")
+                }))
+                .child(controls)
+        })
     }
 
     fn render_check(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let InstallGuidance::Ready(status) = &self.install else { return None };
+        if self.mutation.is_some() || self.refresh_required {
+            return None;
+        }
+        let offered = matches!(&self.outcome, Some(updates::Outcome::Available(offer)) if offer.version(status, Instant::now()).is_some());
         let running = self.check.is_some();
         let canceling = self.check.as_ref().is_some_and(|task| task.cancel.cancelled());
         let message = if canceling {
@@ -289,17 +601,31 @@ impl AboutWindow {
                 .child(
                     kit::dialog_button(
                         "about-check-updates",
-                        "Check for updates",
-                        ButtonStyle::Primary,
+                        if offered { "Check again" } else { "Check for updates" },
+                        if offered { ButtonStyle::Neutral } else { ButtonStyle::Primary },
                         !running,
                         theme,
                         cx.listener(|about, _, window, cx| about.check_updates(window, cx)),
                     )
                     .map_element(|d| {
-                        d.when(!running, |d| d.track_focus(&self.update_focus.clone().tab_stop(true)))
+                        d.when(!running && !offered, |d| d.track_focus(&self.update_focus.clone().tab_stop(true)))
                             .focus_visible(move |d| d.border_color(button_focus))
                     }),
                 )
+                .children(offered.then(|| {
+                    kit::dialog_button(
+                        "about-install-update",
+                        "Install update",
+                        ButtonStyle::Primary,
+                        true,
+                        theme,
+                        cx.listener(|about, _, window, cx| about.install_update(window, cx)),
+                    )
+                    .map_element(|d| {
+                        d.track_focus(&self.update_focus.clone().tab_stop(true))
+                            .focus_visible(move |d| d.border_color(button_focus))
+                    })
+                }))
                 .children(running.then(|| {
                     kit::dialog_button(
                         "about-cancel-check",
@@ -415,7 +741,7 @@ impl Render for AboutWindow {
                     .px(px(24.0))
                     .pt(px(22.0))
                     .pb(px(20.0))
-                    .child(img(APP_LOGO).size(px(96.0)))
+                    .child(img(APP_LOGO).size(px(96.0)).flex_shrink_0())
                     .child(div().mt(px(12.0)).text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).child("Rex"))
                     .child(line(version))
                     .child(line(server))
@@ -819,6 +1145,80 @@ mod tests {
         handle.update(&mut app, |about, _, _| {
             assert!(matches!(about.outcome.as_ref(), Some(updates::Outcome::Message(message)) if message.contains("expired")));
         }).unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn restart_opener_cannot_confirm_and_enter_cancels() {
+        let mut app = TestAppContext::single();
+        let handle = app.add_window(|window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_restart_status()));
+            about
+        });
+        handle
+            .update(&mut app, |about, window, cx| {
+                about.restart_rex(window, cx);
+                about.restart_rex(window, cx);
+                assert!(about.confirm_restart, "repeating the opener must never accept");
+            })
+            .unwrap();
+        app.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let keystroke = Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        })
+        .unwrap();
+        handle
+            .update(&mut app, |about, _, _| {
+                assert!(!about.confirm_restart, "Enter must activate the focused Cancel control");
+                assert!(about.mutation_message.is_empty());
+            })
+            .unwrap();
+    }
+
+    #[::core::prelude::v1::test]
+    fn second_click_on_restart_opener_leaves_confirmation_open() {
+        let mut app = TestAppContext::single();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        app.add_window(|window, cx| crate::workspace::tests::test_workspace_root(rt.handle(), window, cx));
+        app.update(|cx| updates::restart::Restart::default().install(true, cx));
+        let handle = app.open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+            let report = crate::diagnostics::from_parts(|_| None, None, None, "", false, true);
+            let mut about = AboutWindow::new(report, Theme::kiln(), window, cx);
+            about.install = InstallGuidance::Ready(Arc::new(updates::fixture_restart_status()));
+            about
+        });
+        let mut view = VisualTestContext::from_window(handle.into(), &app);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let opener = view.debug_bounds("about-restart").unwrap();
+        let position = point(opener.right() - px(10.), opener.center().y);
+        for click_count in [1, 2] {
+            view.update(|window, cx| {
+                let button = MouseButton::Left;
+                window.dispatch_event(MouseMoveEvent { position, ..Default::default() }.to_platform_input(), cx);
+                window.dispatch_event(
+                    MouseDownEvent { position, button, click_count, ..Default::default() }.to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseUpEvent { position, button, click_count, ..Default::default() }.to_platform_input(),
+                    cx,
+                );
+            });
+            handle
+                .update(&mut app, |about, _, _| {
+                    assert!(about.confirm_restart, "click {click_count} must leave the confirmation open");
+                    assert!(about.mutation.is_none());
+                })
+                .unwrap();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        for button in ["about-restart-cancel", "about-restart-confirm"] {
+            let bounds = view.debug_bounds(button).unwrap();
+            assert!(!opener.intersects(&bounds), "{button} overlaps the restart opener");
+        }
     }
 
     /// A second About would only repeat the first, so invoking it again

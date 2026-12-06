@@ -114,7 +114,7 @@ class ReleaseProofFixture:
         return output
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
-                certificate_tag=None, **claims):
+                certificate_tag=None, change_payload=None, **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
@@ -122,6 +122,8 @@ class ReleaseProofFixture:
         if arch == ARCH:
             for client in ("rex-gui", "rex-tui"):
                 files[f"bin/{client}"] = (0o755, self.clients[tag])
+        if change_payload is not None:
+            change_payload(files)
         generations["write_asset"](archive, basename, files)
         assets = [{"kind": "tar", "name": name or archive.name, "sha256": sha256(archive.read_bytes()).hexdigest(),
                    "min_glibc": "2.17"}]

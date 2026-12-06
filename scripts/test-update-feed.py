@@ -4,6 +4,7 @@
 import ast
 from copy import deepcopy
 from dataclasses import replace
+import errno
 import fcntl
 from hashlib import sha256
 import json
@@ -13,8 +14,10 @@ import runpy
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -28,6 +31,8 @@ import release_update_feed as feed
 from release_discovery_trust import DiscoveredRelease, PolicyIdentity, require_discovery_prerequisites
 from release_install_status import GUIDANCE, compare_discovered
 from release_manifest import manifest_name
+import release_ownership as ownership
+import release_payload as payload
 from release_status_bundle import status_program
 from update_feed_fixture import Response, embed_package_evidence, listing, recorder
 
@@ -50,7 +55,9 @@ def routes(server, tag=B, data=b"signed metadata", bundle=b"proof", arch=ARCH):
     return keys
 
 
-def helper_call(program, image, expected=..., search_path=None, before_ack=None):
+def helper_call(program, image, expected=..., search_path=None, before_ack=None, *, apply=None, select=None,
+                home="/", cancel=None, restart=None):
+    mutation = apply is not None or select is not None
     temp = os.environ.get("TMPDIR", "/var/tmp")
     with tempfile.TemporaryFile(dir=temp) as arg, tempfile.TemporaryFile(dir=temp) as code:
         args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(image.fileno())]
@@ -60,10 +67,22 @@ def helper_call(program, image, expected=..., search_path=None, before_ack=None)
             arg.seek(0)
             args.extend(["--check-fd", str(arg.fileno())])
             fds.append(arg.fileno())
-        env = {"HOME": "/", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+        for mode, request in (("--apply-fd", apply), ("--select-fd", select), ("--restart-fd", restart)):
+            if request is not None:
+                assert expected is ...
+                arg.write(json.dumps(request).encode())
+                arg.seek(0)
+                args.extend([mode, str(arg.fileno())])
+                fds.append(arg.fileno())
+        if cancel is not None:
+            args.extend(["--cancel-fd", str(cancel.fileno())])
+            fds.append(cancel.fileno())
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+        if home is not None:
+            env["HOME"] = str(home)
         if search_path is not None:
             env["REX_OX_STATUS_LAUNCH_PATH"] = search_path
-        if expected is ...:
+        if expected is ... and not mutation:
             result = subprocess.run(args, input=program, capture_output=True, pass_fds=fds, timeout=65, env=env)
             if result.returncode:
                 raise AssertionError(result.stderr.decode())
@@ -78,10 +97,15 @@ def helper_call(program, image, expected=..., search_path=None, before_ack=None)
             try:
                 channel.settimeout(65)
                 with channel.makefile('rb') as stream:
-                    reply = json.loads(stream.read(16 * 1024 + 1))
+                    raw = stream.read(16 * 1024 + 1)
+                if not raw:
+                    _, errors = child.communicate(timeout=2)
+                    raise AssertionError(errors.decode() or f'helper exited with {child.returncode}')
+                reply = json.loads(raw)
+                deadline = reply['publish_by_ns']
                 if before_ack is not None:
-                    before_ack(reply)
-                if reply['publish_by_ns'] is not None:
+                    before_ack({**reply['reply'], 'publish_by_ns': deadline} if mutation else reply)
+                if deadline is not None:
                     channel.sendall(b'\x01')
                 _, errors = child.communicate(timeout=2)
             finally:
@@ -89,7 +113,7 @@ def helper_call(program, image, expected=..., search_path=None, before_ack=None)
                     child.kill()
             if child.returncode:
                 raise AssertionError(errors.decode())
-            return reply
+            return reply['reply'] if mutation else reply
 
 
 class EmbeddedHelperTests(unittest.TestCase):
@@ -436,6 +460,12 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        if (self._testMethodName == 'test_archive_write_and_selector_directory_flush_faults'
+                and (mount := os.environ.get('REX_TEST_DATA_MOUNT'))):
+            mount = Path(mount)
+            self.f.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='rex-data-', dir=mount)))
+            self.assertNotEqual(self.f.data.stat().st_dev, self.f.home.stat().st_dev)
+            self.env['XDG_DATA_HOME'] = str(self.f.data)
         self.server = self.enterContext(recorder())
         self.helper = self.f.root / "fixture-helper.py"
         self.trust = fixture_discovery_trust(self.old)
@@ -452,17 +482,416 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         self.assertIsNotNone(self.before, status["reason"])
         self.assertEqual(self.server.requests, [])
 
-    def signed(self, tag, *, source=None, glibc=None):
+    def offered_install(self, **changes):
+        keys = routes(self.server, B, *self.signed(B, keep_archive=True, **changes))
+        offer = self.outcome("available")["result"]["offer"]
+        archive = self.f.release / offer["asset_name"]
+        tar_key = ("github.com", f"/{feed.REPOSITORY}/releases/download/{B}/{archive.name}")
+        self.server.routes[tar_key] = Response(body=archive.read_bytes())
+        request = {"identity": self.before, "offer": offer, "expires_ns": time.monotonic_ns() + 60_000_000_000}
+        return request, keys, tar_key
+
+    def apply(self, request, *, cancel=None, program=None):
+        return helper_call(self.program if program is None else program, self.image, search_path=str(self.f.tools),
+                           apply=request, home=self.env["HOME"], cancel=cancel)
+
+    def select(self, image, identity, action):
+        return helper_call(self.program, image, search_path=str(self.f.tools), home=self.env["HOME"],
+                           select={"identity": identity, "action": action})
+
+    def exact_tree(self):
+        def entry(path):
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                return mode, os.readlink(path)
+            return mode, None if stat.S_ISDIR(mode) else sha256(path.read_bytes()).hexdigest()
+        return {p: entry(p) for root in (self.f.bin, self.f.data) for p in root.rglob('*')}
+
+    def hook(self, source):
+        marker = b'sys.modules["release_install_status"].embedded_main'
+        self.assertEqual(self.program.count(marker), 1)
+        return self.program.replace(marker, b'from pathlib import Path\n' + source.encode() + b'\n' + marker)
+
+    def cli(self, action):
+        script = self.f.bin / '.rex-ox-releases-v1/recovery-v1.sh'
+        return subprocess.run([script, action], env=self.env, capture_output=True, timeout=8)
+
+    def assert_public_clients(self, tag):
+        for client in ('rex-gui', 'rex-tui'):
+            self.assertEqual(sha256((self.f.bin / client).read_bytes()).digest(), sha256(self.clients[tag]).digest())
+
+    def expected_floor(self, request):
+        offer = request['offer']
+        return {'version': B[1:], 'arch': ARCH, 'commit': B_COMMIT,
+                'archive_sha256': offer['tarball_sha256'], 'manifest_sha256': offer['manifest_sha256']}
+
+    def test_apply_refuses_data_root_replaced_during_metadata_request(self):
+        request, _, _ = self.offered_install()
+        before = self.exact_tree()
+        reply = self.apply(request, program=self.hook(f'''
+_feed = sys.modules['release_update_feed'].Feed
+_metadata = _feed.tag_metadata
+def move_locked_data(*args):
+    result = _metadata(*args)
+    data = Path({str(self.f.data)!r})
+    moved = data.with_name('old-data')
+    data.rename(moved)
+    sys.modules['shutil'].copytree(moved, data, symlinks=True)
+    return result
+_feed.tag_metadata = move_locked_data
+'''))
+        self.assertEqual((reply, self.exact_tree()), ({'kind': 'changed'}, before))
+        self.assert_public_clients(A)
+
+    def test_interrupted_verifier_copies_stay_in_owned_store(self):
+        request, _, _ = self.offered_install()
+        routes(self.server, B, *self.signed(B, glibc='2.18', keep_archive=True))
+        store = self.f.bin / '.rex-ox-releases-v1'
+        scratch = self.f.root / 'unowned-snapshots'
+        scratch.mkdir()
+        paths = self.f.root / 'verifier-paths.json'
+        before = self.exact_tree()
+        with self.assertRaises(AssertionError):
+            self.apply(request, program=self.hook(f'''
+_verify = sys.modules['release_verify']
+_verify.SNAPSHOT_BASE = {str(scratch)!r}
+_run = _verify.subprocess.run
+def stop_with_verifier_inputs(argv, *args, **kwargs):
+    if argv[1] == 'verify-blob':
+        Path({str(paths)!r}).write_text(_verify.json.dumps([
+            str(Path(argv[0]).resolve()), str(Path(kwargs['cwd']).resolve()),
+        ]))
+        sys.modules['os']._exit(79)
+    return _run(argv, *args, **kwargs)
+_verify.subprocess.run = stop_with_verifier_inputs
+'''))
+        self.assertTrue(all(Path(path).is_relative_to(store) for path in json.loads(paths.read_bytes())))
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual({p: v for p, v in self.exact_tree().items()
+                          if not any(part.startswith('verify-') for part in p.parts)}, before)
+        self.assertEqual(self.call()['identity'], self.before)
+
+    def test_delayed_live_reply_fences_cli_recover_and_rollback(self):
+        request, _, _ = self.offered_install()
+        log = self.f.root / 'contenders.json'
+        rescue = self.f.bin / '.rex-ox-releases-v1/recovery-v1.sh'
+        reply = self.apply(request, program=self.hook(f'''
+_writer = __import__('release_apply_update')
+_apply = _writer.apply
+def delay_reply(*args, **kwargs):
+    report = _apply(*args, **kwargs)
+    assert report['kind'] == 'installed', report
+    # The child has captured B but has not sent its reply.
+    import json, subprocess
+    results = [subprocess.run([{str(rescue)!r}, action], capture_output=True, timeout=4)
+               for action in ('--recover', '--rollback')]
+    Path({str(log)!r}).write_text(json.dumps([[r.returncode, r.stderr.decode()] for r in results]))
+    return report
+_writer.apply = delay_reply
+'''))
+        self.assertEqual(reply['kind'], 'installed', reply)
+        for code, message in json.loads(log.read_bytes()):
+            self.assertNotEqual(code, 0)
+            self.assertIn('Another install is running', message)
+        self.assert_public_clients(B)
+        self.assertEqual(self.cli('--recover').returncode, 0)
+        self.assertEqual(self.cli('--rollback').returncode, 0)
+        self.assert_public_clients(A)
+        self.assertEqual(self.call()['identity']['effective_floor'], self.expected_floor(request))
+        # The pre-quit verifier must now reject the previously published B.
+        self.assertEqual(helper_call(self.program, self.image, home=self.env['HOME'],
+                                     restart=reply['status']['identity']), {})
+
+    def test_reply_keeps_roots_locked_through_gui_ack(self):
+        request, _, _ = self.offered_install()
+        def pending(reply):
+            self.assertEqual(reply['kind'], 'installed')
+            self.assertGreater(reply['publish_by_ns'], time.monotonic_ns())
+            result = self.cli('--rollback')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(b'Another install is running', result.stderr)
+        helper_call(self.program, self.image, apply=request, search_path=str(self.f.tools), home=self.env['HOME'],
+                    before_ack=pending)
+        self.assertEqual(self.cli('--rollback').returncode, 0)
+        self.assert_public_clients(A)
+
+    def test_restart_verifies_supported_image_without_home(self):
+        def supports_restart(files):
+            mode, image = files['bin/rex-gui']
+            files['bin/rex-gui'] = mode, image + b'\0rex-ox-update-restart-lock-v1\0'
+        request, _, _ = self.offered_install(change_payload=supports_restart)
+        installed = self.apply(request)['status']
+        link = self.f.root / 'home-link'
+        link.symlink_to(self.env['HOME'], target_is_directory=True)
+        image = (self.f.bin / 'rex-gui').stat()
+        for home in (None, link):
+            with self.subTest(home=home):
+                self.assertEqual(helper_call(self.program, self.image, home=home, restart=installed['identity']),
+                                 {'kind': 'ready', 'image': {'device': image.st_dev, 'inode': image.st_ino}})
+
+    def test_restart_refuses_legacy_rollback_target(self):
+        request, _, _ = self.offered_install()
+        self.assertEqual(self.apply(request)['kind'], 'installed')
+        with (self.f.bin / 'rex-gui').open('rb') as incoming:
+            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
+            rolled_back = self.select(incoming, seen['identity'], '--rollback')['status']
+            self.assertEqual(rolled_back['reason'], 'stale_running_generation')
+            link = self.f.root / 'home-link'
+            link.symlink_to(self.env['HOME'], target_is_directory=True)
+            for home in (self.env['HOME'], None, link):
+                with self.subTest(home=home):
+                    reply = helper_call(self.program, incoming, restart=rolled_back['identity'], home=home)
+                    self.assertEqual(reply, {'kind': 'manual'})
+        self.assert_public_clients(A)
+
+    def test_install_consumes_the_checked_offer(self):
+        request, keys, tar_key = self.offered_install()
+        self.server.routes[LATEST] = listing(A, assets(A))
+        extra = self.f.data / 'lab-not-managed.txt'
+        extra.write_bytes(b'Keep this file')
+        public = [*ownership.destinations('tarball', self.f.bin, self.f.data).values(),
+                  *ownership.receipt_paths(self.f.bin, self.f.data), extra]
+        def entry(path):
+            return path.readlink() if path.is_symlink() else path.read_bytes()
+        names = {path: entry(path) for path in public}
+        before = self.f.tree()
+        reply = self.apply(request)
+        self.assertEqual(reply["kind"], "installed", reply)
+        self.assertEqual([r[:2] for r in self.server.requests], [LATEST, *keys, *keys, tar_key])
+        self.assertNotEqual(self.f.tree(), before)
+        self.assertEqual({path: entry(path) for path in public}, names)
+        store = self.f.bin / '.rex-ox-releases-v1'
+        signed = request['offer']
+        self.assertEqual(json.loads((store/'current/receipt.json').read_bytes())['floor'], {
+            'version': B[1:], 'digest': signed['tarball_sha256'],
+        })
+        archive = self.f.release / signed['asset_name']
+        with tarfile.open(archive, 'r:gz') as tar:
+            for name in payload.FILES:
+                with tar.extractfile(f"{archive.name.removesuffix('.tar.gz')}/{name}") as stream:
+                    data = stream.read()
+                if name == payload.DESKTOP:
+                    data = ownership.launcher_text(data.decode(), self.f.bin).encode()
+                self.assertEqual((store/'current/payload'/name).read_bytes(), data, name)
+        for client in ("rex-gui", "rex-tui"):
+            self.assertEqual(sha256((self.f.bin / client).read_bytes()).digest(), sha256(self.clients[B]).digest())
+        status = self.call()
+        self.assertEqual((status["running_version"], status["selected_version"], status["pending"]),
+                         (A[1:], B[1:], "unconfirmed"), status)
+
+    def test_partial_archive_and_cancel_leave_old_bytes(self):
+        request, keys, tar_key = self.offered_install()
+        before = self.exact_tree()
+        self.server.routes[tar_key].body = self.server.routes[tar_key].body[:-1]
+        self.assertEqual(self.apply(request), {"kind": "failed"})
+        self.assertEqual(self.exact_tree(), before)
+        gate = threading.Event()
+        self.server.routes[tar_key].gate = gate
+        self.server.requests.clear()
+        rescue = self.f.bin / ".rex-ox-releases-v1/recovery-v1.sh"
+        cli = self.render(*self.policy(tags={B: B_COMMIT}), name="cli-updater.sh")
+        contenders = []
+        with tempfile.TemporaryFile() as cancel:
+            def cancel_when_requested():
+                for _ in range(400):
+                    if any(record[:2] == tar_key for record in self.server.requests):
+                        for argv in (["/bin/sh", cli, "--update", B], [rescue, "--recover"]):
+                            contenders.append(subprocess.run(argv, env=self.env, capture_output=True, timeout=2))
+                        os.pwrite(cancel.fileno(), b"\x01", 0)
+                        break
+                    time.sleep(0.02)
+                gate.set()
+            worker = threading.Thread(target=cancel_when_requested)
+            worker.start()
+            try:
+                self.assertEqual(self.apply(request, cancel=cancel), {"kind": "canceled"})
+            finally:
+                worker.join()
+        self.assertEqual([r[:2] for r in self.server.requests], [*keys, tar_key])
+        self.assertEqual(len(contenders), 2)
+        for result in contenders:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"Another install is running", result.stderr)
+        self.assertEqual(self.exact_tree(), before)
+        self.assertEqual(self.call()['identity'], self.before)
+        self.assert_public_clients(A)
+
+    def test_apply_refuses_changed_expired_and_busy_before_download(self):
+        request, keys, _ = self.offered_install()
+        before = self.exact_tree()
+        self.server.requests.clear()
+        self.assertEqual(self.apply(dict(request, expires_ns=time.monotonic_ns())), {"kind": "expired"})
+        empty = self.f.home / 'empty'
+        empty.mkdir()
+        self.assertNotEqual(self.apply(dict(request, identity=dict(self.before, bin=str(empty))))['kind'], 'installed')
+        self.assertEqual(list(empty.iterdir()), [])
+        empty.rmdir()
+        root = os.open(self.f.bin, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.apply(request), {"kind": "failed"})
+        finally:
+            os.close(root)
+        self.assertEqual(self.server.requests, [])
+        data, bundle = self.signed(B, glibc="2.18", keep_archive=True)
+        routes(self.server, B, data, bundle)
+        self.assertEqual(self.apply(request), {"kind": "changed"})
+        self.assertEqual([r[:2] for r in self.server.requests], keys)
+        self.assertEqual(self.exact_tree(), before)
+        self.assertEqual(self.call()['identity'], self.before)
+        current = self.f.bin / ".rex-ox-releases-v1/current"
+        replacement = current.with_name("replace-current")
+        replacement.symlink_to(current.readlink())
+        replacement.replace(current)
+        self.server.requests.clear()
+        self.assertEqual(self.apply(request), {"kind": "changed"})
+        self.assertEqual(self.server.requests, [])
+        self.assertEqual(self.exact_tree(), before)
+        self.assert_public_clients(A)
+        self.assertNotEqual(self.call()['identity']['selector'], self.before['selector'])
+
+    def test_confirmation_and_rollback_check_the_view_and_keep_the_floor(self):
+        request, _, _ = self.offered_install()
+        installed = self.apply(request)["status"]
+        snapshot = self.exact_tree()
+        self.server.requests.clear()
+        self.assertEqual(self.select(self.image, installed["identity"], "--confirm"), {"kind": "changed"})
+        self.assertEqual(self.apply(request), {"kind": "changed"})
+        self.assertEqual(self.exact_tree(), snapshot)
+        self.assert_public_clients(B)
+        self.assertEqual(self.call()['identity']['effective_floor'], self.expected_floor(request))
+        with (self.f.bin / "rex-gui").open("rb") as incoming:
+            seen = helper_call(self.program, incoming, search_path=str(self.f.tools))
+            confirmed = self.select(incoming, seen["identity"], "--confirm")["status"]
+            self.assertEqual(confirmed["pending"], "none")
+            self.assertEqual(self.select(incoming, seen["identity"], "--rollback"), {"kind": "changed"})
+        rescue = self.f.bin / ".rex-ox-releases-v1/recovery-v1.sh"
+        result = subprocess.run([rescue, "--rollback"], env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for client in ("rex-gui", "rex-tui"):
+            self.assertEqual((self.f.bin / client).read_bytes(), self.clients[A])
+        self.assertEqual(self.call()['identity']['effective_floor'], self.expected_floor(request))
+        self.assertEqual(self.server.requests, [])
+        self.outcome("replay", identity=self.call()["identity"])
+
+    def test_interrupted_writer_recovers_the_recorded_plan_offline(self):
+        request, _, _ = self.offered_install()
+        store = self.f.bin / ".rex-ox-releases-v1"
+        old_view = (store / "current").readlink()
+        before = self.f.tree()
+        marker = b'sys.modules["release_install_status"].embedded_main'
+        staged = b'''
+_payload = sys.modules['release_payload']
+_stage = _payload.stage_payload
+def stop_after_staging(*args, **kwargs):
+    _stage(*args, **kwargs)
+    sys.modules['os']._exit(79)
+_payload.stage_payload = stop_after_staging
+'''
+        rescue = store / "recovery-v1.sh"
+        with self.assertRaises(AssertionError):
+            self.apply(request, program=self.program.replace(marker, staged + marker))
+        self.assertEqual((store / "current").readlink(), old_view)
+        self.assertFalse((store / "transaction.json").exists())
+        # Staging debris is private and is not a recovery plan.
+        self.assertEqual({k: v for k, v in self.f.tree().items() if '/stage-' not in str(k)}, before)
+        self.assertEqual(self.call()["identity"], self.before)
+        journaled = b'''
+_install = sys.modules['release_generations'].Install
+_journal = _install.journal
+def stop_after_journal(self, *args, **kwargs):
+    _journal(self, *args, **kwargs)
+    sys.modules['os']._exit(79)
+_install.journal = stop_after_journal
+'''
+        with self.assertRaises(AssertionError):
+            self.apply(request, program=self.program.replace(marker, journaled + marker))
+        self.assertEqual((store / "current").readlink(), old_view)
+        self.assertEqual(self.call()["pending"], "interrupted")
+        self.server.requests.clear()
+        result = subprocess.run([rescue, "--recover"], env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [])
+        status = self.call()
+        self.assertEqual((status["pending"], status["selected_version"]), ("unconfirmed", B[1:]), status)
+        for client in ("rex-gui", "rex-tui"):
+            self.assertEqual((self.f.bin / client).read_bytes(), self.clients[B])
+
+    def test_archive_write_and_selector_directory_flush_faults(self):
+        request, _, _ = self.offered_install()
+        before = self.exact_tree()
+        store = self.f.bin / '.rex-ox-releases-v1'
+        write_fault = self.hook(f'''
+_writer = __import__('release_apply_update')
+_archive = _writer.CancellableOutput.write
+def fail_archive_write(self, data):
+    _archive(self, data[:8])
+    raise OSError({errno.ENOSPC}, 'archive write failed')
+_writer.CancellableOutput.write = fail_archive_write
+''')
+        self.assertEqual(self.apply(request, program=write_fault), {'kind': 'failed'})
+        self.assertEqual(self.exact_tree(), before)
+        self.assertEqual(self.call()['identity'], self.before)
+        self.assert_public_clients(A)
+
+        old_link = (store / 'current').readlink()
+        flush_fault = self.hook(f'''
+_os = sys.modules['os']
+_fsync = _os.fsync
+_store = Path({str(store)!r}).stat()
+def fail_selector_directory_flush(fd):
+    if _os.path.samestat(_os.fstat(fd), _store) and _os.readlink('current', dir_fd=fd) != {str(old_link)!r}:
+        raise OSError({errno.EIO}, 'selector flush failed')
+    _fsync(fd)
+_os.fsync = fail_selector_directory_flush
+''')
+        self.assertEqual(self.apply(request, program=flush_fault), {'kind': 'unknown'})
+        self.assertTrue((store / 'transaction.json').exists())
+        self.assert_public_clients(B)
+        after_switch = self.exact_tree()
+        self.assertNotEqual(after_switch[store / 'current'], before[store / 'current'])
+        for path, value in before.items():
+            if path != store / 'current':
+                self.assertEqual(after_switch[path], value, path.name)
+        self.server.requests.clear()
+        result = self.cli('--recover')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.server.requests, [])
+        status = self.call()
+        self.assertEqual((status['pending'], status['selected_version']), ('unconfirmed', B[1:]), status)
+        self.assertEqual(status['identity']['effective_floor'], self.expected_floor(request))
+        self.assertEqual(self.exact_tree(), {p: v for p, v in after_switch.items() if p != store / 'transaction.json'})
+        self.assert_public_clients(B)
+
+    def test_bad_signed_payload_never_switches(self):
+        other = self.f.root / 'wrong-build'
+        subprocess.run(['cc', '-x', 'c', '-', f'-DVERSION="{B[1:]}"', f'-DCOMMIT="{A_COMMIT}"', '-DFAIL=0',
+                        '-o', other], input=proof['generations']['CLIENT'], text=True, check=True)
+        for missing in (sorted(payload.ICONS)[0], 'share/licenses/rex-ox/LICENSE', None):
+            def change_payload(files):
+                if missing is not None:
+                    del files[missing]
+                else:
+                    files['bin/rex-tui'] = (0o755, other.read_bytes())
+            with self.subTest(missing=missing):
+                request, _, _ = self.offered_install(change_payload=change_payload)
+                before = self.exact_tree()
+                self.assertEqual(self.apply(request), {"kind": "failed"})
+                self.assertEqual(self.exact_tree(), before)
+                self.assert_public_clients(A)
+                self.assertEqual(self.call()["identity"], self.before)
+
+    def signed(self, tag, *, source=None, glibc=None, keep_archive=False, change_payload=None):
         commit = A_COMMIT if tag == A else B_COMMIT
         claims = modern_claims()
         claims.update({13: f"ASN1:UTF8String:{source or commit}", 14: f"ASN1:UTF8String:refs/tags/{tag}"})
-        manifest, bundle, archive = self.release(tag=tag, fulcio_claims=claims)
+        manifest, bundle, archive = self.release(tag=tag, fulcio_claims=claims, change_payload=change_payload)
         if glibc is not None:
             data = json.loads(manifest.read_bytes())
             for asset in data["assets"]:
                 asset["min_glibc"] = glibc
             manifest, bundle, archive = self.release(tag=tag, changes=data, fulcio_claims=claims)
-        if tag != A:
+        if tag != A and not keep_archive:
             archive.unlink()
         return manifest.read_bytes(), bundle.read_bytes()
 

@@ -121,7 +121,7 @@ def _chunks(stream, limit):
             raise ValueError("invalid chunk framing")
         return raw[:-2]
 
-    data = bytearray()
+    remaining = limit
     while True:
         match = CHUNK_LINE.fullmatch(line())
         if match is None:
@@ -131,17 +131,30 @@ def _chunks(stream, limit):
             while trailer := line():
                 if TRAILER.fullmatch(trailer) is None:
                     raise ValueError("invalid chunk trailer")
-            return data
-        if size > limit - len(data):
+            return
+        if size > remaining:
             raise ValueError("invalid response body")
-        chunk = stream.read(size)
-        if len(chunk) != size or framing < 2 or stream.read(2) != b"\r\n":
+        remaining -= size
+        while size:
+            chunk = stream.read(min(size, 128 * 1024))
+            if not chunk:
+                raise ValueError("truncated chunk")
+            size -= len(chunk)
+            yield chunk
+        if framing < 2 or stream.read(2) != b"\r\n":
             raise ValueError("invalid chunk separator")
         framing -= 2
-        data.extend(chunk)
 
 
 def _body(response, limit):
+    from io import BytesIO
+
+    result = BytesIO()
+    _stream(response, limit, result)
+    return result.getvalue()
+
+
+def _stream(response, limit, output):
     encoding = _one_header(response, "Content-Encoding")
     transfer = _one_header(response, "Transfer-Encoding")
     length = _one_header(response, "Content-Length")
@@ -149,28 +162,33 @@ def _body(response, limit):
         raise ValueError("unexpected response encoding")
     if length is not None and (not re.fullmatch(r"[0-9]{1,12}", length) or int(length) > limit):
         raise ValueError("invalid response length")
+    total = 0
     if response.chunked:
-        data = _chunks(response.fp, limit)
+        for chunk in _chunks(response.fp, limit):
+            total += len(chunk)
+            output.write(chunk)
     else:
-        data = response.read(limit + 1)
-    if len(data) > limit:
+        while chunk := response.read(min(128 * 1024, limit - total + 1)):
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("invalid response body")
+            output.write(chunk)
+    if not total or (length is not None and total != int(length)):
         raise ValueError("invalid response body")
-    if not data or (length is not None and len(data) != int(length)):
-        raise ValueError("invalid response body")
-    return bytes(data)
 
 
 class Feed:
-    def __init__(self):
-        self.deadline = time.monotonic() + FEED_SECONDS
+    def __init__(self, seconds=None):
+        self.deadline = time.monotonic() + (FEED_SECONDS if seconds is None else seconds)
 
-    def _get(self, first, limit, *, asset=False):
+    def _get(self, first, limit, *, asset=False, output=None, request_seconds=None):
+        request_seconds = REQUEST_SECONDS if request_seconds is None else request_seconds
         invalid = "verification_failed" if asset else "unavailable"
         url = first
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 parts = _url(url, first, asset=asset)
-                remaining = min(self.deadline - time.monotonic(), REQUEST_SECONDS)
+                remaining = min(self.deadline - time.monotonic(), request_seconds)
                 if remaining <= 0:
                     raise TimeoutError
                 with _request_deadline(remaining), closing(_connect(parts, remaining)) as connection:
@@ -182,7 +200,7 @@ class Feed:
                     })
                     with connection.getresponse() as reply:
                         if reply.status == 200:
-                            return _body(reply, limit)
+                            return _body(reply, limit) if output is None else _stream(reply, limit, output)
                         if reply.status in (301, 302, 303, 307, 308):
                             location = _one_header(reply, "Location")
                             if not location or any(ord(c) < 32 or ord(c) == 127 for c in location):
@@ -219,9 +237,21 @@ class Feed:
             raise FeedError("no_package")
         if seen != expected or any(names[name] != "uploaded" for name in expected):
             raise FeedError("verification_failed")
-        base = f"{DOWNLOAD}/{tag}"
-        return (tag, self._get(f"{base}/{manifest}", MAX_BYTES, asset=True),
-                self._get(f"{base}/{bundle}", MAX_BUNDLE_BYTES, asset=True))
+        return tag, *self.tag_metadata(tag, arch)
+
+    def tag_metadata(self, tag, arch):
+        manifest = manifest_name(tag[1:], arch)
+        base = f"{DOWNLOAD}/{tag}/{manifest}"
+        return (self._get(base, MAX_BYTES, asset=True),
+                self._get(f"{base}.sigstore.json", MAX_BUNDLE_BYTES, asset=True))
+
+    def archive(self, release, output):
+        from release_payload import MAX_ARCHIVE_BYTES
+
+        if release.asset_name != _asset_name("tar", release.tag[1:], release.arch):
+            raise ValueError("invalid archive name")
+        self._get(f"{DOWNLOAD}/{release.tag}/{release.asset_name}", MAX_ARCHIVE_BYTES,
+                  asset=True, output=output, request_seconds=120)
 
 
 def _invalid_constant(_):

@@ -127,6 +127,22 @@ impl Scope {
         if self.handoff(token, Instant::now() + EXCHANGE)? { Ok(None) } else { Ok(Some(gate)) }
     }
 
+    pub fn reserve_restart(&self) -> Result<OwnedFd> {
+        let gate = at::openat(&self.0, ".", DIR, Mode::empty())?;
+        at::flock(&gate, FlockOperation::NonBlockingLockExclusive).context("desktop activation is busy")?;
+        Ok(gate)
+    }
+
+    pub fn lock_only(&self, inherited: Option<OwnedFd>) -> Result<OwnedFd> {
+        let Some(gate) = inherited else { return self.lock(Instant::now() + GATE_WAIT) };
+        let gate = File::from(gate);
+        let expected = self.0.metadata()?;
+        let actual = gate.metadata()?;
+        ensure!((actual.dev(), actual.ino()) == (expected.dev(), expected.ino()), "restart profile changed");
+        at::flock(&gate, FlockOperation::NonBlockingLockExclusive).context("desktop activation is busy")?;
+        Ok(gate.into())
+    }
+
     fn lock(&self, deadline: Instant) -> Result<OwnedFd> {
         // flock is per open file description; dup would also retain the lock for the listener lifetime.
         let gate = at::openat(&self.0, ".", DIR, Mode::empty())?;

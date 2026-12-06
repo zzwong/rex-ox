@@ -72,6 +72,15 @@ impl Workspace {
         cx.default_global::<TransferExits>().quitting = true;
     }
 
+    pub(crate) fn restart_blocked_by_transfer(&self, cx: &App) -> bool {
+        self.transfer_exit_pending(cx)
+            || self.tab_move_pending()
+            || self.tab_transfer_pending()
+            // A download can still be publishing after it stops offering a quit confirmation.
+            || self.file_transfer.running().is_some()
+            || self.file_transfer.cleanups.iter().any(|cleanup| !cleanup.is_finished())
+    }
+
     pub(crate) fn defer_transfer_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.transfer_exit_pending(cx) || self.confirm_transfer_host_change(HostChange::CloseWindow, window, cx) {
             return true;

@@ -2,8 +2,7 @@
 
 use std::{
     fs::File,
-    io::{self, Write},
-    os::unix::net::UnixStream,
+    io,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -11,12 +10,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rustix::time::{ClockId, clock_gettime};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     guard,
-    install::{self, Policy, Status, hex, version},
+    install::{self, Policy, Publication, Status, hex, version},
 };
 
 const OFFER_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -74,27 +72,27 @@ enum ResultKind {
     VerificationFailed,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Release {
-    tag: String,
-    commit: String,
-    arch: String,
-    manifest_sha256: String,
+pub(super) struct Release {
+    pub(super) tag: String,
+    pub(super) commit: String,
+    pub(super) arch: String,
+    pub(super) manifest_sha256: String,
     asset_name: String,
-    tarball_sha256: String,
+    pub(super) tarball_sha256: String,
     min_glibc: String,
     policy: Policy,
 }
 
 pub(crate) struct Offer {
-    release: Box<Release>,
-    install: Arc<Status>,
-    expires: Instant,
+    pub(super) release: Box<Release>,
+    pub(super) install: Arc<Status>,
+    pub(super) expires: Instant,
 }
 
 impl Offer {
-    fn version<'a>(&'a self, current: &Status, now: Instant) -> Option<&'a str> {
+    pub(crate) fn version<'a>(&'a self, current: &Status, now: Instant) -> Option<&'a str> {
         if now >= self.expires || self.install.check_identity() != current.check_identity() {
             return None;
         }
@@ -123,9 +121,13 @@ impl Outcome {
     pub(crate) fn message(&self, status: &Status) -> String {
         match self {
             Self::Available(offer) if offer.install.check_identity() != status.check_identity() => CHANGED.into(),
-            Self::Available(offer) => offer
-                .version(status, Instant::now())
-                .map_or_else(|| EXPIRED.into(), |version| format!("Version {version} is available.")),
+            Self::Available(offer) => offer.version(status, Instant::now()).map_or_else(
+                || EXPIRED.into(),
+                |version| match status.running_version() {
+                    Some(current) => format!("You're running {current}. Version {version} is ready to install."),
+                    None => format!("Version {version} is available."),
+                },
+            ),
             Self::Current { tag, install }
                 if install.check_identity() == status.check_identity() && status.is_current_tag(tag) =>
             {
@@ -182,19 +184,6 @@ pub(crate) struct Checked {
     publication: Option<Publication>,
 }
 
-struct Publication {
-    channel: UnixStream,
-    deadline_ns: u64,
-}
-
-impl Publication {
-    fn in_time(&self) -> bool {
-        let now = clock_gettime(ClockId::Monotonic);
-        let now_ns = (now.tv_sec as u64) * 1_000_000_000 + now.tv_nsec as u64;
-        now_ns < self.deadline_ns
-    }
-}
-
 impl Checked {
     fn without_status(outcome: Outcome) -> Self {
         Self { status: None, outcome, publication: None }
@@ -208,13 +197,13 @@ impl Checked {
     // returning to the event loop: the fence expired during the state update.
     pub(crate) fn publish(self, publish: impl FnOnce(Option<Status>, Outcome)) -> bool {
         let Self { status, outcome, publication } = self;
-        if let Some(mut fence) = publication {
+        if let Some(fence) = publication {
             if !fence.in_time() {
                 publish(None, Outcome::expired());
                 return true;
             }
             publish(status, outcome);
-            fence.in_time() && fence.channel.write_all(b"\x01").is_ok() && fence.in_time()
+            fence.acknowledge()
         } else {
             publish(status, outcome);
             true
@@ -231,14 +220,14 @@ pub(crate) fn check(expected: Arc<Status>, cancelled: &AtomicBool, deliver: impl
     });
     deliver(checked);
     if let Some(helper) = helper {
-        helper.finish(cancelled);
+        helper.finish(Some(cancelled));
     }
 }
 
 fn check_with(
     expected: Arc<Status>,
     cancelled: &AtomicBool,
-    query: impl FnOnce(&install::Identity, &AtomicBool, &File) -> io::Result<install::CheckReply>,
+    query: impl FnOnce(&install::Identity, &AtomicBool, &File) -> io::Result<install::FencedReply>,
 ) -> Checked {
     let Some(identity) = expected.check_identity() else {
         return Checked::text("This copy can't check for updates.");
@@ -272,7 +261,7 @@ fn check_with(
     checked_reply(expected, reply, &mut retry_until)
 }
 
-fn checked_reply(expected: Arc<Status>, reply: install::CheckReply, retry_until: &mut Option<Instant>) -> Checked {
+fn checked_reply(expected: Arc<Status>, reply: install::FencedReply, retry_until: &mut Option<Instant>) -> Checked {
     let Ok(Reply { status, result, publish_by_ns }) = serde_json::from_slice(&reply.bytes) else {
         return Checked::text(FAILED);
     };
@@ -312,7 +301,7 @@ fn checked_reply(expected: Arc<Status>, reply: install::CheckReply, retry_until:
     };
     let publication = if matches!(outcome, Outcome::Available(_) | Outcome::Current { .. }) {
         let Some(deadline_ns) = publish_by_ns else { return Checked::text(FAILED) };
-        Some(Publication { channel: reply.publication, deadline_ns })
+        Some(Publication::new(reply.publication, deadline_ns))
     } else {
         None
     };
@@ -342,7 +331,10 @@ mod tests {
         fs,
         io::{Read, Write},
         net::{TcpListener, TcpStream},
-        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        os::unix::{
+            fs::{MetadataExt, PermissionsExt, symlink},
+            net::UnixStream,
+        },
         path::Path,
         process::Command,
         thread,
@@ -380,7 +372,10 @@ mod tests {
 
         for (result, message) in [
             (json!({"kind": "current", "tag": "v1.2.3"}), "You have the current version."),
-            (json!({"kind": "available", "offer": fixture_release()}), "Version 1.2.5 is available."),
+            (
+                json!({"kind": "available", "offer": fixture_release()}),
+                "You're running 1.2.3. Version 1.2.5 is ready to install.",
+            ),
         ] {
             let dir = fixture_roots();
             let bin = dir.path().join("bin");
@@ -414,7 +409,7 @@ mod tests {
                 }
                 assert_eq!(outcome.message(&status.unwrap()), message);
             }));
-            helper.finish(&cancelled);
+            helper.finish(Some(&cancelled));
             crate::updates::after_lock_closes(|| switch().map_err(io::Error::from)).unwrap();
             assert_eq!(fs::read_link(&current).unwrap(), Path::new("second"));
         }
@@ -440,7 +435,7 @@ mod tests {
         for (dir, expected, handoff, helper) in handoffs {
             let locks = ["bin", "data"].map(|name| File::open(dir.path().join(name)).unwrap());
             let exclusive = locks.each_ref().map(|root| flock(root, NonBlockingLockExclusive));
-            helper.finish(&cancelled);
+            helper.finish(Some(&cancelled));
             assert_eq!(exclusive, [Ok(()), Ok(())], "the helper released both roots without the GUI");
             assert!(handoff.publish(|status, outcome| {
                 assert!(status.is_none());
@@ -458,7 +453,7 @@ mod tests {
             [json!({"kind": "current", "tag": "v1.2.3"}), json!({"kind": "available", "offer": fixture_release()})]
         {
             let expected = Arc::new(install::tests::decode(checked.to_string().as_bytes()).unwrap());
-            let reply = install::CheckReply {
+            let reply = install::FencedReply {
                 bytes: json!({"status": changed, "result": result, "publish_by_ns": u64::MAX}).to_string().into_bytes(),
                 file_id: install::FileId { device: 1, inode: 4 },
                 publication: UnixStream::pair().unwrap().0,
@@ -483,11 +478,11 @@ mod tests {
             if result["kind"] == "available" {
                 assert_eq!(flock(&locks[0], NonBlockingLockExclusive), Err(rustix::io::Errno::WOULDBLOCK));
                 cancelled.store(true, Ordering::Relaxed);
-                helper.finish(&cancelled);
+                helper.finish(Some(&cancelled));
             } else {
                 // No GUI acknowledgement or helper reap is needed for an offline result.
                 assert_eq!(locks.each_ref().map(|root| flock(root, NonBlockingLockExclusive)), [Ok(()), Ok(())]);
-                helper.finish(&cancelled);
+                helper.finish(Some(&cancelled));
             }
             assert_eq!(locks.each_ref().map(|root| flock(root, NonBlockingLockExclusive)), [Ok(()), Ok(())]);
             drop(reply);

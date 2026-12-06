@@ -48,6 +48,78 @@ fn main() {
     println!("startup token: 4 cases passed");
     bare_sender_predicate();
     migrates_script_question_permissions_before_connecting();
+    restart_child_uses_launcher_gate_without_handoff();
+}
+
+fn restart_child_uses_launcher_gate_without_handoff() {
+    use rustix::fs::{FlockOperation, flock};
+    use std::os::unix::fs::PermissionsExt;
+
+    let profile = test_socket::socket_dir(&["rex-act1-00000000000000000000000000000000/w-000000000000000000000000"]);
+    let dir = profile.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let launch = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rex-gui"));
+        command
+            .env_clear()
+            .env("HOME", dir)
+            .env("XDG_RUNTIME_DIR", dir)
+            .env("REX_RUNTIME_DIR", dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("DISPLAY", "not-a-display")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    };
+    let mut probe = launch().spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let scope = loop {
+        if let Some(scope) = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("rex-act1-"))
+        {
+            break Some(scope.path());
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = probe.kill();
+    probe.wait().unwrap();
+    let scope = scope.expect("launcher creates the scope before trying the display");
+    let gate = File::open(&scope).unwrap();
+    flock(&gate, FlockOperation::LockExclusive).unwrap();
+    let listener = UnixListener::bind(scope.join("w-000000000000000000000000")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut launcher = launch().spawn().unwrap();
+    let mut restarted = launch().arg("--internal-update-child").spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    let launcher_waited = launcher.try_wait().unwrap().is_none();
+    let restart_waited = restarted.try_wait().unwrap().is_none();
+    let _ = launcher.kill();
+    launcher.wait().unwrap();
+    drop(gate);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let exited = loop {
+        if restarted.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = restarted.kill();
+    restarted.wait().unwrap();
+    assert!(launcher_waited && restart_waited, "both launches must wait for the same startup lock");
+    assert!(exited, "the restart child must run rather than wait for an old listener");
+    assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    println!("restart startup: launcher lock shared, no handoff to an old listener");
 }
 
 fn bare_sender_predicate() {

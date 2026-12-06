@@ -151,12 +151,23 @@ fn main() -> Result<ExitCode> {
             None => return Ok(ExitCode::FAILURE),
         }
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, parent] = args.as_slice()
+        && mode == updates::restart::SUPERVISOR
+    {
+        updates::restart::supervise(parent)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let restarted = args == [updates::restart::CHILD];
+    let repeatable = (args.is_empty() || restarted) && std::env::var_os("WAYLAND_SOCKET").is_none();
+    if restarted {
+        args.clear();
+    }
     if rex_core::version::requested(&args) {
         println!("rex-gui {}", rex_core::build_version!());
         return Ok(ExitCode::SUCCESS);
     }
-    let bare = startup::bare(&args, |key| std::env::var_os(key));
+    let bare = !restarted && startup::bare(&args, |key| std::env::var_os(key));
     let mut explicit_server = server::env_server();
     let mut new_process = false;
     let mut target = None;
@@ -195,8 +206,19 @@ fn main() -> Result<ExitCode> {
         }
     }
 
-    let scope = if new_process || settings_section.is_some() { None } else { activation::Scope::for_launch(bare)? };
-    let gate = if let Some(scope) = scope.as_ref().filter(|_| bare) {
+    let scope = if new_process || settings_section.is_some() {
+        None
+    } else {
+        activation::Scope::for_launch(bare || restarted)?
+    };
+    let gate = if restarted {
+        let inherited = updates::restart::child_startup_gate()?;
+        match scope.as_ref() {
+            Some(scope) => Some(scope.lock_only(inherited)?),
+            None if inherited.is_none() => None,
+            None => bail!("restart profile changed"),
+        }
+    } else if let Some(scope) = scope.as_ref().filter(|_| bare) {
         let Some(gate) = scope.elect(activation_token.as_deref())? else { return Ok(ExitCode::SUCCESS) };
         Some(gate)
     } else {
@@ -249,8 +271,11 @@ fn main() -> Result<ExitCode> {
     let (_theme_reader, desktop_theme) = desktop_theme::start();
     let exit_code = Rc::new(Cell::new(ExitCode::SUCCESS));
     let launch_exit_code = exit_code.clone();
+    let restart = updates::restart::Restart::default();
+    let in_app_restart = restart.clone();
     application.with_assets(icons::AppIcons).run(move |cx| {
         gpui_kit::init(cx);
+        in_app_restart.install(repeatable, cx);
         desktop_theme.install(cx);
         desktop_text::install_motion(&handle, cx);
         workspace::install_pane_clipboard(pane_clipboard, cx);
@@ -318,6 +343,9 @@ fn main() -> Result<ExitCode> {
             }
             return;
         }
+        if restarted && let Some(handle) = workspace::workspace_windows(cx).first() {
+            let _ = handle.update(cx, |_, window, _| updates::restart::ready(window));
+        }
         // The local notification watcher signs in even when no workspace can open.
         notify::Notifier::install(&handle, local_server, &initial_settings, cx);
         if remote_control_migrated && let Some(window) = workspace::workspace_windows(cx).first() {
@@ -343,6 +371,9 @@ fn main() -> Result<ExitCode> {
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), rex_core::ssh::close_others(&[])).await;
     });
     drop(rt);
+    if exit_code.get() == ExitCode::SUCCESS {
+        restart.finish();
+    }
     Ok(exit_code.get())
 }
 

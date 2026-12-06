@@ -175,7 +175,7 @@ def _verified_source_commit(leaf, repository, ref):
     return commit.decode("ascii")
 
 
-def verify_discovered_release(tag, arch, manifest, bundle, *, trust, search_path=None):
+def verify_discovered_release(tag, arch, manifest, bundle, *, trust, search_path=None, scratch_parent=None):
     """Verify immutable metadata bytes; never fetch, stage or run a package.
 
     The enrolled checker supplies its built-in trust and compares the result
@@ -191,9 +191,9 @@ def verify_discovered_release(tag, arch, manifest, bundle, *, trust, search_path
     repo = policy["repository"]
     ref = f"refs/tags/{tag}"
     identity = f"https://github.com/{repo}/{policy['workflow']}@{ref}"
-    with pinned_cosign(search_path=search_path) as cosign:
+    with pinned_cosign(search_path=search_path, scratch_parent=scratch_parent) as cosign:
         _verify_blob_signature(manifest, bundle, trust.trusted_root, cosign,
-                               issuer=policy["issuer"], identities=(identity,))
+                               issuer=policy["issuer"], identities=(identity,), scratch_parent=scratch_parent)
     commit = _verified_source_commit(leaf, repo, ref)
     try:
         signed = parse_manifest(manifest, version=tag[1:], arch=arch, commit=commit)

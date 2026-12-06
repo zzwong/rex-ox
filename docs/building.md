@@ -423,8 +423,7 @@ valid policy and the local verification tools. This permits a check. It
 says nothing about whether a newer release exists. The helper reports the
 effective floor in `identity.effective_floor`, including after cancellation
 or rollback. The command above has no trusted discovery inputs and keeps
-update capability false. Status makes no release requests. **About Rex**
-does not offer update checks or run recovery commands.
+update capability false. Status makes no release requests.
 
 To build a private test GUI, pass `--test-status-helper` with an absolute
 output path when rendering the enrolled fixture installer. Use the same
@@ -433,6 +432,48 @@ approved bootstrap and discovery inputs for both. Set
 the dev profile. Do not distribute this fixture binary. The build rejects
 these inputs in release profiles. The running GUI does not read trust
 inputs from settings, arguments, or environment variables.
+
+### Install a verified update from About Rex
+
+This path is only for enrolled test tarballs. The public build does not
+check for or install releases.
+
+1. Open **About Rex** and choose **Check for updates**. Rex shows the
+   running and offered versions before it downloads the package.
+2. Choose **Install update**. Rex checks the offered release again and
+   switches both clients and their launcher together. **Cancel install**
+   can stop the install before Rex starts the switch. If the switch has
+   started, wait for the result before doing anything else.
+3. Choose **Later** to keep working. To reopen the GUI on the same
+   desktop and profile, choose **Restart Rex**, then **Restart now**.
+   The confirmation starts on **Cancel**. Your Rex sessions and running
+   `rex-tui` stay open. Finish any transfers and close your other Rex
+   windows before restarting. If you started Rex with special launch
+   options, close it and reopen it the same way.
+4. Reopen `rex-tui` yourself. Try both clients before choosing **Keep this
+   version**. If the new clients fail, choose **Use previous version** or
+   run the offline rollback command shown in **About Rex** before restart.
+   If Rex says the selected version cannot restart automatically, close it
+   and open Rex from your launcher. A failed restart does not confirm the
+   release or change the selection.
+
+Save the recovery command before restarting. The recovery script lives
+outside the selected version and finds both original roots. It can show
+`--status`, finish an interrupted switch with `--recover`, confirm with
+`--confirm`, or return to the earlier version with `--rollback`. No
+release requests or writable temporary directory are needed. If rollback
+cannot rename the selection, use `--previous-bin` to find both earlier
+executables and run them directly. If an install ends without an answer,
+check `--status` rather than trying it again.
+
+Install locks coordinate Rex processes and installers; they do not protect
+against another program running as your user replacing install directories.
+
+Keep enough space for the compressed download, its unpacked files, and
+both clients' existing generations. Rex does not prune old generations.
+Back up both roots and your settings before testing. An update cannot
+recover files from a failed disk or restore the identity of a replaced
+install directory.
 
 ### Rehearse a signed tarball update
 

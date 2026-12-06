@@ -3,7 +3,7 @@
 
 import argparse
 import configparser
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -274,20 +274,26 @@ def file_id(info):
 
 
 @contextmanager
-def locked_roots(bin_dir, data_dir):
-    # Coordinate with generation activation without creating lockfiles or using HOME.
+def root_descriptors(bin_dir, data_dir, *, exclusive=False, home_fd=None):
     with ExitStack() as stack:
-        identity = {}
+        roots = {}
         for name, path in sorted((("bin", bin_dir), ("data", data_dir)), key=lambda item: item[1]):
             fd = stack.enter_context(generations.directory(path))
             generations.require_user(fd)
-            info = os.fstat(fd)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise Refusal("install_busy") from error
-            identity[name] = file_id(info)
-        yield identity
+            if home_fd is None or not os.path.samestat(os.fstat(fd), os.fstat(home_fd)):
+                try:
+                    fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise Refusal("install_busy") from error
+            roots[name] = fd
+        yield roots
+
+
+@contextmanager
+def locked_roots(bin_dir, data_dir):
+    # Coordinate with generation activation without creating lockfiles or using HOME.
+    with root_descriptors(bin_dir, data_dir) as roots:
+        yield {name: file_id(os.fstat(fd)) for name, fd in roots.items()}
 
 
 def generation_key(path):
@@ -575,10 +581,10 @@ def path_shadowed(bin_dir, search_path):
 
 
 def inspect(fd, *, arch=None, bootstrap_policy_sha256=None, discovery_trust=None, rescue_digest=None,
-            bootstrap_tags=None, launch_path=None, compare_release=None, capture_publication=None):
+            bootstrap_tags=None, launch_path=None, compare_release=None, capture_publication=None, writer=None):
     # Compare authenticated metadata only while the same local evidence is locked.
     return _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest,
-                    bootstrap_tags, launch_path, capture_publication)
+                    bootstrap_tags, launch_path, capture_publication, writer)
 
 
 def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_trust):
@@ -606,7 +612,7 @@ def check_discovered_release(fd, release, *, bootstrap_policy_sha256, discovery_
 
 
 def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release, rescue_digest, bootstrap_tags,
-             launch_path, capture_publication):
+             launch_path, capture_publication, writer):
     status = {"schema": 1, "kind": "unknown", "reason": "invalid_install",
               "guidance": "Rex could not verify these install files. Back them up or reinstall in a different location.",
               "running_version": None, "selected_version": None, "pending": "unknown", "recovery": "unverified",
@@ -660,7 +666,9 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release
         # A slow PATH lookup must not spend any of the publication window.
         shadowed = path_shadowed(bin_dir, launch_path) if capture_publication is not None else None
         with ExitStack() as locks:
-            roots = locks.enter_context(locked_roots(bin_dir, data_dir))
+            if writer is not None and (bin_dir, data_dir) != writer[:2]:
+                raise Refusal("selector_changed")
+            roots = locks.enter_context(locked_roots(bin_dir, data_dir) if writer is None else nullcontext(writer[2]))
             if key:
                 if not generations.same_record(marker, install.marker):
                     raise ValueError("Invalid generation marker.")
@@ -707,13 +715,30 @@ def parse_args(argv, *, embedded=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--exe-fd", type=int, required=True, help="inherited executable descriptor (3 or higher)")
     if embedded:
-        parser.add_argument("--check-fd", type=int, help="inherited descriptor with the previous install identity")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--check-fd", type=int, help="inherited descriptor with the previous install identity")
+        mode.add_argument("--apply-fd", type=int, help="inherited descriptor with the exact offer")
+        mode.add_argument("--select-fd", type=int, help="inherited descriptor with expected selection and action")
+        mode.add_argument("--restart-fd", type=int, help="inherited descriptor with expected restart selection")
+        parser.add_argument("--cancel-fd", type=int, help="inherited install cancellation descriptor")
     args = parser.parse_args(argv)
     if args.exe_fd < 3:
         parser.error("--exe-fd must be at least 3")
-    if embedded and args.check_fd is not None and (args.check_fd < 3 or args.check_fd == args.exe_fd):
-        parser.error("--check-fd must be distinct and at least 3")
+    if embedded and any(value is not None and (value < 3 or value == args.exe_fd)
+                        for value in (args.check_fd, args.apply_fd, args.select_fd, args.restart_fd)):
+        parser.error("The request descriptor must be distinct and at least 3")
+    if embedded and args.cancel_fd is not None and (
+            args.apply_fd is None or args.cancel_fd < 3 or args.cancel_fd in (args.exe_fd, args.apply_fd)):
+        parser.error("The cancellation descriptor must belong to an install and be distinct and at least 3")
     return args
+
+
+def read_request(fd):
+    with os.fdopen(fd, "rb") as stream:
+        data = stream.read(16 * 1024 + 1)
+    if len(data) > 16 * 1024:
+        raise ValueError("invalid request size")
+    return json.loads(data)
 
 
 def embedded_main(argv, trusted_files):
@@ -732,6 +757,36 @@ def embedded_main(argv, trusted_files):
                                                     trusted_files["discovery-root.json"], binding["policy_sha256"])}
     inputs.update(rescue_digest=trusted_files["rescue-sha256"].decode("ascii"),
                   launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"))
+    if args.restart_fd is not None:
+        from release_apply_update import restart_target
+
+        print(json.dumps(restart_target(fd, read_request(args.restart_fd), **inputs), sort_keys=True))
+        return
+    if args.apply_fd is not None or args.select_fd is not None:
+        from release_apply_update import apply, select
+
+        def terminate(*_):
+            raise SystemExit(1)
+
+        signal.signal(signal.SIGTERM, terminate)
+        with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel, ExitStack() as locks:
+            deadline = None
+
+            def retain(writer_locks):
+                nonlocal deadline
+                deadline = time.monotonic_ns() + PUBLICATION_NS
+                locks.enter_context(writer_locks.pop_all())
+
+            if args.apply_fd is not None:
+                cancel = args.cancel_fd
+                if cancel is not None:
+                    os.set_inheritable(cancel, False)
+                report = apply(fd, read_request(args.apply_fd), retain=retain,
+                               cancelled=lambda: cancel is not None and os.pread(cancel, 1, 0) == b"\x01", **inputs)
+            else:
+                report = select(fd, read_request(args.select_fd), retain=retain, **inputs)
+            send_check_reply(channel, {"reply": report}, deadline)
+        return
     if args.check_fd is None:
         print(json.dumps(inspect(fd, **inputs), sort_keys=True))
         return
@@ -743,10 +798,7 @@ def embedded_main(argv, trusted_files):
         raise SystemExit(1)
 
     signal.signal(signal.SIGTERM, terminate)
-    with os.fdopen(args.check_fd, "rb") as identity:
-        expected = identity.read(16 * 1024 + 1)
-    if len(expected) > 16 * 1024:
-        raise ValueError("invalid expected identity")
+    expected = read_request(args.check_fd)
     # The socket carries the reply and lets the GUI acknowledge it or abandon it.
     with socket.socket(fileno=os.dup(sys.stdout.fileno())) as channel, ExitStack() as locks:
         deadline = None
@@ -757,7 +809,7 @@ def embedded_main(argv, trusted_files):
             deadline = time.monotonic_ns() + PUBLICATION_NS
             locks.enter_context(roots.pop_all())
 
-        report = check(fd, json.loads(expected), retain_for_publication=retain, **inputs)
+        report = check(fd, expected, retain_for_publication=retain, **inputs)
         send_check_reply(channel, report, deadline)
 
 

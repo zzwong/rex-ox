@@ -1,8 +1,10 @@
-//! Local install status and explicit, read-only checks for a newer release.
+//! Local install status, explicit update actions, and client restart.
 
+pub(crate) mod apply;
 mod check;
 mod guard;
 mod install;
+pub(crate) mod restart;
 #[cfg(test)]
 pub(crate) mod test_feed;
 
@@ -26,6 +28,16 @@ fn after_lock_closes<T>(mut acquire: impl FnMut() -> std::io::Result<T>) -> std:
             result => return result,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_restart_status() -> Status {
+    let mut value = install::tests::report();
+    value["reason"] = serde_json::json!("stale_running_generation");
+    value["capabilities"]["update"] = serde_json::json!(false);
+    value["identity"]["selected_object"] = serde_json::json!("b".repeat(32));
+    value["selected_version"] = serde_json::json!("1.2.4");
+    install::tests::decode(value.to_string().as_bytes()).unwrap()
 }
 
 #[cfg(test)]

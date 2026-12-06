@@ -245,6 +245,116 @@ fn exit_while_creating(name: &str, change: HostChange, release: bool) {
 }
 
 #[::core::prelude::v1::test]
+fn restart_waits_for_download_after_publication_starts() {
+    use crate::workspace::tests::{
+        drag_resize::{reply, request, request_method},
+        install_test_terminal_peer, with_test_workspace,
+    };
+    use futures::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        protocol::{CloseFrame, frame::coding::CloseCode},
+    };
+
+    with_test_workspace(module_path!(), "restart_waits_for_download_after_publication_starts", |handle, cx| {
+        let source = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        std::fs::write(source.path().join("sample.bin"), b"fixture").unwrap();
+        let archive = std::process::Command::new("tar")
+            .args(["--format=ustar", "-cf", "-", "sample.bin"])
+            .current_dir(source.path())
+            .output()
+            .unwrap();
+        assert!(archive.status.success());
+        let (published, publication) = tokio::sync::oneshot::channel();
+        let (rt, mut peer) = handle
+            .update(cx, |ws, _, _| {
+                let (rt, peer) = install_test_terminal_peer(ws);
+                let ctl = ws.installed_control().unwrap().clone();
+                let connection = ctl.connection();
+                let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+                let endpoint = format!("http://{}", listener.local_addr().unwrap());
+                rt.spawn(async move {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    #[allow(clippy::result_large_err)]
+                    let protocol = |req: &Request, mut response: Response| {
+                        response
+                            .headers_mut()
+                            .insert("Sec-WebSocket-Protocol", req.headers()["Sec-WebSocket-Protocol"].clone());
+                        Ok(response)
+                    };
+                    let mut data = tokio_tungstenite::accept_hdr_async(stream, protocol).await.unwrap();
+                    data.next().await.unwrap().unwrap();
+                    let mut welcome = vec![0x81];
+                    welcome.extend([9; 16]);
+                    welcome.extend([0; 3]);
+                    welcome.extend(0u32.to_le_bytes());
+                    welcome.extend(1u64.to_le_bytes());
+                    data.send(Message::binary(welcome)).await.unwrap();
+                    data.send(Message::binary(archive.stdout)).await.unwrap();
+                    data.send(Message::Close(Some(CloseFrame { code: CloseCode::Normal, reason: "".into() })))
+                        .await
+                        .unwrap();
+                    let _ = data.next().await;
+                });
+                let commit = Arc::new(TransferCommit::tracking_download_writes());
+                let dst = downloads.path().to_owned();
+                let run = commit.clone();
+                let task = rt.spawn(async move {
+                    let target = fs_transfer::Target {
+                        ctl: &ctl,
+                        connection,
+                        server: &endpoint,
+                        session: "fixture",
+                        working_dir: "/fixture",
+                    };
+                    let result =
+                        fs_transfer::download_with_commit(target, &["sample.bin".into()], &dst, "Sample", run, |_| {})
+                            .await;
+                    published.send(result.map(|download| download.path)).unwrap();
+                    std::future::pending().await
+                });
+                let seen = Progress { phase: Phase::Finishing, done: 7, total: 7 };
+                let (_, progress) = watch::channel(seen);
+                ws.file_transfer.job = Some(Job {
+                    id: ws.file_transfer.next(),
+                    connection,
+                    label: label(Direction::Download),
+                    state: State::Running {
+                        progress,
+                        seen,
+                        commit: commit.clone(),
+                        settling: false,
+                        stopping: None,
+                        task: TransferTask::new(task, commit),
+                    },
+                });
+                (rt, peer)
+            })
+            .unwrap();
+        rt.block_on(async {
+            let id = request(&mut peer, "block_creator.list", json!({})).await;
+            reply(&mut peer, id, json!({"creators":[{"flavors":[{"flavor":fs_transfer::FLAVOR}]}]})).await;
+            let id = request_method(&mut peer, "session.new_block").await["id"].clone();
+            reply(&mut peer, id, json!({"block_id":"transfer-block"})).await;
+            let id = request_method(&mut peer, "com.superlogical.fs.download_begin").await["id"].clone();
+            reply(&mut peer, id, json!({"ticket":"BwcHBwcHBwcHBwcHBwcHBw","roots":1,"entries":1,"size":7})).await;
+            let published = tokio::time::timeout(Duration::from_secs(3), publication).await.unwrap().unwrap().unwrap();
+            assert_eq!(std::fs::read(published).unwrap(), b"fixture");
+        });
+        handle
+            .update(cx, |ws, _, cx| {
+                assert!(ws.file_transfer.job.as_ref().unwrap().settling());
+                assert!(ws.file_transfer.host_change_page(HostChange::Quit).is_none());
+                assert!(ws.restart_blocked_by_transfer(cx), "restart must wait until the running job settles");
+            })
+            .unwrap();
+    });
+}
+
+#[::core::prelude::v1::test]
 fn close_window_waits_for_pending_transfer_creation_and_close() {
     exit_while_creating("close_window_waits_for_pending_transfer_creation_and_close", HostChange::CloseWindow, true);
 }

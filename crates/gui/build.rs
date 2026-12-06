@@ -21,6 +21,7 @@ fn build_install_status() {
         "release_verify.py",
         "release_discovery_trust.py",
         "release_update_feed.py",
+        "release_apply_update.py",
     ] {
         println!("cargo:rerun-if-changed=../../scripts/{source}");
     }
