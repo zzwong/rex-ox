@@ -21,7 +21,7 @@ use crate::{
         presenters::{Identity, Scope},
         tests::{
             install_test_terminal_control, install_test_terminal_peer, show_test_snapshot, test_control_peer,
-            with_test_clipboard_workspace, with_test_workspace,
+            with_test_clipboard_workspace, with_test_workspace, with_test_workspace_using,
         },
     },
 };
@@ -72,7 +72,8 @@ fn layer_scope() -> Scope {
 
 #[test]
 fn the_main_stage_removes_only_the_lent_float() {
-    with_test_workspace(module_path!(), "the_main_stage_removes_only_the_lent_float", |handle, cx| {
+    // Keep the resize debounce on TestApp's simulated clock across both draws.
+    with_test_workspace_using(module_path!(), "the_main_stage_removes_only_the_lent_float", true, |handle, cx| {
         cx.update_window(handle.into(), |_, window, cx| {
             window.resize(size(px(960.), px(600.)));
             window.bounds_changed(cx);

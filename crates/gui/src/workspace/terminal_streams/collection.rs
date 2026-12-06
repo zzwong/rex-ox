@@ -542,8 +542,12 @@ impl TerminalStreams {
         self.settling.get(block).map(|candidate| candidate.size.grid)
     }
 
-    pub(in crate::workspace) fn pending_size_candidates(&self) -> HashMap<String, ((u16, u16), Instant)> {
-        self.settling.iter().map(|(block, candidate)| (block.clone(), (candidate.size.grid, candidate.since))).collect()
+    pub(in crate::workspace) fn pending_size_candidates(&self) -> HashMap<String, (TerminalSize, Instant, u64)> {
+        // The wake token detects a replacement even when the simulated clock hasn't moved.
+        self.settling
+            .iter()
+            .map(|(block, candidate)| (block.clone(), (candidate.size, candidate.since, candidate.wake)))
+            .collect()
     }
 
     /// Lets a fixture change the local encoder before workspace recovery sees it.

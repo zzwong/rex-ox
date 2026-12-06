@@ -64,9 +64,11 @@ fn parked_draw_reads_the_frame_prepared_by_terminal_output() {
 
 #[test]
 fn suspended_parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates() {
-    with_test_workspace(
+    // Keep Main's candidates on the simulated clock while checking the parked surface.
+    with_test_workspace_using(
         module_path!(),
         "suspended_parked_resize_does_not_submit_pty_sizes_or_replace_main_candidates",
+        true,
         |main, cx| {
             let (workspace, rt, mut peer) = main
                 .update(cx, |ws, _, cx| {
