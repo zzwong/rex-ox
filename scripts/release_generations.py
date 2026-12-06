@@ -2,6 +2,7 @@
 """Durable user tarball activation. The current link selects payload and state together."""
 
 from contextlib import contextmanager, ExitStack
+import ctypes
 import errno
 import fcntl
 import hashlib
@@ -28,6 +29,18 @@ MAX_STATE = 128 * 1024
 BLOCKED = "The install files do not match. Leave them in place and choose new install roots."
 RECOVER = "Run the signed installer with --recover or --rollback."
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+ENROLLMENT_RESERVED = ("enrollment-v1.json", "enrollment-preparation-v1.json", "recovery-v1.sh")
+
+
+def rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd):
+    # Linking then unlinking would leave two names for a durable record on interruption.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError:
+        raise OSError(errno.ENOSYS, "renameat2 is unavailable") from None
+    if rename(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), 1) != 0:  # RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), dst)
 
 
 def identifier():
@@ -123,10 +136,15 @@ def write_state(fd, name, value, mode=0o400):
     data = ownership.receipt_bytes(value)
     if len(data) > MAX_STATE:
         raise ValueError("The selected install paths are too long. Choose shorter paths.")
-    with os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd), "wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    file_fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
+    try:
+        with os.fdopen(file_fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        unlink_if_present(fd, name)
+        raise
 
 
 def file_digest(fd, name, mode):
@@ -204,7 +222,7 @@ class Install:
             yield seen
 
     @contextmanager
-    def open(self, *, create=False, lock=True, already=()):
+    def open(self, *, create=False, lock=True, already=(), exclusive=False):
         with ExitStack() as stack:
             if lock:
                 stack.enter_context(self.lock_roots(create=create, already=already))
@@ -213,7 +231,8 @@ class Install:
                     try:
                         os.mkdir(STORE, 0o700, dir_fd=bin_fd)
                     except FileExistsError:
-                        pass
+                        if exclusive:
+                            raise
                     os.fsync(bin_fd)
             self.fd = stack.enter_context(directory(self.store))
             info = os.fstat(self.fd)
@@ -226,6 +245,15 @@ class Install:
 
     def present(self):
         return os.path.lexists(self.store)
+
+    def enrollment_reserved(self):
+        for name in ENROLLMENT_RESERVED:
+            try:
+                os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            return True
+        return False
 
     def public_link(self, name):
         return str(self.store / "current/payload" / member_for(name))
@@ -343,13 +371,14 @@ class Install:
         confirm = self.new_view(object_key, floor, arch, undo=undo) if undo else None
         return self.new_view(object_key, floor, arch, undo=undo, confirm=confirm)
 
-    def switch(self, target):
+    def switch(self, target, *, exclusive=False):
         # Source and destination are in one directory, on the generation filesystem.
         # Rollback and confirmation use links allocated before activation, not new writes.
         source = f"ready-{target}"
         if self.pointer(source) != target:
             raise ValueError(BLOCKED)
-        os.replace(source, "current", src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        rename = rename_noreplace if exclusive else os.replace
+        rename(source, "current", src_dir_fd=self.fd, dst_dir_fd=self.fd)
         os.fsync(self.fd)
 
     @contextmanager
@@ -357,7 +386,7 @@ class Install:
         with tempfile.TemporaryDirectory(prefix="stage-", dir=self.store) as root:
             yield Path(root)
 
-    def seal(self, stage, version, digest, arch, commit, *, legacy=False):
+    def seal(self, stage, version, digest, arch, commit, *, legacy=False, exclusive=False):
         if not legacy:
             desktop = stage / payload.DESKTOP
             text = desktop.read_text(encoding="utf-8")
@@ -380,11 +409,15 @@ class Install:
         # After sealing, a failed publication must not remove an already referenced object.
         key = identifier()
         with directory(stage.parent) as source:
-            os.rename(stage.name, f"object-{key}", src_dir_fd=source, dst_dir_fd=self.fd)
+            rename = rename_noreplace if exclusive else os.rename
+            rename(stage.name, f"object-{key}", src_dir_fd=source, dst_dir_fd=self.fd)
             os.fsync(source)
         root = self.store / f"object-{key}"
-        for path, _, _ in os.walk(root, topdown=False):
-            with directory(Path(path)) as fd:
+        # Every directory that holds validated files must be durable before a
+        # view can name this object. A scan could silently omit an unreadable child.
+        directories = {parent for name in files for parent in Path(name).parents}
+        for path in sorted(directories, key=lambda path: (-len(path.parts), path)):
+            with directory(root / path) as fd:
                 os.fchmod(fd, 0o500)
                 os.fsync(fd)
         os.fsync(self.fd)
@@ -412,13 +445,14 @@ class Install:
                 raise ValueError("The old desktop launcher has changed. Choose new install roots.")
             return self.seal(old, receipt["version"], receipt["archive_sha256"], arch, None, legacy=True)
 
-    def journal(self, target, *, base, bootstrap=None, old=None):
+    def journal(self, target, *, base, bootstrap=None, old=None, exclusive=False):
         # The plan records which public names may still be regular files. Each
         # conversion is its own atomic rename and both forms select the same bytes.
         value = {"target": target, "base": base, "bootstrap": bootstrap, "old": old, "install": self.marker}
         name = "plan-" + identifier()
         write_state(self.fd, name, value)
-        os.replace(name, PLAN, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        rename = rename_noreplace if exclusive else os.replace
+        rename(name, PLAN, src_dir_fd=self.fd, dst_dir_fd=self.fd)
         os.fsync(self.fd)
 
     def keep_cancelled_floor(self, target):
@@ -468,7 +502,7 @@ class Install:
             ownership.validate_identity("tarball", old["version"], old["archive_sha256"])
         return value
 
-    def convert(self, old, object_key):
+    def convert(self, old, object_key, *, exclusive=False):
         # Validate all remaining names before touching any. A stopped conversion
         # can have a mixture of regular files and links, never a mixture of builds.
         with ExitStack() as stack:
@@ -517,9 +551,10 @@ class Install:
             for fd, name, existing in receipts:
                 if not same_record(existing, self.marker):
                     temporary = ".rex-ox-link-" + identifier()
+                    write_state(fd, temporary, self.marker, 0o600)
                     try:
-                        write_state(fd, temporary, self.marker, 0o600)
-                        os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+                        rename = rename_noreplace if exclusive else os.replace
+                        rename(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
                     finally:
                         unlink_if_present(fd, temporary)
                 os.fsync(fd)
@@ -537,7 +572,7 @@ class Install:
                             unlink_if_present(fd, temporary)
                 os.fsync(fd)
 
-    def recover(self, *, cancel=False, for_rollback=False):
+    def recover(self, *, cancel=False, for_rollback=False, exclusive=False):
         plan = self.plan()
         if plan is None:
             return False
@@ -570,11 +605,11 @@ class Install:
             if current is None:
                 initial = bootstrap or target
                 self.selected(self.view(initial))
-                self.switch(initial)
+                self.switch(initial, exclusive=exclusive)
                 current = initial
             if current != target and current != bootstrap:
                 raise ValueError(BLOCKED)
-            self.convert(old, self.view(current)["object"])
+            self.convert(old, self.view(current)["object"], exclusive=exclusive)
         self.verify_links()
         if current != target:
             self.switch(target)
@@ -650,6 +685,8 @@ def unlink_if_present(fd, name):
 def inspect(bin_dir, data_dir):
     install = Install(bin_dir, data_dir)
     with install.open(lock=False):
+        if install.enrollment_reserved():
+            return "release store", "Use the original trusted enrollment installer to inspect this release store."
         if install.plan() is not None:
             return "managed user tarball", f"An update was interrupted. {RECOVER}"
         key = install.current()

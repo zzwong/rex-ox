@@ -91,9 +91,10 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
         policy.write_bytes(canonical(dict(PROFILE, trusted_root_sha256=sha256(root.read_bytes()).hexdigest(), **changes)))
         return policy, root
 
-    def render(self, policy, root, name="sigstore.sh"):
+    def render(self, policy, root, name="sigstore.sh", *, enroll=False):
         output = self.f.root / name
-        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py",
+        flags = ["--enroll-test-tarball"] if enroll else []
+        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", *flags,
                                  "--sigstore-policy", policy, "--trusted-root", root, output],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -156,6 +157,31 @@ class ReleaseProofTests(DiscoveryCases, unittest.TestCase):
         self.assertTrue(self.stage.exists())
         self.assertFalse(self.version_probe.exists())
         self.assertEqual((self.f.bin / "rex-tui").read_bytes(), self.clients[TAG])
+
+    def test_enroll_exact_tag_then_use_rescue_without_trust_inputs(self):
+        policy, root = self.policy()
+        installer = self.render(policy, root, enroll=True)
+        manifest, bundle, archive = self.release(issuer="https://issuer.example.invalid")
+        result = self.run_install(installer, TAG)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("proof could not be verified", result.stderr)
+        store = self.f.bin / generations["STORE"]
+        self.assertFalse(store.exists())
+        self.release()
+        result = self.run_install(installer, TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.stage.exists() and self.version_probe.exists())
+        self.f.assert_requests(manifest.name, bundle.name, archive.name)
+        record = json.loads((store / "enrollment-v1.json").read_bytes())
+        self.assertEqual(record["initial"]["manifest_sha256"], sha256(manifest.read_bytes()).hexdigest())
+        self.assertEqual(record["initial"]["tarball_sha256"], sha256(archive.read_bytes()).hexdigest())
+        self.assertEqual(record["initial"]["commit"], COMMIT)
+        for path in (policy, root, installer, manifest, bundle, archive, self.f.tools / "cosign", self.f.tools / "curl"):
+            path.unlink()
+        result = subprocess.run([store / "recovery-v1.sh", "--status"], cwd=self.f.root, capture_output=True,
+                                text=True, env={"HOME": str(self.f.home), "TMPDIR": "/dev/null", "PATH": str(self.f.tools)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Fixture enrollment: {TAG}", result.stdout)
 
     def test_install_uses_checked_cosign_after_path_replacement(self):
         installer = self.render(*self.policy())

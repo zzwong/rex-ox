@@ -390,10 +390,13 @@ helper does not detect a source rebuild that holds only the HOME lock.
 An interrupted migration can report `pending: interrupted` before the
 installer has replaced the old entrypoints.
 
-The report's `identity` describes the files the helper checked. It does not
-prove signing or authorize a change. Both `capabilities` values are false:
-this command does not download, update, or recover an install. An intact
+The report's `identity` describes the files the helper checked. An intact
 v1 tarball receipt cannot tell you whether the original bytes were signed.
+For a completed [enrollment fixture](releasing.md#rehearse-fresh-tarball-enrollment),
+`identity.enrollment` shows its recorded origin. `capabilities.recover` is
+true only after the helper checks both roots, the selected files, and the
+pinned recovery script. The helper does not run recovery. Update capability
+stays false for every install.
 
 ### Rehearse a signed tarball update
 

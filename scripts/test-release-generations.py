@@ -98,7 +98,10 @@ def wrap(op, name_of):
 wrap('replace', lambda src, dst: dst)
 wrap('symlink', lambda target, dst: dst)
 wrap('stat', lambda path, *args: str(path))
-wrap('fsync', lambda fd: os.path.basename(os.readlink(f'/proc/self/fd/{fd}')))
+def fsync_name(fd):
+    return os.path.basename(os.readlink(f'/proc/self/fd/{fd}'))
+
+wrap('fsync', lambda fd: fsync_name(fd))
 wrap('write', lambda fd, data: os.path.basename(os.readlink(f'/proc/self/fd/{fd}')))
 original_write = generations.write_state
 

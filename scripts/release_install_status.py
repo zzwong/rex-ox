@@ -17,9 +17,11 @@ import sys
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_enrollment as enrollment
 import release_generations as generations
 import release_ownership as ownership
 import release_payload as payload
+from recovery_release import recovery_bytes
 
 
 FLATPAK_INFO = Path("/.flatpak-info")
@@ -36,6 +38,7 @@ DATABASE_FILES = {"dpkg": ("status",), "rpm": tuple(RPM_DATABASE_FILES.values())
                   "pacman": ("local/ALPM_DB_VERSION",)}
 GUIDANCE = {
     "architecture_mismatch": "Use an installation built for this machine's architecture.",
+    "fixture_enrollment": "Use recovery-v1.sh in the release store, or the original trusted installer. Updates are not enabled.",
     "install_busy": "Wait for the installer to finish, then check again.",
     "interrupted_install": "Use the original trusted installer to check or recover this installation offline.",
     "mixed_ownership": "Check which package owns these files. Do not install over them.",
@@ -323,12 +326,13 @@ def selector_identity(install):
 def inspect_generation(status, path, info, install, key, queries, arch):
     ownership.require_destinations("tarball", install.bin, install.data)
     with install.open(lock=False):
-        plan = install.plan()
-        if plan is not None:
+        interrupted = (install.plan() is not None
+                       or enrollment.read_optional(install, enrollment.PREPARATION) is not None)
+        if interrupted:
             status["pending"] = "interrupted"
         selector = selector_identity(install)
         view = install.view(selector["view"])
-        pending = "interrupted" if plan else "unconfirmed" if view["confirm"] else "none"
+        pending = "interrupted" if interrupted else "unconfirmed" if view["confirm"] else "none"
         if pending != "none":
             status["pending"] = pending
         selected = install.selected(view)
@@ -350,11 +354,18 @@ def inspect_generation(status, path, info, install, key, queries, arch):
             raise Refusal("running_image_unavailable")
         if selector_identity(install) != selector:
             raise Refusal("selector_changed")
-        reason = ("interrupted_install" if plan else "stale_running_generation" if view["object"] != key else
+        identity = {"object": key, "selector": selector}
+        reason = ("interrupted_install" if interrupted else "stale_running_generation" if view["object"] != key else
                   "unconfirmed_generation" if view["confirm"] else "unenrolled_generation")
+        if reason == "unenrolled_generation" and install.enrollment_reserved():
+            digest = hashlib.sha256(recovery_bytes()).hexdigest()
+            identity["enrollment"] = enrollment.validate_complete(install, digest)
+            status["recovery"] = "verified"
+            status["capabilities"]["recover"] = True
+            reason = "fixture_enrollment"
         status.update(kind="generation", reason=reason, running_version=running["version"],
                       selected_version=selected["version"], pending=pending)
-        return {"object": key, "selector": selector}
+        return identity
 
 
 def path_shadowed(bin_dir):
@@ -396,7 +407,18 @@ def inspect(fd, *, arch=None):
         try:
             marker = marker_hint(bin_dir)
         except FileNotFoundError:
-            if not key and not os.path.lexists(bin_dir / ownership.RELEASE_STORE):
+            if key:
+                with generations.directory(bin_dir / ownership.RELEASE_STORE) as store:
+                    store_info = os.fstat(store)
+                    if store_info.st_uid == os.getuid() and stat.S_IMODE(store_info.st_mode) == 0o700:
+                        try:
+                            generations.read_state(store, enrollment.PREPARATION)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            status.update(pending="interrupted", reason="interrupted_install",
+                                          guidance=GUIDANCE["interrupted_install"])
+            elif not os.path.lexists(bin_dir / ownership.RELEASE_STORE):
                 status.update(kind="unmanaged", reason="missing_receipt", pending="none", recovery="not_applicable")
             return status
         data_dir = data_hint(marker, bin_dir)

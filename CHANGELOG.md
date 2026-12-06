@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Rehearse offline recovery of a fresh, exact-tag Linux tarball install with test-only Sigstore enrollment.
 - Rehearse offline verification of signed Linux release manifests before the installer unpacks or runs either client. Production signing is not enabled.
 - Rehearse checking a newer signed Linux release without downloading its package or changing the install. Production update checks remain disabled.
 - Check how a running `rex-gui` was installed with `scripts/release_install_status.py`, without relying on `PATH` or changing any install files.

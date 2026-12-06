@@ -27,6 +27,7 @@ exit 0
 # REX_OX_INSTALL_CODE
 from contextlib import contextmanager
 import errno
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -39,11 +40,13 @@ from types import ModuleType
 
 scratch = Path(sys.argv[1]).resolve() if sys.argv[1] else None
 # @EMBED_TRUSTED_FILES@
-for name in ("release_manifest", "release_payload", "release_ownership", "release_verify", "release_generations"):
+for name in ("release_manifest", "release_payload", "release_ownership", "release_verify", "release_generations",
+             "release_enrollment"):
     module = ModuleType(name)
     module.__file__ = f"<embedded {name}>"
     sys.modules[name] = module
     exec(compile(trusted_files[f"{name}.py"], module.__file__, "exec"), module.__dict__)
+import release_enrollment as enrollment
 import release_generations as generations
 import release_manifest as manifest
 import release_ownership as ownership
@@ -54,6 +57,7 @@ import release_verify as verify
 RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
 SIGSTORE_POLICY = trusted_files.get("sigstore-policy-v1.json")
+RESCUE = trusted_files.get("recovery-v1.sh")
 if trusted_files.get("sigstore-profile") == b"test":
     RELEASES = "https://release.example.invalid/download"
 
@@ -142,8 +146,13 @@ def signed_release(args, arch):
         with verify.pinned_cosign() as cosign:
             metadata = download(tag, name, manifest.MAX_BYTES, "manifest")
             bundle = download(tag, name + ".sigstore.json", verify.MAX_BUNDLE_BYTES, "proof")
+            # Downloads live in installer-private scratch. Retain the digest of the verified bytes.
+            signed_bytes = metadata.read_bytes() if RESCUE is not None else None
             signed = verify.verify_sigstore_manifest(metadata, bundle, policy, root, cosign, version=tag[1:], arch=arch)
-        return tag, signed, verify.asset_record(signed, "tar")
+            if signed_bytes is not None and metadata.read_bytes() != signed_bytes:
+                raise ValueError("The release manifest changed during verification.")
+        digest = sha256(signed_bytes).hexdigest() if signed_bytes is not None else None
+        return tag, signed, verify.asset_record(signed, "tar"), digest
 
     tag = args[0] if args else latest_tag()
     if not isinstance(tag, str) or not re.fullmatch(rf"v{manifest.VERSION}", tag):
@@ -156,7 +165,7 @@ def signed_release(args, arch):
     signers = scratch / "allowed-signers-v1"
     signers.write_bytes(trusted_files["allowed-signers-v1"])
     signed = verify.verify_manifest(metadata, signature, signers, version=version, arch=arch)
-    return tag, signed, verify.asset_record(signed, "tar")
+    return tag, signed, verify.asset_record(signed, "tar"), None
 
 
 @contextmanager
@@ -175,7 +184,7 @@ def verified_archive(tag, record):
 
 def download_and_install(args, managed, *, already):
     arch = host_arch()
-    tag, signed, record = signed_release(args, arch)
+    tag, signed, record, _ = signed_release(args, arch)
     with verified_archive(tag, record) as stream:
         staging = scratch / "staging"
         staging.mkdir(mode=0o700)
@@ -225,7 +234,7 @@ def update_generation(managed, args, *, is_open, already=()):
         {"version": old["version"], "digest": old["archive_sha256"]} if old else None)
     if is_open:
         floor = managed.replay_floor(floor, arch)
-    tag, signed, record = signed_release(args, arch)
+    tag, signed, record, _ = signed_release(args, arch)
     if not generations.accept_release(floor, signed["version"], record["sha256"]):
         print(f"Rex Ox {signed['version']} was already verified. Nothing changed.")
         return
@@ -245,8 +254,57 @@ def update_generation(managed, args, *, is_open, already=()):
                 install_generation(managed, stream, (signed, record), state, old)
 
 
+def authorize_fixture(admitted):
+    # Compare the independently rendered exact-tag map without checking current certificate or policy time.
+    if (admitted["policy_sha256"] != sha256(SIGSTORE_POLICY).hexdigest()
+            or json.loads(SIGSTORE_POLICY)["tags"].get(admitted["tag"]) != admitted["commit"]):
+        raise ValueError(enrollment.BLOCKED)
+
+
+def enroll_fixture(args, roots):
+    action = args[0] if args else None
+    managed = generations.Install(*roots)
+    if action == "--status" and len(args) == 1 and not managed.present():
+        ownership.print_status(*roots)
+        return
+    if action == "--update":
+        raise ValueError("This installer only enrolls a fresh fixture. Choose empty bin and data roots.")
+    if len(args) != 1:
+        raise ValueError("Choose an exact approved release tag, or run --status or --recover.")
+    with ownership.install_lock():
+        ownership.require_roots("tarball", *roots)
+        if action in enrollment.ACTIONS:
+            if not managed.present():
+                raise ValueError(enrollment.MISSING)
+            with managed.open():
+                enrollment.offline(managed, action, sha256(RESCUE).hexdigest(),
+                                   rescue=RESCUE, authorize=authorize_fixture)
+            return
+        with managed.lock_roots(skip_missing=True) as locked:
+            ownership.require_install("tarball", *roots)
+            if managed.present():
+                raise ValueError(enrollment.MISSING)
+            tag, signed, record, manifest_digest = signed_release(args, host_arch())
+            origin = enrollment.Origin(tag, signed["arch"], signed["commit"], manifest_digest, record["sha256"])
+            with verified_archive(tag, record) as stream, managed.open(create=True, already=locked, exclusive=True):
+                if (ownership.occupied_path(*roots) is not None
+                        or any(os.path.lexists(path) for path in ownership.receipt_paths(*roots))):
+                    raise ValueError(enrollment.BLOCKED)
+                with managed.staging() as staging:
+                    staged = payload.stage_payload(stream, staging, version=signed["version"], arch=origin.arch)
+                    key = managed.seal(staged, signed["version"], origin.tarball_sha256, origin.arch, origin.commit,
+                                       exclusive=True)
+                enrollment.prepare(managed, key, origin, sha256(SIGSTORE_POLICY).hexdigest(), RESCUE)
+                enrollment.offline(managed, "--recover", sha256(RESCUE).hexdigest(),
+                                   rescue=RESCUE, authorize=authorize_fixture)
+            ownership.warn_shadowing(managed.bin)
+
+
 def main(args):
     roots = ownership.install_roots("tarball")
+    if RESCUE is not None:
+        enroll_fixture(args, roots)
+        return
     if args == ["--status"]:
         ownership.print_status(*roots)
         return
@@ -258,6 +316,8 @@ def main(args):
             managed = generations.Install(*roots)
             if managed.present():
                 with managed.open():
+                    if managed.enrollment_reserved():
+                        raise ValueError("Use the original trusted enrollment installer or offline recovery script.")
                     if action == "--update":
                         update_generation(managed, args[1:], is_open=True)
                     elif action == "--previous-bin":

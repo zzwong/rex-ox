@@ -47,7 +47,10 @@ run_step() {
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof) python3 -I -B scripts/test-release-proof.py ;;
-        release-generations) python3 -I -B scripts/test-release-generations.py ;;
+        release-generations)
+            python3 -I -B scripts/test-release-generations.py
+            python3 -I -B scripts/test-release-enrollment.py
+            ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;
         atlas) cargo test "${test_args[@]}" -p rex-gui --features terminal-bench-atlas --test atlas_stats ;;

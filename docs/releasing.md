@@ -455,6 +455,52 @@ and retire the old binding. If signing trust is compromised, stop signing
 and checking for updates. Rebootstrap through the independent channel with
 replacement trust. Do not accept a replacement policy from the feed.
 
+### Rehearse fresh tarball enrollment
+
+Render an exact-tag test installer with `--enroll-test-tarball`, an
+independently reviewed test Sigstore policy, and its trusted root. Use
+private bin and data roots with no existing Rex Ox files or release store.
+Running the installer with the approved tag stages both clients, checks
+their version and build, and installs a generation with an offline recovery
+script. The OpenSSH, checksum, and ordinary Sigstore rehearsals do not
+create enrollment records. This mode cannot migrate or update an install.
+
+The enrollment ties the exact tag, full signed commit, manifest and archive
+hashes to the first installed generation. It records the SHA-256 of the
+exact policy bytes embedded in the installer. Its discovery field is `null`.
+This grants no discovery authority and matches no discovery policy. To
+turn on discovery for these roots, use an independently authorized new
+enrollment or an explicit trust-binding migration. The receipt, admission,
+and floor records do not supply verifier keys or commands.
+
+Check `--status` with the original installer or `recovery-v1.sh` under the
+bin root's `.rex-ox-releases-v1` directory. If the first install stops, use
+`--recover` with the same script. The original installer can publish a
+missing recovery script only if a valid preparation exists and neither a
+transaction journal nor a selector exists. Run it with `--recover` and
+the original `REX_OX_BIN` and `XDG_DATA_HOME`. Neither recovery path
+requires a download.
+
+If the recovery script is damaged, or it is missing after the installer
+writes a journal or selects the release, the original installer reports a
+mismatch. It does not replace conflicting evidence. Leave the files in
+place and restore a matching backup of both roots, or choose empty roots.
+If the stop predates a durable preparation, choose empty roots. The
+installer refuses to adopt the files. There is no previous release on a
+first install.
+
+Back up the whole `.rex-ox-releases-v1` directory, both root markers, and
+the public symlinks together. Keep the original trusted installer as a
+second recovery route. A moved or independently restored root pair needs
+revalidation. The local evidence cannot detect a restored older snapshot
+or protect against another process with your permissions.
+
+Use `scripts/check.sh release-proof` for the offline Sigstore test with
+pinned Cosign. `scripts/check.sh release-generations` also tests interrupted
+fixture enrollment with local test signatures. The recovery script comes
+from `scripts/recovery_release.py`, which renders the same reviewed inputs
+for the installer and the install status helper.
+
 ### Rehearse signed release verification
 
 `sh scripts/test-signed-install.sh` renders and exercises a standalone
