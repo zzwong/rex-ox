@@ -163,6 +163,10 @@ fn spawn_helper(
     check: Option<CheckFds>,
     cancelled: Option<&AtomicBool>,
 ) -> io::Result<Child> {
+    #[cfg(test)]
+    let fixture = super::test_feed::FIXTURE.with(|slot| slot.borrow().as_ref().map(|f| f.program.clone()));
+    #[cfg(test)]
+    let program = fixture.as_deref().unwrap_or(program);
     let code = sealed_file("rex-install-status", program)?;
     let fd = image.as_raw_fd().to_string();
     let mut command = Command::new(python);

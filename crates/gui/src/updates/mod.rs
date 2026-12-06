@@ -3,6 +3,8 @@
 mod check;
 mod guard;
 mod install;
+#[cfg(test)]
+pub(crate) mod test_feed;
 
 pub(crate) use check::{Cancellation, Outcome, check};
 pub(crate) use install::{Status, inspect};

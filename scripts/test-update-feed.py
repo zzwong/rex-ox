@@ -2,6 +2,7 @@
 """Exercise the manual update check without contacting the public feed."""
 
 import ast
+from copy import deepcopy
 from dataclasses import replace
 import fcntl
 from hashlib import sha256
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import shutil
 import socket
 import subprocess
@@ -24,7 +26,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
 import release_update_feed as feed
 from release_discovery_trust import DiscoveredRelease, PolicyIdentity, require_discovery_prerequisites
-from release_install_status import compare_discovered
+from release_install_status import GUIDANCE, compare_discovered
 from release_manifest import manifest_name
 from release_status_bundle import status_program
 from update_feed_fixture import Response, embed_package_evidence, listing, recorder
@@ -48,12 +50,12 @@ def routes(server, tag=B, data=b"signed metadata", bundle=b"proof", arch=ARCH):
     return keys
 
 
-def helper_call(program, image, expected=None, search_path=None, before_ack=None):
+def helper_call(program, image, expected=..., search_path=None, before_ack=None):
     temp = os.environ.get("TMPDIR", "/var/tmp")
     with tempfile.TemporaryFile(dir=temp) as arg, tempfile.TemporaryFile(dir=temp) as code:
         args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(image.fileno())]
         fds = [image.fileno()]
-        if expected is not None:
+        if expected is not ...:
             arg.write(json.dumps(expected).encode())
             arg.seek(0)
             args.extend(["--check-fd", str(arg.fileno())])
@@ -61,7 +63,7 @@ def helper_call(program, image, expected=None, search_path=None, before_ack=None
         env = {"HOME": "/", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
         if search_path is not None:
             env["REX_OX_STATUS_LAUNCH_PATH"] = search_path
-        if expected is None:
+        if expected is ...:
             result = subprocess.run(args, input=program, capture_output=True, pass_fds=fds, timeout=65, env=env)
             if result.returncode:
                 raise AssertionError(result.stderr.decode())
@@ -125,8 +127,11 @@ class FeedTests(unittest.TestCase):
 
     def test_exact_anonymous_requests(self):
         self.assertEqual(self.get(), (B, b"signed metadata", b"proof"))
-        self.assertEqual([record[:2] for record in self.server.requests], [LATEST, *self.keys])
-        for host, _, headers in self.server.requests:
+        self.assertEqual(
+            [(method, host, path) for host, path, _, method in self.server.requests],
+            [("GET", *target) for target in (LATEST, *self.keys)],
+        )
+        for host, _, headers, _ in self.server.requests:
             self.assertEqual(headers, {
                 "Host": host, "Accept-Encoding": "identity", "User-Agent": "rex-ox-update-check", "Connection": "close",
                 "Accept": "application/vnd.github+json" if host == LATEST[0] else "application/octet-stream",
@@ -252,21 +257,135 @@ class FeedTests(unittest.TestCase):
 
 
 class LocalGateTests(unittest.TestCase):
-    def test_changed_or_ineligible_local_state_never_starts_the_feed(self):
-        expected = {"selector": {"inode": 4}, "enrollment_sha256": "a" * 64, "effective_floor": {"version": "1.0.0"}}
-        states = [(False, None)] * 2 + [(False, expected)] * 2 + [
-            (True, expected | {"selector": {"inode": 5}}),
-            (True, expected | {"enrollment_sha256": "b" * 64}),
-            (True, expected | {"effective_floor": {"version": "1.0.1"}}),
-        ]
-        reasons = ("install_busy", "invalid_enrollment", "interrupted_install", "stale_running_generation",
-                   "fixture_discovery_ready", "fixture_discovery_ready", "fixture_discovery_ready")
-        with patch.object(feed, "_connect", side_effect=AssertionError("release request")):
-            for reason, (eligible, identity) in zip(reasons, states, strict=True):
-                with self.subTest(reason=reason, identity=identity), patch.object(feed, "inspect", return_value={
-                    "capabilities": {"update": eligible}, "reason": reason, "identity": identity,
-                }):
-                    self.assertEqual(feed.check(3, expected)["result"]["kind"], "changed" if eligible else "ineligible")
+    def setUp(self):
+        self.server = self.enterContext(recorder())
+        self.enterContext(patch.object(feed, "_connect", self.server.connector()))
+        self.keys = routes(self.server)
+        self.expected = {
+            "running": {"device": 1, "inode": 2}, "object": "a" * 32, "selected_object": "a" * 32,
+            "selector": {"device": 1, "inode": 4, "view": "b" * 32},
+            "enrollment_sha256": "a" * 64, "selected_admission_sha256": "b" * 64,
+            "effective_floor": {"version": "1.0.0", "arch": ARCH, "commit": A_COMMIT,
+                                "archive_sha256": "c" * 64, "manifest_sha256": "d" * 64},
+            "enrollment": {"discovery": {"policy_sha256": "e" * 64}},
+        }
+
+    def check_state(self, eligible, reason, identity):
+        # With matching identity, removing the eligibility gate reaches the
+        # recorder. A missing identity still hits the independent changed gate.
+        self.server.requests.clear()
+        with patch.object(feed, "inspect", return_value={
+            "capabilities": {"update": eligible}, "reason": reason, "identity": identity,
+        }), patch.object(feed, "verify_discovered_release", side_effect=ValueError("fixture proof")):
+            return feed.check(3, self.expected, discovery_trust=None)
+
+    def test_ineligible_gate_refuses_each_reason_with_or_without_identity(self):
+        reasons = (set(GUIDANCE) - {"fixture_discovery_ready"}) | {
+            "invalid_install", "discovery_unavailable", "package_manager", "sandbox_identity_unknown",
+        }
+        for reason in sorted(reasons):
+            # Some refusals retain useful local identity; others cannot read it.
+            for identity in (None, self.expected):
+                with self.subTest(reason=reason, identity_present=identity is not None):
+                    reply = self.check_state(False, reason, identity)
+                    self.assertEqual(self.server.requests, [])
+                    self.assertEqual(reply["result"]["kind"], "ineligible")
+
+    def test_eligible_unchanged_identity_reaches_the_recorded_metadata_only(self):
+        reply = self.check_state(True, "fixture_discovery_ready", self.expected)
+        self.assertEqual([request[:2] for request in self.server.requests], [LATEST, *self.keys])
+        self.assertEqual(reply["result"]["kind"], "verification_failed")
+
+
+running = runpy.run_path(str(SCRIPTS / "test-release-ownership.py"))
+
+
+class RunningInstallFeedTests(unittest.TestCase):
+    def setUp(self):
+        self.f = running["RunningInstallTests"]()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.server = self.enterContext(recorder())
+        routes(self.server)
+        self.f.stub("dpkg", self.f.root / "unowned")
+
+    def program(self):
+        program = self.server.embed_transport(status_program({}))
+        before, marker, after = program.partition(b'sys.modules["release_install_status"].embedded_main')
+        self.assertTrue(marker)
+        # Only the rendered test helper sees these synthetic namespace constants.
+        evidence = f'''
+_status = sys.modules["release_install_status"]
+_status.PACKAGE_TOOL_PATH = {str(self.f.tools)!r}
+_status.NIX_TOOL_PATH = {str(self.f.tools)!r}
+_status.PACKAGE_DATABASES = {{name: tuple(map(_status.Path, paths)) for name, paths in
+                            {repr({name: tuple(map(str, paths)) for name, paths in self.f.databases.items()})}.items()}}
+_status.FLATPAK_INFO = _status.Path({str(self.f.root / '.flatpak-info')!r})
+_status.ownership.NIX_STORE = _status.Path({str(self.f.root / 'nix store')!r})
+'''
+        return before + evidence.encode() + marker + after
+
+    def assert_ineligible(self, kind, reason, path=None):
+        program = self.program()
+        with (path or self.f.exe).open("rb") as image:
+            snapshot = self.f.snapshot()
+            self.server.requests.clear()
+            status = helper_call(program, image)
+            self.assertEqual(self.server.requests, [], status)
+            self.assertEqual((status["kind"], status["reason"]), (kind, reason), status)
+            self.assertFalse(status["capabilities"]["update"], status)
+            reply = helper_call(program, image, status["identity"])
+        self.assertEqual(self.server.requests, [], reply)
+        self.assertEqual(reply["status"], status)
+        self.assertEqual(reply["result"]["kind"], "ineligible", reply)
+        self.assertIsNone(reply["publish_by_ns"], reply)
+        self.assertEqual(self.f.snapshot(), snapshot)
+        return status
+
+    def test_packaged_installs_never_request_release_data(self):
+        self.f.write(self.f.exe, b"synthetic packaged image", 0o755)
+        for manager, _ in running["ownership"].PACKAGE_QUERIES:
+            with self.subTest(manager=manager):
+                stub = self.f.stub(manager, self.f.exe)
+                try:
+                    self.assert_ineligible(manager, "package_manager")
+                finally:
+                    stub.unlink()
+                    self.f.database(manager).unlink()
+
+    def test_nix_installs_never_request_release_data(self):
+        output = self.f.root / "nix store" / ("a" * 32 + "-rex-ox-1.2.3")
+        executable = output / "bin" / ".rex-gui-wrapped"
+        self.f.compile_client(executable)
+        command = shlex.quote(f"--store daemon --check-validity -- {output}")
+        self.f.write(self.f.tools / "nix-store", f'#!/bin/sh\n[ "$*" = {command} ]\n'.encode(), 0o755)
+        with self.f.running(executable) as fd:
+            self.assert_ineligible("nix", "package_manager", path=Path(f"/proc/self/fd/{fd}"))
+
+    def test_sandboxed_installs_never_request_release_data(self):
+        self.f.write(self.f.exe, b"synthetic sandbox image", 0o755)
+        for name, kind, reason in (("io.github.zzwong.RexOx", "flatpak", "package_manager"),
+                                   ("example.invalid.Other", "unknown", "sandbox_identity_unknown")):
+            with self.subTest(app=name):
+                self.f.write(self.f.root / ".flatpak-info", f"[Application]\nname={name}\n".encode())
+                self.assert_ineligible(kind, reason)
+
+    def test_source_installs_never_request_release_data(self):
+        self.f.populate("source")
+        self.f.receipt("source")
+        self.assert_ineligible("source", "source_rebuild")
+
+    def test_unmanaged_and_legacy_copies_never_request_release_data(self):
+        self.f.write(self.f.exe, b"synthetic direct build", 0o755)
+        self.assert_ineligible("unmanaged", "missing_receipt")
+        self.f.populate("tarball")
+        self.assert_ineligible("unmanaged", "missing_receipt")
+        self.f.receipt("tarball")
+        self.assert_ineligible("tarball_v1", "unverified_provenance")
+
+    def test_unenrolled_generations_never_request_release_data(self):
+        self.f.generation()
+        self.assert_ineligible("generation", "unenrolled_generation")
 
 
 class LocalComparisonTests(unittest.TestCase):
@@ -348,7 +467,8 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         return manifest.read_bytes(), bundle.read_bytes()
 
     def call(self, identity=None, program=None, search_path=None, before_ack=None):
-        return helper_call(self.program if program is None else program, self.image, identity,
+        return helper_call(self.program if program is None else program, self.image,
+                           ... if identity is None else identity,
                            str(self.f.tools) if search_path is None else search_path, before_ack)
 
     def outcome(self, kind, *, identity=None, program=None, search_path=None):
@@ -371,6 +491,152 @@ class EnrolledFeedTests(proof["ReleaseProofFixture"], unittest.TestCase):
         self.assertEqual(reply["result"]["kind"], kind, reply)
         self.assertEqual(self.f.tree(), before)
         return reply
+
+    def assert_no_release_requests(self, reason, **kwargs):
+        self.server.requests.clear()
+        before = self.f.tree()
+        reply = self.call(self.before, **kwargs)
+        self.assertEqual(self.server.requests, [], reply)
+        self.assertEqual(reply["status"]["reason"], reason, reply)
+        self.assertFalse(reply["status"]["capabilities"]["update"], reply)
+        self.assertEqual(reply["result"]["kind"], "ineligible", reply)
+        self.assertIsNone(reply["publish_by_ns"], reply)
+        self.assertEqual(self.f.tree(), before)
+        return reply
+
+    def test_every_changed_identity_component_makes_no_release_requests(self):
+        keys = routes(self.server, B, *self.signed(B))
+
+        def leaves(record, path=()):
+            for key, value in record.items():
+                if isinstance(value, dict):
+                    yield from leaves(value, (*path, key))
+                else:
+                    yield (*path, key), value
+
+        # Start with the helper's complete eligible identity, including both
+        # root bindings and the full enrollment, rather than a partial mock.
+        paths = dict(leaves(self.before))
+        for root in ("bin", "data"):
+            for component in ("device", "inode"):
+                self.assertIn(("roots", root, component), paths)
+        for path, value in paths.items():
+            with self.subTest(path=path):
+                identity = deepcopy(self.before)
+                parent = identity
+                for part in path[:-1]:
+                    parent = parent[part]
+                self.assertIsInstance(value, (str, int))
+                parent[path[-1]] = value + 1 if isinstance(value, int) else value + "-changed"
+                self.server.requests.clear()
+                reply = self.outcome("changed", identity=identity)
+                self.assertEqual(self.server.requests, [], reply)
+                self.assertEqual(reply["status"]["identity"], self.before)
+
+        self.server.requests.clear()
+        self.outcome("available")
+        self.assertEqual([request[:2] for request in self.server.requests], [LATEST, *keys])
+
+    def test_enrollment_without_discovery_never_requests_release_data(self):
+        self.f.bin = self.f.root / "without-discovery" / "bin"
+        self.f.data = self.f.root / "without-discovery" / "data"
+        self.env.update(REX_OX_BIN=str(self.f.bin), XDG_DATA_HOME=str(self.f.data))
+        installer = self.render(*self.policy(tags={A: A_COMMIT}), name="without-discovery.sh", enroll=True)
+        result = self.run_install(installer, A)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.image = self.enterContext((self.f.bin / "rex-gui").open("rb"))
+        status = self.call()
+        self.assertEqual(status["kind"], "generation", status)
+        self.assertEqual(status["reason"], "fixture_enrollment", status)
+        self.assertIsNone(status["identity"]["enrollment"]["discovery"])
+        self.before = status["identity"]
+        routes(self.server, B, *self.signed(B))
+        self.assert_no_release_requests("fixture_enrollment")
+
+    def test_installer_busy_in_either_root_never_requests_release_data(self):
+        routes(self.server, B, *self.signed(B))
+        for path in (self.f.bin, self.f.data):
+            with self.subTest(root=path.name):
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    reply = self.assert_no_release_requests("install_busy")
+                    self.assertEqual(reply["status"]["pending"], "busy")
+                finally:
+                    os.close(fd)
+
+    def test_real_ineligible_install_evidence_never_requests_release_data(self):
+        routes(self.server, B, *self.signed(B))
+        self.assert_no_release_requests("discovery_unavailable", search_path="/does-not-exist")
+        unapproved = self.server.embed_transport(embed_package_evidence(status_program({}), self.f.root))
+        self.assert_no_release_requests("discovery_not_approved", program=unapproved)
+        store = self.f.bin / ".rex-ox-releases-v1"
+        for name in ("enrollment-v1.json", f"admitted-{self.before['object']}.json"):
+            with self.subTest(evidence=name):
+                path = store / name
+                original, mode = path.read_bytes(), path.stat().st_mode & 0o777
+                try:
+                    path.chmod(0o600)
+                    path.write_bytes(b"{}\n")
+                    path.chmod(mode)
+                    self.assert_no_release_requests("invalid_enrollment")
+                finally:
+                    path.chmod(0o600)
+                    path.write_bytes(original)
+                    path.chmod(mode)
+        rescue = store / "recovery-v1.sh"
+        original, mode = rescue.read_bytes(), rescue.stat().st_mode & 0o777
+        try:
+            rescue.chmod(0o700)
+            rescue.write_bytes(original + b"\n# fixture corruption\n")
+            rescue.chmod(mode)
+            self.assert_no_release_requests("rescue_unverified")
+        finally:
+            rescue.chmod(0o700)
+            rescue.write_bytes(original)
+            rescue.chmod(mode)
+
+    def test_interrupted_unconfirmed_and_stale_generations_never_request_release_data(self):
+        import release_enrollment as enrollment
+        import release_generations as generations
+        import release_payload as payload
+
+        manifest, bundle, archive = self.release(tag=B, fulcio_claims=modern_claims())
+        routes(self.server, B, manifest.read_bytes(), bundle.read_bytes())
+        origin = enrollment.Origin(B, ARCH, B_COMMIT, sha256(manifest.read_bytes()).hexdigest(),
+                                   sha256(archive.read_bytes()).hexdigest())
+        managed = generations.Install(self.f.bin, self.f.data)
+        # Build the same durable states as the recovery fixtures. The public
+        # fixture installer intentionally only enrolls fresh roots.
+        with managed.open():
+            with archive.open("rb") as stream, managed.staging() as staging:
+                staged = payload.stage_payload(stream, staging, version=B[1:], arch=ARCH)
+                key = managed.seal(staged, B[1:], origin.tarball_sha256, ARCH, B_COMMIT)
+            admitted = enrollment.admission(managed, key, origin, self.trust.approved_policy_sha256)
+            enrollment.publish_record(managed, enrollment.admission_name(key), admitted)
+            enrollment.publish_record(managed, *enrollment.floor_binding(admitted))
+            base = managed.current()
+            target = managed.reserve_update(key, {"version": B[1:], "digest": origin.tarball_sha256},
+                                            ARCH, managed.view(base)["object"])
+            managed.journal(target, base=base)
+        reply = self.assert_no_release_requests("interrupted_install")
+        self.assertEqual(reply["status"]["pending"], "interrupted")
+
+        rescue = self.f.bin / ".rex-ox-releases-v1" / "recovery-v1.sh"
+        result = subprocess.run([rescue, "--recover"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reply = self.assert_no_release_requests("stale_running_generation")
+        self.assertEqual(reply["status"]["pending"], "unconfirmed")
+        old_image = self.image
+        self.image = self.enterContext((self.f.bin / "rex-gui").open("rb"))
+        reply = self.assert_no_release_requests("unconfirmed_generation")
+        self.assertEqual(reply["status"]["pending"], "unconfirmed")
+
+        result = subprocess.run([rescue, "--confirm"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.image = old_image
+        reply = self.assert_no_release_requests("stale_running_generation")
+        self.assertEqual(reply["status"]["pending"], "none")
 
     def test_unlisted_signed_release_complete_offer_and_authenticated_current(self):
         data, bundle = self.signed(B)

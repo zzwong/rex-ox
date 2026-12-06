@@ -470,6 +470,11 @@ impl SettingsWindow {
         self.landing.handles.borrow_mut().entry(id.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn rendered_control_focus(&self, id: &'static str) -> Option<FocusHandle> {
+        self.landing.handles.borrow().get(&id.into()).cloned()
+    }
+
     pub(super) fn primary_focus(&self, mark: &str, id: impl Into<ElementId>, cx: &App) -> DetailFocus {
         // A button can move here from a secondary slot where it was disabled.
         let handle = self.control_focus(id, cx).tab_stop(true);

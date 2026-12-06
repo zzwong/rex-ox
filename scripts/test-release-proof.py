@@ -221,6 +221,71 @@ class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
         self.assertEqual(self.f.requests(), requests)
         self.assertEqual(self.f.tree(), before)
 
+    def test_selector_change_during_offline_verification_discards_current_and_available(self):
+        import release_discovery_trust as discovery
+        import release_install_status as status
+        import release_update_feed as feed
+        from release_discovery_proof_tests import modern_claims
+
+        policy, root = self.policy(tags={TAG: COMMIT})
+        trust = self.discovery_trust()
+        installer = self.render(policy, root, enroll=True, discovery=trust)
+        claims = modern_claims() | {13: "ASN1:UTF8String:" + COMMIT,
+                                   14: f"ASN1:UTF8String:refs/tags/{TAG}"}
+        manifest, proof, archive = self.release(fulcio_claims=claims)
+        installed = self.run_install(installer, TAG)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        inputs = {"bootstrap_policy_sha256": sha256(policy.read_bytes()).hexdigest(), "discovery_trust": trust}
+        selector = self.f.bin / generations["STORE"] / "current"
+        verify_signature = discovery._verify_blob_signature
+        cases = [("current", (TAG, manifest.read_bytes(), proof.read_bytes()))]
+        archive.unlink()
+        manifest, proof, archive = self.release(tag=NEXT_TAG, fulcio_claims=modern_claims())
+        archive.unlink()
+        cases.append(("available", (NEXT_TAG, manifest.read_bytes(), proof.read_bytes())))
+
+        with patch.dict(os.environ, self.env, clear=True), patch.object(status, "PACKAGE_DATABASES", {}), \
+                patch.object(status, "PACKAGE_TOOL_PATH", str(self.f.tools)), \
+                (self.f.bin / "rex-gui").open("rb") as image:
+            for kind, metadata in cases:
+                with self.subTest(result=kind):
+                    prior = status.inspect(image.fileno(), **inputs)
+                    self.assertTrue(prior["capabilities"]["update"], prior)
+                    before = self.f.tree()
+                    with patch.object(feed.Feed, "metadata", return_value=metadata):
+                        control = feed.check(image.fileno(), prior["identity"], **inputs)
+                        self.assertEqual(control["result"]["kind"], kind, control)
+
+                        def switch_during_signature_verification(*args, **kwargs):
+                            # Keep the selected payload eligible so only the final
+                            # identity guard can discard this verified result.
+                            replacement = selector.with_name("next-selector")
+                            replacement.symlink_to(selector.readlink())
+                            replacement.replace(selector)
+                            return verify_signature(*args, **kwargs)
+
+                        with patch.object(discovery, "_verify_blob_signature",
+                                          side_effect=switch_during_signature_verification) as verify, \
+                                patch.object(feed, "_glibc_compatible", wraps=feed._glibc_compatible) as compatible:
+                            retained = []
+                            reply = feed.check(image.fileno(), prior["identity"],
+                                               retain_for_publication=retained.append, **inputs)
+                            verify.assert_called_once()
+                            # Reaching compatibility proves real offline verification succeeded.
+                            compatible.assert_called_once_with("2.17")
+
+                    self.assertEqual(reply["result"], {"kind": "changed"}, reply)
+                    self.assertEqual(retained, [])
+                    latest = reply["status"]
+                    self.assertTrue(latest["capabilities"]["update"], latest)
+                    old_selector = prior["identity"]["selector"]
+                    new_selector = latest["identity"]["selector"]
+                    self.assertNotEqual(new_selector["inode"], old_selector["inode"])
+                    self.assertEqual(new_selector["inode"], selector.lstat().st_ino)
+                    self.assertEqual(new_selector["view"], old_selector["view"])
+                    self.assertEqual(latest["identity"], prior["identity"] | {"selector": new_selector})
+                    self.assertEqual(self.f.tree(), before)
+
     def test_rendered_status_builds_do_not_take_authority_from_the_launch_environment(self):
         policy, root = self.policy(tags={TAG: COMMIT})
         helper = self.f.root / "fixture-status.py"

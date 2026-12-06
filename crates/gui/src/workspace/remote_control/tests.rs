@@ -266,6 +266,93 @@ fn with_remote_workspace_at(
 }
 
 #[::core::prelude::v1::test]
+fn remote_control_and_palette_cannot_request_release_metadata() {
+    with_remote_workspace_at("remote_control_and_palette_cannot_request_release_metadata", LOCAL, |owner, app| {
+        let mut feed = crate::updates::test_feed::Recorder::start();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (ctl, mut events, mut peer) = rt.block_on(test_control_peer());
+        let (_, settings, _) = grant_fixture();
+        app.update(|cx| owner.update(cx, |ws, _, _| attach(ws, rt.handle(), ctl, &settings, LOCAL)).unwrap());
+
+        for (seq, (action, supported)) in [
+            ("client.about", true),
+            ("client.palette.toggle", true),
+            ("client.update.check", false),
+            ("Check for updates", false),
+            ("Check for Updates…", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let payload = json!({"call_id":action, "action":action, "requester":{"info":{"kind":"cli"}}});
+            let event = rt.block_on(send_call_event(
+                &mut peer,
+                &mut events,
+                seq as u64 + 1,
+                "client_perform_requested",
+                &payload,
+            ));
+            app.update(|cx| owner.update(cx, |ws, window, cx| ws.on_event(event, window, cx)).unwrap());
+            feed.assert_idle(action);
+            let reply = loop {
+                let request = receive(&rt, &mut peer);
+                // A palette refresh still uses Rex control, separate from the release feed.
+                let payload = match request["method"].as_str() {
+                    Some("session.list") => json!([{"id":"s1", "label":"Lab Alpha"}]),
+                    Some("session.view") => two_panes(),
+                    Some("block_creator.list") => json!({"creators":[]}),
+                    Some("client.reply") => break request,
+                    _ => panic!("unexpected control request: {request}"),
+                };
+                let response = json!({"type":"response", "id":request["id"], "seq":0, "payload":payload});
+                rt.block_on(peer.send(Message::text(response.to_string()))).unwrap();
+            };
+            assert_eq!(reply["payload"]["call_id"], action);
+            if supported {
+                assert_eq!(reply["payload"], json!({"call_id":action, "result":null}));
+            } else {
+                assert_eq!(reply["payload"]["error"]["code"], "not_supported");
+            }
+        }
+        assert!(app.windows().iter().any(|window| window.downcast::<crate::about::AboutWindow>().is_some()));
+        app.update(|cx| owner.update(cx, |_, window, _| window.activate_window()).unwrap());
+        app.update(|cx| {
+            gpui_kit::AppContext::update_window(cx, owner.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                for key in ["u", "p", "d", "a", "t", "e"] {
+                    window.dispatch_keystroke(gpui_kit::Keystroke::parse(key).unwrap(), cx);
+                }
+            })
+            .unwrap();
+        });
+        let candidate = app.update(|cx| {
+            owner
+                .update(cx, |ws, _, cx| {
+                    let palette = ws.palette.as_mut().unwrap();
+                    assert_eq!(palette.mode, crate::palette::Mode::Commands);
+                    assert_eq!(palette.query(cx), "update");
+                    // Inspect the first filtered row even if selection was cleared.
+                    palette.selected = 0;
+                    palette.chosen()
+                })
+                .unwrap()
+        });
+        feed.assert_idle("typing in the remotely opened Command Palette");
+        app.update(|cx| {
+            gpui_kit::AppContext::update_window(cx, owner.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(gpui_kit::Keystroke::parse("enter").unwrap(), cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        });
+        app.run_until_parked();
+        feed.assert_idle("activating the update query in the remotely opened Command Palette");
+        assert_eq!(candidate, None, "the update query must not offer a palette command");
+    });
+}
+
+#[::core::prelude::v1::test]
 fn show_pane_window_is_session_scoped_and_checks_the_final_target() {
     use gpui_kit::{Bounds, point, px, size};
     with_remote_workspace_at("show_pane_window_is_session_scoped_and_checks_the_final_target", LOCAL, |owner, app| {

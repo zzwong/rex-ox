@@ -9,6 +9,12 @@ use rustix::{
 };
 
 pub(super) fn acquire(install_key: &str) -> io::Result<File> {
+    #[cfg(test)]
+    if let Some(lock) = super::test_feed::FIXTURE.with(|slot| {
+        slot.borrow().as_ref().map(|fixture| acquire_in(install_key, &fixture.lock_root, getuid().as_raw()))
+    }) {
+        return lock;
+    }
     // Logins can create or remove the runtime directory during a check.
     acquire_in(install_key, Path::new("/var/tmp"), getuid().as_raw())
 }

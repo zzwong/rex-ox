@@ -488,8 +488,259 @@ fn open_window(report: Report, theme: Theme, cx: &mut App) -> anyhow::Result<Win
 
 #[cfg(test)]
 mod tests {
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio::{net::TcpListener, runtime::Runtime, sync::mpsc};
+    use tokio_tungstenite::tungstenite::Message;
+
     use super::*;
-    use crate::workspace::{Command, with_pending_clipboard_read};
+    use crate::workspace::{Command, Link, tests as peer_fixture, with_pending_clipboard_read};
+
+    async fn serve_workspace(listener: TcpListener, input: mpsc::UnboundedSender<String>) {
+        let mut peer = peer_fixture::accept_test_peer(&listener, false).await;
+        while let Some(Ok(frame)) = peer.next().await {
+            let Message::Text(text) = frame else { continue };
+            let rpc: Value = serde_json::from_str(&text).unwrap();
+            let payload = match rpc["method"].as_str().unwrap() {
+                "session.bootstrap" => {
+                    json!({"attach_all":{"sessions":[{"session_id":"fixture","label":"Lab Alpha"}]}})
+                }
+                "session.attach" => {
+                    assert_eq!(rpc["payload"]["session_id"], "fixture");
+                    let view = peer_fixture::focused_pane_view("com.superlogical.terminal.shell");
+                    json!({"view":view})
+                }
+                "client.key" => {
+                    let payload = &rpc["payload"];
+                    assert_eq!(payload["session_id"], "fixture");
+                    assert!(payload.get("block_id").is_none(), "typing follows the peer's focused terminal");
+                    if payload["key"]["action"] == "press" {
+                        input.send(payload["key"]["text"].as_str().unwrap().into()).unwrap();
+                    }
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            let reply = json!({"type":"response", "id":rpc["id"], "seq":2, "payload":payload});
+            peer.send(Message::text(reply.to_string())).await.unwrap();
+        }
+    }
+
+    fn drive(app: &mut TestApp, rt: &Runtime) {
+        // Control replies reach Tokio first. The workspace applies them on GPUI.
+        rt.block_on(async { tokio::time::sleep(Duration::from_millis(2)).await });
+        app.run_until_parked();
+    }
+
+    fn drive_until(app: &mut TestApp, rt: &Runtime, mut reached: impl FnMut(&mut TestApp) -> bool, step: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            drive(app, rt);
+            if reached(app) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "workspace did not finish {step}");
+        }
+    }
+
+    fn press(window: &mut Window, cx: &mut App, key: &'static str) {
+        window.draw(cx).clear(cx);
+        let keystroke = Keystroke::parse(key).unwrap();
+        window.dispatch_keystroke(keystroke.clone(), cx);
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_the_explicit_about_action_requests_release_metadata() {
+        use crate::{activation::Publication, settings_window::SettingsWindow, workspace};
+
+        if !workspace::tests::test_workspace_child(
+            module_path!(),
+            "only_the_explicit_about_action_requests_release_metadata",
+            |_, _| {},
+        ) {
+            return;
+        }
+        let mut feed = updates::test_feed::Recorder::start();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let (input, mut received) = mpsc::unbounded_channel();
+        let peer = rt.spawn(serve_workspace(listener, input));
+        let platform = gpui_linux::linux_platform(WindowingModes::HEADLESS);
+        let mut app = TestApp::with_text_system_and_assets(platform.text_system(), Arc::new(crate::icons::AppIcons));
+        let owner = app.update(|cx| {
+            gpui_kit::init(cx);
+            workspace::bind_keys(cx);
+            workspace::open_workspace(
+                rt.handle().clone(),
+                server.clone(),
+                server,
+                workspace::Opening::Pick(None),
+                false,
+                Publication::BestEffort,
+                cx,
+            )
+            .unwrap();
+            workspace::workspace_windows(cx)[0]
+        });
+        assert_eq!(app.windows().len(), 1);
+        feed.assert_idle("opening the workspace before attachment");
+        drive_until(
+            &mut app,
+            &rt,
+            |app| app.update(|cx| matches!(owner.read(cx).unwrap().status(), Link::Up)),
+            "startup attachment",
+        );
+        feed.assert_idle("connected startup");
+        let day = Duration::from_secs(24 * 60 * 60);
+        app.advance_clock(day);
+        drive(&mut app, &rt);
+        feed.assert_idle("startup and periodic timers");
+
+        app.update(|cx| {
+            owner
+                .update(cx, |ws, window, _| {
+                    window.activate_window();
+                    assert_eq!(ws.focused_block().as_deref(), Some("b1"));
+                })
+                .unwrap();
+        });
+        for letter in ["r", "e", "x"] {
+            app.update(|cx| cx.update_window(owner.into(), |_, window, cx| press(window, cx, letter)).unwrap());
+        }
+        let mut typed = Vec::new();
+        drive_until(
+            &mut app,
+            &rt,
+            |_| {
+                assert!(!peer.is_finished(), "the fake peer stopped");
+                while let Ok(text) = received.try_recv() {
+                    typed.push(text);
+                }
+                typed.len() >= 3
+            },
+            "sending terminal input",
+        );
+        assert_eq!(typed, ["r", "e", "x"]);
+        feed.assert_idle("typing into the connected workspace terminal");
+
+        let command = |app: &mut TestApp, command| {
+            app.update(|cx| owner.update(cx, |ws, window, cx| ws.command_in(command, window, cx)).unwrap());
+        };
+        command(&mut app, Command::OpenSettings);
+        drive(&mut app, &rt);
+        let settings = app.windows().into_iter().find_map(|window| window.downcast::<SettingsWindow>()).unwrap();
+        feed.assert_idle("opening Settings");
+        assert!(!app.windows().iter().any(|window| window.downcast::<AboutWindow>().is_some()));
+        app.update(|cx| {
+            cx.update_window(settings.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            settings
+                .update(cx, |view, window, cx| {
+                    let button = view.rendered_control_focus("general-updates").expect("Updates in General");
+                    button.focus(window, cx);
+                })
+                .unwrap();
+            cx.update_window(settings.into(), |_, window, cx| press(window, cx, "enter")).unwrap();
+        });
+        drive(&mut app, &rt);
+        let about = app.windows().into_iter().find_map(|window| window.downcast::<AboutWindow>()).unwrap();
+        assert!(app.update(|cx| about.is_active(cx).unwrap()));
+        app.update(|cx| {
+            about
+                .update(cx, |view, _, _| {
+                    assert!(matches!(&view.install, InstallGuidance::Ready(status) if status.can_check()));
+                })
+                .unwrap()
+        });
+        feed.assert_idle("activating the About Rex button in Settings");
+
+        app.update(|cx| owner.update(cx, |_, window, _| window.activate_window()).unwrap());
+        assert!(app.update(|cx| owner.is_active(cx).unwrap()));
+        assert!(!app.update(|cx| about.is_active(cx).unwrap()));
+        command(&mut app, Command::About);
+        assert!(app.update(|cx| about.is_active(cx).unwrap()));
+        assert_eq!(app.windows().iter().filter(|w| w.downcast::<AboutWindow>().is_some()).count(), 1);
+        feed.assert_idle("deactivating and raising About Rex");
+
+        let key = |app: &mut TestApp, key| {
+            app.update(|cx| cx.update_window(about.into(), |_, window, cx| press(window, cx, key)).unwrap());
+        };
+        key(&mut app, "tab");
+        app.update(|cx| about.update(cx, |view, window, _| assert!(view.update_focus.is_focused(window))).unwrap());
+        for letter in ["r", "e", "x"] {
+            key(&mut app, letter);
+        }
+        feed.assert_idle("typing with Check for updates focused");
+        app.advance_clock(day);
+        drive(&mut app, &rt);
+        feed.assert_idle("idle eligible About Rex timers");
+
+        let cancel = app.update(|cx| {
+            about
+                .update(cx, |view, window, cx| {
+                    // Model a check still awaiting its reply without adding a feed request.
+                    let cancel = updates::Cancellation::default();
+                    let flag = cancel.flag();
+                    view.check = Some(CheckTask { cancel, _task: Task::ready(()) });
+                    view.check_updates(window, cx);
+                    flag
+                })
+                .unwrap()
+        });
+        feed.assert_idle("dispatch during an in-flight check");
+        assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
+        app.update(|cx| {
+            about
+                .update(cx, |view, _, cx| {
+                    view.check = None;
+                    cx.notify();
+                })
+                .unwrap()
+        });
+
+        key(&mut app, "enter");
+        assert_eq!(
+            feed.requests(),
+            [
+                ["GET", "api.github.com", "/repos/zzwong/rex-ox/releases/latest"],
+                [
+                    "GET",
+                    "github.com",
+                    "/zzwong/rex-ox/releases/download/v1.2.5/rex-ox-1.2.5-linux-x86_64.manifest-v1.json"
+                ],
+                [
+                    "GET",
+                    "github.com",
+                    "/zzwong/rex-ox/releases/download/v1.2.5/rex-ox-1.2.5-linux-x86_64.manifest-v1.json.sigstore.json"
+                ],
+            ]
+        );
+        app.update(|cx| {
+            about
+                .update(cx, |view, _, cx| {
+                    let InstallGuidance::Ready(status) = &view.install else { panic!("missing eligible install") };
+                    assert_eq!(
+                        view.outcome.as_ref().unwrap().message(status),
+                        "Couldn't verify this release. Nothing was installed."
+                    );
+                    view.set_outcome(updates::fixture_offer(status.clone(), Duration::from_secs(2)), cx);
+                })
+                .unwrap()
+        });
+        app.advance_clock(Duration::from_secs(2));
+        app.run_until_parked();
+        feed.assert_idle("expiring an offer");
+        app.update(|cx| {
+            about
+                .update(cx, |view, _, _| {
+                    assert!(
+                        matches!(&view.outcome, Some(updates::Outcome::Message(message)) if message.contains("expired"))
+                    );
+                })
+                .unwrap()
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn clipboard_about_version_info_wins_over_a_terminal_copy() {

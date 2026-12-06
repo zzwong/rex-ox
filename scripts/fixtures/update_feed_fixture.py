@@ -21,6 +21,21 @@ class Recorder(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.routes = {}
         self.requests = []
+        self.unexpected_methods = []
+        self.request_lock = threading.Lock()
+
+    def record_request(self, host, path, headers, method):
+        record = (host, path, headers, method)
+        with self.request_lock:
+            self.requests.append(record)
+            if method != "GET":
+                self.unexpected_methods.append(record)
+
+    def drain_requests(self):
+        with self.request_lock:
+            snapshot = self.requests[:]
+            self.requests.clear()
+            return snapshot
 
     def connector_source(self):
         # Keep the production host and request target for the HTTP decoder and
@@ -82,11 +97,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        self.server.record_request(self.headers.get("Host"), self.path, dict(self.headers), self.command)
+        return True
+
     def do_GET(self):
         self.close_connection = True
-        host = self.headers["Host"]
-        self.server.requests.append((host, self.path, dict(self.headers)))
-        spec = self.server.routes.get((host, self.path), Response(status=404))
+        spec = self.server.routes.get((self.headers.get("Host"), self.path), Response(status=404))
         if spec.gate is not None:
             spec.gate.wait(5)
         try:
@@ -111,6 +130,7 @@ def recorder():
         finally:
             server.shutdown()
             thread.join()
+    assert not server.unexpected_methods, f"Unexpected release request methods: {server.unexpected_methods!r}"
 
 
 def listing(tag, names, **changes):

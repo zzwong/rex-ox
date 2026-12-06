@@ -1481,7 +1481,7 @@ pub(crate) fn with_test_native_input_workspace(
     test(workspace, &mut window);
 }
 
-fn test_workspace_child(
+pub(crate) fn test_workspace_child(
     module: &str,
     name: &str,
     configure_child: impl FnOnce(&mut std::process::Command, &std::path::Path),
