@@ -147,6 +147,12 @@ def write_state(fd, name, value, mode=0o400):
         raise
 
 
+class PayloadChanged(ValueError):
+    def __init__(self, version):
+        self.version = version
+        super().__init__(f"Release v{version} is missing or changed.")
+
+
 def file_digest(fd, name, mode):
     with read_regular(fd, name, mode) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -338,11 +344,14 @@ class Install:
             raise ValueError(BLOCKED)
         ownership.validate_identity("tarball", value["version"], value["digest"])
         if verify:
-            for name, expected in value["files"].items():
-                path = root / name
-                with directory(path.parent) as fd:
-                    if file_digest(fd, path.name, object_mode(name)) != expected:
-                        raise ValueError(BLOCKED)
+            try:
+                for name, expected in value["files"].items():
+                    path = root / name
+                    with directory(path.parent) as fd:
+                        if file_digest(fd, path.name, object_mode(name)) != expected:
+                            raise ValueError(BLOCKED)
+            except (OSError, ValueError) as error:
+                raise PayloadChanged(value["version"]) from error
         return value
 
     def selected(self, state, *, verify=True):
@@ -572,7 +581,11 @@ class Install:
                             unlink_if_present(fd, temporary)
                 os.fsync(fd)
 
-    def recover(self, *, cancel=False, for_rollback=False, exclusive=False):
+    def clear_journal(self):
+        os.unlink(PLAN, dir_fd=self.fd)
+        os.fsync(self.fd)
+
+    def recover(self, *, cancel=False, exclusive=False):
         plan = self.plan()
         if plan is None:
             return False
@@ -588,19 +601,26 @@ class Install:
                 raise ValueError(BLOCKED)
             if base is None and bootstrap is None:
                 raise ValueError("This is a first install. Run --recover to finish it.")
-            if current == bootstrap and current is not None:
-                state = self.view(bootstrap)
+            if current is None:
+                # Until migration publishes a selector, the regular v1 files
+                # are still the selected release.
+                try:
+                    unchanged = same_record(ownership.read_receipt(self.bin, self.data), old)
+                except (OSError, ValueError) as error:
+                    raise PayloadChanged(old["version"]) from error
+                if not unchanged:
+                    raise ValueError(BLOCKED)
+            else:
+                state = self.view(current)
                 self.selected(state)
-                self.convert(old, state["object"])
-            if current is not None:
+                if current == bootstrap:
+                    self.convert(old, state["object"])
                 self.verify_links()
             self.keep_cancelled_floor(target)
-            os.unlink(PLAN, dir_fd=self.fd)
-            os.fsync(self.fd)
+            self.clear_journal()
             return True
-        self.selected(self.view(target), verify=not (for_rollback and current == target))
+        self.selected(self.view(target))
         # In a migration the links are already durable when the final switch occurs.
-        # Rollback must not depend on being able to follow them into a broken target.
         if base is None and not (bootstrap and current == target):
             if current is None:
                 initial = bootstrap or target
@@ -613,18 +633,56 @@ class Install:
         self.verify_links()
         if current != target:
             self.switch(target)
-        os.unlink(PLAN, dir_fd=self.fd)
-        os.fsync(self.fd)
+        self.clear_journal()
         return True
 
-    def offline(self, action):
-        key = self.current()
-        plan = self.plan()
-        if action == "--rollback" and plan and key != plan["target"]:
+    def undo_view(self, state):
+        if state["undo"] is None:
+            return None
+        saved = self.view(state["undo"])
+        if saved["floor"] != state["floor"] or saved["arch"] != state["arch"]:
+            raise ValueError(BLOCKED)
+        return saved
+
+    def rollback(self, key, plan):
+        if plan and key != plan["target"]:
             self.recover(cancel=True)
             print("Stopped the interrupted update. The earlier release is still installed.")
             return
-        recovered = self.recover(for_rollback=action == "--rollback")
+        if key is None:
+            raise ValueError("There is no earlier release to return to. Check --status.")
+        state = self.view(key)
+        saved = self.undo_view(state)
+        if saved is None:
+            if not self.recover():
+                self.verify_links()
+                self.selected(state)
+                # A prior attempt may have switched the pointer without flushing it.
+                os.fsync(self.fd)
+            print("There is no earlier release to return to.")
+            return
+        self.verify_links()
+        installed = self.selected(saved)
+        target = state["undo"]
+        if self.pointer(f"ready-{target}") != target:
+            raise ValueError(BLOCKED)
+        if plan:
+            # Complete the journal without requiring the payload we are leaving.
+            if self.pointer(CANCELLED) == key:
+                raise ValueError(BLOCKED)
+            self.selected(state, verify=False)
+            # Flush the interrupted switch before removing its recovery record.
+            os.fsync(self.fd)
+            self.clear_journal()
+        self.switch(target)
+        print(f"Switched back to Rex Ox {installed['version']}. Open Rex again when you're ready.")
+
+    def offline(self, action):
+        key = self.current()
+        if action == "--rollback":
+            self.rollback(key, self.plan())
+            return
+        recovered = self.recover()
         if action == "--confirm" and recovered and self.current() != key:
             print("Interrupted update finished. Open both clients before running --confirm again.")
             return
@@ -636,21 +694,9 @@ class Install:
             raise ValueError("There is no earlier release to return to. Check --status.")
         self.verify_links()
         state = self.view(key)
-        if action == "--rollback":
-            target = state["undo"]
-            if target is None:
-                # A prior attempt may have switched the pointer without flushing it.
-                os.fsync(self.fd)
-                print("There is no earlier release to return to.")
-                return
-            saved = self.view(target)
-            if saved["floor"] != state["floor"] or saved["arch"] != state["arch"]:
-                raise ValueError(BLOCKED)
-            installed = self.selected(saved)
-            self.switch(target)
-            print(f"Switched back to Rex Ox {installed['version']}. Open Rex again when you're ready.")
-        elif action == "--confirm":
-            installed = self.selected(state)
+        # A completed recovery already checked the payload left selected.
+        installed = self.selected(state, verify=not recovered)
+        if action == "--confirm":
             if state["confirm"]:
                 confirmed = self.view(state["confirm"])
                 if confirmed != {**state, "confirm": None}:
@@ -660,17 +706,14 @@ class Install:
                 os.fsync(self.fd)
             print(f"Confirmed Rex Ox {installed['version']}.")
         else:
-            installed = self.selected(state)
             print(f"Rex Ox {installed['version']} is ready." if recovered else "No interrupted update to finish.")
 
     def previous(self):
         # Read-only fallback for a filesystem that refuses even a reserved rename.
         state = self.view(self.current())
-        if not state["undo"]:
+        saved = self.undo_view(state)
+        if saved is None:
             raise ValueError("There is no earlier release to open.")
-        saved = self.view(state["undo"])
-        if saved["floor"] != state["floor"] or saved["arch"] != state["arch"]:
-            raise ValueError(BLOCKED)
         self.selected(saved)
         print(self.store / f"object-{saved['object']}" / "bin")
 

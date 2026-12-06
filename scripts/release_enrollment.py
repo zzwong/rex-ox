@@ -130,8 +130,8 @@ def validate_origin(install, admitted, *, verify=True):
         raise ValueError(BLOCKED)
 
 
-def validate_record(install, record, admitted, recovery_digest):
-    validate_origin(install, admitted)
+def validate_record(install, record, admitted, recovery_digest, *, verify_payload=True):
+    validate_origin(install, admitted, verify=verify_payload)
     discovery = record.get("discovery") if isinstance(record, dict) else None
     if discovery is not None and (not isinstance(discovery, dict)
             or discovery.keys() != {"policy_id", "profile", "policy_sha256"}
@@ -214,6 +214,7 @@ class ReferencedViews(NamedTuple):
     current: dict
     selected: dict
     effective_floor: dict
+    pending: dict | None
     evidence: set
 
 
@@ -288,6 +289,7 @@ def validate_referenced_views(install, record, current, plan):
         if cancelled_version > current_version:
             effective = saved_floor
 
+    pending = None
     if plan is not None:
         evidence.add(generations.PLAN)
         base, target = plan["base"], plan["target"]
@@ -295,7 +297,7 @@ def validate_referenced_views(install, record, current, plan):
             raise ValueError(BLOCKED)
         base_view, _, base_floor, _ = check(base, roles=settled)
         base_version = generations.version_key(base_view["floor"]["version"])
-        target_view, _, _, previous = check(target, ready=target not in (current, cancelled), roles=("activation",))
+        target_view, pending, _, previous = check(target, ready=target not in (current, cancelled), roles=("activation",))
         new = generations.version_key(target_view["floor"]["version"])
         if (previous != base_view["object"] or new <= base_version
                 or (cancelled_version is not None and target != cancelled and new <= cancelled_version)):
@@ -306,10 +308,10 @@ def validate_referenced_views(install, record, current, plan):
         # can select an older object after cancellation, while retaining its floor.
         if base_view["confirm"] is not None or saved_previous not in (base_view["object"], base_floor["object"]):
             raise ValueError(BLOCKED)
-    return ReferencedViews(view, selected, effective, evidence)
+    return ReferencedViews(view, selected, effective, pending, evidence)
 
 
-def validate_initial(install, digest, *, authorize=None):
+def validate_initial(install, digest, *, authorize=None, verify_payload=True):
     record = read_optional(install, ENROLLMENT)
     if record is None:
         raise ValueError(MISSING)
@@ -317,7 +319,7 @@ def validate_initial(install, digest, *, authorize=None):
     if not isinstance(initial, dict) or not generations.valid_id(initial.get("object")):
         raise ValueError(BLOCKED)
     admitted = read_optional(install, admission_name(initial["object"]))
-    validate_record(install, record, admitted, digest)
+    validate_record(install, record, admitted, digest, verify_payload=verify_payload)
     if authorize is not None:
         authorize(admitted, record)
     check_rescue(install, digest)
@@ -337,12 +339,22 @@ def prepare(install, key, origin, policy_digest, rescue, *, discovery):
                                                                   discovery)})
 
 
-def recover(install, prep, digest, *, rescue=None, authorize=None):
+class Preparation(NamedTuple):
+    target: str
+    admitted: dict
+    record: dict
+    current: str | None
+    published: bool
+    unjournaled: bool
+    absent: tuple[str, ...]
+
+
+def validate_preparation(install, prep, digest, *, authorize=None):
     if (prep.keys() != {"schema", "target", "admission", "enrollment"}
             or type(prep["schema"]) is not int or prep["schema"] != 1 or not generations.valid_id(prep["target"])):
         raise ValueError(BLOCKED)
     target, admitted, record = (prep[name] for name in ("target", "admission", "enrollment"))
-    validate_record(install, record, admitted, digest)
+    validate_record(install, record, admitted, digest, verify_payload=False)
     if authorize is not None:
         authorize(admitted, record)
     validate_prepared_view(install, target, admitted)
@@ -356,64 +368,132 @@ def recover(install, prep, digest, *, rescue=None, authorize=None):
     require_reservation(install, target, ready=current is None)
 
     # Once the journal or selector exists, absent evidence is damage, not unfinished preparation.
-    missing = current is None and plan is None
-    has_rescue = check_rescue(install, digest, missing=missing)
+    unjournaled = current is None and plan is None
+    has_rescue = check_rescue(install, digest, missing=unjournaled)
     name = admission_name(admitted["object"])
-    has_admission = check_record(install, name, admitted, missing=missing)
-    floor_name, floor = floor_binding(admitted)
-    has_floor = check_record(install, floor_name, floor, missing=missing)
-    if missing:
-        if (ownership.occupied_path(install.bin, install.data) is not None
-                or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
-            raise ValueError(BLOCKED)
-        if not has_rescue:
+    floor_file, floor = floor_binding(admitted)
+    has_admission = check_record(install, name, admitted, missing=unjournaled)
+    has_floor = check_record(install, floor_file, floor, missing=unjournaled)
+    if unjournaled and (ownership.occupied_path(install.bin, install.data) is not None
+                        or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
+        raise ValueError(BLOCKED)
+    if current is not None and plan is None:
+        install.verify_links()
+    absent = tuple(key for key, exists in ((RESCUE, has_rescue), (name, has_admission), (floor_file, has_floor))
+                   if not exists)
+    return Preparation(target, admitted, record, current, published, unjournaled, absent)
+
+
+def recover(install, prepared, digest, *, rescue=None):
+    target, admitted = prepared.target, prepared.admitted
+    install.selected(install.view(target))
+    if prepared.unjournaled:
+        if RESCUE in prepared.absent:
             if rescue is None or sha256(rescue).hexdigest() != digest:
                 raise ValueError(BLOCKED)
             publish(install, RESCUE, rescue, 0o500)
-        if not has_admission:
+        name = admission_name(admitted["object"])
+        if name in prepared.absent:
             publish_record(install, name, admitted)
-        if not has_floor:
-            publish_record(install, floor_name, floor)
+        name, floor = floor_binding(admitted)
+        if name in prepared.absent:
+            publish_record(install, name, floor)
         # An earlier attempt may have stopped just after a rename, before its fsync.
         os.fsync(install.fd)
         install.journal(target, base=None, exclusive=True)
     install.recover(exclusive=True)
     install.verify_links()
     os.fsync(install.fd)
-    if not published:
-        publish_record(install, ENROLLMENT, record)
+    if not prepared.published:
+        publish_record(install, ENROLLMENT, prepared.record)
     # Flush a preexisting final record before removing the ineligibility marker.
     os.fsync(install.fd)
     os.unlink(PREPARATION, dir_fd=install.fd)
     os.fsync(install.fd)
 
 
+def print_release(label, admitted):
+    print(f"{label} release: {admitted['tag']}")
+    print(f"{label} archive SHA-256: {admitted['tarball_sha256']}")
+
+
+def print_floor(floor):
+    print(f"Updates must be newer than: {floor['tag']}")
+    print(f"Archive SHA-256 at that limit: {floor['tarball_sha256']}")
+
+
+def intact_payload(install, state, label):
+    try:
+        install.selected(state)
+    except generations.PayloadChanged as error:
+        print(f"The {label} release (v{error.version}) is missing or changed.")
+        return False
+    return True
+
+
+def print_preparation_status(install, prepared):
+    print("Enrollment was interrupted.")
+    if prepared.current is None:
+        print("No release is selected.")
+        print_release("Prepared", prepared.admitted)
+    else:
+        print_release("Selected", prepared.admitted)
+        print_floor(prepared.admitted)
+    if intact_payload(install, install.view(prepared.target), "prepared" if prepared.current is None else "selected"):
+        print("Run --recover with the original trusted installer.")
+
+
+def print_recovery_advice(install, current, state, plan):
+    if plan is not None:
+        if install.pointer(generations.CANCELLED) == plan["target"]:
+            print("The update was cancelled.")
+            if intact_payload(install, state, "earlier"):
+                print("Run --recover to finish cancelling it.")
+            return
+        switched = current == plan["target"]
+        print("The new release is already selected." if switched else "An update was interrupted.")
+        incoming = state if switched else install.view(plan["target"])
+        earlier = install.undo_view(state) if switched else state
+        if intact_payload(install, incoming, "selected" if switched else "prepared"):
+            print("Run --recover to finish the update.")
+        if intact_payload(install, earlier, "earlier"):
+            print(f"Run --rollback to {'use' if switched else 'keep'} the earlier release.")
+    elif state["confirm"] is not None:
+        if intact_payload(install, state, "selected"):
+            print("Open both clients to try this release. Run --confirm to keep it.")
+        if intact_payload(install, install.undo_view(state), "earlier"):
+            print("Run --rollback to use the earlier release.")
+    else:
+        intact_payload(install, state, "selected")
+
+
 def offline(install, action, digest, *, rescue=None, authorize=None):
     prep = read_optional(install, PREPARATION)
     if prep is not None:
-        if action == "--status":
-            print("Enrollment was interrupted. Run --recover with the original trusted installer.")
-            return
         if action == "--rollback":
             raise ValueError("This is a first install. There is no earlier release. Run --recover to finish it.")
-        if action != "--recover":
+        if action not in ("--recover", "--status"):
             raise ValueError("Enrollment was interrupted. Run --recover before using this command.")
-        recover(install, prep, digest, rescue=rescue, authorize=authorize)
+        prepared = validate_preparation(install, prep, digest, authorize=authorize)
+        if action == "--status":
+            print_preparation_status(install, prepared)
+            return
+        recover(install, prepared, digest, rescue=rescue)
         print("Finished fixture enrollment offline. Check --status before opening the clients.")
         return
-    record, _ = validate_initial(install, digest, authorize=authorize)
+    # Check the bootstrap records and sealed index even if its files are no
+    # longer in use. Generation recovery checks the files it selects or returns.
+    record, _ = validate_initial(install, digest, authorize=authorize, verify_payload=False)
     plan, current = install.plan(), install.current()
-    # Generation recovery verifies the files it is about to select. Damaged
-    # incoming files must not prevent rollback.
-    view = validate_referenced_views(install, record, current, plan).current
+    views = validate_referenced_views(install, record, current, plan)
     if action == "--status":
-        print(f"Fixture enrollment: {record['initial']['tag']}.")
+        print_release("Selected", views.selected)
+        print_floor(views.effective_floor)
         if record["discovery"] is None:
             print("Update authorization is not enabled.")
         if plan is not None:
-            print("An update was interrupted. Run --recover to finish it or --rollback to keep the earlier release.")
-        elif view["confirm"] is not None:
-            print("Open both clients, then run --confirm or --rollback.")
+            print_release("Pending", views.pending)
+        print_recovery_advice(install, current, views.current, plan)
         print(f"Bin root: {install.bin}\nData root: {install.data}")
     elif action == "--previous-bin":
         install.previous()

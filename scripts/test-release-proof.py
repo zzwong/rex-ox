@@ -194,7 +194,9 @@ class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
         result = subprocess.run([store / "recovery-v1.sh", "--status"], cwd=self.f.root, capture_output=True,
                                 text=True, env={"HOME": str(self.f.home), "TMPDIR": "/dev/null", "PATH": str(self.f.tools)})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"Fixture enrollment: {TAG}", result.stdout)
+        self.assertIn(f"Selected release: {TAG}", result.stdout.splitlines())
+        self.assertIn(f"Selected archive SHA-256: {record['initial']['tarball_sha256']}", result.stdout.splitlines())
+        self.assertIn(f"Updates must be newer than: {TAG}", result.stdout.splitlines())
 
     def test_bound_install_checks_authentic_unlisted_release_without_archive(self):
         import release_install_status as status

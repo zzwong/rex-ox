@@ -667,6 +667,18 @@ exec {shutil.which('install')} "$@"
         self.assert_tree(files_a, generation=False)
         self.assertEqual(self.floor()["version"], A)
 
+    def test_rollback_refuses_damaged_v1_before_migration_selects_a_view(self):
+        journal = self.interrupt_v1_migration()
+        before = journal.stat().st_ino, journal.read_bytes()
+        client = self.f.bin / "rex-tui"
+        client.unlink()
+        result = self.run_cmd("--rollback", ok=False)
+        self.assertEqual((journal.stat().st_ino, journal.read_bytes()), before)
+        self.assertFalse((self.store / "cancelled").is_symlink())
+        self.assertFalse((self.store / "current").is_symlink())
+        self.assertIn(f"v{A}", result.stderr)
+        self.assertIn("missing or changed", result.stderr)
+
     def test_running_v1_status_after_migration_journal_is_published(self):
         _, _, files_a = self.release(A)
         self.release(B)

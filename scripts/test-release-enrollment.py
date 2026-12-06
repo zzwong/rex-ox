@@ -597,10 +597,239 @@ class EnrollmentTests(unittest.TestCase):
             result = self.offline(action)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def assert_offline_selection(self, selected, floor, pending=None, *, external=False):
+        before = self.referenced_state()
+        result = self.offline("--status", external=external)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.referenced_state(), before)
+        lines = result.stdout.splitlines()
+        self.assertIn(f"Selected release: {selected['tag']}", lines)
+        self.assertIn(f"Selected archive SHA-256: {selected['tarball_sha256']}", lines)
+        self.assertIn(f"Updates must be newer than: {floor['tag']}", lines)
+        self.assertIn(f"Archive SHA-256 at that limit: {floor['tarball_sha256']}", lines)
+        if pending is None:
+            self.assertFalse(any(line.startswith("Pending release:") for line in lines), lines)
+        else:
+            self.assertIn(f"Pending release: {pending['tag']}", lines)
+            self.assertIn(f"Pending archive SHA-256: {pending['tarball_sha256']}", lines)
+        return result.stdout
+
+    def test_offline_status_distinguishes_pending_confirmed_and_rolled_back_releases(self):
+        trust, managed = self.bound_install()
+        initial = json.loads(self.record.read_bytes())["initial"]
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        prepared = self.assert_offline_selection(initial, initial, b)
+        self.assertIn("Run --recover to finish", prepared)
+        self.run_offline("--recover")
+        unconfirmed = self.assert_offline_selection(b, b)
+        self.assertIn("Open both clients", unconfirmed)
+        self.run_offline("--confirm")
+        confirmed = self.assert_offline_selection(b, b, external=True)
+        self.assertNotIn("Open both clients", confirmed)
+        self.run_offline("--rollback")
+        self.assert_offline_selection(initial, b)
+
+    def test_offline_status_reports_switch_and_cancellation_with_a_remaining_journal(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                self.roots(f"pending-{cancelled}")
+                self.install()
+                initial = json.loads(self.record.read_bytes())["initial"]
+                managed = generations.Install(self.f.bin, self.f.data)
+                b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+                self.stop_update("cancelled" if cancelled else "switched")
+                status = self.assert_offline_selection(initial if cancelled else b, b, b)
+                self.assertIn("finish cancelling" if cancelled else "already selected", status)
+                self.run_offline("--recover")
+                self.assert_offline_selection(initial if cancelled else b, b)
+
+    def stop_update(self, phase):
+        pointer = "cancelled" if phase == "cancelled" else "current"
+        when = "before" if phase == "prepared" else "after"
+        self.env.update(REX_TEST_STEP=f"{when}:replace:{pointer}:1", REX_TEST_FAULT="kill")
+        try:
+            result = self.f.run_installer("--rollback" if phase == "cancelled" else "--recover",
+                                          installer=self.injected)
+        finally:
+            self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
+        self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+
+    def damage_client(self, admitted, *, missing):
+        path = self.store / f"object-{admitted['object']}" / "bin/rex-tui"
+        if missing:
+            path.parent.chmod(0o700)
+            path.unlink()
+            path.parent.chmod(0o500)
+        else:
+            path.chmod(0o700)
+            path.write_bytes(b"changed fixture client")
+            path.chmod(0o500)
+
+    def test_offline_refuses_to_cancel_or_rollback_to_damaged_release(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for phase in ("prepared", "switched", "cancelled"):
+            with self.subTest(phase=phase):
+                self.roots(phase)
+                self.install()
+                a = json.loads(self.record.read_bytes())["initial"]
+                managed = generations.Install(self.f.bin, self.f.data)
+                b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+                self.stop_update(phase)
+                self.damage_client(a, missing=phase != "cancelled")
+                before = self.referenced_state()
+                actions = ("--recover", "--confirm", "--rollback") if phase == "cancelled" else ("--rollback",)
+                for action in actions:
+                    with self.subTest(action=action):
+                        result = self.offline(action)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertEqual(self.referenced_state(), before, result.stderr)
+                        self.assertIn(TAG, result.stderr)
+                        self.assertIn("missing or changed", result.stderr)
+                if phase != "cancelled":
+                    self.run_offline("--recover")
+                    self.assert_offline_selection(b, b)
+
+    def test_offline_status_only_offers_actions_with_intact_destinations(self):
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        for phase, (actions, selected_is_b) in {
+                "prepared": (("--rollback", "--recover"), False),
+                "switched": (("--rollback", "--recover"), True),
+                "cancelled": (("--recover", "--recover"), False),
+                "unconfirmed": (("--rollback", "--confirm"), True),
+        }.items():
+            for damaged in ("A", "B", "both"):
+                with self.subTest(phase=phase, damaged=damaged):
+                    self.roots(f"{phase}-{damaged}")
+                    self.install()
+                    a = json.loads(self.record.read_bytes())["initial"]
+                    managed = generations.Install(self.f.bin, self.f.data)
+                    b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+                    if phase == "unconfirmed":
+                        self.run_offline("--recover")
+                    else:
+                        self.stop_update(phase)
+                    for label, admitted in (("A", a), ("B", b)):
+                        if damaged in (label, "both"):
+                            self.damage_client(admitted, missing=label == "A")
+                    floor = a if phase == "prepared" else b
+                    status = self.assert_offline_selection(b if selected_is_b else a, floor,
+                                                           None if phase == "unconfirmed" else b)
+                    if damaged in ("A", "both"):
+                        self.assertIn(f"The earlier release ({a['tag']}) is missing or changed", status)
+                    if damaged in ("B", "both") and phase != "cancelled":
+                        self.assertIn(f"release ({b['tag']}) is missing or changed", status)
+                    for action in ("--rollback", "--recover", "--confirm"):
+                        offered = ((action == actions[0] and damaged == "B")
+                                   or (phase != "cancelled" and action == actions[1] and damaged == "A"))
+                        self.assertEqual(action in status, offered, status)
+                    if phase in ("prepared", "switched") and damaged in ("B", "both"):
+                        before = self.referenced_state()
+                        for action in ("--recover", "--confirm"):
+                            result = self.offline(action)
+                            self.assertNotEqual(result.returncode, 0, result.stdout)
+                            self.assertIn(f"Release {b['tag']} is missing or changed", result.stderr)
+                            self.assertEqual(self.referenced_state(), before)
+
+    def test_offline_status_reports_first_enrollment_selection(self):
+        for stop, selected in (("before:rename_noreplace:current:1", False),
+                               ("after:unlink:transaction.json:1", True),
+                               ("after:rename_noreplace:enrollment-v1.json:1", True)):
+            self.roots(stop.replace(":", "-"))
+            self.install(stop, "kill")
+            prep = json.loads(self.prep.read_bytes())["admission"]
+            before = self.referenced_state()
+            for external in (False, True):
+                with self.subTest(stop=stop, external=external):
+                    if selected:
+                        output = self.assert_offline_selection(prep, prep, external=external)
+                    else:
+                        result = self.offline("--status", external=external)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        output = result.stdout
+                        self.assertIn("No release is selected.", output)
+                        self.assertIn(f"Prepared release: {TAG}", output)
+                        self.assertIn(f"Prepared archive SHA-256: {prep['tarball_sha256']}", output)
+                        self.assertNotIn("Selected release:", output)
+                    self.assertIn("Enrollment was interrupted", output)
+                    self.assertIn("--recover", output)
+                    self.assertEqual(self.referenced_state(), before)
+
+    def test_offline_first_enrollment_does_not_offer_recovery_of_damaged_payload(self):
+        self.install("before:rename_noreplace:current:1", "kill")
+        admitted = json.loads(self.prep.read_bytes())["admission"]
+        self.damage_client(admitted, missing=True)
+        before = self.referenced_state()
+        result = self.offline("--status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"The prepared release ({TAG}) is missing or changed", result.stdout)
+        self.assertNotIn("--recover", result.stdout)
+        result = self.offline("--recover")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"Release {TAG} is missing or changed", result.stderr)
+        self.assertEqual(self.referenced_state(), before)
+
+    def test_offline_rollback_and_previous_bin_ignore_damaged_historical_payload(self):
+        trust, managed = self.bound_install()
+        initial = json.loads(self.record.read_bytes())["initial"]
+        b, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        self.run_offline("--recover", "--confirm")
+        c, _ = self.journal_fixture_update(managed, GEN["C"], trust)
+        self.run_offline("--recover", "--confirm")
+        a_dir = self.store / f"object-{initial['object']}"
+        (a_dir / "bin").chmod(0o700)
+        (a_dir / "bin/rex-gui").unlink()
+
+        b_dir = self.store / f"object-{b['object']}" / "bin"
+        before = self.referenced_state()
+        previous = self.offline("--previous-bin")
+        self.assertEqual(previous.returncode, 0, previous.stderr)
+        self.assertEqual(previous.stdout.strip(), str(b_dir))
+        self.assertEqual(self.referenced_state(), before)
+        GEN["GenerationTests"].assert_clients(self, GEN["B"], b_dir)
+
+        def assert_recovery_refuses():
+            for action in ("--previous-bin", "--rollback"):
+                result = self.offline(action)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.referenced_state(), before)
+
+        # Ignoring historical payload damage must not weaken the bootstrap
+        # file index check or the payload check for the actual destination.
+        index = a_dir / ".files.json"
+        original = index.read_bytes()
+        changed = json.loads(original)
+        changed["files"]["bin/rex-gui"] = "a" * 64
+        index.chmod(0o600)
+        index.write_bytes(receipt_bytes(changed))
+        index.chmod(0o400)
+        assert_recovery_refuses()
+        index.chmod(0o600)
+        index.write_bytes(original)
+        index.chmod(0o400)
+
+        client = b_dir / "rex-tui"
+        original = client.read_bytes()
+        client.chmod(0o700)
+        client.write_bytes(b"damaged")
+        client.chmod(0o500)
+        assert_recovery_refuses()
+        client.chmod(0o700)
+        client.write_bytes(original)
+        client.chmod(0o500)
+        self.run_offline("--rollback")
+        GEN["GenerationTests"].assert_clients(self, GEN["B"])
+        self.assert_offline_selection(b, c)
+
     def referenced_state(self):
         state = []
-        for name in ("current", generations.PLAN, generations.CANCELLED):
-            path = self.store / name
+        paths = [self.store / name for name in ("current", generations.PLAN, generations.CANCELLED,
+                                                enrollment.PREPARATION, enrollment.ENROLLMENT)]
+        for path in [*paths, *sorted(self.store.glob("ready-*"))]:
             if not os.path.lexists(path):
                 state.append(None)
             else:
