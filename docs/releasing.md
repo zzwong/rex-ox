@@ -313,6 +313,98 @@ both installed clients on Xvfb and a PTY. Rerun the checks for each new
 package. This does not add a `.deb` to the release or change the release
 handoff.
 
+### Verify a Sigstore release offline
+
+The Sigstore installer candidate verifies who approved a Linux tarball
+before unpacking it or running either client. No production policy is
+approved. The source release and shipped checksum installer stay unchanged.
+The separate OpenSSH rehearsal does not provide a fallback for Sigstore.
+
+For each architecture, the signer signs the exact v1 manifest bytes and
+supplies `<manifest>.sigstore.json`. Keep the existing checksum files. Use a
+Sigstore v0.3 blob bundle with the signing certificate, a Rekor v1 signed
+entry timestamp, and an inclusion proof with its signed checkpoint. Cosign
+checks all three against the local trust file, including the certificate
+transparency log and the leaf certificate at the signed entry time. An
+expired leaf can still prove a release was signed while it was valid. The
+candidate does not support Rekor v2 bundles.
+
+The version 1 policy pins the GitHub Actions issuer and `zzwong/rex-ox`.
+It specifies the exact signing workflow path at the requested tag and checks
+the certificate's source repository, tag ref, and full source commit. The
+manifest must record the same commit. Its fields are `schema` (integer `1`),
+`profile` (`production`), `repository`, `workflows` (exact paths), `tags`
+(an exact tag to full commit mapping), `trusted_root_sha256`, and `expires`
+(the first invalid UTC date, `YYYY-MM-DD`). The trusted root pins the
+certificate authorities and both logs' public keys and identities. The
+policy must match a digest approved in the installer source. The test-only
+profile uses a synthetic repository and a download address reserved for
+examples. It cannot approve a production release.
+
+Obtain the first installer from the release authority through an independent
+trusted channel. Check its digest against the authority's record before
+running it. Confirm the embedded policy digest, first tag and full source
+commit through that same independent channel. Do not get this trust from
+the release assets. For offline verification, obtain the policy and trusted
+root through the trusted channel too. The installer never downloads trust
+files or a verifier. It requires an exact approved tag; it never asks for
+`latest`. Signatures cannot tell you whether a newer release exists.
+
+Install the pinned [Cosign v3.1.6](https://github.com/sigstore/cosign/releases/tag/v3.1.6)
+Linux binary on `PATH` separately. Use `cosign-linux-amd64` on x86-64 or
+`cosign-linux-arm64` on AArch64. Check the binary against the release's
+`cosign_checksums.txt` and the independently reviewed SHA-256 pin in
+`scripts/release_verify.py` before naming it `cosign`. The installer and
+verifier run a private copy only if its digest matches the pin. They remove
+it after verification. Use a `TMPDIR` (default `/var/tmp`) with enough space
+for the copy and permission to run executables. The clients do not need
+Cosign.
+
+To render a candidate from reviewed inputs, or check a local tarball without
+network access:
+
+```sh
+python3 -I -B scripts/make-release-installer.py --sigstore-policy POLICY \
+    --trusted-root TRUSTED_ROOT INSTALLER
+sh INSTALLER vX.Y.Z
+python3 -I -B scripts/release_verify.py X.Y.Z x86_64 tar MANIFEST BUNDLE ARCHIVE \
+    --sigstore-policy POLICY --trusted-root TRUSTED_ROOT
+```
+
+The installer checks the signed package name, digest and glibc floor before
+staging. It leaves the current install alone when verification fails. To
+finish an interrupted update, use `--recover` before starting a new one.
+Policy expiry blocks new installs and updates but does not change offline
+rollback of previously verified local bytes. Keep rehearsal installs in
+separate bin and data roots.
+
+Before approving the production policy, review a public-safe proof from the
+actual protected signing workflow. Check the source repository, exact
+workflow, tag and source commit claims against the release record. The
+maintainer must approve signing after checking the exact manifest bytes.
+Verify from a clean recipient with independently supplied trust and external
+networking disabled, using the pinned Cosign on each supported architecture.
+Keep the proof and results with the review; do not include OIDC tokens or
+private infrastructure. Do not enable the policy if any check fails. This
+keyless policy still depends on GitHub account and workflow protection,
+the certificate authority, and the transparency log.
+
+For a planned change, approve a new installer and policy with the old and
+new roots or exact workflows during a limited overlap. Verify each path,
+then ship a new reviewed policy without the retired trust and verify that it
+rejects the retired path. For a suspected compromise, stop signing and
+installing. Revoke access to the affected forge account or workflow, remove
+its trust without overlap, and publish replacement installer and policy
+pins through the independent channel. Tell recipients which releases to
+avoid. Do not use offline rollback to select known-compromised bytes.
+
+The Debian and Nix wrappers still require their separately trusted OpenSSH
+inputs. A Sigstore proof does not replace those inputs. A future packaging
+transition must authenticate the manifest and check the precise version,
+commit, architecture, archive name and digest before staging those same
+bytes in a private build directory. Qualify each wrapper again before
+switching its pins.
+
 ### Rehearse signed release verification
 
 `sh scripts/test-signed-install.sh` renders and exercises a standalone

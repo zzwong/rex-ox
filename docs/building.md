@@ -299,6 +299,21 @@ a check that the real build script refuses a tampered archive.
 This section covers install ownership receipts, backup rules, and local
 signed-update rehearsal used when developing and testing installers.
 
+### Rehearse Sigstore verification offline
+
+Run `scripts/check.sh release-proof` or
+`python3 -I -B scripts/test-release-proof.py` with Bubblewrap (`bwrap`),
+working user and network namespaces, and the pinned Cosign on `PATH`.
+If Cosign is absent, both commands print `SKIP` and exit successfully.
+The installer and offline verifier still reject releases without Cosign.
+The test creates disposable certificates and synthetic release bundles in
+scratch. Bubblewrap disables external networking and the test
+uses a clean home and a local substitute for downloads. No real signing
+keys, forge credentials, or Rex server are needed. This test is separate
+from the hosted checks and the OpenSSH rehearsal. It does not approve a
+production signer. See [Verify a Sigstore release offline](releasing.md#verify-a-sigstore-release-offline)
+for the recipient and maintainer steps.
+
 ### Check install ownership
 
 ```sh

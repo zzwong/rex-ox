@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- Rehearse offline verification of signed Linux release manifests before the installer unpacks or runs either client. Production signing is not enabled.
 - Drag a floating pane’s header outside the main window to show the pane in its own window without moving its card.
 - Drag a tab chip or sidebar row outside the window and release to show that tab in its own window without moving it to another session.
 - Open several floating cards in their own windows. Split cards can open from the menu, palette, or a header drag, and keep their pane controls. Resizing a divider in a dragged-out card resumes terminal sizing there.

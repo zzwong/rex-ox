@@ -36,6 +36,7 @@ run_step() {
         release-script-test)
             python3 -I -B scripts/test-package-cache.py
             python3 -I -B scripts/test-release-manifest.py
+            python3 -I -B scripts/test-release-proof-prereqs.py
             python3 -I -B scripts/test-release-ownership.py
             python3 -I -B scripts/test-release-payload.py
             python3 -I -B scripts/test-smoke-linux-pixels.py
@@ -45,6 +46,7 @@ run_step() {
             ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
+        release-proof) python3 -I -B scripts/test-release-proof.py ;;
         release-generations) python3 -I -B scripts/test-release-generations.py ;;
         linux-notices) python3 -I -B scripts/test-linux-notices.py ;;
         clippy) cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings ;;

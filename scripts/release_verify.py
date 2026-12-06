@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Authenticate a local release manifest and package with a trusted signer list."""
+"""Authenticate a local release manifest and package with independently trusted inputs."""
 
 import argparse
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
+import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -15,13 +20,27 @@ import tempfile
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from release_manifest import KINDS, MAX_BYTES, parse_manifest
+from release_manifest import COMMIT, KINDS, MAX_BYTES, SHA256, VERSION, parse_manifest
 from release_payload import CHUNK_BYTES, MAX_ARCHIVE_BYTES
 
 
 SIGNER = "rex-ox-release"
 NAMESPACE = "rex-ox-release-v1"
 MAX_SIGNATURE_BYTES = 4096
+MAX_BUNDLE_BYTES = 128 * 1024
+MAX_TRUSTED_ROOT_BYTES = 256 * 1024
+MAX_COSIGN_BYTES = 256 * 1024 * 1024
+BUNDLE_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
+# Only a release-authority review can authorize the first production policy.
+PRODUCTION_POLICY_V1_SHA256 = None
+COSIGN_VERSION = "3.1.6"
+COSIGN_SHA256 = {
+    "x86_64": "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6",
+    "aarch64": "bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334",
+}
+POLICY_ERROR = "The release trust policy is invalid. Get a reviewed policy from the release maintainers."
+BUNDLE_ERROR = "The release proof could not be verified. Get the manifest and its proof for the exact release."
 
 
 def open_regular(path):
@@ -62,6 +81,159 @@ def verify_manifest(manifest, signature, allowed_signers, *, version, arch):
     return parse_manifest(data, version=version, arch=arch)
 
 
+def _json_object(data, message):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError(message)
+        return result
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError(message) from None
+    if not isinstance(value, dict):
+        raise ValueError(message)
+    return value
+
+
+def read_sigstore_trust(policy, root):
+    return (_read_bounded(policy, MAX_BYTES, "trust policy"),
+            _read_bounded(root, MAX_TRUSTED_ROOT_BYTES, "trusted roots"))
+
+
+def sigstore_policy(policy_bytes, root_bytes):
+    policy = _json_object(policy_bytes, POLICY_ERROR)
+    if (policy.keys() != {"schema", "profile", "expires", "repository", "workflows", "tags", "trusted_root_sha256"}
+            or type(policy["schema"]) is not int or policy["schema"] != 1):
+        raise ValueError(POLICY_ERROR)
+    if policy["profile"] == "production":
+        if (policy["repository"] != "zzwong/rex-ox"
+                or hashlib.sha256(policy_bytes).hexdigest() != PRODUCTION_POLICY_V1_SHA256):
+            raise ValueError("Release maintainers have not approved this trust policy. Get an approved installer.")
+    elif policy["profile"] != "test" or policy["repository"] != "release-fixture/rex-ox":
+        raise ValueError(POLICY_ERROR)
+
+    def matches(pattern, value):
+        return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+    if (not isinstance(policy["workflows"], list) or not 1 <= len(policy["workflows"]) <= 4
+            or not all(matches(r"\.github/workflows/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.ya?ml", name)
+                       for name in policy["workflows"])
+            or not isinstance(policy["tags"], dict) or not policy["tags"]
+            or not all(matches(rf"v{VERSION}", tag) and matches(COMMIT, sha) for tag, sha in policy["tags"].items())
+            or not matches(SHA256, policy["trusted_root_sha256"])
+            or hashlib.sha256(root_bytes).hexdigest() != policy["trusted_root_sha256"]
+            or not matches(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", policy["expires"])):
+        raise ValueError(POLICY_ERROR)
+    try:
+        expires = date.fromisoformat(policy["expires"])
+    except ValueError:
+        raise ValueError(POLICY_ERROR) from None
+    if datetime.now(timezone.utc).date() >= expires:
+        raise ValueError("The release trust policy has expired. Get a newer reviewed installer or trust policy.")
+    return policy
+
+
+@contextmanager
+def pinned_cosign():
+    path = shutil.which("cosign")
+    message = f"Release verification needs Cosign {COSIGN_VERSION}. Install the reviewed Linux build before trying again."
+    expected = COSIGN_SHA256.get(platform.machine())
+    if path is None or expected is None:
+        raise ValueError(message)
+
+    # Check the private copy, so replacing or rewriting the PATH entry cannot
+    # change the executable between the pin check and the proof check.
+    with tempfile.TemporaryDirectory(prefix="rex-ox-cosign-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+        snapshot = Path(tmp).resolve() / "cosign"
+        try:
+            with open_regular(Path(path).resolve()) as source, snapshot.open("xb") as output:
+                remaining = MAX_COSIGN_BYTES
+                while chunk := source.read(min(CHUNK_BYTES, remaining + 1)):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise ValueError(message)
+                    output.write(chunk)
+            with open_regular(snapshot) as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        except (OSError, ValueError):
+            raise ValueError(message) from None
+        if actual != expected:
+            raise ValueError(message)
+        snapshot.chmod(0o500)
+        yield snapshot
+
+
+def pinned_commit(policy, tag):
+    if tag not in policy["tags"]:
+        raise ValueError("Choose an exact release tag approved by this trust policy.")
+    return policy["tags"][tag]
+
+
+def _require_blob_proof(data):
+    bundle = _json_object(data, BUNDLE_ERROR)
+    try:
+        material = bundle["verificationMaterial"]
+        entry, = material["tlogEntries"]
+        proof = entry["inclusionProof"]
+        valid = (
+            bundle.keys() == {"mediaType", "verificationMaterial", "messageSignature"}
+            and bundle["mediaType"] == BUNDLE_TYPE
+            and {"certificate", "tlogEntries"} <= material.keys()
+            and material.keys() <= {"certificate", "tlogEntries", "timestampVerificationData"}
+            and entry["kindVersion"] == {"kind": "hashedrekord", "version": "0.0.1"}
+            and entry["logIndex"] == proof["logIndex"]
+            and bool(proof["checkpoint"]["envelope"])
+            and bool(entry["inclusionPromise"]["signedEntryTimestamp"])
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        valid = False
+    # Cosign can verify some bundles with only a signed timestamp. Require the
+    # inclusion proof as well; Cosign validates both against the pinned log.
+    if not valid:
+        raise ValueError(BUNDLE_ERROR)
+
+
+def verify_sigstore_manifest(manifest, bundle, policy, trusted_root, cosign, *, version, arch):
+    """Use validated local trust and policy to verify exact bytes before parsing."""
+    tag = f"v{version}"
+    commit = pinned_commit(policy, tag)
+    data = _read_bounded(manifest, MAX_BYTES, "manifest")
+    proof = _read_bounded(bundle, MAX_BUNDLE_BYTES, "proof")
+    _require_blob_proof(proof)
+    ref = f"refs/tags/{tag}"
+    repo = policy["repository"]
+    with tempfile.TemporaryDirectory(prefix="rex-ox-proof-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+        scratch = Path(tmp).resolve()
+        metadata, checked_proof, root = (scratch / name for name in ("manifest.json", "proof.json", "root.json"))
+        metadata.write_bytes(data)
+        checked_proof.write_bytes(proof)
+        root.write_bytes(trusted_root)
+        # The pinned Cosign's bundle path uses only the explicit local root.
+        # Do not inherit its environment overrides or the user's cached trust.
+        env = {"LC_ALL": "C", **dict.fromkeys(("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"), str(scratch))}
+        for workflow in policy["workflows"]:
+            try:
+                result = subprocess.run(
+                    [cosign, "verify-blob", "--new-bundle-format=true", "--trusted-root", root, "--bundle", checked_proof,
+                     "--certificate-oidc-issuer", GITHUB_ACTIONS_ISSUER,
+                     "--certificate-identity", f"https://github.com/{repo}/{workflow}@{ref}",
+                     "--certificate-github-workflow-repository", repo, "--certificate-github-workflow-ref", ref,
+                     "--certificate-github-workflow-sha", commit, "--", metadata],
+                    cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=env,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                raise ValueError("Cosign could not run. Check the reviewed verifier and try again.") from None
+            if result.returncode == 0:
+                try:
+                    return parse_manifest(data, version=version, arch=arch, commit=commit)
+                except ValueError:
+                    raise ValueError("The signed release details do not match this package. "
+                                     "Choose the manifest for the exact tag and architecture.") from None
+    raise ValueError(BUNDLE_ERROR)
+
+
 def asset_record(manifest, kind):
     for record in manifest["assets"]:
         if record["kind"] == kind:
@@ -100,13 +272,25 @@ def main():
     parser.add_argument("arch", choices=KINDS)
     parser.add_argument("kind", choices=("tar", "rpm"))
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("signature", type=Path)
+    parser.add_argument("signature", metavar="PROOF", type=Path, help="Sigstore bundle or OpenSSH detached signature")
     parser.add_argument("asset", type=Path)
-    parser.add_argument("--allowed-signers", required=True, type=Path, help="independently trusted OpenSSH signer list")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--allowed-signers", type=Path, help="independently trusted OpenSSH signer list")
+    mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
+    parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
     args = parser.parse_args()
+    if bool(args.sigstore_policy) != bool(args.trusted_root):
+        parser.error("Supply --sigstore-policy and --trusted-root together.")
     try:
-        manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
-                                   version=args.version, arch=args.arch)
+        if args.sigstore_policy:
+            policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
+            policy = sigstore_policy(policy, root)
+            with pinned_cosign() as cosign:
+                manifest = verify_sigstore_manifest(args.manifest, args.signature, policy, root, cosign,
+                                                    version=args.version, arch=args.arch)
+        else:
+            manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
+                                       version=args.version, arch=args.arch)
         with open_regular(args.asset) as asset:
             verify_asset(asset, args.asset.name, asset_record(manifest, args.kind))
     except (OSError, ValueError) as error:

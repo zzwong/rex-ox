@@ -1,0 +1,167 @@
+"""Disposable CA, certificate log and Rekor v1 for release-proof tests only."""
+
+from base64 import b64encode
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import struct
+import subprocess
+
+
+ISSUER = "https://token.actions.githubusercontent.com"
+REPOSITORY = "release-fixture/rex-ox"
+WORKFLOW = ".github/workflows/sign-release.yml"
+START = "20240101000000Z"
+END = "20240102000000Z"
+SIGNED = int(datetime(2024, 1, 1, 12, tzinfo=timezone.utc).timestamp())
+BUNDLE_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
+ROOT_TYPE = "application/vnd.dev.sigstore.trustedroot+json;version=0.1"
+
+
+def b64(data):
+    return b64encode(data).decode("ascii")
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(data):
+    return sha256(data).digest()
+
+
+def first_der_child(sequence):
+    """Return the TBSCertificate from the unsigned-precertificate fixture."""
+    def bounds(data, pos):
+        size = data[pos + 1]
+        if size < 128:
+            return pos + 2, pos + 2 + size
+        width = size - 128
+        start = pos + 2 + width
+        return start, start + int.from_bytes(data[pos + 2:start], "big")
+
+    start, _ = bounds(sequence, 0)
+    _, end = bounds(sequence, start)
+    return sequence[start:end]
+
+
+class Authority:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.mkdir()
+        (self.path / "index").touch()
+        (self.path / "serial").write_text("0100\n")
+        (self.path / "ca.cnf").write_text("""[ ca ]
+default_ca = fixture
+[ fixture ]
+database = index
+serial = serial
+new_certs_dir = .
+default_md = sha256
+policy = names
+unique_subject = no
+[ names ]
+commonName = supplied
+""")
+        self.key("ca")
+        self.key("rekor")
+        self.key("ct")
+        self.key("leaf")
+        self.openssl("req", "-new", "-key", "ca.key", "-subj", "/CN=Release Fixture CA", "-out", "ca.csr")
+        self.openssl("req", "-x509", "-key", "ca.key", "-in", "ca.csr", "-out", "bootstrap.pem")
+        self.issue("ca", "ca", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n"
+                   "subjectKeyIdentifier=hash\n", "20230101000000Z", "20350101000000Z",
+                   ca="bootstrap.pem", extra=("-selfsign",))
+        self.openssl("req", "-new", "-key", "leaf.key", "-subj", "/CN=Release Fixture Leaf", "-out", "leaf.csr")
+
+    def openssl(self, *args, data=None):
+        result = subprocess.run(["openssl", *args], cwd=self.path, input=data, capture_output=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode())
+        return result.stdout
+
+    def key(self, name):
+        self.openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", f"{name}.key")
+
+    def public(self, name):
+        return self.openssl("pkey", "-in", f"{name}.key", "-pubout", "-outform", "DER")
+
+    def sign(self, name, data):
+        return self.openssl("dgst", "-sha256", "-sign", f"{name}.key", data=data)
+
+    def issue(self, csr, name, extensions, before, after, *, ca="ca.pem", extra=()):
+        (self.path / "extensions.cnf").write_text(extensions)
+        self.openssl("ca", "-batch", "-notext", "-config", "ca.cnf", "-cert", ca, "-keyfile", "ca.key",
+                     "-in", f"{csr}.csr", "-out", f"{name}.pem", "-startdate", before, "-enddate", after,
+                     "-extfile", "extensions.cnf", *extra)
+        return self.openssl("x509", "-in", f"{name}.pem", "-outform", "DER")
+
+    def log(self, name):
+        key = self.public(name)
+        return {"baseUrl": f"https://{name}.example.invalid", "hashAlgorithm": "SHA2_256",
+                "publicKey": {"rawBytes": b64(key), "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+                              "validFor": {"start": "2023-01-01T00:00:00Z", "end": "2035-01-01T00:00:00Z"}},
+                "logId": {"keyId": b64(digest(key))}}
+
+    def ca(self):
+        cert = self.openssl("x509", "-in", "ca.pem", "-outform", "DER")
+        return {"subject": {"commonName": "Release Fixture CA"}, "uri": "https://ca.example.invalid",
+                "certChain": {"certificates": [{"rawBytes": b64(cert)}]},
+                "validFor": {"start": "2023-01-01T00:00:00Z", "end": "2035-01-01T00:00:00Z"}}
+
+    def leaf(self, repo, workflow, tag, issuer, commit, source_ref, source_repo):
+        ref = f"refs/tags/{tag}"
+        identity = f"https://github.com/{repo}/{workflow}@{ref}"
+        extensions = ("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                      f"extendedKeyUsage=codeSigning\nsubjectAltName=URI:{identity}\n")
+        for oid, value in {3: commit, 5: source_repo, 6: source_ref}.items():
+            extensions += f"1.3.6.1.4.1.57264.1.{oid}=DER:{value.encode().hex()}\n"
+        extensions += f"1.3.6.1.4.1.57264.1.8=ASN1:UTF8String:{issuer}\n"
+        # Preserve the serial and all other TBS fields when embedding the SCT.
+        state = {name: (self.path / name).read_bytes() for name in ("index", "serial")}
+        precert = self.issue("leaf", "pre", extensions, START, END)
+        for name, data in state.items():
+            (self.path / name).write_bytes(data)
+        tbs = first_der_child(precert)
+        stamp = struct.pack(">Q", SIGNED * 1000)
+        entry = b"\x00\x00" + stamp + b"\x00\x01" + digest(self.public("ca"))
+        entry += len(tbs).to_bytes(3, "big") + tbs + b"\x00\x00"
+        signature = self.sign("ct", entry)
+        sct = b"\x00" + digest(self.public("ct")) + stamp + b"\x00\x00\x04\x03"
+        sct += struct.pack(">H", len(signature)) + signature
+        sct_list = struct.pack(">HH", len(sct) + 2, len(sct)) + sct
+        extensions += f"1.3.6.1.4.1.11129.2.4.2=DER:04{len(sct_list):02x}{sct_list.hex()}\n"
+        return self.issue("leaf", "leaf", extensions, START, END)
+
+    def bundle(self, data, tag="v1.2.3", *, repo=REPOSITORY, workflow=WORKFLOW, issuer=ISSUER,
+               commit="a" * 40, source_ref=None, source_repo=None, signed=SIGNED, log=None):
+        log = log or self
+        cert = self.leaf(repo, workflow, tag, issuer, commit, source_ref or f"refs/tags/{tag}", source_repo or repo)
+        signature = self.sign("leaf", data)
+        kind = {"kind": "hashedrekord", "version": "0.0.1"}
+        body = canonical({"apiVersion": "0.0.1", "kind": "hashedrekord", "spec": {
+            "data": {"hash": {"algorithm": "sha256", "value": digest(data).hex()}},
+            "signature": {"content": b64(signature),
+                          "publicKey": {"content": b64((self.path / "leaf.pem").read_bytes())}},
+        }})
+        key_id = digest(log.public("rekor"))
+        set_data = canonical({"body": b64(body), "integratedTime": signed, "logID": key_id.hex(), "logIndex": 0})
+        # Two leaves give a real inclusion path, not only a single-leaf checkpoint.
+        other = digest(b"\x00unused fixture entry")
+        root = digest(b"\x01" + digest(b"\x00" + body) + other)
+        note = f"rekor.example.invalid - 123\n2\n{b64(root)}\n"
+        checkpoint = note + f"\n— rekor.example.invalid {b64(key_id[:4] + log.sign('rekor', note.encode()))}\n"
+        proof = {"logIndex": "0", "rootHash": b64(root), "treeSize": "2", "hashes": [b64(other)],
+                 "checkpoint": {"envelope": checkpoint}}
+        return {"mediaType": BUNDLE_TYPE, "verificationMaterial": {"certificate": {"rawBytes": b64(cert)},
+                 "tlogEntries": [{"logIndex": "0", "logId": {"keyId": b64(key_id)}, "kindVersion": kind,
+                                  "integratedTime": str(signed), "canonicalizedBody": b64(body),
+                                  "inclusionPromise": {"signedEntryTimestamp": b64(log.sign("rekor", set_data))},
+                                  "inclusionProof": proof}]}, "messageSignature": {
+            "messageDigest": {"algorithm": "SHA2_256", "digest": b64(digest(data))}, "signature": b64(signature)}}
+
+
+def trusted_root(*authorities):
+    return canonical({"mediaType": ROOT_TYPE, "tlogs": [ca.log("rekor") for ca in authorities],
+                      "ctlogs": [ca.log("ct") for ca in authorities], "certificateAuthorities": [ca.ca() for ca in authorities]})

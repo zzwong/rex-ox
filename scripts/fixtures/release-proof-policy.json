@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "profile": "test",
+  "expires": "2035-01-01",
+  "repository": "release-fixture/rex-ox",
+  "workflows": [".github/workflows/sign-release.yml"],
+  "tags": {
+    "v1.2.3": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "v1.2.4": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

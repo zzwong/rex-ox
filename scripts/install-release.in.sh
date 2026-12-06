@@ -1,5 +1,5 @@
 #!/bin/sh
-# Generate a standalone installer with make-release-installer.py and a trusted signer list.
+# Generate a standalone installer with make-release-installer.py and independently trusted inputs.
 set -eu
 umask 077
 scratch=
@@ -51,6 +51,9 @@ import release_verify as verify
 
 RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
+SIGSTORE_POLICY = trusted_files.get("sigstore-policy-v1.json")
+if trusted_files.get("sigstore-profile") == b"test":
+    RELEASES = "https://release.example.invalid/download"
 
 
 def fetch(url, name, limit, description, failure):
@@ -127,7 +130,19 @@ def host_arch():
 
 def signed_release(args, arch):
     if not shutil.which("curl"):
-        raise ValueError("Release downloads need curl.")
+        raise ValueError("Release downloads need curl. Install curl and try again.")
+    if SIGSTORE_POLICY is not None:
+        tag = args[0] if args else None
+        root = trusted_files["sigstore-root.json"]
+        policy = verify.sigstore_policy(SIGSTORE_POLICY, root)
+        verify.pinned_commit(policy, tag)
+        name = manifest.manifest_name(tag[1:], arch)
+        with verify.pinned_cosign() as cosign:
+            metadata = download(tag, name, manifest.MAX_BYTES, "manifest")
+            bundle = download(tag, name + ".sigstore.json", verify.MAX_BUNDLE_BYTES, "proof")
+            signed = verify.verify_sigstore_manifest(metadata, bundle, policy, root, cosign, version=tag[1:], arch=arch)
+        return tag, signed, verify.asset_record(signed, "tar")
+
     tag = args[0] if args else latest_tag()
     if not isinstance(tag, str) or not re.fullmatch(rf"v{manifest.VERSION}", tag):
         raise ValueError("Choose an exact numeric release tag (vX.Y.Z).")
@@ -147,7 +162,12 @@ def verified_archive(tag, record):
     check_glibc(record["min_glibc"])
     archive = download(tag, record["name"], payload.MAX_ARCHIVE_BYTES, "archive")
     with verify.open_regular(archive) as stream:
-        verify.verify_asset(stream, archive.name, record)
+        try:
+            verify.verify_asset(stream, archive.name, record)
+        except ValueError:
+            if SIGSTORE_POLICY is None:
+                raise
+            raise ValueError("The download does not match the signed release. Download the package again.") from None
         yield stream
 
 
@@ -186,9 +206,13 @@ def install_generation(managed, stream, release, state, old):
 
 
 def update_generation(managed, args, *, is_open, already=()):
-    if is_open and managed.recover():
-        print("Finished the interrupted update. Check --status before starting another update.")
-        return
+    if is_open:
+        if SIGSTORE_POLICY is not None:
+            if managed.plan() is not None:
+                raise ValueError("An update was interrupted. Run --recover before starting another update.")
+        elif managed.recover():
+            print("Finished the interrupted update. Check --status before starting another update.")
+            return
     ownership.require_install("tarball", managed.bin, managed.data, allow_update=True)
     arch = host_arch()
     state = generations.candidate(managed, arch) if is_open else None

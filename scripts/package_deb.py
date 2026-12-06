@@ -31,6 +31,8 @@ def run(*command, cwd=ROOT, text=True):
 
 
 def stage_package(args, work):
+    # Keep the OpenSSH policy until the Debian wrapper is qualified with Sigstore.
+    # Staging must read the same open archive whose name and digest were verified.
     manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
                                version=args.version, arch=ARCH)
     commit = run("git", "rev-parse", "HEAD").strip()

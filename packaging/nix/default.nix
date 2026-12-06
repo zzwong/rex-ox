@@ -38,6 +38,9 @@ let
     vulkan-loader
     wayland
   ]);
+  # Keep the OpenSSH signer list independent of the release assets. A change
+  # of trust policy needs offline qualification of the pinned archive and
+  # the private build copy before staging.
   verifier = {
     manifest = localPath manifest;
     signature = localPath signature;
