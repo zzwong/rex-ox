@@ -242,7 +242,7 @@ impl UndoableClose {
     pub(crate) fn new(method: &'static str, payload: Value, connection: u64) -> Self {
         Self {
             method,
-            payload: session::close::undoable(payload),
+            payload,
             connection,
             empty_confirmed: false,
             presenter: None,
@@ -331,12 +331,13 @@ impl UndoableClose {
     }
 
     async fn request(
-        self,
+        mut self,
         attachments: &crate::attachments::Attachments,
         session: &str,
         replies: &mpsc::UnboundedSender<Msg>,
     ) -> Result<bool, CloseFailure> {
         let mut attach = attachments.begin(self.connection).await?;
+        self.payload = attach.socket.undoable(self.payload)?;
         let view = attach.attach_without_ownership(session).await?;
         if let Some(keep) = &self.keep {
             // The queue can wait behind another mutation. Check both IDs in Rex's view, not its focus.
@@ -406,7 +407,7 @@ impl UndoableClose {
                 && before.is_some_and(|r| fresh["revision"].as_u64() == Some(r))
         });
         let (method, payload) = if destroy {
-            ("session.destroy", session::close::undoable(json!({"session_id": session})))
+            ("session.destroy", attach.socket.undoable(json!({"session_id": session}))?)
         } else {
             (self.method, self.payload)
         };
@@ -691,16 +692,17 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn undoable_closes_preserve_the_original_target_and_connection() {
+    fn queued_closes_preserve_the_original_target_and_connection() {
         for (method, key) in [("block.close", "block_id"), ("session.close_window", "window_id")] {
             let close = UndoableClose::new(method, json!({"session_id": "work", (key): "target"}), 4);
             assert_eq!(close.method, method);
             assert_eq!(close.connection, 4);
-            assert_eq!(close.payload, json!({"session_id": "work", (key): "target", "undoable": true}));
+            assert_eq!(close.payload, json!({"session_id": "work", (key): "target"}));
         }
         let session = UndoableClose::session(json!({"session_id": "work"}), 4, true);
         assert_eq!(session.method, "session.destroy");
+        assert_eq!(session.connection, 4);
         assert!(session.empty_confirmed);
-        assert_eq!(session.payload, json!({"session_id": "work", "undoable": true}));
+        assert_eq!(session.payload, json!({"session_id": "work"}));
     }
 }

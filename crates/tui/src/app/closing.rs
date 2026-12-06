@@ -104,17 +104,17 @@ impl App {
     }
 
     fn submit_close(&mut self, connection: u64, method: &str, payload: Value, whole_session: bool) {
+        let ctl = self.attachment.control();
+        let Ok(payload) = close::undoable(ctl, connection, payload) else {
+            self.status = Some(connection_status(ctl, connection, "Could not prepare an undoable close."));
+            return;
+        };
         let session = self.attachment.session().to_owned();
         if whole_session {
             self.closing.ending = Some((connection, session.clone()));
         }
         self.status = Some("Closing…".into());
-        self.submit_close_action(
-            connection,
-            method,
-            close::undoable(payload),
-            Action::Close { session, whole_session },
-        );
+        self.submit_close_action(connection, method, payload, Action::Close { session, whole_session });
     }
 
     pub(super) fn undo_close(&mut self, context: CommandContext) {

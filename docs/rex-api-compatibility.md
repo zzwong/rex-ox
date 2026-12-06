@@ -221,11 +221,50 @@ The snapshot.2742 comparison included clipboard and notification events,
 configuration reload, and an onboarding block. It did not cover every kind
 of program status event or Tailscale sign-in and approval.
 
+## Undo Close arguments
+
+Both clients send `undoable: true` for deliberate pane, tab and session
+closes at r20–r30. Do not substitute `undoable_for_secs` from the published
+reference. At every tested pin, `undoable_for_secs: 2` closed the target
+without keeping it for **Undo Close**. If a new revision is offered, qualify
+its close argument before enabling deliberate closes at that revision.
+
+| Server build | Revisions tested |
+| --- | --- |
+| `0.1.0-preview.25` | r20–r24 |
+| `0.1.0-snapshot.2683` | r20–r25 |
+| `0.1.0-snapshot.2742` | r20–r27 |
+| `0.1.0-snapshot.2819` | r20–r30 |
+| `1.0.1` | r20–r31 |
+
+The isolated servers listed `block.close`, `session.close_window`,
+`session.destroy` and `client.undo_close` in `rex api list`. On all five
+builds, `rex api describe` showed boolean `undoable` and described a hold of
+about a minute. The published reference instead describes a hold in seconds,
+capped at 600.
+
+The wire probe used a fresh attached client and a running terminal for each
+close. It pinned the revision and checked that the pane, tab or session left
+the live view or session list before trying `client.undo_close` on the same
+connection. All three close methods gave the same results at every pin:
+
+| Close argument | Close reply | Undo result |
+| --- | --- | --- |
+| `undoable: true` | Success | Restored the original IDs and running terminal at 2.5 and 55 seconds. At 66 seconds, returned `not_found` and the terminal no longer responded. |
+| `undoable_for_secs: 2` | Success | Returned `not_found` immediately, at 1 second and at 2.5 seconds. The terminal no longer responded. |
+| `undoable_for_secs: 0` or neither field | Success | Returned `not_found` immediately. The terminal no longer responded. |
+
+Each time used a separate close so that an earlier undo could not consume the
+entry. These checks bracket the boolean hold without measuring its exact
+expiry. The probe tested `undoable_for_secs` with `2` and `0` only.
+
 ## Revision 31 is not offered
 
-At r31 a deliberate Program Resume lookup can include environment values
-retained by a trusted rule. These values may contain secrets. Neither client
-selects r31, even when the server offers it.
+Stable 1.0.1 uses the same close argument at r31 as at r30. The close probe
+does not qualify r31 for general use. At r31 a deliberate Program Resume
+lookup can include environment values retained by a trusted rule. These
+values may contain secrets. Neither client selects r31, even when the server
+offers it.
 
 ## Shared host edits
 

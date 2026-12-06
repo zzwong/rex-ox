@@ -145,6 +145,10 @@ impl Socket {
         self.control.request_on_connection(self.connection, method, payload)
     }
 
+    pub(crate) fn undoable(&self, payload: Value) -> anyhow::Result<Value> {
+        rex_core::session::close::undoable(&self.control, self.connection, payload)
+    }
+
     pub(crate) fn create(
         &self,
         input: rex_core::session::create::CreateSession,

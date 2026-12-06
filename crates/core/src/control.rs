@@ -780,7 +780,7 @@ impl Control {
         self.is_up().then(|| *self.info.borrow())
     }
 
-    fn info_on_connection(&self, connection: u64) -> Result<ConnectionInfo> {
+    pub(crate) fn info_on_connection(&self, connection: u64) -> Result<ConnectionInfo> {
         // Reconnect publishes the new revision and generation while `up` is false.
         let up = self.up.borrow();
         if !*up {
