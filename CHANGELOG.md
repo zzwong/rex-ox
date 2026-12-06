@@ -113,6 +113,10 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- Both clients now decline unsupported cross-server callbacks without
+  waiting for Rex to time out. rex-tui also declines unrecognized actions.
+  If an unrecognized action reaches rex-gui, it returns `not_supported`
+  even when Remote Control is off.
 - Press Escape while dragging a floating pane by its header to return it to its starting position. Neither Escape nor the rest of the cancelled drag reaches a terminal.
 - Pane apps in rex-tui can read the host background color when GNU screen returns it after the first paint on attach or resume.
 - rex-tui preserves typed keys and pastes while the outer terminal negotiates colors on attach or resume. Fragmented terminal replies stay out of the pane.

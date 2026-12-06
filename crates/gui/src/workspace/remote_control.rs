@@ -326,6 +326,11 @@ impl Workspace {
         }
         let (Some(id), Some(ctl)) = (payload["call_id"].as_str(), self.installed_control().cloned()) else { return };
         let call = Call { ctl, connection, rt: self.rt.clone(), id: id.to_owned() };
+        // Granting Remote Control can't make an unknown action available.
+        let action = payload["action"].as_str().unwrap_or_default();
+        if self.actions.entry(action).is_none() {
+            return call.reply(Err(&remote::unknown_action(action)));
+        }
         let settings = match self.perform_permissions(connection) {
             Ok(settings) => settings,
             Err(why) => return call.reply(Err(&why)),

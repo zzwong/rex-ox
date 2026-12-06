@@ -1,11 +1,12 @@
 use super::*;
 use crate::workspace::tests::{
-    TestPeer, accept_test_peer, connect_test_peer, focused_pane_view, open_test_workspace_at, test_control_peer,
-    with_test_clipboard_workspace_at,
+    TestPeer, accept_test_peer, connect_test_peer, focused_pane_view, open_test_workspace_at, reconnect_test_peer,
+    test_control_peer, with_test_clipboard_workspace_at,
 };
 use futures::{SinkExt, StreamExt};
 use std::path::{Path, PathBuf};
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, sync::mpsc};
+use tokio_tungstenite::tungstenite::Message;
 
 const LOCAL: &str = "/lab/local.sock";
 const BUILD: &str = "ssh://build/lab/local.sock";
@@ -96,11 +97,121 @@ fn receive(rt: &Runtime, peer: &mut TestPeer) -> Value {
     })
 }
 
-fn reply_only(rt: &Runtime, peer: &mut TestPeer, id: &str, code: &str) {
+fn reply_only(rt: &Runtime, peer: &mut TestPeer, id: &str, code: &str) -> Value {
     let request = receive(rt, peer);
     assert_eq!(request["method"], "client.reply", "{request}");
     assert_eq!(request["payload"]["call_id"], id);
     assert_eq!(request["payload"]["error"]["code"], code);
+    request
+}
+
+async fn send_call_event(
+    peer: &mut TestPeer,
+    events: &mut mpsc::UnboundedReceiver<control::Event>,
+    seq: u64,
+    kind: &str,
+    payload: &Value,
+) -> control::Event {
+    let envelope = json!({"type":"event", "seq":seq, "payload":{"type":kind, "payload":payload}});
+    peer.send(Message::text(envelope.to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap()
+}
+
+fn expect_no_request(rt: &Runtime, peer: &mut TestPeer) {
+    rt.block_on(async {
+        if let Ok(frame) = tokio::time::timeout(Duration::from_millis(75), peer.next()).await {
+            panic!("unexpected frame: {frame:?}");
+        }
+    });
+}
+
+enum DeclineCase {
+    Fast,
+    Expired,
+    Reconnect,
+}
+
+fn callback() -> (&'static str, Value) {
+    (
+        "client_call_requested",
+        json!({"call_id":"remote-call", "server":"Lab Beta", "method":"session.list", "payload":{}}),
+    )
+}
+
+fn unrouted_perform() -> (&'static str, Value) {
+    ("client_perform_requested", json!({"call_id":"perform", "action":"fixture.unrouted", "timeout_ms":10000}))
+}
+
+fn expect_unsupported_event(name: &str, (kind, mut payload): (&str, Value), case: DeclineCase) {
+    with_remote_workspace_at(name, LOCAL, |owner, app| {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let (ctl, mut events, mut peer) = rt.block_on(connect_test_peer(&listener));
+        let original = ctl.connection();
+        let settings = profile(&Settings::settings_path().unwrap(), false);
+        app.update(|cx| owner.update(cx, |ws, _, _| attach(ws, rt.handle(), ctl.clone(), &settings, LOCAL)).unwrap());
+        let mut dispatch = |event| {
+            app.update(|cx| owner.update(cx, |ws, window, cx| ws.on_event(event, window, cx)).unwrap());
+        };
+        let mut event = rt.block_on(send_call_event(&mut peer, &mut events, 1, kind, &payload));
+        if matches!(case, DeclineCase::Reconnect) {
+            drop(peer);
+            peer = rt.block_on(reconnect_test_peer(&listener, &ctl, true));
+            assert!(matches!(events.try_recv().unwrap(), control::Event::Lost(_)));
+            assert!(matches!(events.try_recv().unwrap(), control::Event::Back { connection, resumed: true }
+                if connection == ctl.connection() && connection != original));
+            // The socket can already be live before the frontend drains the held event.
+            dispatch(event);
+            expect_no_request(&rt, &mut peer);
+            payload["call_id"] = json!("fresh-call");
+            event = rt.block_on(send_call_event(&mut peer, &mut events, 2, kind, &payload));
+        }
+        dispatch(event);
+        let reply = reply_only(&rt, &mut peer, payload["call_id"].as_str().unwrap(), "not_supported");
+        if matches!(case, DeclineCase::Expired) {
+            let expired = json!({"type":"response", "id":reply["id"], "error":{"code":"not_found"}});
+            rt.block_on(peer.send(Message::text(expired.to_string()))).unwrap();
+        }
+        expect_no_request(&rt, &mut peer);
+    });
+}
+
+#[::core::prelude::v1::test]
+fn declines_cross_server_callback() {
+    expect_unsupported_event("declines_cross_server_callback", callback(), DeclineCase::Fast);
+}
+
+#[::core::prelude::v1::test]
+fn declines_unrouted_perform() {
+    expect_unsupported_event("declines_unrouted_perform", unrouted_perform(), DeclineCase::Fast);
+}
+
+#[::core::prelude::v1::test]
+fn callback_decline_stays_on_the_receiving_connection() {
+    expect_unsupported_event("callback_decline_stays_on_the_receiving_connection", callback(), DeclineCase::Reconnect);
+}
+
+#[::core::prelude::v1::test]
+fn perform_decline_stays_on_the_receiving_connection() {
+    expect_unsupported_event(
+        "perform_decline_stays_on_the_receiving_connection",
+        unrouted_perform(),
+        DeclineCase::Reconnect,
+    );
+}
+
+#[::core::prelude::v1::test]
+fn callback_decline_is_not_resubmitted_after_not_found() {
+    expect_unsupported_event("callback_decline_is_not_resubmitted_after_not_found", callback(), DeclineCase::Expired);
+}
+
+#[::core::prelude::v1::test]
+fn perform_decline_is_not_resubmitted_after_not_found() {
+    expect_unsupported_event(
+        "perform_decline_is_not_resubmitted_after_not_found",
+        unrouted_perform(),
+        DeclineCase::Expired,
+    );
 }
 
 fn reconnect_peer(rt: &Runtime) -> (Control, u64, TestPeer) {

@@ -86,6 +86,10 @@ fn check_scope(scope: Scope, name: &str) -> Result<(), Refusal> {
     }
 }
 
+pub(crate) fn unknown_action(name: &str) -> Refusal {
+    Refusal::new(Code::NotSupported, format!("This window has no action named “{name}”."))
+}
+
 /// Decides what a `client_perform_requested` payload asks for, or why this
 /// window won't do it.
 pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: bool) -> Result<Plan, Refusal> {
@@ -94,7 +98,7 @@ pub fn check(payload: &Value, shown: &Shown, actions: &ClientActions, enabled: b
     }
     let asked = payload["action"].as_str().unwrap_or_default();
     let Some((entry, name)) = actions.entry(asked).and_then(|e| Some((e, e.name?))) else {
-        return Err(Refusal::new(Code::NotSupported, format!("This window has no action named “{asked}”.")));
+        return Err(unknown_action(asked));
     };
     check_scope(entry.scope, name)?;
 

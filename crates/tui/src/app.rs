@@ -2178,6 +2178,16 @@ impl App {
                 Some("client_perform_requested") if event["payload"]["action"] == rex_core::open_request::ACTION => {
                     self.on_open_requested(connection, &event["payload"], received_at)
                 }
+                Some(kind @ ("client_call_requested" | "client_perform_requested")) => {
+                    let message = if kind == "client_call_requested" {
+                        "This client does not support cross-server calls."
+                    } else {
+                        "This client does not support that action."
+                    };
+                    if let Some(reply) = rex_core::prompt::decline_interactive_request(&event, message) {
+                        drop(self.attachment.control().request_on_connection(connection, "client.reply", reply));
+                    }
+                }
                 _ => return self.on_server_event(connection, seq, &event),
             },
             control::Event::Lost(why) => self.on_lost(why),
@@ -4799,6 +4809,94 @@ mod tests {
         let mut app = App::new(endpoint, ctl, "s".into(), (1, view), (80, 24), data_tx, msg_tx);
         app.render_to(&mut Vec::new()).unwrap();
         (app, msgs, first, listener, events)
+    }
+
+    async fn send_call_event(
+        peer: &mut Peer,
+        events: &mut mpsc::UnboundedReceiver<control::Event>,
+        seq: u64,
+        kind: &str,
+        payload: &Value,
+    ) -> control::Event {
+        peer.send(json!({"type":"event", "seq":seq, "payload":{"type":kind, "payload":payload}})).await;
+        tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap()
+    }
+
+    enum DeclineCase {
+        Fast,
+        Expired,
+        Reconnect,
+    }
+
+    fn callback() -> (&'static str, Value) {
+        (
+            "client_call_requested",
+            json!({"call_id":"remote-call", "server":"Lab Beta", "method":"session.list", "payload":{}}),
+        )
+    }
+
+    fn unrouted_perform() -> (&'static str, Value) {
+        ("client_perform_requested", json!({"call_id":"perform", "action":"fixture.unrouted", "timeout_ms":10000}))
+    }
+
+    async fn expect_unsupported_event((kind, mut payload): (&str, Value), case: DeclineCase) {
+        let (mut app, _, mut peer, listener, mut events) = recovery_fixture().await;
+        let mut event = send_call_event(&mut peer, &mut events, 1, kind, &payload).await;
+        if matches!(case, DeclineCase::Reconnect) {
+            let original = app.attachment.control().connection();
+            drop(peer);
+            peer = tokio::time::timeout(Duration::from_secs(5), Peer::accept(&listener, 27, true)).await.unwrap();
+            let lost = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            let back = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+            assert!(matches!(lost, control::Event::Lost(_)));
+            assert!(matches!(back, control::Event::Back { connection, resumed: true }
+                if connection == app.attachment.control().connection() && connection != original));
+            // The socket can already be live before the frontend drains the held event.
+            assert!(app.on_control(event).is_none());
+            no_request(&mut peer).await;
+            payload["call_id"] = json!("fresh-call");
+            event = send_call_event(&mut peer, &mut events, 2, kind, &payload).await;
+        }
+        assert!(app.on_control(event).is_none());
+        let reply = tokio::time::timeout(Duration::from_secs(2), peer.next()).await.expect("missing client.reply");
+        assert_eq!(reply["method"], "client.reply");
+        assert_eq!(reply["payload"]["call_id"], payload["call_id"]);
+        assert_eq!(reply["payload"]["error"]["code"], "not_supported");
+        assert!(reply["payload"].get("result").is_none());
+        if matches!(case, DeclineCase::Expired) {
+            peer.send(json!({"type":"response", "id":reply["id"], "error":{"code":"not_found"}})).await;
+        }
+        no_request(&mut peer).await;
+    }
+
+    #[tokio::test]
+    async fn declines_cross_server_callback() {
+        expect_unsupported_event(callback(), DeclineCase::Fast).await;
+    }
+
+    #[tokio::test]
+    async fn declines_unrouted_perform() {
+        expect_unsupported_event(unrouted_perform(), DeclineCase::Fast).await;
+    }
+
+    #[tokio::test]
+    async fn callback_decline_stays_on_the_receiving_connection() {
+        expect_unsupported_event(callback(), DeclineCase::Reconnect).await;
+    }
+
+    #[tokio::test]
+    async fn perform_decline_stays_on_the_receiving_connection() {
+        expect_unsupported_event(unrouted_perform(), DeclineCase::Reconnect).await;
+    }
+
+    #[tokio::test]
+    async fn callback_decline_is_not_resubmitted_after_not_found() {
+        expect_unsupported_event(callback(), DeclineCase::Expired).await;
+    }
+
+    #[tokio::test]
+    async fn perform_decline_is_not_resubmitted_after_not_found() {
+        expect_unsupported_event(unrouted_perform(), DeclineCase::Expired).await;
     }
 
     #[tokio::test]

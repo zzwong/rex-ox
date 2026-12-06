@@ -2175,6 +2175,16 @@ impl Workspace {
                 }
                 Some("client_prompt_ended") => self.prompt_ended(connection, &event["payload"], cx),
                 Some("client_perform_requested") => self.perform_requested(connection, &event["payload"], cx),
+                Some("client_call_requested") => {
+                    if let Some(ctl) = self.installed_control()
+                        && let Some(reply) = rex_core::prompt::decline_interactive_request(
+                            &event,
+                            "This client does not support cross-server calls.",
+                        )
+                    {
+                        drop(ctl.request_on_connection(connection, "client.reply", reply));
+                    }
+                }
                 _ => {
                     self.forward_port_event(connection, seq, &event);
                     self.on_server_event(seq, &event, (connection, received_at, window), cx);
