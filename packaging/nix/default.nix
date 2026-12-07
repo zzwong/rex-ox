@@ -98,11 +98,9 @@ pkgs.stdenv.mkDerivation {
     cp "${verifier.schema}" verifier/release_manifest.py
     cp "${verifier.payload}" verifier/release_payload.py
     # The sandbox's private build directory replaces the host's sticky /var/tmp.
-    substituteInPlace verifier/release_verify.py \
-      --replace-fail 'SNAPSHOT_BASE = "/var/tmp"' 'SNAPSHOT_BASE = "."'
     python3 -I -B verifier/release_verify.py "$version" ${pins.arch} tar \
       "${verifier.manifest}" "${verifier.signature}" '${archiveName}' \
-      --allowed-signers "${verifier.allowedSigners}"
+      --allowed-signers "${verifier.allowedSigners}" --snapshot-dir "$NIX_BUILD_TOP"
     mkdir -m 700 staged
     sourceRoot=$(python3 -I -B verifier/release_payload.py \
       "$version" ${pins.arch} '${archiveName}' staged)
