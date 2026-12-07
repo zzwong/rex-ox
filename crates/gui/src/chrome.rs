@@ -19,10 +19,10 @@ use connection_stage::HostAway;
 pub use find_bar::{FIND_BAR_H, FIND_INSET};
 #[cfg(test)]
 pub(crate) use frame::inset_frame;
-pub(crate) use frame::visible_frame;
 pub(crate) use frame::window_frame_on_resize;
 pub(crate) use frame::{ButtonGroup, WINDOW_BORDER, WINDOW_SHADOW, watch_window_buttons, window_buttons, window_menu};
 pub use frame::{client_frame_insets, frame_corner_radii, frame_viewport, window_frame};
+pub(crate) use frame::{frame_content_radii, visible_frame};
 pub use hover::hover_tracker;
 #[cfg(test)]
 pub(crate) use hover::tip_text;

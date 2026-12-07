@@ -2,6 +2,8 @@
 
 mod detail_focus;
 mod font_picker;
+#[cfg(test)]
+mod frame_tests;
 mod general_page;
 mod host_add;
 mod host_discovery;
@@ -680,28 +682,29 @@ impl SettingsWindow {
     }
 
     pub fn render_modal(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(confirmation) = self.render_theme_confirmation(&self.saved_interface_theme(), cx) {
+        let decorations = window.window_decorations();
+        if let Some(confirmation) = self.render_theme_confirmation(&self.saved_interface_theme(), decorations, cx) {
             return Some(confirmation);
         }
         let modal = self.modal.clone()?;
         if let Modal::ConfirmPauseHost { id, active_windows, started_via_cli } = modal {
-            return self.render_pause_host_confirm_modal(&id, active_windows, started_via_cli, theme, cx);
+            return self.render_pause_host_confirm_modal(&id, active_windows, started_via_cli, theme, decorations, cx);
         }
         if let Modal::ConfirmRemoveHost { id } = &modal {
-            return self.render_remove_host_confirm_modal(id, theme, cx);
+            return self.render_remove_host_confirm_modal(id, theme, decorations, cx);
         }
         if let Modal::ConfirmServer(action) = modal {
-            return self.render_server_confirm_modal(action, theme, cx);
+            return self.render_server_confirm_modal(action, theme, decorations, cx);
         }
         if modal == Modal::Pair {
-            return Some(self.render_pair_modal(theme, cx));
+            return Some(self.render_pair_modal(theme, decorations, cx));
         }
         if modal == Modal::ConfirmResetShortcuts {
-            return Some(self.render_reset_shortcuts_modal(theme, cx));
+            return Some(self.render_reset_shortcuts_modal(theme, decorations, cx));
         }
         match modal {
             Modal::ThemeEditor => self.render_theme_editor(window, cx),
-            Modal::ImportTheme { requested } => Some(self.render_import_modal(requested, theme, cx)),
+            Modal::ImportTheme { requested } => Some(self.render_import_modal(requested, theme, decorations, cx)),
             Modal::Host { editing } => self.render_host_modal(editing, theme, window, cx),
             _ => None,
         }

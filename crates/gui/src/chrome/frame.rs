@@ -228,6 +228,11 @@ pub fn frame_corner_radii(decorations: Decorations) -> Corners<Pixels> {
     }
 }
 
+/// Keeps a fill inset by the border on the same arc as the frame.
+pub(crate) fn frame_content_radii(decorations: Decorations) -> Corners<Pixels> {
+    frame_corner_radii(decorations).map(|&radius| (radius - px(WINDOW_BORDER)).max(px(0.0)))
+}
+
 pub fn frame_viewport(window: &Window) -> Size<Pixels> {
     visible_frame(window).size
 }

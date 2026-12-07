@@ -2336,6 +2336,7 @@ impl SettingsWindow {
         Some(
             kit::modal_sheet(
                 "modal-host",
+                window.window_decorations(),
                 0xaf52de,
                 self.host_icon.glyph(),
                 if editing.is_some() { "Edit Remote Host" } else { "Add Remote Host" },
@@ -2525,6 +2526,7 @@ impl SettingsWindow {
         active_windows: usize,
         started_via_cli: bool,
         theme: &Theme,
+        decorations: Decorations,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let host = self.data.remote_hosts.iter().find(|h| h.id == id)?;
@@ -2568,6 +2570,7 @@ impl SettingsWindow {
         Some(
             kit::modal_sheet(
                 "modal-pause-host",
+                decorations,
                 0xe8705f,
                 host.icon.glyph(),
                 &title,
@@ -2584,7 +2587,12 @@ impl SettingsWindow {
     }
 
     /// "Reset All…" asks first: every recorded key goes back to its default.
-    pub fn render_reset_shortcuts_modal(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_reset_shortcuts_modal(
+        &self,
+        theme: &Theme,
+        decorations: Decorations,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let recorded = self.data.shortcuts.iter().filter(|e| e.custom_keys.is_some()).count();
         let detail = match recorded {
             0 => "No shortcut differs from its default.".to_owned(),
@@ -2615,6 +2623,7 @@ impl SettingsWindow {
             .into_any_element();
         kit::modal_sheet(
             "modal-reset-shortcuts",
+            decorations,
             0xe8705f,
             Glyph::Command,
             "Reset All Shortcuts?",
@@ -2633,6 +2642,7 @@ impl SettingsWindow {
         &self,
         id: &str,
         theme: &Theme,
+        decorations: Decorations,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let host = self.data.remote_hosts.iter().find(|h| h.id == id)?;
@@ -2666,6 +2676,7 @@ impl SettingsWindow {
         Some(
             kit::modal_sheet(
                 "modal-remove-host",
+                decorations,
                 0xe8705f,
                 host.icon.glyph(),
                 &title,

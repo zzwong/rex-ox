@@ -682,7 +682,12 @@ impl SettingsWindow {
         }
     }
 
-    pub(super) fn render_theme_confirmation(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_theme_confirmation(
+        &self,
+        theme: &Theme,
+        decorations: Decorations,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.discard_theme_confirm
             && let Some(name) = self.unsaved_theme_name()
         {
@@ -710,6 +715,7 @@ impl SettingsWindow {
             return Some(
                 kit::modal_sheet(
                     "theme-discard-confirm",
+                    decorations,
                     0x0a84ff,
                     Glyph::Palette,
                     &title,
@@ -776,6 +782,7 @@ impl SettingsWindow {
         Some(
             kit::modal_sheet(
                 id,
+                decorations,
                 0x0a84ff,
                 Glyph::Palette,
                 &title,
@@ -795,7 +802,13 @@ impl SettingsWindow {
         )
     }
 
-    pub(super) fn render_import_modal(&self, requested: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_import_modal(
+        &self,
+        requested: bool,
+        theme: &Theme,
+        decorations: Decorations,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let caption = if requested {
             "An action requested this import. Review the path before importing."
         } else {
@@ -836,6 +849,7 @@ impl SettingsWindow {
             ));
         kit::modal_sheet(
             "modal-import-theme",
+            decorations,
             0x0a84ff,
             Glyph::Palette,
             "Import Theme File",

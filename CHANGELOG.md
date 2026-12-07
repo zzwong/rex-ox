@@ -11,7 +11,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
-- The sidebar in **Settings** and **Rex Ox Diagnostics** follows the rounded window corners on Wayland.
+- The sidebars in **Settings** and **Rex Ox Diagnostics** and the dim background behind **Settings** dialogs follow the rounded corners when Rex Ox draws the window frame, including on X11 with a compositor.
 
 ## [1.0.0] - 2026-12-07
 
