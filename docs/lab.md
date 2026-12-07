@@ -295,6 +295,7 @@ removes scratch on exit:
 
 ```bash
 set -euo pipefail
+unset CARGO_BUILD_TARGET CARGO_TARGET_DIR
 scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
 scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings

@@ -97,7 +97,9 @@ class WorkflowTests(unittest.TestCase):
         fedora = jobs["fedora-runtime"]
         self.assertIn("sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0", fedora)
         self.assertIn('scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"', fedora)
-        builder_run, smoke_run = fedora.split("          docker run ")[1:]
+        before_builder, builder_run, smoke_run = fedora.split("          docker run ")
+        self.assertLess(before_builder.index('trap \'rm -rf -- "$scratch"\' EXIT'),
+                        before_builder.index('mkdir "$scratch/rpms"'))
         self.assertEqual(re.findall(r' -v "([^"]+)"', builder_run),
                          ["$PWD:/src:ro", "$scratch/$asset:/in/$asset:ro", "$scratch/rpms:/rpms"])
         self.assertIn('/src/scripts/package-rpm.sh "/in/$asset" /rpms', builder_run)

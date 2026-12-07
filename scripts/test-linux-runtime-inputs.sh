@@ -107,13 +107,14 @@ elif cmd == "useradd":
     assert args == ["--no-create-home", "--shell", "/bin/sh", "rex-smoke"], args
 elif cmd == "runuser":
     if args[:3] == ["-u", "nobody", "--"]:
+        scratch = Path(next(arg.removeprefix("TMPDIR=") for arg in args if arg.startswith("TMPDIR=")))
+        lab = scratch / "rex-lab" / "rpm-installed"
         if any(a.endswith("/check-installed-prompts.sh") for a in args):
-            i = next(i for i, arg in enumerate(args) if arg.startswith("TMPDIR="))
-            scratch = Path(args[i].removeprefix("TMPDIR="))
-            (scratch / "rex-lab" / "rpm-installed").mkdir(parents=True)
+            lab.mkdir(parents=True)
             sys.exit(int(env["STUB_PROMPT_STATUS"]))
         assert args[-5:-2] == ["-I", "-B", str(guest / "scripts/../tools/lab/lab.py")], args
         assert args[-2] == "rpm-installed" and args[-1] in ("down", "check"), args
+        assert lab.is_dir(), args
         sys.exit(39 if args[-1] == env.get("STUB_LAB_FAIL") else 0)
     assert args[:3] == ["-u", "rex-smoke", "--"], args
 elif cmd in ("dnf", "rpm", "ldconfig", "install"):
@@ -582,6 +583,9 @@ wait() {
         self.assertIn("rpm-installed", prompt)
         self.assertEqual(prompt[prompt.index("--rex") + 1], str(rex))
         self.assertEqual([down[-1], check[-1]], ["down", "check"])
+        tmpdir = next(arg for arg in prompt if arg.startswith("TMPDIR="))
+        self.assertIn(tmpdir, down)
+        self.assertIn(tmpdir, check)
         (remove,) = [c for c in self.calls_for("dnf") if c[-3:] == ["remove", "--noautoremove", "rex-ox"]]
         query = ["rpm", "-qa", "--qf", r"%{NAME}\n", "rex-ox"]
         positions = [self.calls.index(call) for call in (
