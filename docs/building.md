@@ -1,6 +1,6 @@
 # Installing and building
 
-The planned first public release (`1.0.0`) is source only. Start with the
+The first public release (`1.0.0`) is source only. Start with the
 checkout in the [README](../README.md#build-from-source). Building the
 clients and checking their versions needs no Rex server, GitHub account,
 build cache, or lab. Using either client needs a Rex server, which you
@@ -113,7 +113,7 @@ receipt and backup details.
 
 ## Binary releases
 
-The planned first public release (`1.0.0`) is source only. Once a
+The first public release (`1.0.0`) is source only. Once a
 [release](https://github.com/zzwong/rex-ox/releases) publishes Linux
 tarballs or packages, follow
 [Installing a binary release](releasing.md#installing-a-binary-release) for

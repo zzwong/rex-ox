@@ -5,7 +5,7 @@ run the [contributor checks](building.md#local-checks).
 
 ## Source releases
 
-The planned first public release (`1.0.0`) is source only. Before tagging,
+The first public release (`1.0.0`) is source only. Before tagging,
 bump the workspace version in `Cargo.toml` and update `Cargo.lock` to the
 release version (`X.Y.Z`, chosen as in
 [Choosing the version](#choosing-the-version)), rename `Unreleased` in
@@ -83,7 +83,7 @@ Use a numeric `X.Y.Z` version in `Cargo.toml` and the exact tag `vX.Y.Z`.
 For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 [Choosing the version](#choosing-the-version) says.
 
-**The planned first public release (`1.0.0`) is source only.** Tag pushes run
+**The first public release (`1.0.0`) is source only.** Tag pushes run
 hosted checks; no workflow creates a draft or builds binary assets from a tag
 push. Create a source release separately, after the protected tag passes CI.
 Do not copy old tags, packages, release notes or caches into the public
