@@ -27,9 +27,15 @@ Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a sepa
 
 These features describe the `main` branch.
 
+![A pane splits, then the command palette switches sessions](docs/images/clip-a.webp)
+
+### Gallery
+
 ![The Rex Ox command palette over a workspace](docs/images/palette.png)
 
 ![The Themes page in Rex Ox Settings](docs/images/settings.png)
+
+![rex-tui showing three terminal panes and its status line](docs/images/tui.png)
 
 ### Desktop app (`rex-gui`)
 
