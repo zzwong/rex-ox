@@ -210,6 +210,12 @@ def capture(lab):
     return rex(lab, "capture", "-s", SESSION, "--trim")
 
 
+def require_fresh_capture(lab, marker, prompt):
+    prior = capture(lab)
+    if marker in prior or prompt in prior:
+        raise Failed("the result or new prompt was already present before input")
+
+
 def frame(lab, name, matches):
     due = time.monotonic() + 20
     while time_left(due) > 0:
@@ -246,15 +252,14 @@ def gui_prompt(lab, log, args, binary):
 
     expr, nonce, result_color, prompt_color = gui_challenge(before)
     marker, prompt = f"GUI-{nonce}", f"GUI-NEXT-{nonce}$"
+    # Use one shell input line so an intermediate prompt and command echo cannot split the results.
     command = (f"x={expr}; "
                r"printf '\033[30;48;2;%d;%d;%dm GUI-%d \033[0m\n' "
                '"$((70+x%151))" "$((70+x/151%151))" "$((70+x/22801%151))" "$x"; '
                r"PS1=$(printf '\033[30;48;2;%d;%d;%dm GUI-NEXT-%d$ \033[0m ' "
                '"$((220-x%151))" "$((220-x/151%151))" "$((220-x/22801%151))" "$x")')
     with step(log, "The desktop client did not show the command result and new prompt. See the lab screenshot and log."):
-        prior = capture(lab)
-        if marker in prior or prompt in prior:
-            raise Failed("the result or new prompt was already present before input")
+        require_fresh_capture(lab, marker, prompt)
         tokens = [f"text:{command}", "enter"]
         if args.record:
             # Include the paced X11 typing and leave time for the final frame.
@@ -287,9 +292,7 @@ def tui_prompt(lab, log, args, binary, initial_prompt):
     tokens = [f"wait-grid:{initial_prompt}", f"bytes:{typed}", f"wait-grid-lines:{marker}\\n{prompt}",
               "detach", "wait-exit:0"]
     with step(log, "The terminal client did not show the command result and new prompt. See the lab grid and log."):
-        before = capture(lab)
-        if marker in before or prompt in before:
-            raise Failed("the result or new prompt was already present before input")
+        require_fresh_capture(lab, marker, prompt)
         env = lab.env(TERM="xterm-256color", **api_revision_env(args.api_revision))
         status = drive([str(binary), "-S", f"unix://{lab.sock}", SESSION], env, tokens,
                        lab.dir / "tui", timeout=15, synthetic=True, grid_bin=args.grid_bin,

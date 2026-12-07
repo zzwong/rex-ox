@@ -1,4 +1,6 @@
-# Local Debian package
+# Debian packages
+
+## Local signed recipe
 
 Build an amd64 `rex-ox_X.Y.Z-1_amd64.deb` from an authenticated,
 notice-bearing release tarball. The wrapper preserves the tested client bytes
@@ -6,7 +8,7 @@ and installs both executables under `/usr/bin`. It includes the desktop
 entry, hicolor icons, AppStream metadata and license texts. It runs without
 root and needs no Rust, Zig or network access.
 
-## Build
+### Build
 
 Use a disposable native amd64 Ubuntu 24.04 or Debian 13 builder. Prepare
 `python3`, `git`, `openssh-client`, `binutils`, `dpkg`, `dpkg-dev`,
@@ -17,8 +19,9 @@ minimum dependencies. Qualify the exact `.deb` you plan to use.
 
 Check out the full commit recorded in the signed manifest. Use the tarball
 from the successful package job, its signed v1 manifest, the detached
-signature and an independently trusted OpenSSH signer list. Keep the archive
-under your exclusive control while the wrapper verifies and stages it.
+signature and an independently trusted OpenSSH signer list. The principal is
+`rex-ox-release` and the signature namespace is `rex-ox-release-v1`. Keep the
+archive under your exclusive control while the wrapper verifies and stages it.
 For a private rehearsal, sign only the manifest from a verified, locally
 qualified handoff with a disposable key. See
 [Rehearse signed release verification](../../docs/releasing.md#rehearse-signed-release-verification).
@@ -40,7 +43,7 @@ fonts and desktop and SSH helpers. The installed `copyright` file contains
 both the project license and the archive's third-party notices so their
 text survives a doc-path filter that keeps only `copyright`.
 
-## Check the wrapper
+### Check the wrapper
 
 Run `sh scripts/test-package-deb.sh --require-dpkg` in the disposable
 builder. The fixture test also needs `gcc`, `libc6-dev` and `zlib1g-dev`.
@@ -49,7 +52,84 @@ root ownership, the full payload, metadata and the control archive. Keep
 the source tarball hash, build commit, builder suite, measured glibc floor
 and resulting `.deb` hash with the test results.
 
+## Rehearse a Debian package candidate
+
+Run the `debian-runtime` choice in **Linux package preview** on a branch
+with a numeric workspace version above the baseline tag and a matching
+`Cargo.lock`. The read-only job builds on native Ubuntu 24.04 amd64. It
+restores no Actions cache, downloads no prebuilt package inputs, and does
+not sign or publish a package.
+
+After a pass, the job keeps `qualification.json` and named text files in
+`debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
+from each fresh row. The record hashes the source files. Files named
+`*-excerpt.txt` contain only the final lines of those sources. After a
+failure, check the job log and `debian-rehearsal-failure-attempt-<N>` for
+build and guest evidence. A failure before the build step may leave no
+artifact. Both artifacts expire after five days.
+
+The job builds two notice-bearing x86-64 release tarballs in separate
+clean checkouts. It resolves the baseline tag to its peeled source commit
+and checks that the build checkout and package match it. The baseline is
+currently `v1.0.0`. It has no published binaries, so the job builds a
+source upgrade fixture using the checkout's pinned Rust, `rust-docs` and
+Zig. An upgrade requires both old executables to differ from the new ones
+and the old Debian version to sort below the candidate. Once signed
+`.deb` releases are available, use the previous published package as the
+baseline. The rehearsal does not yet support that mode.
+
+Use a disposable native Ubuntu 24.04 amd64 builder and the build tools
+listed under **Build** above if you run the candidate path outside Actions.
+For each tarball, check the producing checkout and its full commit, compute
+the archive SHA-256, and take `FLOOR` from the package build's
+`requires: glibc` line. Use a separate output directory outside
+`target/release-assets`:
+
+```sh
+python3 -I -B scripts/wrap-linux-deb-candidate.py --source CHECKOUT \
+    --commit SHA --sha256 TAR_SHA256 --min-glibc FLOOR VERSION TAR OUTPUT_DIR
+```
+
+This is an internal build step. It takes no manifest or signature and
+does not authenticate a downloaded tarball. The build that produced the
+tarball is the source of the expected values. The wrapper checks the archive
+and both ELF files, uses the producing commit's Debian control and AppStream
+metadata, and runs `dpkg-shlibdeps` against Ubuntu 24.04 amd64 metadata. It
+does not build, run or strip the clients.
+
+Install Podman. Run the driver from the candidate checkout with the
+baseline tag available locally. Supply the full commit of each producing
+checkout. Put both archives and packages in `PACKAGES_DIR`. Fetch Rex
+Server 1.0.1 with `scripts/fetch-linux-smoke-fixture.sh amd64
+FIXTURE_DIR/rex`. On Ubuntu 24.04, build `lab_grid` from the candidate
+with `cargo build --release --locked -p rex-tui --example lab_grid` and
+copy it to `FIXTURE_DIR/lab_grid`. Create an empty writable
+`EVIDENCE_ROOT`. If you set `TMPDIR`, use a directory outside `/tmp`.
+
+```sh
+scripts/qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION \
+    NEW_SHA FIXTURE_DIR EVIDENCE_ROOT
+```
+
+The driver downloads dependencies from authenticated distro repositories
+into a separate apt pool for each suite. Each pinned suite runs one fresh
+install and one upgrade offline with its pool mounted read-only. Both
+package-owned clients run against Rex Server 1.0.1 without an API cap.
+The expected revision is r30; this check does not verify the negotiated
+revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
+a host home, display, agent, socket or server.
+
+The driver writes `qualification.json` only after all five guests pass and
+the input digests match. Retain reviewed prompt captures, package
+inventories and cleanup evidence separately from the bounded qualification
+record. Do not publish the old package, pool, Rex fixture, `lab_grid`, or
+guest state.
+
 ## Qualify the installed package
+
+Use this manual matrix to check packages built with the local signed
+recipe against the Rex preview and snapshot fixtures. It is separate
+from the candidate rehearsal.
 
 Build and smoke-test two different versions of the x86-64 release tarball in
 Ubuntu 24.04 using `scripts/build-cache.sh run -- scripts/package-linux.sh
@@ -75,9 +155,9 @@ repositories. In that container, run `apt-get update`. Use
 with each local `.deb` in turn, leaving the packages uninstalled. Fetch
 `python3 python3-apt xvfb imagemagick libxtst6` the same way, plus `ffmpeg`
 if recording.
-Use `dpkg-scanpackages . > Packages` from `dpkg-dev` in the pool directory
-to index the downloads. Keep the pool read-only during qualification. Do
-not reuse the preparation container as the test guest.
+Use `dpkg-scanpackages --multiversion . > Packages` from `dpkg-dev` in the
+pool directory to index the downloads. Keep the pool read-only during
+qualification. Do not reuse the preparation container as the test guest.
 
 Run the script from a fresh guest for each row. Set `image` to the pinned,
 pre-pulled image; `pool`, `packages`, `fixtures`, and `evidence` to absolute
@@ -127,15 +207,17 @@ state. A library from a smoke tool, an unrelated base package, or a changed
 file fails the check. This samples the live process; it is not a trace of
 libraries that load and unload between samples.
 
-Both row types then use `/usr/bin/rex-gui` on Xvfb and `/usr/bin/rex-tui`
-in a PTY. Both must show a computed result and a new prompt in the same
-private Rex session. After remove and purge, the script checks every file
-declared by the packages and any package-specific directories that did not
-exist before installation. It also checks that private user files stayed
-unchanged. Evidence includes package inventories, raw `dpkg -V` output,
-prompt screenshots, server captures and the TUI grid. Only the pinned
-Ubuntu image's three filtered docs may be missing. In both guests, the
-installed `copyright` must match the archive's complete license and notices.
+Both row types use `/usr/bin/rex-gui` on Xvfb and `/usr/bin/rex-tui` in a
+PTY. Each client submits a distinct command to the same private shell.
+The server capture, GUI screenshot and TUI grid must show the expected
+result and a new prompt. After remove and purge, the script checks every
+file declared by the packages and any package-specific directories that
+did not exist before installation. It also checks that private user
+files stayed unchanged. Evidence includes package inventories, `dpkg -V`
+output, prompt screenshots, server captures and the TUI grid. Only the
+pinned Ubuntu image's three filtered docs may be missing. In both guests,
+the installed `copyright` must match the archive's complete license and
+notices.
 
 Run the negative checks in a separate fresh Ubuntu guest with the same
 limits and mounts. In place of the row command, run
@@ -144,6 +226,6 @@ using the local preview.25 filename. It installs and removes an inert
 fixture package and checks that the audits reject missing files, leftovers,
 altered filters, and libraries outside the app's dependencies.
 
-No `.deb` is attached to GitHub releases. Qualification is for the tested
-local builds and does not establish Debian 12, ARM64, or Wayland support
-for this package.
+No `.deb` is attached to GitHub releases. The package checks cover amd64
+and headless X11. They do not cover Debian 12, an ARM64 package, native
+Wayland, an apt repository, or packaging the Rex server.

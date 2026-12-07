@@ -76,6 +76,55 @@ package_paths() {
     sort -u -o "$stage/excluded" "$stage/excluded"
 }
 
+stage_payload() {
+    local stage=$1 deb=$2 archive=$3 prefix=$4 size path
+    local app=io.github.zzwong.RexOx
+    local metainfo="share/metainfo/$app.metainfo.xml"
+    local -a members=(bin/rex-gui bin/rex-tui "share/applications/$app.desktop"
+        share/licenses/rex-ox/LICENSE share/doc/rex-ox/{README.md,CHANGELOG.md,THIRD-PARTY-NOTICES.txt})
+    for size in 16 24 32 48 64 128 256 512; do
+        members+=("share/icons/hicolor/${size}x${size}/apps/$app.png")
+    done
+    printf '/usr/%s\n' "${members[@]}" share/doc/rex-ox/copyright "$metainfo" | sort > "$stage/expected-files"
+    diff -u "$stage/expected-files" "$stage/files" || fail 'The package file list differs from the expected payload.'
+    [[ $(grep -Fxc -- "./usr/$metainfo" "$stage/payload") == 1 ]] ||
+        fail 'Expected one AppStream XML member in the Debian package.'
+
+    mkdir "$stage/expected"
+    tar -xzf "$archive" -C "$stage/expected" --strip-components=1 --no-same-owner --no-same-permissions \
+        -- "${members[@]/#/$prefix/}" || fail 'Could not extract the expected files from the tarball.'
+    for path in "${members[@]}"; do
+        [[ -f $stage/expected/$path && ! -L $stage/expected/$path && -s $stage/expected/$path ]] ||
+            fail "Expected a nonempty regular file in the tarball: $path."
+    done
+    # Ubuntu excludes standalone docs; the complete legal text must survive in copyright.
+    {
+        cat -- "$stage/expected/share/licenses/rex-ox/LICENSE"
+        printf '\n\n'
+        cat -- "$stage/expected/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt"
+    } > "$stage/expected/share/doc/rex-ox/copyright"
+
+    # AppStream metadata is in the Debian package, not the release tarball.
+    mkdir -p -- "$stage/expected/share/metainfo"
+    if ! dpkg-deb --fsys-tarfile "$deb" | tar -xOf - -- "./usr/$metainfo" > "$stage/expected/$metainfo" ||
+        [[ ! -s $stage/expected/$metainfo ]]; then
+        fail 'Could not extract the AppStream XML from the Debian package.'
+    fi
+}
+
+verify_payload() {
+    local stage=$1 log=$2 path expected
+    : > "$log"
+    while IFS= read -r path; do
+        if grep -Fxq -- "$path" "$stage/excluded"; then continue; fi
+        expected="$stage/expected${path#/usr}"
+        if [[ ! -f $path || -L $path ]] || ! cmp -s -- "$expected" "$path"; then
+            fail "The installed $path differs from the expected payload."
+        fi
+        sha256sum -- "$path" >> "$log"
+    done < "$stage/expected-files"
+}
+
 removal_paths() {
     local path
     sort -u "${@/%//files}"
@@ -90,7 +139,6 @@ verify_integrity() {
     dpkg -V rex-ox > "$log"
     diff -u <(awk '{print "missing     " $0}' "$stage/excluded") <(sort "$log") ||
         fail 'Package verification found unexpected changes.'
-    cmp -- "$stage/copyright" /usr/share/doc/rex-ox/copyright || fail 'The installed copyright lacks the expected license or notices.'
 }
 
 snapshot_app_libraries() {

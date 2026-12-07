@@ -677,11 +677,10 @@ omission or hold the release.
 ### Build and runtime
 
 To rehearse runtime checks from a branch, dispatch **Linux package
-preview** and set **Package check to run on this branch** to `native-arm`
-or `fedora-runtime`. Both choices build from the selected checkout without
-restoring an Actions build or package cache. They record the full commit,
-expected short revision, package checksums and measured glibc floor in the
-job summary. Read the logs for the actual client versions and the results
+preview** and set **Package check to run on this branch** to `native-arm`,
+`fedora-runtime`, or `debian-runtime`. These choices build from the
+selected checkout without restoring an Actions build or package cache.
+Read the job summary and logs for the build identity, digests and results
 of the runtime and cleanup checks.
 
 - `native-arm` uses a GitHub-hosted Ubuntu 24.04 ARM runner. It requires a
@@ -694,11 +693,22 @@ of the runtime and cleanup checks.
   removal checks in a clean, pinned Fedora 44 guest. See
   [the Fedora RPM rehearsal](lab.md#rehearse-the-fedora-rpm). The default
   `preview` choice checks RPM installation and metadata only.
+- `debian-runtime` uses a GitHub-hosted Ubuntu 24.04 amd64 runner. It
+  wraps the tarball built in that run and attempt, then uses it for fresh
+  install and upgrade checks on Ubuntu 24.04 and Debian 13. The older
+  package currently comes from source tag `v1.0.0`. After a pass, the job
+  retains the qualification record and text evidence in
+  `debian-rehearsal-evidence-attempt-<N>`. After a failure, look for
+  `debian-rehearsal-failure-attempt-<N>` and read the job log. The artifacts
+  expire after five days. See
+  [the Debian candidate rehearsal](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
 
 Treat a failed or incomplete check as blocked. These are headless X11 checks
 with software Vulkan. They do not qualify Wayland, hardware rendering, a
 later tagged build, or redistribution. Rerun the required checks on the
 exact tag with its final app metadata before offering binaries.
+
+### Tarball and RPM release builds
 
 The separate release controller uses disposable Ubuntu 24.04 x86-64
 builders. The x86-64 job builds natively and wraps its exact

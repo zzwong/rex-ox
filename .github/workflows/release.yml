@@ -11,6 +11,7 @@ on:
           - preview
           - native-arm
           - fedora-runtime
+          - debian-runtime
 
 permissions:
   contents: read
@@ -80,11 +81,7 @@ jobs:
           triple=aarch64-unknown-linux-gnu
           scripts/test-linux-package-runtime.sh --native --prepare "$triple"
           scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
-          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
-          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
-            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
-            exit 1
-          fi
+          glibc=$(sh scripts/linux-glibc-floor.sh "$scratch/package.log")
           version=$(scripts/package-linux.sh --version)
           sha=$(git rev-parse HEAD)
           commit=$(git rev-parse --short=7 HEAD)
@@ -155,11 +152,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
           scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
-          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
-          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
-            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
-            exit 1
-          fi
+          glibc=$(sh scripts/linux-glibc-floor.sh "$scratch/package.log")
           version=$(scripts/package-linux.sh --version)
           sha=$(git rev-parse HEAD)
           commit=$(git rev-parse --short=7 HEAD)
@@ -184,3 +177,154 @@ jobs:
             /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
             "/in/$asset" "$version" "$commit" "/in/rpms/$rpm"
           printf '\nBoth RPM-installed clients showed their output and a new prompt. The lab stopped, and RPM removal left no package entry or payload files.\n' >> "$GITHUB_STEP_SUMMARY"
+
+  debian-runtime:
+    name: Debian package candidate rehearsal (amd64)
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 2
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+          install: false
+
+      - name: Install native build and package tools
+        run: |
+          . /etc/os-release
+          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 && $(dpkg --print-architecture) == amd64 ]]
+          [[ -z ${CARGO_BUILD_TARGET:-} ]]
+          scripts/native-release-cache.sh packages
+          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns \
+            binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
+
+      - name: Build both source revisions and test the candidate in clean guests
+        id: rehearsal
+        env:
+          BASELINE_TAG: v1.0.0
+        run: |
+          umask 022
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          unset CARGO_TARGET_DIR CARGO_BUILD_DIR CARGO_BUILD_BUILD_DIR
+          diagnostics="$RUNNER_TEMP/debian-rehearsal-raw"
+          evidence="$diagnostics/qualification"
+          mkdir -m 700 "$diagnostics" "$evidence"
+          echo 'evidence=true' >> "$GITHUB_OUTPUT"
+          [[ $BASELINE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          old=${BASELINE_TAG#v}
+          new=$(scripts/package-linux.sh --version)
+          new_sha=$(git rev-parse HEAD)
+          [[ $new_sha == "$GITHUB_SHA" ]]
+          if ! dpkg --compare-versions "$old" lt "$new"; then
+            printf 'Candidate %s must sort after baseline %s.\n' "$new" "$BASELINE_TAG" >&2
+            exit 1
+          fi
+          baseline_ref="refs/tags/$BASELINE_TAG"
+          if ! git show-ref --verify --quiet "$baseline_ref"; then
+            git fetch --no-tags origin "$baseline_ref:$baseline_ref"
+          fi
+          old_sha=$(git rev-parse --verify "$baseline_ref^{commit}")
+
+          scratch=$(mktemp -d /var/tmp/rex-deb.XXXXXX)
+          cleanup() {
+            local failed=0 source
+            for source in "$scratch/old" "$scratch/new"; do
+              if [[ -e $source/.git ]]; then git worktree remove --force "$source" || failed=1; fi
+            done
+            rm -rf -- "$scratch" || failed=1
+            if ((failed)); then
+              echo 'Could not remove the rehearsal build directories.' >&2
+              exit 1
+            fi
+          }
+          trap cleanup EXIT
+          mkdir "$scratch/packages" "$scratch/fixtures"
+          scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"
+
+          build_and_wrap() {
+            local source=$1 version=$2 sha=$3 asset checksum glibc
+            git worktree add --detach "$source" "$sha"
+            [[ $(git -C "$source" rev-parse HEAD) == "$sha" ]]
+            asset="rex-ox-$version-linux-x86_64.tar.gz"
+            (
+              cd "$source"
+              [[ $(scripts/package-linux.sh --version) == "$version" ]]
+              scripts/ci.sh rust
+              rustup component add rust-docs
+              mise trust mise.toml
+              mise install zig
+              zig=$(mise which zig)
+              rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+              ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+            ) 2>&1 | tee "$diagnostics/build-$version.log"
+            glibc=$(sh scripts/linux-glibc-floor.sh "$diagnostics/build-$version.log")
+            cp -- "$source/target/package/$asset" "$scratch/packages/$asset"
+            checksum=$(sha256sum -- "$source/target/package/$asset")
+            [[ $(sha256sum < "$scratch/packages/$asset") == "${checksum%% *}  -" ]]
+            python3 -I -B scripts/wrap-linux-deb-candidate.py --source "$source" \
+              --commit "$sha" --sha256 "${checksum%% *}" --min-glibc "$glibc" \
+              "$version" "$scratch/packages/$asset" "$scratch/packages"
+          }
+
+          build_and_wrap "$scratch/old" "$old" "$old_sha"
+          git worktree remove --force "$scratch/old"
+          build_and_wrap "$scratch/new" "$new" "$new_sha"
+          (
+            cd "$scratch/new"
+            zig=$(mise which zig)
+            ZIG="$zig" scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
+            install -m755 target/release/examples/lab_grid "$scratch/fixtures/lab_grid"
+          ) 2>&1 | tee "$diagnostics/build-lab-grid.log"
+          git worktree remove --force "$scratch/new"
+          sh scripts/test-package-deb.sh --require-dpkg
+          scripts/qualify-linux-deb.sh "$scratch/packages" "$BASELINE_TAG" "$old_sha" "$new" "$new_sha" \
+            "$scratch/fixtures" "$evidence"
+          python3 -I -B scripts/stage-deb-rehearsal-evidence.py "$evidence" \
+            "$RUNNER_TEMP/debian-rehearsal-evidence"
+          {
+            printf '### Debian branch rehearsal\n\n'
+            # shellcheck disable=SC2016  # The Markdown backticks are literal.
+            printf '%s\n\n' 'Fresh install, upgrade and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed. The `tag` field in `qualification.json` names the prospective tag for this version, not a release tag.'
+            # shellcheck disable=SC2016  # The Markdown fences are literal.
+            printf '%s\n' '```json'
+            jq . "$evidence/qualification.json"
+            # shellcheck disable=SC2016
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain Debian rehearsal text evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-rehearsal-evidence-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/debian-rehearsal-evidence/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Stage Debian rehearsal failure evidence
+        id: failure-evidence
+        if: failure() && steps.rehearsal.outputs.evidence == 'true'
+        run: |
+          python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
+            "$RUNNER_TEMP/debian-rehearsal-raw" "$RUNNER_TEMP/debian-rehearsal-failure"
+
+      - name: Retain Debian rehearsal failure evidence
+        if: failure() && steps.failure-evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-rehearsal-failure-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/debian-rehearsal-failure/
+          if-no-files-found: ignore
+          retention-days: 5

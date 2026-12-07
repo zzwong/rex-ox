@@ -76,14 +76,29 @@ verify_no_server_or_config() {
 }
 
 [[ -z $(dpkg-query -W -f='${db:Status-Abbrev}' rex-ox 2>/dev/null || :) &&
-   ! -e /usr/bin/rex-gui && ! -e /usr/bin/rex-tui ]] || fail 'Start from a guest without rex-ox.'
+   ! -e /usr/bin/rex-gui && ! -L /usr/bin/rex-gui && ! -e /usr/bin/rex-tui && ! -L /usr/bin/rex-tui ]] ||
+    fail 'Start from a guest without rex-ox.'
 for tool in python3 Xvfb convert ffmpeg gcc cargo; do
     if command -v "$tool" >/dev/null; then fail "Start without $tool so the package resolves its own dependencies."; fi
 done
 verify_no_server_or_config
 
 work=$(mktemp -d /var/tmp/rex-deb.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+purge_needed=false
+cleanup() {
+    local status=$?
+    if $purge_needed; then
+        dpkg --purge rex-ox || status=1
+        (verify_absent < "$evidence/remove-paths.txt") || status=1
+        (verify_purged) || status=1
+    fi
+    rm -rf -- "$work" || status=1
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 chmod 755 "$work"
 export HOME="$work/user/home" XDG_CONFIG_HOME="$work/user/config" XDG_DATA_HOME="$work/user/data"
 export XDG_STATE_HOME="$work/user/state" XDG_CACHE_HOME="$work/user/cache" XDG_RUNTIME_DIR="$work/user/run"
@@ -94,12 +109,15 @@ for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_C
 done
 snapshot_user() { tar --sort=name -cf - -C "$work" user | sha256sum; }
 snapshot_user > "$work/user.before"
+user=(runuser -u nobody -- env -i PATH=/usr/bin:/bin)
+install -d -m 700 -o nobody -g nogroup "$work/version-home"
 verify_dpkg_policy "$ID" "$evidence"
 
 stage_expected() {
-    local stage=$1 deb=$2 archive=$3 name version binary
+    local stage=$1 deb=$2 archive=$3 name version
     name=${archive##*/}
-    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$ ]] || fail 'Supply a qualified x86-64 tarball.'
+    [[ $name =~ ^rex-ox-([0-9]+\.[0-9]+\.[0-9]+)-linux-x86_64\.tar\.gz$ ]] ||
+        fail 'Use a tarball named rex-ox-X.Y.Z-linux-x86_64.tar.gz.'
     version=${BASH_REMATCH[1]}
     [[ $(dpkg-deb -f "$deb" Package) == rex-ox && $(dpkg-deb -f "$deb" Architecture) == amd64 &&
        $(dpkg-deb -f "$deb" Version) == "$version-1" ]] || fail "The package does not match $name."
@@ -107,16 +125,7 @@ stage_expected() {
         fail 'Expected package metadata and checksums only, with no maintainer scripts or conffiles.'
     mkdir "$stage"
     package_paths "$deb" "$stage"
-    for binary in rex-gui rex-tui; do
-        tar -xOzf "$archive" "${name%.tar.gz}/bin/$binary" > "$stage/$binary"
-        [[ -s $stage/$binary ]] || fail "Missing $binary in $name."
-    done
-    # The image may exclude standalone docs. The complete legal text must survive in copyright.
-    {
-        tar -xOzf "$archive" "${name%.tar.gz}/share/licenses/rex-ox/LICENSE"
-        printf '\n\n'
-        tar -xOzf "$archive" "${name%.tar.gz}/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt"
-    } > "$stage/copyright"
+    stage_payload "$stage" "$deb" "$archive" "${name%.tar.gz}"
     printf '%s\n' "$version" > "$stage/version"
 }
 
@@ -135,12 +144,6 @@ verify_install() {
     [[ ! -s $work/$label-unowned ]] || fail 'The package database omitted a declared file.'
     : > "$evidence/$label-owners.txt"
     while IFS= read -r path; do
-        case $path in
-            /usr/bin/rex-gui|/usr/bin/rex-tui|/usr/share/doc/rex-ox/*|/usr/share/licenses/rex-ox/LICENSE|\
-            /usr/share/applications/io.github.zzwong.RexOx.desktop|/usr/share/metainfo/io.github.zzwong.RexOx.metainfo.xml|\
-            /usr/share/icons/hicolor/*/apps/io.github.zzwong.RexOx.png) ;;
-            *) fail "Unexpected installed path: $path." ;;
-        esac
         owner=$(dpkg-query -S -- "$path")
         [[ $owner == "rex-ox: $path" ]] || fail "The package does not own $path."
         if grep -Fxq "$path" "$stage/excluded"; then
@@ -150,10 +153,9 @@ verify_install() {
             printf '%s\n' "$owner" >> "$evidence/$label-owners.txt"
         fi
     done < "$stage/files"
+    verify_payload "$stage" "$evidence/$label-payload-sha256.txt"
     for binary in rex-gui rex-tui; do
-        grep -Fxq "/usr/bin/$binary" "$stage/files" || fail "The package did not install $binary."
-        cmp -- "$stage/$binary" "/usr/bin/$binary" || fail "The installed $binary differs from the tarball."
-        actual=$(timeout 15s "/usr/bin/$binary" --version)
+        actual=$("${user[@]}" HOME="$work/version-home" timeout 15s "/usr/bin/$binary" --version)
         [[ $actual =~ \(([0-9a-f]{7,40})\)$ && $actual == "$binary $version (${BASH_REMATCH[1]})" &&
            $commit == "${BASH_REMATCH[1]}"* ]] ||
             fail "The installed $binary did not report the expected version and commit."
@@ -166,8 +168,13 @@ verify_install() {
 verify_absent() {
     require_absent
     verify_no_server_or_config
-    snapshot_user > "$work/user.after"
+    snapshot_user > "$work/user.after" || fail 'Could not snapshot the private user files.'
     cmp -- "$work/user.before" "$work/user.after" || fail 'The private user files changed.'
+}
+
+verify_purged() {
+    [[ -z $(dpkg-query -W -f='${db:Status-Abbrev}' rex-ox 2>/dev/null || :) ]] ||
+        fail 'The package still has a database entry after purge.'
 }
 
 stage_expected "$work/new" "$new_deb" "$new_tar"
@@ -178,16 +185,21 @@ else
     stages=("$work/old" "$work/new")
     dpkg --compare-versions "$(<"$work/old/version")" lt "$(<"$work/new/version")" || fail 'Give the older package first.'
     for binary in rex-gui rex-tui; do
-        if cmp -s -- "$work/old/$binary" "$work/new/$binary"; then fail "Supply two different builds of $binary."; fi
+        if cmp -s -- "$work/old/expected/bin/$binary" "$work/new/expected/bin/$binary"; then
+            fail "Supply two different builds of $binary."
+        fi
     done
-    sha256sum -- "$old_deb" "$old_tar"
     printf 'Old commit: %s\n' "$old_commit"
 fi
 printf '%s; %s; dpkg architecture %s; Xvfb (X11), Mesa software Vulkan\n' \
     "$PRETTY_NAME" "$(getconf GNU_LIBC_VERSION)" "$(dpkg --print-architecture)"
-sha256sum -- "$new_deb" "$new_tar" "$rex" "$grid" /pool/Packages
+{
+    if ! $fresh; then sha256sum -- "$old_deb" "$old_tar"; fi
+    sha256sum -- "$new_deb" "$new_tar" "$rex" "$grid" /pool/Packages
+} | tee "$evidence/inputs.sha256"
 printf 'New commit: %s\n' "$new_commit"
 removal_paths "${stages[@]}" > "$evidence/remove-paths.txt"
+require_absent < "$evidence/remove-paths.txt"
 
 # A trusted, read-only pool prepared from the suite's authenticated repositories.
 printf 'deb [trusted=yes] file:/pool ./\n' > "$work/pool.list"
@@ -195,6 +207,7 @@ apt=(apt-get -o "Dir::Etc::sourcelist=$work/pool.list" -o Dir::Etc::sourceparts=
 inventory() { dpkg-query -W -f='${binary:Package}\t${Version}\t${Status}\n' | sort; }
 "${apt[@]}" update
 inventory > "$evidence/base-packages.txt"
+purge_needed=true
 if ! $fresh; then
     "${apt[@]}" install -y --no-install-recommends "$old_deb"
     verify_install "$work/old" "$old_commit" old
@@ -212,7 +225,6 @@ fi
 shopt -s nullglob
 drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
 [[ ${#drivers[@]} == 1 ]] || fail 'Expected one Mesa lavapipe driver before smoke tools. Check the package dependencies.'
-user=(runuser -u nobody -- env -i PATH=/usr/bin:/bin)
 smoke_tools=(python3 xvfb imagemagick libxtst6)
 if $fresh; then
     install -d -m 700 -o nobody -g nogroup "$work/early"
@@ -243,17 +255,21 @@ status=0
     --vulkan-driver "${drivers[0]}" "${prompt_options[@]}" || status=$?
 lab_dir="$work/lab/rex-lab/$lab_id"
 if [[ -d $lab_dir ]]; then
+    socket="$lab_dir/rex-run/server.sock"
+    [[ ! -e $socket && ! -L $socket ]] || status=1
     "${lab[@]}" python3 -I -B "$here/../tools/lab/lab.py" "$lab_id" down || status=1
     "${lab[@]}" python3 -I -B "$here/../tools/lab/lab.py" "$lab_id" check || status=1
-    [[ ! -e $lab_dir/rex-run/server.sock ]] || status=1
+    [[ ! -e $socket && ! -L $socket ]] || status=1
     # Copy the proof, not the guest's sessions, sockets or configuration.
     mkdir "$evidence/prompts"
     for path in "$lab_dir"/{clients.txt,gui-capture.txt,gui-maps.txt,tui*,logs,shots,recordings}; do
         [[ -e $path ]] || continue
         cp -R -- "$path" "$evidence/prompts/"
     done
+else
+    status=1
 fi
-[[ $status == 0 ]] || fail 'The installed-client prompt check failed. See the guest log and prompt evidence.'
+[[ $status == 0 ]] || fail 'The installed-client prompt check or lab cleanup failed. See the guest log.'
 
 if $fresh; then
     python3 -I -B "$here/deb-smoke-closure.py" "$work/app-status" "$work/app-libraries.tsv" \
@@ -261,7 +277,8 @@ if $fresh; then
 fi
 dpkg --remove rex-ox
 verify_absent < "$evidence/remove-paths.txt"
+purge_needed=false
 dpkg --purge rex-ox
 verify_absent < "$evidence/remove-paths.txt"
-[[ -z $(dpkg-query -W -f='${db:Status-Abbrev}' rex-ox 2>/dev/null || :) ]] || fail 'The package still has a database entry after purge.'
+verify_purged
 printf '%s\n' 'PASS: Remove and purge left no package files, server or configuration. Private user files were unchanged.'

@@ -238,18 +238,27 @@ tools/lab/check-installed-prompts.sh installed-x11 \
 
 Use a fresh name and a short scratch path on a filesystem that permits
 execution. Neither the scratch path nor the Rex fixture's directory can
-contain `:`. Repeat with `--backend gnome` for private Wayland. Use preview.25,
+contain `:`. Repeat with `--backend gnome` for private Wayland. To check
+installed clients against older Rex Server builds, use preview.25,
 snapshot.2683 (also with `--api-revision 20`) and snapshot.2742. The check
-needs the lab's display tools and ImageMagick's `convert`. If the guest keeps its Vulkan driver outside the lab's default
-lavapipe path, pass `--vulkan-driver /absolute/path/to/driver.json`. Add
-`--record` on X11 to save a short clip (FFmpeg with `libx264` is required).
+needs the lab's display tools and ImageMagick's `convert`. If the guest
+keeps its Vulkan driver outside the lab's default lavapipe path, pass
+`--vulkan-driver /absolute/path/to/driver.json`. Add `--record` on X11 to
+save a short clip (FFmpeg with `libx264` is required).
 
 The clients run in a clean lab home and take turns at the same shell. The
 check looks for the colored result and prompt rows together in the GUI
 screenshot, with visible glyph pixels in each marked cell. In the TUI it
 looks for a different result and prompt together in the visible terminal
-grid before detaching. It also checks the exact text of both pairs in the
-server capture. Echoing the typed command cannot satisfy either check.
+grid before detaching. The server capture must show each computed result
+immediately followed by its new prompt. Echoing the typed command cannot
+satisfy either check.
+
+The Debian smoke script runs the same check on X11 with `/usr/bin/rex-gui`
+and `/usr/bin/rex-tui` under an unprivileged account. The
+[Debian package rehearsal](../packaging/debian/README.md#rehearse-a-debian-package-candidate)
+uses stable Rex Server 1.0.1 without a client API revision cap in pinned,
+offline Ubuntu 24.04 and Debian 13 guests.
 
 The check refuses missing executables, an installed Rex server, an existing
 lab name, or a client that reports the wrong version or commit. When it

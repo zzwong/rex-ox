@@ -4,10 +4,18 @@ set -euo pipefail
 umask 077
 
 fail() { printf 'fetch-linux-smoke-fixture: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'Usage: fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT\n' >&2; exit 1; }
+usage() {
+    printf '%s\n' 'Usage: fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT' \
+        '       fetch-linux-smoke-fixture.sh --pins {amd64|arm64}' \
+        '--pins prints a TSV row: Rex server version, API revision, archive SHA-256, executable SHA-256.' >&2
+    exit 1
+}
 
 [[ $# == 2 ]] || usage
 arch=$1
+if [[ $1 == --pins ]]; then arch=$2; fi
+rex_server_version=1.0.1
+api_revision=30
 case $arch in
     amd64)
         archive_sha=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
@@ -19,6 +27,10 @@ case $arch in
         machine=183 ;;
     *) usage ;;
 esac
+if [[ $1 == --pins ]]; then
+    printf '%s\t%s\t%s\t%s\n' "$rex_server_version" "$api_revision" "$archive_sha" "$exe_sha"
+    exit 0
+fi
 output=$2
 [[ -n $output && $output != */ ]] || fail 'Specify an output file.'
 [[ $output = /* ]] || output=./$output
