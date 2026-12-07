@@ -677,11 +677,10 @@ omission or hold the release.
 ### Build and runtime
 
 To rehearse runtime checks from a branch, dispatch **Linux package
-preview** and set **Package check to run on this branch** to `native-arm`
-or `fedora-runtime`. Both choices build from the selected checkout without
-restoring an Actions build or package cache. They record the full commit,
-expected short revision, package checksums and measured glibc floor in the
-job summary. Read the logs for the actual client versions and the results
+preview** and set **Package check to run on this branch** to `native-arm`,
+`fedora-runtime`, or `debian-runtime`. These choices build from the
+selected checkout without restoring an Actions build or package cache.
+Read the job summary and logs for the build identity, digests and results
 of the runtime and cleanup checks.
 
 - `native-arm` uses a GitHub-hosted Ubuntu 24.04 ARM runner. It requires a
@@ -694,11 +693,44 @@ of the runtime and cleanup checks.
   removal checks in a clean, pinned Fedora 44 guest. See
   [the Fedora RPM rehearsal](lab.md#rehearse-the-fedora-rpm). The default
   `preview` choice checks RPM installation and metadata only.
+- `debian-runtime` uses a GitHub-hosted Ubuntu 24.04 amd64 runner. It
+  wraps the tarball built in that run and attempt, then uses it for fresh
+  install and upgrade checks on Ubuntu 24.04 and Debian 13. The older
+  package comes from source tag `v1.0.0`, not a public binary. See the
+  [Debian candidate matrix](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
 
 Treat a failed or incomplete check as blocked. These are headless X11 checks
 with software Vulkan. They do not qualify Wayland, hardware rendering, a
 later tagged build, or redistribution. Rerun the required checks on the
 exact tag with its final app metadata before offering binaries.
+
+### Debian publication gate
+
+The Debian branch rehearsal does not sign or publish the package. A future
+release gate must use the exact amd64 tarball from the verified producer in
+that run and attempt. Stop before signing if a pin, the source-built
+baseline, an apt pool, a runtime check or cleanup fails. Require all four
+rows to match the same tarball and `.deb` digests. Each row records its
+image, Rex fixture, `lab_grid` and pool index digests. Keep the candidate
+and the bounded qualification record together. Retain reviewed synthetic
+runtime evidence separately; do not hand off the baseline package, pool,
+fixtures or guest state.
+
+Before signing, reselect the immutable build artifacts and check the tag,
+source SHA, tag CI, run and attempt. Recompute the package and tarball
+hashes and reject any missing, stale or mismatched row. After qualification,
+create `rex-ox-X.Y.Z-linux-amd64.deb-manifest-v1.json` separately from the
+existing target manifests. The schema 1 inventory must identify the
+`debian-package` purpose, product, version, source commit, `amd64`, and the
+source tarball SHA-256. Its single `deb` record must name the package and
+bind its SHA-256 and measured glibc floor. Use the approved tag workflow to
+sign it and verify the identity proof and package bytes before draft creation.
+Do not add the `.deb` to `SHA256SUMS` or an RPM sidecar. A digest-only
+sidecar does not authenticate the package. Keep publication on hold until
+the exact tag passes, redistribution is cleared and the verification steps
+are available to the user before `apt install`.
+
+### Tarball and RPM release builds
 
 The separate release controller uses disposable Ubuntu 24.04 x86-64
 builders. The x86-64 job builds natively and wraps its exact

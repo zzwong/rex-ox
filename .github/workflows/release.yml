@@ -11,6 +11,7 @@ on:
           - preview
           - native-arm
           - fedora-runtime
+          - debian-runtime
 
 permissions:
   contents: read
@@ -184,3 +185,118 @@ jobs:
             /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
             "/in/$asset" "$version" "$commit" "/in/rpms/$rpm"
           printf '\nBoth RPM-installed clients showed their output and a new prompt. The lab stopped, and RPM removal left no package entry or payload files.\n' >> "$GITHUB_STEP_SUMMARY"
+
+  debian-runtime:
+    name: Debian package candidate rehearsal (amd64)
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'debian-runtime'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 2
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+          install: false
+
+      - name: Install native build and package tools
+        run: |
+          . /etc/os-release
+          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 && $(dpkg --print-architecture) == amd64 ]]
+          [[ -z ${CARGO_BUILD_TARGET:-} ]]
+          scripts/native-release-cache.sh packages
+          sudo apt-get install -y --no-install-recommends podman uidmap slirp4netns \
+            binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
+
+      - name: Build both source revisions and test the candidate in clean guests
+        run: |
+          umask 022
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+          unset CARGO_TARGET_DIR CARGO_BUILD_DIR CARGO_BUILD_BUILD_DIR
+          old=1.0.0
+          old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
+          new=$(scripts/package-linux.sh --version)
+          new_sha=$(git rev-parse HEAD)
+          [[ $new_sha == "$GITHUB_SHA" ]]
+          dpkg --compare-versions "$old" lt "$new"
+          if ! git show-ref --verify --quiet refs/tags/v1.0.0; then
+            git fetch --no-tags origin refs/tags/v1.0.0:refs/tags/v1.0.0
+          fi
+          [[ $(git rev-parse 'refs/tags/v1.0.0^{commit}') == "$old_sha" ]]
+
+          scratch=$(mktemp -d /var/tmp/rex-deb.XXXXXX)
+          cleanup() {
+            local failed=0 source
+            for source in "$scratch/old" "$scratch/new"; do
+              if [[ -e $source/.git ]]; then git worktree remove --force "$source" || failed=1; fi
+            done
+            rm -rf -- "$scratch" || failed=1
+            if ((failed)); then
+              echo 'Could not remove the rehearsal build directories.' >&2
+              exit 1
+            fi
+          }
+          trap cleanup EXIT
+          mkdir "$scratch/packages" "$scratch/fixtures" "$scratch/evidence"
+          scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"
+
+          build_and_wrap() {
+            local source=$1 version=$2 sha=$3 asset checksum glibc
+            git worktree add --detach "$source" "$sha"
+            [[ $(git -C "$source" rev-parse HEAD) == "$sha" ]]
+            asset="rex-ox-$version-linux-x86_64.tar.gz"
+            (
+              cd "$source"
+              [[ $(scripts/package-linux.sh --version) == "$version" ]]
+              scripts/ci.sh rust
+              rustup component add rust-docs
+              mise trust mise.toml
+              mise install zig
+              zig=$(mise which zig)
+              rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
+              ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+            ) | tee "$scratch/$version.log"
+            glibc=$(awk '/^requires: glibc [0-9.]+ or newer$/ {print $3}' "$scratch/$version.log")
+            [[ $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+            dpkg --compare-versions "$glibc" le 2.39
+            cp -- "$source/target/package/$asset" "$scratch/packages/$asset"
+            checksum=$(sha256sum -- "$source/target/package/$asset")
+            [[ $(sha256sum < "$scratch/packages/$asset") == "${checksum%% *}  -" ]]
+            python3 -I -B scripts/wrap-linux-deb-candidate.py --source "$source" \
+              --commit "$sha" --sha256 "${checksum%% *}" --min-glibc "$glibc" \
+              "$version" "$scratch/packages/$asset" "$scratch/packages"
+          }
+
+          build_and_wrap "$scratch/old" "$old" "$old_sha"
+          git worktree remove --force "$scratch/old"
+          build_and_wrap "$scratch/new" "$new" "$new_sha"
+          (
+            cd "$scratch/new"
+            zig=$(mise which zig)
+            ZIG="$zig" scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
+            install -m755 target/release/examples/lab_grid "$scratch/fixtures/lab_grid"
+          )
+          git worktree remove --force "$scratch/new"
+          sh scripts/test-package-deb.sh --require-dpkg
+          scripts/qualify-linux-deb.sh "$scratch/packages" "$old" "$old_sha" "$new" "$new_sha" \
+            "$scratch/fixtures" "$scratch/evidence"
+          {
+            printf '### Debian package candidate\n\n'
+            printf '%s\n\n' 'Fresh install, upgrade, and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed.'
+            # shellcheck disable=SC2016  # The Markdown fences are literal.
+            printf '%s\n' '```json'
+            jq . "$scratch/evidence/qualification.json"
+            # shellcheck disable=SC2016
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"

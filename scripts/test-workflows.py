@@ -23,7 +23,9 @@ class WorkflowTests(unittest.TestCase):
     def test_ci_runner_comes_from_the_repository_variable_with_a_hosted_default(self):
         runner = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
         self.assertEqual({path.name for path in PUBLIC.iterdir()}, {"ci.yml", "release.yml", "package-linux.yml"})
-        for path, runners in ((CI, [runner] * 2), (PREVIEW, ["ubuntu-24.04-arm", "ubuntu-24.04"]), (PACKAGE, [runner])):
+        for path, runners in ((CI, [runner] * 2),
+                              (PREVIEW, ["ubuntu-24.04-arm", "ubuntu-24.04", "ubuntu-24.04"]),
+                              (PACKAGE, [runner])):
             text = path.read_text()
             with self.subTest(workflow=path.name):
                 self.assertEqual(re.findall(r"^ +runs-on:[ \t]*(.*)$", text, re.M), runners)
@@ -66,13 +68,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^      (\w+):$", triggers, re.M), ["qualification"])
         self.assertIn("        type: choice\n        default: preview\n", triggers)
         self.assertEqual(re.findall(r"^          - (\S+)$", triggers, re.M),
-                         ["preview", "native-arm", "fedora-runtime"])
+                         ["preview", "native-arm", "fedora-runtime", "debian-runtime"])
         self.assertIn("\npermissions:\n  contents: read\n  actions: read\n", triggers)
         sections = re.split(r"(?m)^  ([\w-]+):\n", jobs)
         jobs = dict(zip(sections[1::2], sections[2::2], strict=True))
-        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime"})
+        self.assertEqual(set(jobs), {"package-x86_64", "native-arm", "fedora-runtime", "debian-runtime"})
         for name, selector in (("package-x86_64", "preview"), ("native-arm", "native-arm"),
-                               ("fedora-runtime", "fedora-runtime")):
+                               ("fedora-runtime", "fedora-runtime"), ("debian-runtime", "debian-runtime")):
             self.assertIn("    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'"
                           f" && inputs.qualification == '{selector}'\n", jobs[name])
         preview = jobs.pop("package-x86_64")
@@ -106,6 +108,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('-v "$scratch:/in:ro"', smoke_run)
         self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
         self.assertIn('"/in/rpms/$rpm"', smoke_run)
+
+    def test_debian_rehearsal_builds_and_qualifies_in_one_attempt(self):
+        job = PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1]
+        self.assertNotRegex(job, r"download-artifact|upload-artifact|release-assets|\bcosign\b|id-token:")
+        for expected in (
+            '[[ $new_sha == "$GITHUB_SHA" ]]',
+            'dpkg --compare-versions "$old" lt "$new"',
+            "old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3",
+            "git fetch --no-tags origin refs/tags/v1.0.0:refs/tags/v1.0.0",
+            "git rev-parse 'refs/tags/v1.0.0^{commit}'",
+            'git worktree add --detach "$source" "$sha"',
+            'git -C "$source" rev-parse HEAD',
+            'mise install zig',
+            'sha256sum -- "$source/target/package/$asset"',
+            'sha256sum < "$scratch/packages/$asset"',
+            'scripts/wrap-linux-deb-candidate.py --source "$source"',
+            '--commit "$sha" --sha256 "${checksum%% *}" --min-glibc "$glibc"',
+            'build_and_wrap "$scratch/old" "$old" "$old_sha"',
+            'build_and_wrap "$scratch/new" "$new" "$new_sha"',
+            'cargo build --release --locked -p rex-tui --example lab_grid',
+            'scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"',
+            'sh scripts/test-package-deb.sh --require-dpkg',
+            'scripts/qualify-linux-deb.sh "$scratch/packages" "$old" "$old_sha" "$new" "$new_sha"',
+            'jq . "$scratch/evidence/qualification.json"',
+        ):
+            self.assertIn(expected, job)
+        self.assertLess(job.index('scripts/qualify-linux-deb.sh'), job.index('$GITHUB_STEP_SUMMARY'))
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()
@@ -184,7 +213,7 @@ class WorkflowTests(unittest.TestCase):
                 path.chmod(0o755)
             bash = mock_bin / "bash"
             bash.write_text('''#!/bin/sh
-case "$1" in scripts/test-linux-runtime-inputs.sh) exit 0 ;; esac
+case "$1" in scripts/test-linux-runtime-inputs.sh|scripts/test-linux-deb-qualification.sh) exit 0 ;; esac
 exec /bin/bash "$@"
 ''')
             bash.chmod(0o755)

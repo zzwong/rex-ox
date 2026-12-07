@@ -251,6 +251,16 @@ looks for a different result and prompt together in the visible terminal
 grid before detaching. It also checks the exact text of both pairs in the
 server capture. Echoing the typed command cannot satisfy either check.
 
+With `--package-demo`, the clients use a private session named
+`package-demo`. Each types `printf 'package ok\n'` before its own computed
+challenge. The server capture must show an exact `package ok` result
+immediately before that client's computed result and fresh prompt. The
+Debian smoke script uses this option with `/usr/bin/rex-gui` and
+`/usr/bin/rex-tui` under an unprivileged account. See the
+[Debian candidate matrix](../packaging/debian/README.md#rehearse-a-debian-package-candidate)
+for the pinned, offline Ubuntu 24.04 and Debian 13 guests. The historical
+fixture matrix remains separate.
+
 The check refuses missing executables, an installed Rex server, an existing
 lab name, or a client that reports the wrong version or commit. When it
 creates a lab, it takes it down and looks for remaining processes even if a
