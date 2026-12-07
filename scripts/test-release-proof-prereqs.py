@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Check the release proof suite's entry points without Cosign installed."""
+"""Check release proof test selection and prerequisite failures without real proofs."""
 
+from contextlib import redirect_stderr
+from hashlib import sha256
+from io import StringIO
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +20,10 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 import recovery_release
 from release_status_bundle import status_sources
+import release_verify
+
+
+PROOF = runpy.run_path(str(SCRIPTS / "test-release-proof.py"))
 
 
 class ReleaseProofPrerequisiteTests(unittest.TestCase):
@@ -44,6 +53,108 @@ class ReleaseProofPrerequisiteTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn("SKIP", result.stdout)
                     self.assertIn("need the pinned Cosign", result.stderr)
+
+
+class ReleaseProofDriverTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp")))
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.git_calls = self.root / "git.calls"
+        self.bwrap_calls = self.root / "bwrap.calls"
+        self.env = {"PATH": str(self.bin), "HOME": str(self.root), "TMPDIR": str(self.root)}
+        (self.bin / "python3").symlink_to(sys.executable)
+        for name in ("bash", "dirname"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.stub("git", '[ -z "${GIT_DIR-}" ] && [ "${GIT_ALLOW_PROTOCOL-unset}" = "" ] || exit 2\n'
+                         'printf "%s\\n" "$@" > "$TMPDIR/git.calls"\n'
+                         'printf "historical object absent\\n" >&2\nexit 128\n')
+        self.stub("bwrap", 'printf "%s\\n" "$@" > "$TMPDIR/bwrap.calls"\nexit 125\n')
+        self.cosign = self.stub("cosign", 'printf "unexpected Cosign execution\\n" > "$TMPDIR/cosign.called"\nexit 1\n')
+
+    def stub(self, name, source):
+        tool = self.bin / name
+        tool.write_text("#!/bin/sh\n" + source)
+        tool.chmod(0o700)
+        return tool
+
+    def run_check(self, step):
+        return subprocess.run([SCRIPTS / "check.sh", step], env=self.env, capture_output=True, text=True)
+
+    def test_historical_check_reports_absent_build_before_verifier_prerequisites(self):
+        self.cosign.unlink()
+        self.env["GIT_DIR"] = str(self.root / "decoy.git")
+        result = self.run_check("release-proof-historical")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"needs the reviewed build {PROOF['MIGRATION_BUILD']}", result.stderr)
+        self.assertIn("checkout that contains that commit and its scripts", result.stderr)
+        self.assertNotIn("Cosign", result.stderr)
+        call = self.git_calls.read_text().splitlines()
+        self.assertEqual(call[:2], ["archive", "--output"])
+        self.assertEqual(call[3:], [PROOF["MIGRATION_BUILD"], "scripts"])
+        self.assertFalse(self.bwrap_calls.exists())
+
+    def test_unpinned_cosign_is_not_run(self):
+        result = self.run_check("release-proof")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Release verification needs Cosign {release_verify.COSIGN_VERSION}", result.stderr)
+        self.assertFalse(self.git_calls.exists())
+        self.assertFalse(self.bwrap_calls.exists())
+        self.assertFalse((self.root / "cosign.called").exists())
+
+    def run_normal_driver(self):
+        # Let the driver get as far as Bubblewrap without a downloaded verifier.
+        digest = sha256(self.cosign.read_bytes()).hexdigest()
+        with patch.dict(os.environ, self.env, clear=True), patch.dict(release_verify.COSIGN_SHA256,
+                                                                    {os.uname().machine: digest}):
+            return PROOF["offline_suite"]("current")
+
+    def test_normal_driver_never_calls_git_and_propagates_sandbox_failure(self):
+        self.assertEqual(self.run_normal_driver(), 125)
+        self.assertFalse(self.git_calls.exists())
+        call = self.bwrap_calls.read_text().splitlines()
+        self.assertIn("--unshare-net", call)
+        self.assertEqual(call[-2:], ["--offline-suite", "current"])
+
+    def test_normal_suite_selects_all_cases_except_historical(self):
+        class AddedProofCase(unittest.TestCase):
+            def test_new_case(self):
+                pass
+
+        module = SimpleNamespace(**PROOF, AddedProofCase=AddedProofCase)
+        expected = [test for group in unittest.defaultTestLoader.loadTestsFromModule(module) for test in group]
+        historical = PROOF["ReleaseProofTests"](PROOF["HISTORICAL_CASE"])
+        expected.remove(historical)
+        self.assertEqual(list(PROOF["selected_tests"]("current", module)), expected)
+        self.assertIn(AddedProofCase("test_new_case"), expected)
+        self.assertEqual(list(PROOF["selected_tests"]("historical", module)), [historical])
+
+    def test_suite_refuses_an_external_network_interface(self):
+        with patch("socket.if_nameindex", return_value=[(1, "lo"), (2, "eth0")]):
+            with self.assertRaisesRegex(SystemExit, "Bubblewrap network isolation"):
+                PROOF["run_suite"]("current", SimpleNamespace())
+
+    def test_normal_driver_propagates_case_failure(self):
+        class FailingProofCase(unittest.TestCase):
+            def test_proof(self):
+                self.fail("deliberate proof failure")
+
+        real_run = subprocess.run
+
+        def fake_sandbox(args, **kwargs):
+            if args[0] != str(self.bin / "bwrap"):
+                return real_run(args, **kwargs)
+            self.assertEqual(args[-2:], ["--offline-suite", "current"])
+            with patch("socket.if_nameindex", return_value=[(1, "lo")]), \
+                    patch("os.uname", return_value=SimpleNamespace(machine=PROOF["ARCH"])):
+                result = PROOF["run_suite"]("current", SimpleNamespace(FailingProofCase=FailingProofCase))
+            return subprocess.CompletedProcess(args, result)
+
+        output = StringIO()
+        with patch("subprocess.run", side_effect=fake_sandbox), redirect_stderr(output):
+            self.assertEqual(self.run_normal_driver(), 1)
+        self.assertIn("deliberate proof failure", output.getvalue())
+        self.assertFalse(self.git_calls.exists())
 
 
 if __name__ == "__main__":

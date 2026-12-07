@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Verify disposable Sigstore releases with no external network or release credentials."""
 
-from hashlib import sha256
+import argparse
+from contextlib import ExitStack
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -22,7 +25,9 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
 from release_discovery_proof_tests import DiscoveryCases, modern_claims
+import release_manifest
 from release_proof_fixture import Authority, canonical, trusted_root
+from release_verify import COSIGN_SHA256, pinned_cosign
 from update_feed_fixture import Response, helper_call, listing, recorder
 
 
@@ -33,6 +38,7 @@ NEXT_TAG = "v1.2.4"
 COMMIT = "a" * 40
 NEXT_COMMIT = "b" * 40
 MIGRATION_BUILD = "4b761e811b7e2ba21ee7cc936a764c3a393b465d"
+HISTORICAL_CASE = "test_migrate_exact_v1_tarball_with_independent_proof"
 ARCH = "x86_64"
 PROFILE = json.loads((SCRIPTS / "fixtures/release-proof-policy.json").read_bytes())
 STAGE_HOOK = '''
@@ -56,6 +62,8 @@ if os.environ.get("REX_TEST_EXPIRE"):
 
 
 class ReleaseProofFixture:
+    build_fixture_clients = True
+
     @classmethod
     def setUpClass(cls):
         cosign = shutil.which("cosign")
@@ -66,6 +74,8 @@ class ReleaseProofFixture:
             prefix="proof-", dir=os.environ.get("TMPDIR") or "/var/tmp")))
         cls.old = Authority(cls.scratch / "old-ca")
         cls.new = Authority(cls.scratch / "new-ca")
+        if not cls.build_fixture_clients:
+            return
         cls.clients = {}
         source = generations["CLIENT"].replace("#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>")
         source = source.replace('printf("%s %s', '''const char *marker = getenv("REX_TEST_VERSION");
@@ -127,22 +137,27 @@ class ReleaseProofFixture:
         return output
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
-                certificate_tag=None, change_payload=None, commit=None, **claims):
+                certificate_tag=None, change_payload=None, commit=None, archive_source=None, min_glibc="2.17", **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
-        files = legacy["PAYLOAD_FIXTURE"](arch)
-        if arch == ARCH:
-            for client in ("rex-gui", "rex-tui"):
-                files[f"bin/{client}"] = (0o755, self.clients[tag])
-        if change_payload is not None:
-            change_payload(files)
-        generations["write_asset"](archive, basename, files)
-        assets = [{"kind": "tar", "name": name or archive.name, "sha256": sha256(archive.read_bytes()).hexdigest(),
-                   "min_glibc": "2.17"}]
+        if archive_source is None:
+            files = legacy["PAYLOAD_FIXTURE"](arch)
+            if arch == ARCH:
+                for client in ("rex-gui", "rex-tui"):
+                    files[f"bin/{client}"] = (0o755, self.clients[tag])
+            if change_payload is not None:
+                change_payload(files)
+            generations["write_asset"](archive, basename, files)
+        else:
+            shutil.copyfile(archive_source, archive)
+        with archive.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        assets = [{"kind": "tar", "name": name or archive.name, "sha256": digest,
+                   "min_glibc": min_glibc}]
         if arch == ARCH:
             assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": "c" * 64,
-                           "min_glibc": "2.17"})
+                           "min_glibc": min_glibc})
         commit = commit or PROFILE["tags"][tag]
         doc = {"schema": 1, "product": "rex-ox", "version": version, "commit": commit, "arch": arch, "assets": assets}
         data = raw or canonical(dict(doc, **(changes or {}))) + b"\n"
@@ -757,48 +772,156 @@ exec "{download}" "$@"
         self.assertIn("trust policy is invalid", result.stderr)
 
 
-def offline_suite():
-    cosign = shutil.which("cosign")
-    if not cosign:
-        sys.exit("The release proof tests need the pinned Cosign on PATH.")
-    bwrap = shutil.which("bwrap")
-    if not bwrap:
-        sys.exit("The release proof tests need Bubblewrap (bwrap) on PATH.")
+def native_recipient_tests(package, commit):
+    arch = os.uname().machine
+    name = re.fullmatch(rf"rex-ox-({release_manifest.VERSION})-linux-{arch}\.tar\.gz", package.name)
+    if not name or not package.is_file() or not re.fullmatch(release_manifest.COMMIT, commit):
+        sys.exit(f"Pass a Rex Ox tarball for {arch} and its full source commit to --native-recipient.")
+    version = name[1]
+    tag = f"v{version}"
+
+    class NativeRecipientProofTests(ReleaseProofFixture, unittest.TestCase):
+        build_fixture_clients = False
+
+        def test_verify_and_enroll_local_package(self):
+            (self.f.tools / "uname").unlink()
+            (self.f.tools / "uname").symlink_to(shutil.which("uname"))
+            policy, root = self.policy(tags={tag: commit})
+            installer = self.render(policy, root, enroll=True)
+            # This test uses the recipient's glibc. It does not measure the package's glibc floor.
+            glibc = os.confstr("CS_GNU_LIBC_VERSION").split()[1]
+            manifest, bundle, archive = self.release(tag=tag, arch=arch, commit=commit, archive_source=package,
+                                                     min_glibc=glibc)
+            verified = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", version, arch, "tar",
+                                       manifest, bundle, archive, "--sigstore-policy", policy, "--trusted-root", root],
+                                      env=self.env, capture_output=True, text=True)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertIn(f"Verified {archive.name}", verified.stdout)
+            installed = self.run_install(installer, tag, tag=tag)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self.assertEqual(self.f.requests(), [f"{tag} {asset.name}" for asset in (manifest, bundle, archive)])
+            self.assertTrue(self.stage.exists())
+            for client in ("rex-gui", "rex-tui"):
+                output = subprocess.check_output([self.f.bin / client, "--version"], env=self.env, text=True,
+                                                 stdin=subprocess.DEVNULL, timeout=10)
+                identity = re.fullmatch(rf"{client} {re.escape(version)} \(([0-9a-f]{{7,40}})\)\n", output)
+                self.assertIsNotNone(identity, output)
+                self.assertTrue(commit.startswith(identity[1]), output)
+
+    return unittest.defaultTestLoader.loadTestsFromTestCase(NativeRecipientProofTests)
+
+
+def archive_historical_sources(tmp):
+    message = (f"The historical release proof needs the reviewed build {MIGRATION_BUILD}. "
+               "Run scripts/check.sh release-proof-historical in a checkout that contains that commit and its scripts.")
+    if not (git := shutil.which("git")):
+        sys.exit(f"Install Git to archive the historical release proof sources. {message}")
+    # Use this checkout's local objects, including in a partial clone.
+    env = {"PATH": os.environ.get("PATH", os.defpath), "TMPDIR": str(tmp.parent), "LC_ALL": "C",
+           "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+    result = subprocess.run([git, "archive", "--output", tmp / "migration-sources.tar", MIGRATION_BUILD, "scripts"],
+                            cwd=SCRIPTS.parent, env=env, capture_output=True, text=True)
+    if result.returncode:
+        sys.exit(f"{message}\nGit archive: {result.stderr.strip()}")
+
+
+def offline_suite(mode, native=None):
+    with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+        tmp = Path(tmp)
+        if mode == "historical":
+            archive_historical_sources(tmp)
+        if not shutil.which("cosign"):
+            sys.exit("The release proof tests need the pinned Cosign on PATH.")
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            sys.exit("The release proof tests need Bubblewrap (bwrap) on PATH.")
+        arch = os.uname().machine
+        if arch not in COSIGN_SHA256:
+            sys.exit("The release proof tests need an x86-64 or AArch64 Linux recipient.")
+        with ExitStack() as stack:
+            try:
+                cosign = stack.enter_context(pinned_cosign(scratch_parent=tmp.parent))
+            except ValueError as error:
+                sys.exit(str(error))
+            return run_sandbox(bwrap, cosign, tmp, mode, native)
+
+
+def run_sandbox(bwrap, cosign, tmp, mode, native):
+    mounts, test_args = [], ["--offline-suite", mode]
+    if native:
+        package, commit = native
+        package = Path(package).absolute()
+        if not package.is_file():
+            sys.exit("Pass a local Rex Ox tarball to --native-recipient.")
+        sandbox_package = Path("/inputs") / package.name
+        mounts = ["--ro-bind", package, sandbox_package]
+        test_args.extend(["--native-input", sandbox_package, commit])
+    dpkg = Path("/var/lib/dpkg")
+    # A foreign dpkg executable may be installed without a populated database.
+    if Path("/usr/bin/dpkg-query").exists() and (
+            not (dpkg / "status").is_file() or not (dpkg / "status").stat().st_size):
+        dpkg = tmp / "dpkg"
+        (dpkg / "info").mkdir(parents=True)
+        (dpkg / "status").write_text("Package: lab-example\nStatus: install ok installed\nArchitecture: all\n"
+                                     "Version: 1\nMaintainer: Lab <lab@example.invalid>\n"
+                                     "Description: Synthetic package\n")
+        (dpkg / "info/lab-example.list").write_text("/lab-example\n")
     # The fresh mount root gives the sandbox user ownership of the install's
     # parent directories. Only the test scratch is writable on the host.
-    with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
-        subprocess.run(["git", "archive", "--output", Path(tmp) / "migration-sources.tar", MIGRATION_BUILD, "scripts"],
-                       cwd=SCRIPTS.parent, check=True)
-        dpkg = Path("/var/lib/dpkg")
-        # A foreign dpkg executable may be installed without a populated database.
-        if Path("/usr/bin/dpkg-query").exists() and (
-                not (dpkg / "status").is_file() or not (dpkg / "status").stat().st_size):
-            dpkg = Path(tmp) / "dpkg"
-            (dpkg / "info").mkdir(parents=True)
-            (dpkg / "status").write_text("Package: lab-example\nStatus: install ok installed\nArchitecture: all\n"
-                                         "Version: 1\nMaintainer: Lab <lab@example.invalid>\n"
-                                         "Description: Synthetic package\n")
-            (dpkg / "info/lab-example.list").write_text("/lab-example\n")
-        result = subprocess.run(
-            [bwrap, "--unshare-net", "--die-with-parent", "--tmpfs", "/", "--ro-bind", "/usr", "/usr",
-             "--ro-bind", "/etc", "/etc", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-             "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp",
-             "--ro-bind-try", dpkg, "/var/lib/dpkg", "--ro-bind-try", "/var/lib/rpm", "/var/lib/rpm",
-             "--ro-bind-try", "/var/lib/pacman", "/var/lib/pacman",
-             "--ro-bind", SCRIPTS, "/scripts", "--ro-bind", SCRIPTS.parent / "packaging", "/packaging",
-             "--ro-bind", SCRIPTS.parent / "LICENSE", "/LICENSE", "--ro-bind", Path(cosign).resolve(), "/tools/cosign",
-             "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",
-             "--setenv", "HOME", "/var/tmp/proof", "--setenv", "TMPDIR", "/var/tmp/proof",
-             "--chdir", "/var/tmp/proof", "--", "/usr/bin/python3", "-I", "-B", f"/scripts/{Path(__file__).name}",
-             "--offline-suite", *sys.argv[1:]],
-        )
+    result = subprocess.run(
+        [bwrap, "--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent",
+         "--tmpfs", "/", "--ro-bind", "/usr", "/usr",
+         "--ro-bind", "/etc", "/etc", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+         "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--proc", "/proc", "--dir", "/tmp",
+         "--ro-bind-try", dpkg, "/var/lib/dpkg", "--ro-bind-try", "/var/lib/rpm", "/var/lib/rpm",
+         "--ro-bind-try", "/var/lib/pacman", "/var/lib/pacman",
+         "--ro-bind", SCRIPTS, "/scripts", "--ro-bind", SCRIPTS.parent / "packaging", "/packaging",
+         "--ro-bind", SCRIPTS.parent / "LICENSE", "/LICENSE", "--ro-bind", cosign, "/tools/cosign",
+         *mounts, "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",
+         "--setenv", "HOME", "/var/tmp/proof", "--setenv", "TMPDIR", "/var/tmp/proof",
+         "--chdir", "/var/tmp/proof", "--", "/usr/bin/python3", "-I", "-B", f"/scripts/{Path(__file__).name}",
+         *test_args],
+        stdin=subprocess.DEVNULL,
+    )
     return result.returncode
 
 
-if __name__ == "__main__":
-    if sys.argv[1:2] != ["--offline-suite"]:
-        sys.exit(offline_suite())
-    sys.argv.pop(1)
+def selected_tests(mode, module):
+    loader = unittest.defaultTestLoader
+    historical = ReleaseProofTests(HISTORICAL_CASE)
+    if mode == "historical":
+        return unittest.TestSuite([historical])
+    return unittest.TestSuite(test for group in loader.loadTestsFromModule(module) for test in group
+                              if test != historical)
+
+
+def run_suite(mode, module, native=None):
     if any(name != "lo" for _, name in socket.if_nameindex()):
-        sys.exit("The release proof suite has an external network interface.")
-    unittest.main(verbosity=2)
+        sys.exit("The release proof sandbox has an external network interface. "
+                 "Run the tests with Bubblewrap network isolation enabled.")
+    if mode != "native-recipient" and os.uname().machine != ARCH:
+        sys.exit("This suite needs an x86-64 recipient. For AArch64, run "
+                 "python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT.")
+    suite = native_recipient_tests(Path(native[0]), native[1]) if native else selected_tests(mode, module)
+    if not suite.countTestCases():
+        sys.exit("No release proof tests were selected.")
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() and not result.skipped else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--historical", action="store_const", const="historical", dest="mode",
+                       help="run only the migration case; requires the reviewed historical build")
+    modes.add_argument("--native-recipient", nargs=2, metavar=("TARBALL", "COMMIT"),
+                       help="verify and enroll a local package on this Linux architecture with disposable trust")
+    modes.add_argument("--offline-suite", choices=("current", "historical", "native-recipient"), help=argparse.SUPPRESS)
+    parser.add_argument("--native-input", nargs=2, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.offline_suite:
+        if (args.offline_suite == "native-recipient") != bool(args.native_input):
+            parser.error("The native recipient check needs a tarball and its full source commit.")
+        sys.exit(run_suite(args.offline_suite, sys.modules[__name__], args.native_input))
+    sys.exit(offline_suite("native-recipient" if args.native_recipient else args.mode or "current",
+                           args.native_recipient))

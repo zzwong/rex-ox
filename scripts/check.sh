@@ -48,6 +48,7 @@ run_step() {
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
         release-proof) python3 -I -B scripts/test-release-proof.py ;;
+        release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
         release-generations)
             python3 -I -B scripts/test-release-generations.py
             python3 -I -B scripts/test-release-enrollment.py

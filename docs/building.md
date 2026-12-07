@@ -301,17 +301,34 @@ signed-update rehearsal used when developing and testing installers.
 
 ### Rehearse Sigstore verification offline
 
-Run `scripts/check.sh release-proof` or
-`python3 -I -B scripts/test-release-proof.py` with Bubblewrap (`bwrap`),
-working user and network namespaces, the system Python `cryptography`
-package, and the pinned Cosign on `PATH`. The check fails if it cannot run
-proof tests. The test creates disposable certificates and synthetic release
-bundles in scratch. Bubblewrap disables external networking and the test
-uses a clean home and a local substitute for downloads. No real signing
-keys, forge credentials, or Rex server are needed. This test is separate
-from the hosted checks and the OpenSSH rehearsal. It does not approve a
-production signer. See [Verify a Sigstore release offline](releasing.md#verify-a-sigstore-release-offline)
-for the recipient and maintainer steps.
+Run `scripts/check.sh release-proof` from a public checkout on x86-64.
+You need Bubblewrap (`bwrap`), working user and network namespaces,
+OpenSSL, OpenSSH `ssh-keygen`, a C compiler (`cc`), the system Python
+`cryptography` package, and the
+[pinned Cosign](releasing.md#verify-a-sigstore-release-offline) on `PATH`.
+The suite checks bootstrap, discovery, generation changes, and refusal
+cases with synthetic releases. Bubblewrap blocks external networking.
+The suite uses a clean home, disposable certificates, and local downloads
+in scratch. It does not use forge credentials or a Rex server. The default
+`scripts/check.sh` does not run this suite.
+
+On AArch64 Linux, use the same prerequisites except `cc`. Use the pinned
+ARM64 Cosign and a locally built AArch64 tarball. Pass the full source
+commit used to build the tarball:
+
+```sh
+python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT
+```
+
+The check signs the local tarball with disposable trust, verifies and
+enrolls it offline, and runs `--version` on both installed clients. The
+synthetic AArch64 asset selection case in the x86-64 suite does not run
+AArch64 clients.
+
+The separate `scripts/check.sh release-proof-historical` check needs the
+exact reviewed source build. It fails if the checkout lacks that build.
+It is outside the public binary installation path. Neither proof suite
+approves a production signer.
 
 ### Check install ownership
 
