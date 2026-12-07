@@ -123,6 +123,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- On Linux, variable fallback fonts draw CJK text at the requested weight in the terminal and desktop interface.
 - Offline recovery shows the selected release, any unfinished switch, and which version future updates must exceed. Status offers only actions that leave an intact release selected. Rollback keeps the recovery journal if the release it would select is missing or changed. You can still roll back to an intact release when an older installation is damaged.
 - **Forward Port** in rex-gui and the listener picker in rex-tui show the
   full list when Rex provides a stored copy of a truncated scan.

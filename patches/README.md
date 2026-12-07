@@ -203,6 +203,15 @@ are vendored. The patch series is:
    Run the renderer tests serially as above. Remove the patch when the renderer
    shares compatible pipelines without extending their lifetime or reusing them
    after device recovery.
+9. `gpui-pre-wgpu-0.3.14-fallback-weight.patch`: draw Linux fallback glyphs at
+   the weight used to shape them. Try faces that cover the cluster in the
+   listed families before using system fallback. Clamp the requested weight
+   to the selected variable face's range, or use the nominal weight for a
+   static face. Keep nearby primary glyphs unchanged. Apply after renderer
+   entries 1–8. Run
+   `cargo test --locked -p rex-gui --test variable_font`. Remove this patch
+   when the locked renderer passes the same checks for listed and automatic
+   fallbacks without it.
 
 The `gpui-base` fork stops caret timers in inactive windows; `rex-gui` sets the
 idle timeout through the published theme API. It remains pinned by revision in
