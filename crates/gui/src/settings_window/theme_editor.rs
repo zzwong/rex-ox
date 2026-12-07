@@ -20,9 +20,9 @@ use super::{
     theme_actions::ThemeSource,
 };
 use crate::{
-    chrome::frame_viewport,
+    chrome::{frame_content_radii, frame_viewport},
     icons::{IconName, compact},
-    theme::{IconKey, Theme, alpha, color},
+    theme::{IconKey, Theme, color},
     themes,
     workspace::set_editor_theme_preview,
 };
@@ -813,15 +813,7 @@ impl SettingsWindow {
                 cx.listener(|sw, _, _, cx| sw.commit_theme_editor(cx)),
             ));
         Some(
-            div()
-                .id("theme-editor")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(alpha(0x000000, 0.45))
-                .flex()
-                .items_center()
-                .justify_center()
+            kit::modal_backdrop("theme-editor", frame_content_radii(window.window_decorations()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|sw, _, window, cx| {

@@ -20,6 +20,7 @@ use crate::icons::{IconName, compact};
 
 use crate::{
     a11y::Control,
+    chrome::frame_content_radii,
     contextmenu::Entry,
     glyphs::{self, Glyph, Grid},
     popover,
@@ -42,6 +43,22 @@ pub fn content_bg(theme: &Theme) -> Hsla {
 
 pub fn sidebar_bg(theme: &Theme) -> Hsla {
     color(sidebar_rgb(theme))
+}
+
+pub(crate) fn window_sidebar(width: Pixels, theme: &Theme, decorations: Decorations) -> Div {
+    // GPUI clips child overflow to a rectangle, so the fill needs its own radii.
+    let radii = frame_content_radii(decorations);
+    div()
+        .w(width)
+        .h_full()
+        .flex_shrink_0()
+        .rounded_tl(radii.top_left)
+        .rounded_bl(radii.bottom_left)
+        .bg(sidebar_bg(theme))
+        .border_r_1()
+        .border_color(hairline(theme))
+        .flex()
+        .flex_col()
 }
 
 pub(crate) fn sidebar_rgb(theme: &Theme) -> u32 {
@@ -1385,9 +1402,26 @@ pub fn theme_thumbnail(
         )
 }
 
+pub(super) fn modal_backdrop(id: &'static str, radii: Corners<Pixels>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .rounded_br(radii.bottom_right)
+        .rounded_bl(radii.bottom_left)
+        .bg(alpha(0x000000, 0.45))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn modal_sheet(
     id: &'static str,
+    decorations: Decorations,
     icon_bg: u32,
     symbol: Glyph,
     title: &str,
@@ -1399,75 +1433,62 @@ pub fn modal_sheet(
     icons: &IconFinish,
     on_close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .absolute()
-        .inset_0()
-        .bg(alpha(0x000000, 0.45))
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, on_close)
-        .child(
-            div()
-                .id("settings-modal-card")
-                .role(Role::Dialog)
-                .aria_label(title.to_owned())
-                .aria_description(subtitle.to_owned())
-                .track_focus(focus)
-                .w(px(460.0))
-                .max_w(px(520.0))
-                .rounded(px(14.0))
-                .bg(card_bg(theme))
-                .border_1()
-                .border_color(hairline(theme))
-                .shadow(vec![BoxShadow {
-                    color: alpha(0x000000, 0.48),
-                    offset: point(px(0.0), px(16.0)),
-                    blur_radius: px(40.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .flex()
-                .flex_col()
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .p(px(18.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(symbol_tile(icon_bg, symbol, TileSize::Large, icons))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color(theme.text))
-                                        .child(title.to_owned()),
+    modal_backdrop(id, frame_content_radii(decorations)).on_mouse_down(MouseButton::Left, on_close).child(
+        div()
+            .id("settings-modal-card")
+            .role(Role::Dialog)
+            .aria_label(title.to_owned())
+            .aria_description(subtitle.to_owned())
+            .track_focus(focus)
+            .w(px(460.0))
+            .max_w(px(520.0))
+            .rounded(px(14.0))
+            .bg(card_bg(theme))
+            .border_1()
+            .border_color(hairline(theme))
+            .shadow(vec![BoxShadow {
+                color: alpha(0x000000, 0.48),
+                offset: point(px(0.0), px(16.0)),
+                blur_radius: px(40.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .flex()
+            .flex_col()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .p(px(18.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(symbol_tile(icon_bg, symbol, TileSize::Large, icons))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color(theme.text))
+                                    .child(title.to_owned()),
+                            )
+                            .when(!subtitle.is_empty(), |d| {
+                                d.child(
+                                    div().text_size(px(12.0)).text_color(color(theme.muted)).child(subtitle.to_owned()),
                                 )
-                                .when(!subtitle.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(color(theme.muted))
-                                            .child(subtitle.to_owned()),
-                                    )
-                                }),
-                        ),
-                )
-                .child(div().h(px(1.0)).bg(hairline(theme)))
-                .child(div().p(px(18.0)).flex().flex_col().gap(px(12.0)).child(body))
-                .child(div().h(px(1.0)).bg(hairline(theme)))
-                .child(div().px(px(18.0)).py(px(12.0)).flex().items_center().justify_end().gap(px(8.0)).child(footer)),
-        )
+                            }),
+                    ),
+            )
+            .child(div().h(px(1.0)).bg(hairline(theme)))
+            .child(div().p(px(18.0)).flex().flex_col().gap(px(12.0)).child(body))
+            .child(div().h(px(1.0)).bg(hairline(theme)))
+            .child(div().px(px(18.0)).py(px(12.0)).flex().items_center().justify_end().gap(px(8.0)).child(footer)),
+    )
 }
 
 #[cfg(test)]

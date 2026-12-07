@@ -1054,6 +1054,7 @@ impl SettingsWindow {
         &self,
         action: ServerAction,
         theme: &Theme,
+        decorations: Decorations,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let endpoint = &self.server.local_endpoint;
@@ -1160,6 +1161,7 @@ impl SettingsWindow {
         Some(
             kit::modal_sheet(
                 "modal-server-confirm",
+                decorations,
                 if is_danger { 0xe8705f } else { 0xe05d44 },
                 Glyph::Server,
                 title,
@@ -1179,7 +1181,7 @@ impl SettingsWindow {
 impl SettingsWindow {
     /// The code another device scans: the server's tailnet address and
     /// nothing else, as `rex server tailscale pair` shows it.
-    pub fn render_pair_modal(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_pair_modal(&self, theme: &Theme, decorations: Decorations, cx: &mut Context<Self>) -> AnyElement {
         let note =
             |text: &'static str| div().text_center().text_size(px(12.0)).text_color(color(theme.muted)).child(text);
         let mut body = div().flex().flex_col().items_center().gap(px(10.0));
@@ -1264,6 +1266,7 @@ impl SettingsWindow {
         ));
         kit::modal_sheet(
             "modal-pair",
+            decorations,
             0x3b82f6,
             Glyph::Laptop,
             "Pair Device",

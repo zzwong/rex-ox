@@ -485,6 +485,7 @@ impl DiagnosticsWindow {
     fn render_sidebar(
         &self,
         theme: &Theme,
+        decorations: Decorations,
         buttons: ButtonGroup,
         window: &Window,
         cx: &mut Context<Self>,
@@ -523,15 +524,7 @@ impl DiagnosticsWindow {
             );
         }
 
-        div()
-            .w(px(SIDEBAR_W))
-            .h_full()
-            .flex_shrink_0()
-            .bg(kit::sidebar_bg(theme))
-            .border_r_1()
-            .border_color(kit::hairline(theme))
-            .flex()
-            .flex_col()
+        kit::window_sidebar(px(SIDEBAR_W), theme, decorations)
             .child(
                 div()
                     .h(px(HEADER_H))
@@ -1219,7 +1212,7 @@ impl Render for DiagnosticsWindow {
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
             .child(TextSelectionLayer)
-            .child(self.render_sidebar(&theme, left_buttons, window, cx))
+            .child(self.render_sidebar(&theme, decorations, left_buttons, window, cx))
             .child(
                 div()
                     .flex_1()
