@@ -5,12 +5,12 @@ run the [contributor checks](building.md#local-checks).
 
 ## Source releases
 
-The first public release (`1.0.0`) is source only. Before tagging,
-bump the workspace version in `Cargo.toml` and update `Cargo.lock` to the
-release version (`X.Y.Z`, chosen as in
-[Choosing the version](#choosing-the-version)), rename `Unreleased` in
-`CHANGELOG.md` to the new version and date, and add a fresh empty
-`## [Unreleased]` section above it.
+The `1.0.0` release is source only; later source-only releases follow the
+same steps. Before tagging a release, bump the workspace version in
+`Cargo.toml` and update `Cargo.lock` to the release version (`X.Y.Z`,
+chosen as in [Choosing the version](#choosing-the-version)), rename
+`Unreleased` in `CHANGELOG.md` to the new version and date, and add a fresh
+empty `## [Unreleased]` section above it.
 
 Run the [Candidate privacy checklist](#candidate-privacy-checklist) across
 the candidate commit and selected history before creating the source archive
@@ -83,11 +83,11 @@ Use a numeric `X.Y.Z` version in `Cargo.toml` and the exact tag `vX.Y.Z`.
 For example, version `1.0.0` uses the tag `v1.0.0`. Pick the number as
 [Choosing the version](#choosing-the-version) says.
 
-**The first public release (`1.0.0`) is source only.** Tag pushes run
-hosted checks; no workflow creates a draft or builds binary assets from a tag
-push. Create a source release separately, after the protected tag passes CI.
-Do not copy old tags, packages, release notes or caches into the public
-repository.
+**Binary releases are not enabled yet (`1.0.0` is source only).** Tag pushes
+run hosted checks; no workflow creates a draft or builds binary assets from
+a tag push. Create a source release separately, after the protected tag
+passes CI. Do not copy old tags, packages, release notes or caches into the
+public repository.
 
 The numbered steps below are for binary releases after package qualification
 and explicit enablement by a maintainer.
