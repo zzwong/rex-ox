@@ -4,6 +4,8 @@
 
 <h1 align="center">rex-ox</h1>
 
+![Rex Ox with a session sidebar and three terminal panes](docs/images/hero.png)
+
 <p align="center">
   Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
 </p>
@@ -24,6 +26,10 @@ Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a sepa
 ## Features
 
 These features describe the `main` branch.
+
+![The Rex Ox command palette over a workspace](docs/images/palette.png)
+
+![The Themes page in Rex Ox Settings](docs/images/settings.png)
 
 ### Desktop app (`rex-gui`)
 
