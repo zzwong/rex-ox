@@ -4,8 +4,6 @@
 
 <h1 align="center">rex-ox</h1>
 
-![Rex Ox with a session sidebar and four terminal panes](docs/images/hero.png)
-
 <p align="center">
   Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
 </p>
@@ -15,6 +13,8 @@
   <img src="https://img.shields.io/badge/Linux-Wayland%20%C2%B7%20X11-8c3614?style=flat-square&labelColor=262220&logo=linux&logoColor=f0a04b" alt="Linux: Wayland and X11">
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r30-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r30"></a>
 </p>
+
+![Rex Ox with a session sidebar and four terminal panes](docs/images/hero.png)
 
 [Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
 
@@ -27,41 +27,43 @@ Both use Ghostty's terminal emulation library (`libghostty-vt`). You need a sepa
 
 These features describe the `main` branch.
 
-![A pane splits, then the command palette switches sessions](docs/images/clip-a.webp)
-
 ### Desktop app (`rex-gui`)
 
+![Rex Ox splits a pane, then switches sessions from the Command Palette](docs/images/clip-a.webp)
+*Splitting a pane and switching sessions with **Change Session…** in the **Command Palette**.*
+
 - Split, zoom, and float panes, or drag a pane to split or swap it.
-- Use **Float Tab** or **Show Tab in Its Own Window**.
+- Float a tab with **Float Tab**, or pop it out with **Show Tab in Its Own Window**.
 - Search scrollback with **Find**, select with vi keys in copy mode, and view inline images.
 - Reopen a closed pane, tab, or session with **Undo Close**.
-- Run actions with the **Command Palette** or navigate with **Go to Anything…**.
+- Run actions from the **Command Palette**, or jump to a session, tab, pane, or program with **Go to Anything…**.
 - Press **Leader Key** to see the keys that can follow it.
 - Run custom actions and key modes from `init.lua`, and reload them with **Reload Config**.
-- Use **Remote Control** to run actions from a shell, with per-host permissions.
+- Run actions from a shell with **Remote Control** and per-host permissions.
 - Connect to remote hosts with Tailscale discovery and SSH host-key review.
 - Reach a remote port locally with **Forward Port…**.
 - Follow desktop light and dark appearance and Ghostty or Omarchy palettes.
 - Import Ghostty or iTerm themes, and customize fonts and shortcuts in **Settings**.
-- See program state dots, track **Activity**, and receive notifications.
+- See program state on tabs, track active programs in **Activity**, and get notifications.
 - Upload or drop files, paste screenshots, and open links from terminal output.
 - Pair a mobile device with **Pair Device with QR Code…**.
 
 ![Rex Ox recolors with the Omarchy desktop as its theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+*Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
 
 ### Terminal client (`rex-tui`)
 
-- Attach to local or remote sessions without a desktop, using a configurable prefix key.
-- Arrange tiled and floating panes from the keyboard, and restore closes with **Undo close**.
+- Attach to local or remote sessions without a desktop, using a configurable prefix key (Ctrl+] by default).
+- Arrange tiled and floating panes from the keyboard, and restore closed panes, windows, or sessions with **Undo close**.
 - Search sessions, windows, and panes, or find active programs with **Activity**.
 - Search and copy scrollback in keyboard copy mode.
 - Forward ports, transfer files, review `rex open` requests, and answer script questions.
 
 ### Gallery
 
-| Command palette | Settings | `rex-tui` |
+| Command Palette | Settings > Themes | `rex-tui` |
 | --- | --- | --- |
-| ![The Rex Ox command palette over a workspace](docs/images/palette.png) | ![The Themes page in Rex Ox Settings](docs/images/settings.png) | ![rex-tui showing three terminal panes and its status line](docs/images/tui.png) |
+| ![The Rex Ox Command Palette over a workspace](docs/images/palette.png) | ![The Themes page in Rex Ox Settings](docs/images/settings.png) | ![rex-tui showing three terminal panes and its status line](docs/images/tui.png) |
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 

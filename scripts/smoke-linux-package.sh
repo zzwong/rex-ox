@@ -150,6 +150,10 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 test ! -e "$pkg/share/icons/hicolor/scalable/apps/$app.svg"
 readme_dir="$pkg/share/doc/rex-ox"
+if grep -Fq 'docs/images/' "$readme_dir/README.md"; then
+    echo 'Packaged README references docs/images/' >&2
+    exit 1
+fi
 logo="../../icons/hicolor/256x256/apps/$app.png"
 if ! grep -Fq "src=\"$logo\"" "$readme_dir/README.md" || [[ ! -f $readme_dir/$logo ]]; then
     printf 'Packaged README logo does not resolve: %s\n' "$logo" >&2

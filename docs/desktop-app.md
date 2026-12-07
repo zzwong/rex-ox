@@ -1,8 +1,9 @@
 # Rex Ox (`rex-gui`)
 
 **Rex Ox** is the Linux desktop client for Rex. Find it in your app launcher
-or run `rex-gui` from a terminal. See the [README](../README.md) for the
-other Linux client.
+or run `rex-gui` from a terminal. Run **Open Onboarding Session** from the
+**Command Palette** to walk through setup. See the [README](../README.md)
+for the other Linux client.
 
 ## Launching and session restore
 
@@ -284,10 +285,10 @@ an OSC 7501 `app` value such as `agy` or `Google Antigravity`.
 
 **Settings > Integrations** lists the coding agents reported by
 `rex skill status`. It uses the product name and mark for known programs.
-Recognizing Antigravity in a pane doesn't add it to **Integrations**: it
-appears there only if Rex reports an Antigravity integration. Toggle
-**Integrate with available agents** there, or run **Install Rex for Agents**
-from the **Command Palette**.
+Toggle **Integrate with available agents** on that page, or run **Install
+Rex for Agents** from the **Command Palette**. Recognizing Antigravity in a
+pane doesn't add it to **Integrations**: it appears there only if Rex
+reports an Antigravity integration.
 
 ## Go to Anything
 
@@ -406,12 +407,13 @@ off **Right-click opens the menu in programs that use the mouse** in
 **Settings > Terminal** to give plain right-click back to such programs. Drag
 the gap between panes to resize them. **Find** remembers what it last looked
 for. **Jump to Previous Prompt** and **Jump to Next Prompt** step between
-shell prompts.
+shell prompts. They need a shell that marks prompts with OSC 133. Without
+marks, the app shows "No prompt marks; the shell needs OSC 133".
 
 ### Moving and resizing panes
 
 Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
-between tabs. **Minimize Floating Window** minimizes a floating pane.
+between tabs.
 
 To move a tiled pane, hover over its header while another pane has focus
 (or in a single-pane tab), then drag the four-arrow handle. Drop near an
@@ -692,7 +694,8 @@ defines, each with the key that runs it, as a built-in row shows its own; a
 changed key shows once the server has read `init.lua` again. When bindings
 share a key, hints skip client actions this app cannot perform, as key
 handling does. **Settings > Shortcuts** shows configured keys for editing and
-notes where the server's resolved single key differs.
+notes where the server's resolved single key differs. Open it with **Change
+Shortcut** in the **Command Palette**.
 
 ### Script questions
 
@@ -740,7 +743,8 @@ client has its own [script question controls and permissions](terminal-client.md
 **Float Pane**, in the palette or after the leader as `f`, lifts the focused
 pane into a card over the layout. Drag the header or hold Alt and drag
 inside the card to move it. Drag any edge or corner to resize it without
-moving the opposite side.
+moving the opposite side. **Minimize Floating Window** minimizes a floating
+pane.
 
 Choose **Show Pane in Its Own Window** from a floating pane’s right-click menu
 or from the palette. It opens the whole card, including any splits made by
@@ -955,11 +959,10 @@ the tested Rex launchers can replace a socket another process owns.
 
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.
-These are read-only and are not used to connect or pair devices.
-
-Use **Restart Server…** to restart a local server, **Pair Device with QR
-Code…** to pair a mobile device, or **Open Onboarding Session** to walk
-through setup.
+These are read-only and are not used to connect or pair devices. Use
+**Restart Server…** to restart a local server running as a systemd user
+service, or **Pair Device with QR Code…** to pair a mobile device. If the
+app cannot verify the service, it reports that instead of restarting.
 
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
 or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a

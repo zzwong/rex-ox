@@ -91,7 +91,12 @@ install -d "$(dirname "$readme")"
 grep -Fxq -- '- [Contributing](CONTRIBUTING.md)' README.md
 grep -Fxq -- '- [Security policy](SECURITY.md)' README.md
 source_url="https://github.com/zzwong/rex-ox/blob/v$version"
-sed -e 's|src="packaging/linux/\(icons/hicolor/256x256/apps/io\.github\.zzwong\.RexOx\.png\)"|src="../../\1"|' \
+sed -e '/^### Gallery$/,/^| !\[/d' \
+    -e '/!\[.*\](docs\/images\//d' \
+    -e '/^\*Splitting a pane and switching sessions with /d' \
+    -e '/^\*Following an Omarchy desktop theme /d' \
+    -e '/<img src="https:/d' \
+    -e 's|src="packaging/linux/\(icons/hicolor/256x256/apps/io\.github\.zzwong\.RexOx\.png\)"|src="../../\1"|' \
     -e "s|](docs/|]($source_url/docs/|g" \
     -e 's|](CONTRIBUTING\.md)|](#packaged-contribution-notes)|g' \
     -e 's|](SECURITY\.md)|](#packaged-security-policy)|g' \
