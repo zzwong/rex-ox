@@ -389,4 +389,10 @@ jobs:
           archive="$PWD/target/package/rex-ox-$version-linux-x86_64.tar.gz"
           # The two Cargo trees are disposable. Make their space available to Nix.
           rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR"
+          if [[ -c /dev/kvm ]]; then
+            # Runner setup can reset device permissions between the two boots.
+            getfacl -cn /dev/kvm
+            sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
+            getfacl -cn /dev/kvm
+          fi
           scripts/qualify-nixos.sh --archive "$archive"
