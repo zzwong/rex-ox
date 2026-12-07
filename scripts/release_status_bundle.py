@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Render the in-memory status program and its independently approved inputs."""
 
-from hashlib import sha256
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from recovery_release import RECOVERY_MODULES, module_sources, recovery_bytes, render
+from recovery_release import RECOVERY_MODULES, module_sources, render, reviewed_recovery_digests
 
 
 STATUS_MODULES = (*RECOVERY_MODULES, "release_verify", "release_discovery_trust", "release_install_status")
@@ -15,7 +14,7 @@ STATUS_MODULES = (*RECOVERY_MODULES, "release_verify", "release_discovery_trust"
 def status_sources(inputs):
     names = ("sigstore-policy-v1.json", "discovery-identity.json", "discovery-policy.json", "discovery-root.json")
     return (module_sources(STATUS_MODULES) | {name: inputs[name] for name in names if name in inputs}
-            | {"rescue-sha256": sha256(recovery_bytes()).hexdigest().encode("ascii")})
+            | {"recovery-pins-v1": "\n".join(sorted(reviewed_recovery_digests())).encode("ascii")})
 
 
 ENTRY = b'''\

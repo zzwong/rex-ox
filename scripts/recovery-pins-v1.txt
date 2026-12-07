@@ -1,0 +1,12 @@
+# ABI 1. From each checkout, run python3 -I -B scripts/recovery_release.py OUTPUT
+# and sha256sum OUTPUT. Review the rendered sources before adding a pin.
+# 38c80871ef463d8147e82f64124ee73dc578284c
+85f3eaccb8fb1b4c4cba7125fba0fbcc6ef0533e44289bbda8054f78c8060792
+# b0267b1d3aa9b886067e71d4f890ed84c08db555 (unchanged through 4b761e81)
+e31fc857b72c6400ffff6826d466639e08df5151dc335dd7c698b4b909968e33
+# 6ba9ae24 (selected-release recovery status)
+1c342571123ae940c43bb9e94115fbded6583754606b31f9901dede9b9dcb8d1
+# In-place v1 enrollment
+aa005869dcafffa094a5e93527e8c235914f4377f29846af96bcadce5c16e5aa
+# In-place enrollment and selected-release recovery status
+00437e0c0f9399f306066ee38e4087353a0089f8ff3c02fff6c1297ee44bc6f4

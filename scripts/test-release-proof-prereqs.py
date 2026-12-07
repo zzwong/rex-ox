@@ -8,12 +8,24 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import recovery_release
+from release_status_bundle import status_sources
 
 
 class ReleaseProofPrerequisiteTests(unittest.TestCase):
+    def test_changed_recovery_rendering_requires_reviewed_pin(self):
+        sources = status_sources({})
+        pins = sources["recovery-pins-v1"].decode("ascii").splitlines()
+        self.assertEqual(pins, sorted(recovery_release.recovery_digests()))
+        with patch.object(recovery_release, "recovery_bytes", return_value=recovery_release.recovery_bytes() + b"\n"):
+            with self.assertRaisesRegex(ValueError, "add its digest to recovery-pins-v1.txt"):
+                status_sources({})
+
     def test_entry_points_fail_without_cosign(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
             tools = Path(tmp) / "bin"

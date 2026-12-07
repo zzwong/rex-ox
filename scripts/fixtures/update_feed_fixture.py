@@ -5,7 +5,73 @@ from dataclasses import dataclass, field
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
 import threading
+
+
+def helper_call(program, image, expected=..., search_path=None, before_ack=None, *, apply=None, select=None,
+                home="/", cancel=None, restart=None):
+    mutation = apply is not None or select is not None
+    temp = os.environ.get("TMPDIR", "/var/tmp")
+    with tempfile.TemporaryFile(dir=temp) as arg, tempfile.TemporaryFile(dir=temp) as code:
+        args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(image.fileno())]
+        fds = [image.fileno()]
+        if expected is not ...:
+            arg.write(json.dumps(expected).encode())
+            arg.seek(0)
+            args.extend(["--check-fd", str(arg.fileno())])
+            fds.append(arg.fileno())
+        for mode, request in (("--apply-fd", apply), ("--select-fd", select), ("--restart-fd", restart)):
+            if request is not None:
+                assert expected is ...
+                arg.write(json.dumps(request).encode())
+                arg.seek(0)
+                args.extend([mode, str(arg.fileno())])
+                fds.append(arg.fileno())
+        if cancel is not None:
+            args.extend(["--cancel-fd", str(cancel.fileno())])
+            fds.append(cancel.fileno())
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+        if home is not None:
+            env["HOME"] = str(home)
+        if search_path is not None:
+            env["REX_OX_STATUS_LAUNCH_PATH"] = search_path
+        if expected is ... and not mutation:
+            result = subprocess.run(args, input=program, capture_output=True, pass_fds=fds, timeout=65, env=env)
+            if result.returncode:
+                raise AssertionError(result.stderr.decode())
+            return json.loads(result.stdout)
+
+        code.write(program)
+        code.seek(0)
+        channel, peer = socket.socketpair()
+        with channel, peer, subprocess.Popen(args, stdin=code, stdout=peer, stderr=subprocess.PIPE,
+                                              pass_fds=fds, env=env) as child:
+            peer.close()
+            try:
+                channel.settimeout(65)
+                with channel.makefile('rb') as stream:
+                    raw = stream.read(16 * 1024 + 1)
+                if not raw:
+                    _, errors = child.communicate(timeout=2)
+                    raise AssertionError(errors.decode() or f'helper exited with {child.returncode}')
+                reply = json.loads(raw)
+                deadline = reply['publish_by_ns']
+                if before_ack is not None:
+                    before_ack({**reply['reply'], 'publish_by_ns': deadline} if mutation else reply)
+                if deadline is not None:
+                    channel.sendall(b'\x01')
+                _, errors = child.communicate(timeout=2)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            if child.returncode:
+                raise AssertionError(errors.decode())
+            return reply['reply'] if mutation else reply
 
 
 @dataclass

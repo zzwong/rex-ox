@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Fixture exact-tag enrollment and offline first-install recovery."""
+"""Fixture exact-tag enrollment and offline recovery."""
 
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import os
 from pathlib import Path
 import re
@@ -21,6 +21,8 @@ BLOCKED = ("The enrollment evidence does not match. Leave the files in place and
            "trusted installer with the original roots, or choose empty roots.")
 MISSING = ("There is no validated enrollment preparation at these paths. Nothing was adopted. "
            "Leave these files in place and choose empty install roots.")
+MIGRATION_REFUSED = ("Could not authenticate this existing v1 tarball install. Leave the files in place and "
+                     "install with the trusted installer into empty bin and data roots.")
 RESCUE_MISMATCH = ("The enrollment evidence does not match: the recovery script is missing or damaged. "
                    "Leave the files in place and restore a matching backup of both install roots, or choose empty roots.")
 ACTIONS = {"--status", "--recover", "--confirm", "--rollback", "--previous-bin"}
@@ -149,6 +151,15 @@ def validate_prepared_view(install, target, admitted):
             or view["floor"] != {"version": admitted["tag"][1:], "digest": admitted["tarball_sha256"]}
             or view["undo"] is not None or view["confirm"] is not None or install.pointer(generations.CANCELLED) is not None):
         raise ValueError(BLOCKED)
+
+
+def pinned_rescue(record, supported):
+    pin = record.get("recovery") if isinstance(record, dict) else None
+    digest = pin.get("sha256") if isinstance(pin, dict) else None
+    if (not matches(ownership.SHA256, digest)
+            or not (digest == supported if isinstance(supported, str) else digest in supported)):
+        raise ValueError(RESCUE_MISMATCH)
+    return digest
 
 
 def check_rescue(install, digest, *, missing=False):
@@ -319,6 +330,7 @@ def validate_initial(install, digest, *, authorize=None, verify_payload=True):
     if not isinstance(initial, dict) or not generations.valid_id(initial.get("object")):
         raise ValueError(BLOCKED)
     admitted = read_optional(install, admission_name(initial["object"]))
+    digest = pinned_rescue(record, digest)
     validate_record(install, record, admitted, digest, verify_payload=verify_payload)
     if authorize is not None:
         authorize(admitted, record)
@@ -328,13 +340,33 @@ def validate_initial(install, digest, *, authorize=None, verify_payload=True):
     return record, admitted
 
 
-def prepare(install, key, origin, policy_digest, rescue, *, discovery):
+def v1_receipt(install, version, archive_digest, files):
+    return {**install.marker, "schema": 1, "version": version, "archive_sha256": archive_digest,
+            "files": {name: files[generations.member_for(name)] for name in install.paths}}
+
+
+def check_v1_install(install, expected):
+    for path in ownership.receipt_paths(install.bin, install.data):
+        with generations.directory(path.parent) as fd:
+            generations.require_user(fd)
+            if not generations.same_record(generations.read_state(fd, path.name, 0o600), expected):
+                raise ValueError("The v1 receipts do not match the authenticated archive.")
+    for name, path in install.paths.items():
+        with generations.directory(path.parent) as fd:
+            generations.require_user(fd)
+            with generations.read_regular(fd, path.name, generations.public_mode(name)) as stream:
+                if (os.fstat(stream.fileno()).st_size > payload.MAX_PAYLOAD_BYTES
+                        or file_digest(stream, "sha256").hexdigest() != expected["files"][name]):
+                    raise ValueError("The installed files do not match the authenticated archive.")
+
+
+def prepare(install, key, origin, policy_digest, rescue, *, discovery, migrate=False):
     admitted = admission(install, key, origin, policy_digest)
     floor = {"version": origin.tag[1:], "digest": origin.tarball_sha256}
     target = install.reserve_update(key, floor, origin.arch, None)
     # The view and sealed object must survive independently of the preparation.
     os.fsync(install.fd)
-    publish_record(install, PREPARATION, {"schema": 1, "target": target, "admission": admitted,
+    publish_record(install, PREPARATION, {"schema": 2 if migrate else 1, "target": target, "admission": admitted,
                                          "enrollment": enrollment(install, admitted, sha256(rescue).hexdigest(),
                                                                   discovery)})
 
@@ -347,20 +379,36 @@ class Preparation(NamedTuple):
     published: bool
     unjournaled: bool
     absent: tuple[str, ...]
+    old: dict | None
+    rescue_digest: str
+
+
+def prepared_plan(install, prep, digest, *, verify_payload=True):
+    if (prep.keys() != {"schema", "target", "admission", "enrollment"}
+            or type(prep["schema"]) is not int or prep["schema"] not in (1, 2)
+            or not generations.valid_id(prep["target"])):
+        raise ValueError(BLOCKED)
+    target, admitted, record = (prep[name] for name in ("target", "admission", "enrollment"))
+    validate_record(install, record, admitted, digest, verify_payload=verify_payload)
+    validate_prepared_view(install, target, admitted)
+    old = None
+    if prep["schema"] == 2:
+        # Recovery gets the v1 file set from the already authenticated object.
+        obj = install.object(admitted["object"], verify=False)
+        old = v1_receipt(install, obj["version"], obj["digest"], obj["files"])
+    return {"target": target, "base": None, "bootstrap": None, "old": old, "install": install.marker}
 
 
 def validate_preparation(install, prep, digest, *, authorize=None):
-    if (prep.keys() != {"schema", "target", "admission", "enrollment"}
-            or type(prep["schema"]) is not int or prep["schema"] != 1 or not generations.valid_id(prep["target"])):
-        raise ValueError(BLOCKED)
-    target, admitted, record = (prep[name] for name in ("target", "admission", "enrollment"))
-    validate_record(install, record, admitted, digest, verify_payload=False)
+    record = prep.get("enrollment")
+    digest = pinned_rescue(record, digest)
+    expected = prepared_plan(install, prep, digest, verify_payload=False)
+    target, old = expected["target"], expected["old"]
+    admitted = prep["admission"]
     if authorize is not None:
         authorize(admitted, record)
-    validate_prepared_view(install, target, admitted)
     plan, current = install.plan(), install.current()
-    if (current not in (None, target) or (plan is not None and not generations.same_record(plan, {
-            "target": target, "base": None, "bootstrap": None, "old": None, "install": install.marker}))):
+    if current not in (None, target) or (plan is not None and not generations.same_record(plan, expected)):
         raise ValueError(BLOCKED)
     published = check_record(install, ENROLLMENT, record, missing=True)
     if published and (plan is not None or current is None):
@@ -374,22 +422,26 @@ def validate_preparation(install, prep, digest, *, authorize=None):
     floor_file, floor = floor_binding(admitted)
     has_admission = check_record(install, name, admitted, missing=unjournaled)
     has_floor = check_record(install, floor_file, floor, missing=unjournaled)
-    if unjournaled and (ownership.occupied_path(install.bin, install.data) is not None
-                        or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
+    if old is not None and current is None:
+        check_v1_install(install, old)
+    if unjournaled and old is None and (ownership.occupied_path(install.bin, install.data) is not None
+                                        or any(os.path.lexists(path) for path in ownership.receipt_paths(install.bin, install.data))):
         raise ValueError(BLOCKED)
     if current is not None and plan is None:
         install.verify_links()
     absent = tuple(key for key, exists in ((RESCUE, has_rescue), (name, has_admission), (floor_file, has_floor))
                    if not exists)
-    return Preparation(target, admitted, record, current, published, unjournaled, absent)
+    return Preparation(target, admitted, record, current, published, unjournaled, absent, old, digest)
 
 
-def recover(install, prepared, digest, *, rescue=None):
+def recover(install, prepared, *, rescue=None):
     target, admitted = prepared.target, prepared.admitted
     install.selected(install.view(target))
     if prepared.unjournaled:
+        if prepared.old is not None:
+            install.probe_migration(target, admitted["object"])
         if RESCUE in prepared.absent:
-            if rescue is None or sha256(rescue).hexdigest() != digest:
+            if rescue is None or sha256(rescue).hexdigest() != prepared.rescue_digest:
                 raise ValueError(BLOCKED)
             publish(install, RESCUE, rescue, 0o500)
         name = admission_name(admitted["object"])
@@ -400,7 +452,7 @@ def recover(install, prepared, digest, *, rescue=None):
             publish_record(install, name, floor)
         # An earlier attempt may have stopped just after a rename, before its fsync.
         os.fsync(install.fd)
-        install.journal(target, base=None, exclusive=True)
+        install.journal(target, base=None, old=prepared.old, exclusive=True)
     install.recover(exclusive=True)
     install.verify_links()
     os.fsync(install.fd)
@@ -471,14 +523,14 @@ def offline(install, action, digest, *, rescue=None, authorize=None):
     prep = read_optional(install, PREPARATION)
     if prep is not None:
         if action == "--rollback":
-            raise ValueError("This is a first install. There is no earlier release. Run --recover to finish it.")
+            raise ValueError("There is no earlier release. Run --recover to finish enrollment.")
         if action not in ("--recover", "--status"):
             raise ValueError("Enrollment was interrupted. Run --recover before using this command.")
         prepared = validate_preparation(install, prep, digest, authorize=authorize)
         if action == "--status":
             print_preparation_status(install, prepared)
             return
-        recover(install, prepared, digest, rescue=rescue)
+        recover(install, prepared, rescue=rescue)
         print("Finished fixture enrollment offline. Check --status before opening the clients.")
         return
     # Check the bootstrap records and sealed index even if its files are no

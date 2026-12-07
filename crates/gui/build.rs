@@ -12,6 +12,7 @@ fn build_install_status() {
         "release_status_bundle.py",
         "recovery_release.py",
         "recovery-release.in.sh",
+        "recovery-pins-v1.txt",
         "release_install_status.py",
         "release_enrollment.py",
         "release_generations.py",

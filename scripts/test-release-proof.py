@@ -7,18 +7,23 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 import unittest
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(SCRIPTS / "fixtures"), str(SCRIPTS)]
-from release_discovery_proof_tests import DiscoveryCases
+from release_discovery_proof_tests import DiscoveryCases, modern_claims
 from release_proof_fixture import Authority, canonical, trusted_root
+from update_feed_fixture import Response, helper_call, listing, recorder
 
 
 legacy = runpy.run_path(str(SCRIPTS / "test-signed-install.py"))
@@ -27,6 +32,7 @@ TAG = "v1.2.3"
 NEXT_TAG = "v1.2.4"
 COMMIT = "a" * 40
 NEXT_COMMIT = "b" * 40
+MIGRATION_BUILD = "4b761e811b7e2ba21ee7cc936a764c3a393b465d"
 ARCH = "x86_64"
 PROFILE = json.loads((SCRIPTS / "fixtures/release-proof-policy.json").read_bytes())
 STAGE_HOOK = '''
@@ -65,11 +71,15 @@ class ReleaseProofFixture:
         source = source.replace('printf("%s %s', '''const char *marker = getenv("REX_TEST_VERSION");
         if (marker) fclose(fopen(marker, "a"));
         printf("%s %s''')
+        cls.client_source = source
         for tag, commit in ((TAG, COMMIT), (NEXT_TAG, NEXT_COMMIT)):
-            executable = cls.scratch / tag
-            subprocess.run(["cc", "-x", "c", "-", f'-DVERSION="{tag[1:]}"', f'-DCOMMIT="{commit}"',
-                            "-DFAIL=0", "-o", executable], input=source, text=True, check=True)
-            cls.clients[tag] = executable.read_bytes()
+            cls.clients[tag] = cls.client(cls.scratch / tag, tag, commit)
+
+    @classmethod
+    def client(cls, executable, tag, commit):
+        subprocess.run(["cc", "-x", "c", "-", f'-DVERSION="{tag[1:]}"', f'-DCOMMIT="{commit}"',
+                        "-DFAIL=0", "-o", executable], input=cls.client_source, text=True, check=True)
+        return executable.read_bytes()
 
     def setUp(self):
         self.fixture = legacy["SignedInstallTests"]()
@@ -92,7 +102,8 @@ class ReleaseProofFixture:
         policy.write_bytes(canonical(dict(PROFILE, trusted_root_sha256=sha256(root.read_bytes()).hexdigest(), **changes)))
         return policy, root
 
-    def render(self, policy, root, name="sigstore.sh", *, enroll=False, discovery=None, status_helper=None):
+    def render(self, policy, root, name="sigstore.sh", *, enroll=False, discovery=None, status_helper=None,
+               scripts=SCRIPTS, migration=None):
         output = self.f.root / name
         flags = ["--enroll-test-tarball"] if enroll else []
         if discovery is not None:
@@ -103,7 +114,9 @@ class ReleaseProofFixture:
                           "--approved-discovery-sha256", discovery.approved_policy_sha256])
         if status_helper is not None:
             flags.extend(["--test-status-helper", status_helper])
-        result = subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", *flags,
+        if migration:
+            flags.extend(["--migration-helper", migration[0], "--migration-rescue", migration[1]])
+        result = subprocess.run([sys.executable, "-I", "-B", scripts / "make-release-installer.py", *flags,
                                  "--sigstore-policy", policy, "--trusted-root", root, output],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -114,7 +127,7 @@ class ReleaseProofFixture:
         return output
 
     def release(self, *, tag=TAG, arch=ARCH, authority=None, changes=None, name=None, raw=None,
-                certificate_tag=None, change_payload=None, **claims):
+                certificate_tag=None, change_payload=None, commit=None, **claims):
         version = tag[1:]
         basename = f"rex-ox-{version}-linux-{arch}"
         archive = self.f.release / f"{basename}.tar.gz"
@@ -130,7 +143,7 @@ class ReleaseProofFixture:
         if arch == ARCH:
             assets.append({"kind": "rpm", "name": f"rex-ox-{version}-1.{arch}.rpm", "sha256": "c" * 64,
                            "min_glibc": "2.17"})
-        commit = PROFILE["tags"][tag]
+        commit = commit or PROFILE["tags"][tag]
         doc = {"schema": 1, "product": "rex-ox", "version": version, "commit": commit, "arch": arch, "assets": assets}
         data = raw or canonical(dict(doc, **(changes or {}))) + b"\n"
         manifest = self.f.release / f"{basename}.manifest-v1.json"
@@ -197,6 +210,202 @@ class ReleaseProofTests(ReleaseProofFixture, DiscoveryCases, unittest.TestCase):
         self.assertIn(f"Selected release: {TAG}", result.stdout.splitlines())
         self.assertIn(f"Selected archive SHA-256: {record['initial']['tarball_sha256']}", result.stdout.splitlines())
         self.assertIn(f"Updates must be newer than: {TAG}", result.stdout.splitlines())
+
+    def test_migrate_exact_v1_tarball_with_independent_proof(self):
+        import release_ownership as ownership
+        import release_update_feed as feed
+
+        # Render from the signed fixture client's source revision, not the
+        # checkout that is migrating it. Keep the configured program in its ELF.
+        historical = self.f.root / "historical"
+        historical.mkdir()
+        with tarfile.open(Path(os.environ["TMPDIR"]) / "migration-sources.tar") as archive:
+            archive.extractall(historical, filter="data")
+        old_scripts = historical / "scripts"
+        old_helper, old_rescue = historical / "helper.py", historical / "rescue.sh"
+        with old_helper.open("xb") as output:
+            subprocess.run([sys.executable, "-I", "-B", old_scripts / "release_status_bundle.py"],
+                           stdout=output, check=True)
+        subprocess.run([sys.executable, "-I", "-B", old_scripts / "recovery_release.py", old_rescue], check=True)
+        policy, root = self.policy(tags={TAG: MIGRATION_BUILD, NEXT_TAG: NEXT_COMMIT})
+        trust = self.discovery_trust()
+        configured = self.f.root / "old-status.py"
+        self.render(policy, root, name="old-test.sh", enroll=True, discovery=trust, status_helper=configured,
+                    scripts=old_scripts)
+        expected_helper = configured.read_bytes()
+        legacy = self.render(policy, root, name="v1.sh", scripts=old_scripts)
+        new_helper = self.f.root / "new-status.py"
+        installer = self.render(policy, root, enroll=True, discovery=trust, migration=(old_helper, old_rescue),
+                                status_helper=new_helper)
+        unconfigured = self.render(policy, root, name="no-migration.sh", enroll=True, discovery=trust)
+        self.clients = {**self.clients, TAG: self.client(self.f.root / "old-client", TAG, MIGRATION_BUILD)}
+        new_program = new_helper.read_bytes()
+
+        manifest, bundle, archive = self.release(commit=MIGRATION_BUILD)
+        result = self.run_install(legacy, TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.f.tree()
+        result = self.run_install(installer, "--enroll-installed", TAG)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("does not have a reviewed update helper", result.stderr)
+        self.f.assert_requests(manifest.name, bundle.name, archive.name)
+        self.assertFalse(self.version_probe.exists())
+        self.assertEqual(self.f.tree(), before)
+
+        self.f.bin = self.f.home / "eligible bin"
+        self.f.data = self.f.home / "eligible data"
+        self.env.update(REX_OX_BIN=str(self.f.bin), XDG_DATA_HOME=str(self.f.data))
+
+        def embed_helper(files):
+            files["bin/rex-gui"] = (0o755, self.clients[TAG] + expected_helper)
+
+        manifest, bundle, archive = self.release(commit=MIGRATION_BUILD, change_payload=embed_helper)
+        def embed_new_helper(files):
+            files["bin/rex-gui"] = (0o755, self.clients[NEXT_TAG] + new_program)
+
+        next_manifest, next_bundle, next_archive = self.release(tag=NEXT_TAG, fulcio_claims=modern_claims(),
+                                                               change_payload=embed_new_helper)
+        result = self.run_install(legacy, TAG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.version_probe.exists())
+        paths = ownership.destinations("tarball", self.f.bin, self.f.data)
+        original = {name: path.read_bytes() for name, path in paths.items()}
+        before = self.f.tree()
+        for script, requested, expected in (
+                (unconfigured, TAG, "does not have a reviewed update helper"),
+                (installer, NEXT_TAG, "v1 receipts do not match the authenticated archive")):
+            with self.subTest(requested=requested):
+                result = self.run_install(script, "--enroll-installed", requested, tag=requested)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(expected, result.stderr)
+                self.assertIn("empty bin and data roots", result.stderr)
+                self.assertFalse(self.version_probe.exists())
+                self.assertEqual(self.f.tree(), before)
+        self.assertEqual(self.f.requests(), [f"{NEXT_TAG} {path.name}" for path in (next_manifest, next_bundle, next_archive)])
+        bundle_bytes = bundle.read_bytes()
+        bundle.write_bytes(b"{}")
+        result = self.run_install(installer, "--enroll-installed", TAG)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("proof could not be verified", result.stderr)
+        self.f.assert_requests(manifest.name, bundle.name)
+        self.assertFalse(self.stage.exists() or self.version_probe.exists())
+        self.assertEqual(self.f.tree(), before)
+        bundle.write_bytes(bundle_bytes)
+
+        archive_bytes = archive.read_bytes()
+        archive.write_bytes(b"not the original archive")
+        result = self.run_install(installer, "--enroll-installed", TAG)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("does not match the signed release", result.stderr)
+        self.assertFalse(self.version_probe.exists())
+        self.assertEqual(self.f.tree(), before)
+        archive.write_bytes(archive_bytes)
+
+        interrupted = self.f.root / "interrupt.sh"
+        marker = '\n\nRELEASES = '
+        hook = '''
+original_publish = enrollment.publish
+
+def publish(install, name, *args):
+    if name == enrollment.RESCUE:
+        import signal
+        os.kill(os.getpid(), signal.SIGKILL)
+    return original_publish(install, name, *args)
+
+enrollment.publish = publish
+'''
+        interrupted.write_text(installer.read_text().replace(marker, "\n" + hook + marker))
+        result = self.run_install(interrupted, "--enroll-installed", TAG)
+        self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
+        self.f.assert_requests(manifest.name, bundle.name, archive.name)
+        self.assertTrue(self.version_probe.exists())
+        store = self.f.bin / generations["STORE"]
+        rescue = store / "recovery-v1.sh"
+        self.assertFalse(rescue.exists())
+        self.assertFalse((store / "enrollment-v1.json").exists())
+        self.assertEqual({name: path.read_bytes() for name, path in paths.items()}, original)
+        with paths["bin/rex-gui"].open("rb") as image:
+            self.assertFalse(helper_call(expected_helper, image)["capabilities"]["update"])
+
+        offline = {"HOME": str(self.f.home), "TMPDIR": "/dev/null", "PATH": str(self.f.tools)}
+
+        def installer_offline(action):
+            result = subprocess.run(["/bin/sh", installer, action], cwd=self.f.root, capture_output=True, text=True,
+                                    env=offline | {"REX_OX_BIN": str(self.f.bin), "XDG_DATA_HOME": str(self.f.data)},
+                                    timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.splitlines()
+
+        installer_offline("--recover")
+        self.assertIn(f"Selected release: {TAG}", installer_offline("--status"))
+        self.f.assert_requests(manifest.name, bundle.name, archive.name)
+        record = json.loads((store / "enrollment-v1.json").read_bytes())
+        initial = record["initial"]
+        self.assertEqual((initial["tag"], initial["commit"], initial["manifest_sha256"], initial["tarball_sha256"]),
+                         (TAG, MIGRATION_BUILD, sha256(manifest.read_bytes()).hexdigest(),
+                          sha256(archive_bytes).hexdigest()))
+        self.assertTrue(all(path.is_symlink() for path in paths.values()))
+        self.assertEqual({name: path.read_bytes() for name, path in paths.items()}, original)
+        pin = old_rescue.read_bytes()
+        rescue_stat = rescue.stat()
+        self.assertEqual(rescue.read_bytes(), pin)
+        self.assertEqual(record["recovery"]["sha256"], sha256(pin).hexdigest())
+
+        def offline_call(action):
+            result = subprocess.run([rescue, action], cwd=self.f.root, capture_output=True, text=True,
+                                    env=offline, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        # The immutable historical rescue uses its original status vocabulary.
+        self.assertIn(f"Fixture enrollment: {TAG}", offline_call("--status"))
+        self.assertIn("no earlier release", offline_call("--rollback"))
+        with recorder() as server, paths["bin/rex-gui"].open("rb") as image:
+            program = image.read()[-len(expected_helper):]
+            self.assertEqual(program, expected_helper)
+            search = str(self.f.tools)
+            report = helper_call(program, image, search_path=search)
+            self.assertTrue(report["capabilities"]["update"], report)
+            self.assertEqual(report["recovery"], "verified")
+            transport = server.embed_transport(program)
+            server.routes[("api.github.com", urlsplit(feed.LATEST).path)] = listing(
+                NEXT_TAG, [next_manifest.name, next_bundle.name, next_archive.name])
+            for path in (next_manifest, next_bundle, next_archive):
+                server.routes[("github.com", f"/{feed.REPOSITORY}/releases/download/{NEXT_TAG}/{path.name}")] = (
+                    Response(body=path.read_bytes()))
+            identity = report["identity"]
+            check = helper_call(transport, image, identity, search_path=search)
+            self.assertEqual(check["result"]["kind"], "available", check)
+            request = {"identity": identity, "offer": check["result"]["offer"],
+                       "expires_ns": time.monotonic_ns() + 60_000_000_000}
+            update = helper_call(transport, image, search_path=search, apply=request, home=self.f.home)
+            self.assertEqual(update["kind"], "installed", update)
+            with paths["bin/rex-gui"].open("rb") as newer_image:
+                binary = newer_image.read()
+                self.assertEqual(binary, self.clients[NEXT_TAG] + new_program)
+                newer = helper_call(binary[-len(new_program):], newer_image, search_path=search)
+                self.assertEqual(newer["reason"], "unconfirmed_generation", newer)
+                self.assertEqual(newer["recovery"], "verified")
+            self.assertIn("Open both clients", offline_call("--status"))
+            self.assertIn(f"Selected release: {NEXT_TAG}", installer_offline("--status"))
+            offline_call("--rollback")
+            status_lines = installer_offline("--status")
+            self.assertIn(f"Selected release: {TAG}", status_lines)
+            self.assertIn(f"Updates must be newer than: {NEXT_TAG}", status_lines)
+            self.assertTrue(os.path.samestat(rescue_stat, rescue.stat()))
+            self.assertEqual(rescue.read_bytes(), pin)
+            self.assertEqual({name: path.read_bytes() for name, path in paths.items()}, original)
+            report = helper_call(program, image, search_path=search)
+            self.assertTrue(report["capabilities"]["update"], report)
+            identity = report["identity"]
+            self.assertEqual(identity["selected_object"], initial["object"])
+            self.assertEqual(identity["effective_floor"]["archive_sha256"], sha256(next_archive.read_bytes()).hexdigest())
+            check = helper_call(transport, image, identity, search_path=search)
+            self.assertEqual(check["result"]["kind"], "replay", check)
+
+        for path in (policy, root, installer, manifest, bundle, archive, self.f.tools / "cosign", self.f.tools / "curl"):
+            path.unlink()
+        self.assertIn(f"Fixture enrollment: {TAG}", offline_call("--status"))
 
     def test_bound_install_checks_authentic_unlisted_release_without_archive(self):
         import release_install_status as status
@@ -558,6 +767,8 @@ def offline_suite():
     # The fresh mount root gives the sandbox user ownership of the install's
     # parent directories. Only the test scratch is writable on the host.
     with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
+        subprocess.run(["git", "archive", "--output", Path(tmp) / "migration-sources.tar", MIGRATION_BUILD, "scripts"],
+                       cwd=SCRIPTS.parent, check=True)
         dpkg = Path("/var/lib/dpkg")
         # A foreign dpkg executable may be installed without a populated database.
         if Path("/usr/bin/dpkg-query").exists() and (

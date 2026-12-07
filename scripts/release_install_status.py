@@ -321,7 +321,8 @@ def inspect_regular(status, path, info, install, marker, queries, arch):
     if install.present():
         with install.open(lock=False):
             plan = install.plan()
-            if plan is not None and plan["old"] is not None:
+            if ((plan is not None and plan["old"] is not None)
+                    or enrollment.read_optional(install, enrollment.PREPARATION) is not None):
                 status["pending"] = "interrupted"
                 raise Refusal("interrupted_install")
         raise ValueError("Unexpected release store.")
@@ -359,26 +360,27 @@ def recovery_record(record, install, digest):
     if not isinstance(record, dict):
         raise Refusal("invalid_enrollment")
     rescue = record.get("recovery")
-    if type(rescue) is dict and type(rescue.get("abi")) is int and rescue["abi"] != enrollment.ABI:
+    if (not isinstance(rescue, dict) or rescue.keys() != {"name", "abi", "sha256"}
+            or rescue["name"] != enrollment.RESCUE or type(rescue["abi"]) is not int
+            or not enrollment.matches(ownership.SHA256, rescue["sha256"])):
+        raise Refusal("invalid_enrollment")
+    if rescue["abi"] != enrollment.ABI:
         raise Refusal("unsupported_recovery")
     try:
-        enrollment.check_rescue(install, digest)
+        pin = enrollment.pinned_rescue(record, digest)
+        enrollment.check_rescue(install, pin)
     except ValueError as error:
         raise Refusal("rescue_unverified") from error
+    return pin
 
 
 def inspect_preparation(install, prep, selector, plan, digest):
-    # This mirrors the read-only preconditions of first-install recovery, without publishing anything.
     target = selector["view"]
-    if (prep.keys() != {"schema", "target", "admission", "enrollment"} or type(prep["schema"]) is not int
-            or prep["schema"] != 1 or prep["target"] != target):
-        raise ValueError(enrollment.BLOCKED)
-    record, admitted = prep["enrollment"], prep["admission"]
-    recovery_record(record, install, digest)
-    enrollment.validate_record(install, record, admitted, digest)
-    enrollment.validate_prepared_view(install, target, admitted)
-    if plan is not None and not generations.same_record(plan, {
-            "target": target, "base": None, "bootstrap": None, "old": None, "install": install.marker}):
+    record = prep.get("enrollment")
+    pin = recovery_record(record, install, digest)
+    expected = enrollment.prepared_plan(install, prep, pin)
+    admitted = prep["admission"]
+    if expected["target"] != target or (plan is not None and not generations.same_record(plan, expected)):
         raise ValueError(enrollment.BLOCKED)
     published = enrollment.check_record(install, enrollment.ENROLLMENT, record, missing=True)
     if published and plan is not None:
@@ -429,6 +431,9 @@ def inspect_generation(status, path, info, install, key, queries, arch, bootstra
         interrupted = plan is not None or prep is not None
         if interrupted:
             status["pending"] = "interrupted"
+        if prep is not None and type(prep.get("schema")) is int and prep["schema"] == 2:
+            # The preserved recovery script cannot finish a v1 conversion.
+            raise Refusal("interrupted_install")
         selector = selector_identity(install)
         view = install.view(selector["view"])
         pending = "interrupted" if interrupted else "unconfirmed" if view["confirm"] else "none"
@@ -674,8 +679,8 @@ def _inspect(fd, arch, bootstrap_policy_sha256, discovery_trust, compare_release
                     raise ValueError("Invalid generation marker.")
                 digest = rescue_digest
                 if digest is None:
-                    from recovery_release import recovery_bytes
-                    digest = hashlib.sha256(recovery_bytes()).hexdigest()
+                    from recovery_release import recovery_digests
+                    digest = recovery_digests()
                 identity = inspect_generation(status, path, info, install, key, queries, arch,
                                               bootstrap_policy_sha256, discovery_trust, compare_release, digest,
                                               bootstrap_tags, launch_path)
@@ -755,7 +760,7 @@ def embedded_main(argv, trusted_files):
                   "bootstrap_tags": json.loads(policy)["tags"],
                   "discovery_trust": DiscoveryTrust(binding["profile"], trusted_files["discovery-policy.json"],
                                                     trusted_files["discovery-root.json"], binding["policy_sha256"])}
-    inputs.update(rescue_digest=trusted_files["rescue-sha256"].decode("ascii"),
+    inputs.update(rescue_digest=frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines()),
                   launch_path=os.environ.get("REX_OX_STATUS_LAUNCH_PATH"))
     if args.restart_fd is not None:
         from release_apply_update import restart_target

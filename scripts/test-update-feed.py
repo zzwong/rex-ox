@@ -13,7 +13,6 @@ from pathlib import Path
 import runpy
 import shlex
 import shutil
-import socket
 import stat
 import subprocess
 import sys
@@ -34,7 +33,7 @@ from release_manifest import manifest_name
 import release_ownership as ownership
 import release_payload as payload
 from release_status_bundle import status_program
-from update_feed_fixture import Response, embed_package_evidence, listing, recorder
+from update_feed_fixture import Response, embed_package_evidence, helper_call, listing, recorder
 
 A, B, ARCH = "v1.2.3", "v1.2.4", "x86_64"
 A_COMMIT, B_COMMIT = "a" * 40, "b" * 40
@@ -53,67 +52,6 @@ def routes(server, tag=B, data=b"signed metadata", bundle=b"proof", arch=ARCH):
     for key, body in zip(keys, (data, bundle), strict=True):
         server.routes[key] = Response(body=body)
     return keys
-
-
-def helper_call(program, image, expected=..., search_path=None, before_ack=None, *, apply=None, select=None,
-                home="/", cancel=None, restart=None):
-    mutation = apply is not None or select is not None
-    temp = os.environ.get("TMPDIR", "/var/tmp")
-    with tempfile.TemporaryFile(dir=temp) as arg, tempfile.TemporaryFile(dir=temp) as code:
-        args = [sys.executable, "-I", "-B", "-", "--exe-fd", str(image.fileno())]
-        fds = [image.fileno()]
-        if expected is not ...:
-            arg.write(json.dumps(expected).encode())
-            arg.seek(0)
-            args.extend(["--check-fd", str(arg.fileno())])
-            fds.append(arg.fileno())
-        for mode, request in (("--apply-fd", apply), ("--select-fd", select), ("--restart-fd", restart)):
-            if request is not None:
-                assert expected is ...
-                arg.write(json.dumps(request).encode())
-                arg.seek(0)
-                args.extend([mode, str(arg.fileno())])
-                fds.append(arg.fileno())
-        if cancel is not None:
-            args.extend(["--cancel-fd", str(cancel.fileno())])
-            fds.append(cancel.fileno())
-        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
-        if home is not None:
-            env["HOME"] = str(home)
-        if search_path is not None:
-            env["REX_OX_STATUS_LAUNCH_PATH"] = search_path
-        if expected is ... and not mutation:
-            result = subprocess.run(args, input=program, capture_output=True, pass_fds=fds, timeout=65, env=env)
-            if result.returncode:
-                raise AssertionError(result.stderr.decode())
-            return json.loads(result.stdout)
-
-        code.write(program)
-        code.seek(0)
-        channel, peer = socket.socketpair()
-        with channel, peer, subprocess.Popen(args, stdin=code, stdout=peer, stderr=subprocess.PIPE,
-                                              pass_fds=fds, env=env) as child:
-            peer.close()
-            try:
-                channel.settimeout(65)
-                with channel.makefile('rb') as stream:
-                    raw = stream.read(16 * 1024 + 1)
-                if not raw:
-                    _, errors = child.communicate(timeout=2)
-                    raise AssertionError(errors.decode() or f'helper exited with {child.returncode}')
-                reply = json.loads(raw)
-                deadline = reply['publish_by_ns']
-                if before_ack is not None:
-                    before_ack({**reply['reply'], 'publish_by_ns': deadline} if mutation else reply)
-                if deadline is not None:
-                    channel.sendall(b'\x01')
-                _, errors = child.communicate(timeout=2)
-            finally:
-                if child.poll() is None:
-                    child.kill()
-            if child.returncode:
-                raise AssertionError(errors.decode())
-            return reply['reply'] if mutation else reply
 
 
 class EmbeddedHelperTests(unittest.TestCase):
@@ -649,8 +587,11 @@ _writer.apply = delay_reply
         self.server.routes[LATEST] = listing(A, assets(A))
         extra = self.f.data / 'lab-not-managed.txt'
         extra.write_bytes(b'Keep this file')
+        store = self.f.bin / '.rex-ox-releases-v1'
+        rescue = store / 'recovery-v1.sh'
+        rescue_id = rescue.stat().st_ino
         public = [*ownership.destinations('tarball', self.f.bin, self.f.data).values(),
-                  *ownership.receipt_paths(self.f.bin, self.f.data), extra]
+                  *ownership.receipt_paths(self.f.bin, self.f.data), extra, rescue]
         def entry(path):
             return path.readlink() if path.is_symlink() else path.read_bytes()
         names = {path: entry(path) for path in public}
@@ -660,7 +601,7 @@ _writer.apply = delay_reply
         self.assertEqual([r[:2] for r in self.server.requests], [LATEST, *keys, *keys, tar_key])
         self.assertNotEqual(self.f.tree(), before)
         self.assertEqual({path: entry(path) for path in public}, names)
-        store = self.f.bin / '.rex-ox-releases-v1'
+        self.assertEqual(rescue.stat().st_ino, rescue_id)
         signed = request['offer']
         self.assertEqual(json.loads((store/'current/receipt.json').read_bytes())['floor'], {
             'version': B[1:], 'digest': signed['tarball_sha256'],
@@ -678,6 +619,35 @@ _writer.apply = delay_reply
         status = self.call()
         self.assertEqual((status["running_version"], status["selected_version"], status["pending"]),
                          (A[1:], B[1:], "unconfirmed"), status)
+
+    def test_update_keeps_supported_earlier_recovery(self):
+        fixture = os.environ.get('REX_TEST_BOUND_RECOVERY')
+        if not fixture:
+            self.skipTest('set REX_TEST_BOUND_RECOVERY to a reviewed earlier rendering with discovery support')
+        code = Path(fixture).read_bytes()
+        store = self.f.bin / '.rex-ox-releases-v1'
+        rescue = store / 'recovery-v1.sh'
+        rescue.unlink()
+        rescue.write_bytes(code)
+        rescue.chmod(0o500)
+        inode = rescue.stat().st_ino
+        path = store / 'enrollment-v1.json'
+        record = json.loads(path.read_bytes())
+        record['recovery']['sha256'] = sha256(code).hexdigest()
+        path.chmod(0o600)
+        path.write_bytes(ownership.receipt_bytes(record))
+        path.chmod(0o400)
+        self.before = self.call()['identity']
+        self.assertIsNotNone(self.before)
+        request, _, _ = self.offered_install()
+        result = self.apply(request)
+        self.assertEqual(result['kind'], 'installed', result)
+        self.assert_public_clients(B)
+        result = self.cli('--rollback')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_public_clients(A)
+        self.assertEqual(self.call()['identity']['effective_floor'], self.expected_floor(request))
+        self.assertEqual((rescue.stat().st_ino, rescue.read_bytes()), (inode, code))
 
     def test_partial_archive_and_cancel_leave_old_bytes(self):
         request, keys, tar_key = self.offered_install()

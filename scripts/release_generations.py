@@ -170,6 +170,15 @@ def member_for(name):
     return "share/" + name.removeprefix("data/") if name.startswith("data/") else name
 
 
+def rewrite_launcher(stage, bin_dir):
+    desktop = stage / payload.DESKTOP
+    text = desktop.read_text(encoding="utf-8")
+    rewritten = ownership.launcher_text(text, bin_dir)
+    if rewritten == text or len(re.findall(r"^Exec=", rewritten, re.MULTILINE)) != 1:
+        raise ValueError("Could not set the desktop launcher. Choose a different bin path.")
+    desktop.write_text(rewritten, encoding="utf-8")
+
+
 def preflight(root, version, arch, expected_commit=None):
     identities = []
     for client in ownership.CLIENTS:
@@ -397,13 +406,12 @@ class Install:
 
     def seal(self, stage, version, digest, arch, commit, *, legacy=False, exclusive=False):
         if not legacy:
-            desktop = stage / payload.DESKTOP
-            text = desktop.read_text(encoding="utf-8")
-            rewritten = ownership.launcher_text(text, self.bin)
-            if rewritten == text or len(re.findall(r"^Exec=", rewritten, re.MULTILINE)) != 1:
-                raise ValueError("Could not set the desktop launcher. Choose a different bin path.")
-            desktop.write_text(rewritten, encoding="utf-8")
+            rewrite_launcher(stage, self.bin)
         commit = preflight(stage, version, arch, commit)
+        return self.publish_object(stage, version, digest, arch, commit, legacy=legacy, exclusive=exclusive)
+
+    def publish_object(self, stage, version, digest, arch, commit, *, legacy=False, exclusive=False):
+        """Seal the private image after checking both client identities and rewriting its launcher."""
         files = {}
         names = {member_for(k) for k in self.paths} if legacy else payload.FILES
         for name in sorted(names):
@@ -498,7 +506,9 @@ class Install:
                 or any(value[k] is not None and not valid_id(value[k]) for k in ("base", "bootstrap"))):
             raise ValueError(BLOCKED)
         old = value["old"]
-        if (value["bootstrap"] is None) != (old is None):
+        # In-place enrollment converts v1 files to the initial selector. A
+        # separate bootstrap selector is only needed when changing releases.
+        if value["bootstrap"] is not None and old is None:
             raise ValueError(BLOCKED)
         if old is not None:
             if (value["base"] is not None or not isinstance(old, dict) or old.keys() != {
@@ -562,7 +572,7 @@ class Install:
                     temporary = ".rex-ox-link-" + identifier()
                     write_state(fd, temporary, self.marker, 0o600)
                     try:
-                        rename = rename_noreplace if exclusive else os.replace
+                        rename = rename_noreplace if exclusive and existing is None else os.replace
                         rename(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
                     finally:
                         unlink_if_present(fd, temporary)

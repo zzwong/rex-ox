@@ -27,7 +27,7 @@ exit 0
 # REX_OX_INSTALL_CODE
 from contextlib import contextmanager
 import errno
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -65,6 +65,8 @@ RELEASES = "https://github.com/zzwong/rex-ox/releases/download"
 LATEST = "https://api.github.com/repos/zzwong/rex-ox/releases/latest"
 SIGSTORE_POLICY = trusted_files.get("sigstore-policy-v1.json")
 RESCUE = trusted_files.get("recovery-v1.sh")
+MIGRATION_RESCUE = trusted_files.get("migration-rescue")
+RECOVERY_PINS = frozenset(trusted_files["recovery-pins-v1"].decode("ascii").splitlines())
 DISCOVERY_BINDING = json.loads(trusted_files.get("discovery-identity.json", b"null"))
 if trusted_files.get("sigstore-profile") == b"test":
     RELEASES = "https://release.example.invalid/download"
@@ -282,6 +284,67 @@ def fresh_discovery_binding():
     return vars(identity)
 
 
+def migration_rescue(stage, commit):
+    # A source commit alone does not identify a GUI's build-time trust inputs.
+    # Check the exact reviewed program in the authenticated payload before preflight.
+    if MIGRATION_RESCUE is not None and commit.encode("ascii") == trusted_files["migration-commit"]:
+        helper = trusted_files["migration-helper"]
+        tail = b""
+        with (stage / "bin/rex-gui").open("rb") as stream:
+            while chunk := stream.read(payload.CHUNK_BYTES):
+                window = tail + chunk
+                if helper in window:
+                    return MIGRATION_RESCUE
+                tail = window[1 - len(helper):]
+    raise ValueError("This build does not have a reviewed update helper with the installer's trust inputs.")
+
+
+def migrate_installed(managed, tag, discovery):
+    with managed.lock_roots(skip_missing=True) as locked:
+        # The tag is explicit and must be independently approved. Local
+        # receipts are only compared to the authenticated installation image.
+        try:
+            if managed.present():
+                raise ValueError("These roots already contain a release store.")
+            if not all(os.path.lexists(path) for path in ownership.receipt_paths(managed.bin, managed.data)):
+                raise ValueError("Both v1 install receipts are required.")
+            tag, signed, record, manifest_digest = signed_release([tag], host_arch())
+            with verified_archive(tag, record) as stream:
+                staging = scratch / "migration"
+                staging.mkdir(mode=0o700)
+                stage = payload.stage_payload(stream, staging, version=signed["version"], arch=signed["arch"])
+            generations.rewrite_launcher(stage, managed.bin)
+            files = {}
+            for member in map(generations.member_for, managed.paths):
+                with (stage / member).open("rb") as stream:
+                    files[member] = file_digest(stream, "sha256").hexdigest()
+            old = enrollment.v1_receipt(managed, signed["version"], record["sha256"], files)
+            enrollment.check_v1_install(managed, old)
+            rescue = migration_rescue(stage, signed["commit"])
+            status = load_embedded("release_install_status")
+            try:
+                status.PackageQueries().require_unowned((*managed.paths.values(),
+                                                         *ownership.receipt_paths(managed.bin, managed.data)))
+            except status.Refusal as error:
+                raise ValueError(status.GUIDANCE[error.reason]) from error
+            # Run only the authenticated archive clients, never the local v1 files.
+            build = generations.preflight(stage, signed["version"], signed["arch"], signed["commit"])
+        except (OSError, ValueError, RecursionError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"{enrollment.MIGRATION_REFUSED} {error}") from error
+
+        origin = enrollment.Origin(tag, signed["arch"], signed["commit"], manifest_digest, record["sha256"])
+        with managed.open(create=True, already=locked, exclusive=True):
+            with managed.staging() as staging:
+                staged = staging / stage.name
+                shutil.copytree(stage, staged)
+                key = managed.publish_object(staged, signed["version"], origin.tarball_sha256, origin.arch, build,
+                                             exclusive=True)
+            enrollment.prepare(managed, key, origin, sha256(SIGSTORE_POLICY).hexdigest(), rescue,
+                               discovery=discovery, migrate=True)
+            enrollment.offline(managed, "--recover", RECOVERY_PINS, rescue=rescue, authorize=authorize_fixture)
+        ownership.warn_shadowing(managed.bin)
+
+
 def enroll_fixture(args, roots):
     action = args[0] if args else None
     managed = generations.Install(*roots)
@@ -289,7 +352,17 @@ def enroll_fixture(args, roots):
         ownership.print_status(*roots)
         return
     if action == "--update":
-        raise ValueError("This installer only enrolls a fresh fixture. Choose empty bin and data roots.")
+        raise ValueError("This installer enrolls test tarballs but does not install updates.")
+    if action == "--enroll-installed":
+        if len(args) != 2:
+            raise ValueError("Use --enroll-installed vX.Y.Z with the exact installed release tag.")
+        with ownership.install_lock():
+            try:
+                ownership.require_roots("tarball", *roots)
+            except (OSError, ValueError) as error:
+                raise ValueError(f"{enrollment.MIGRATION_REFUSED} {error}") from error
+            migrate_installed(managed, args[1], fresh_discovery_binding())
+        return
     if len(args) != 1:
         raise ValueError("Choose an exact approved release tag, or run --status or --recover.")
     with ownership.install_lock():
@@ -298,8 +371,12 @@ def enroll_fixture(args, roots):
             if not managed.present():
                 raise ValueError(enrollment.MISSING)
             with managed.open():
-                enrollment.offline(managed, action, sha256(RESCUE).hexdigest(),
-                                   rescue=RESCUE, authorize=authorize_fixture)
+                rescue = RESCUE
+                if action == "--recover":
+                    prep = enrollment.read_optional(managed, enrollment.PREPARATION)
+                    if prep is not None and prep.get("schema") == 2:
+                        rescue = MIGRATION_RESCUE
+                enrollment.offline(managed, action, RECOVERY_PINS, rescue=rescue, authorize=authorize_fixture)
             return
         discovery = fresh_discovery_binding()
         with managed.lock_roots(skip_missing=True) as locked:
@@ -318,8 +395,7 @@ def enroll_fixture(args, roots):
                                        exclusive=True)
                 enrollment.prepare(managed, key, origin, sha256(SIGSTORE_POLICY).hexdigest(), RESCUE,
                                    discovery=discovery)
-                enrollment.offline(managed, "--recover", sha256(RESCUE).hexdigest(),
-                                   rescue=RESCUE, authorize=authorize_fixture)
+                enrollment.offline(managed, "--recover", RECOVERY_PINS, rescue=RESCUE, authorize=authorize_fixture)
             ownership.warn_shadowing(managed.bin)
 
 

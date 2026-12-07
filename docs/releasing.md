@@ -470,7 +470,7 @@ private bin and data roots with no existing Rex Ox files or release store.
 Running the installer with the approved tag stages both clients, checks
 their version and build, and installs a generation with an offline recovery
 script. The OpenSSH, checksum, and ordinary Sigstore rehearsals do not
-create enrollment records. This mode cannot migrate or update an install.
+create enrollment records.
 
 The enrollment ties the exact tag, full signed commit, manifest and archive
 hashes to the first installed generation. It records the SHA-256 of the
@@ -482,9 +482,9 @@ records `sigstore-discovery-v1`, the profile, and the exact discovery
 policy digest. It does not read discovery settings at install time.
 
 Without these inputs, the discovery field is `null` and grants no
-permission to check. Use an independently authorized fresh enrollment to
-rehearse discovery. There is no trust-binding migration. The receipt,
-admission, and floor records do not supply verifier keys or commands.
+permission to check. You cannot change the discovery binding on an
+already enrolled install. The receipt, admission, and floor records do
+not supply verifier keys or commands.
 
 Check `--status` with the original installer or `recovery-v1.sh` under the
 bin root's `.rex-ox-releases-v1` directory. If the first install stops, use
@@ -509,10 +509,57 @@ revalidation. The local evidence cannot detect a restored older snapshot
 or protect against another process with your permissions.
 
 Use `scripts/check.sh release-proof` for the offline Sigstore test with
-pinned Cosign. `scripts/check.sh release-generations` also tests interrupted
-fixture enrollment with local test signatures. The recovery script comes
-from `scripts/recovery_release.py`, which renders the same reviewed inputs
-for the installer and the install status helper.
+pinned Cosign. Run it from a Git checkout with the reviewed migration
+build in its history. `scripts/check.sh release-generations` also tests
+interrupted fixture enrollment with local test signatures. The recovery script comes
+from `scripts/recovery_release.py`. Newer installers and status helpers
+recognize reviewed ABI 1 digests from `scripts/recovery-pins-v1.txt`.
+When recovery sources change, render and review the new script, then add
+its digest to that file. Keep supported earlier digests. An update never
+replaces the recovery script already in the store.
+
+### Enroll an existing v1 test tarball
+
+Use the independently obtained test enrollment installer and the exact
+tag of the installed release. The installer must include the two reviewed
+artifacts for the installed build. From that build's source checkout,
+render the helper with `python3 -I -B scripts/release_status_bundle.py`
+and the recovery script with `python3 -I -B scripts/recovery_release.py
+OUTPUT`. Pass those files to `scripts/make-release-installer.py` as
+`--migration-helper` and `--migration-rescue`, with the same bootstrap
+and discovery inputs used to build the installed GUI. The renderer
+accepts only the build and artifact pins listed in its source.
+
+Set `REX_OX_BIN` and
+`XDG_DATA_HOME` to the original install roots, then run:
+
+```sh
+sh ./trusted-installer.sh --enroll-installed v1.2.3
+```
+
+The installer verifies the signed manifest against its approved tag and
+commit map, verifies the original tarball, and compares the expected
+installed files against both v1 receipts and the files on disk. This
+includes the rewritten launcher. Before running either archive client,
+it checks that the signed build and the helper embedded in `rex-gui`
+match the reviewed build and the installer's exact trust inputs. When the
+evidence matches, the installer converts the install without changing
+release. It puts the reviewed recovery script that the old GUI already
+trusts in the store. Reopen both clients from the same paths and use
+**Check for updates** in **About Rex**. A verified update can bring a
+newer helper. It leaves the installed recovery script in place and can
+roll back to the migrated release without lowering the replay floor.
+
+You cannot enroll a v1 install from **About Rex**. This command cannot
+adopt a hand copy, an ordinary generation store, a partial install, or
+changed files, even if the receipts match those changes. If the original
+release or its helper cannot be proved, leave the files in place and
+install into empty bin and data roots.
+
+If conversion stops, run `--recover` with the original trusted installer
+and roots. The historical recovery script handles later updates, but it
+cannot finish a v1 conversion. If no valid preparation exists, the
+installer does not adopt the files. This is a test-only rehearsal.
 
 ### Rehearse signed release verification
 

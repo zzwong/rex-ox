@@ -48,8 +48,8 @@ def run_install_command(command, *, cwd, env, timeout):
 class SignedInstallTests(unittest.TestCase):
     installer_timeout = 20
 
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-signed-test-")))
+    def set_up_paths(self, root):
+        self.root = Path(root)
         self.home = self.root / "clean home"
         self.home.mkdir()
         self.bin = self.home / ".local/bin"
@@ -68,6 +68,12 @@ class SignedInstallTests(unittest.TestCase):
                     "REX_TEST_ARCH": ARCH, "REX_TEST_RELEASE": str(self.release), "REX_TEST_TAG": TAG,
                     "REX_TEST_REQUESTS": str(self.downloads), "REX_TEST_STAGED": str(self.staged),
                     "REX_TEST_EXECUTED": str(self.executed)}
+
+    def setUp(self):
+        self.set_up_fixture(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-signed-test-")))
+
+    def set_up_fixture(self, root):
+        self.set_up_paths(root)
         for name in ("dirname", "grep", "install", "mktemp", "ssh-keygen"):
             (self.tools / name).symlink_to(shutil.which(name))
         (self.tools / "python3").symlink_to(sys.executable)

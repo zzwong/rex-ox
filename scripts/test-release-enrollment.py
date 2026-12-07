@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Interrupt fixture tarball enrollment without using release services."""
 
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 import errno
 from hashlib import sha256
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import runpy
@@ -28,7 +30,7 @@ import release_enrollment as enrollment
 import release_generations as generations
 import release_install_status as install_status
 import release_payload as payload
-from release_ownership import destinations, receipt_bytes
+from release_ownership import DESKTOP, destinations, receipt_bytes, record as write_v1_receipts
 
 
 TAG = f"v{GEN['A']}"
@@ -119,6 +121,25 @@ def rename_noreplace(src, dst, **kwargs):
 
 generations.rename_noreplace = rename_noreplace
 wrap('unlink', lambda path: str(path))
+wrap('mkdir', lambda path, *args: Path(path).name)
+
+original_load = load_embedded
+
+def load_embedded(name):
+    module = original_load(name)
+    if name == 'release_install_status':
+        module.PACKAGE_TOOL_PATH = os.environ['PATH']
+        module.PACKAGE_DATABASES = {}
+        module.database_options = lambda *_: ()
+    return module
+
+original_preflight = generations.preflight
+
+def preflight(*args, **kwargs):
+    Path(os.environ['REX_TEST_PREFLIGHT']).touch()
+    return original_preflight(*args, **kwargs)
+
+generations.preflight = preflight
 
 original_scandir = os.scandir
 
@@ -137,16 +158,19 @@ class EnrollmentTests(unittest.TestCase):
     def setUpClass(cls):
         GEN["GenerationTests"].setUpClass.__func__(cls)
 
-    def setUp(self):
-        self.f = SIGNED["SignedInstallTests"]()
+    def set_up_enrollment_paths(self):
         self.f.installer_timeout = 90
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
         self.env = self.f.env
         self.env.update(REX_TEST_ARCH=ARCH)
         self.events = self.f.root / "events"
-        self.env["REX_TEST_EVENTS"] = str(self.events)
+        self.preflight = self.f.root / "preflight"
+        self.env.update(REX_TEST_EVENTS=str(self.events), REX_TEST_PREFLIGHT=str(self.preflight))
         self.roots("fresh")
+
+    def setUp(self):
+        self.f = SIGNED["SignedInstallTests"]()
+        self.f.set_up_fixture(self.enterContext(tempfile.TemporaryDirectory(prefix="rex-ox-enrollment-test-")))
+        self.set_up_enrollment_paths()
         signer_list = self.f.signers("fixture-signers", self.f.old)
         self.env["REX_TEST_SIGNERS"] = str(signer_list)
         root = self.f.root / "fixture-root.json"
@@ -157,17 +181,15 @@ class EnrollmentTests(unittest.TestCase):
         self.installer = self.f.root / "enrolling.sh"
         subprocess.run([sys.executable, "-I", "-B", SCRIPTS / "make-release-installer.py", "--enroll-test-tarball",
                         "--sigstore-policy", self.trust, "--trusted-root", root, self.installer], check=True, env=self.env)
-        script = self.installer.read_text()
         self.injected = self.f.root / "interrupt.sh"
-        self.injected.write_text(script.replace("\n\nRELEASES = ", "\n" + GEN["HOOKS"] + ENROLLMENT_HOOKS
-                                               + VERIFICATION_HOOK + "\n\nRELEASES = "))
+        self.instrument(self.installer)
         curl = self.f.tools / "curl"
         curl.write_text(curl.read_text().replace(SIGNED["RELEASES"], "https://release.example.invalid/download"))
         self.metadata, self.archive, self.files = GEN["GenerationTests"].release(self, GEN["A"])
         self.metadata.with_suffix(".json.sig").rename(self.metadata.with_suffix(".json.sigstore.json"))
 
-    def roots(self, label):
-        self.f.bin = self.f.root / label / "custom bin"
+    def roots(self, label, *, bin_name="custom bin"):
+        self.f.bin = self.f.root / label / bin_name
         self.f.data = self.f.root / label / "desktop data"
         self.env.update(REX_OX_BIN=str(self.f.bin), XDG_DATA_HOME=str(self.f.data))
         self.store = self.f.bin / STORE
@@ -175,11 +197,26 @@ class EnrollmentTests(unittest.TestCase):
         self.prep = self.store / enrollment.PREPARATION
         self.record = self.store / enrollment.ENROLLMENT
 
-    def install(self, step="", fault=""):
+    def install_unenrolled(self, *args):
+        curl = self.f.tools / "curl"
+        original = curl.read_text()
+        curl.write_text(original.replace("https://release.example.invalid/download", SIGNED["RELEASES"]))
+        self.f.sign(self.metadata)
+        try:
+            result = self.f.run_installer(*args, TAG)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        finally:
+            curl.write_text(original)
+
+    def install_v1(self):
+        self.install_unenrolled()
+
+    def install(self, step="", fault="", *, migrate=False):
         self.events.unlink(missing_ok=True)
         self.env.update(REX_TEST_STEP=step, REX_TEST_FAULT=fault)
+        args = ("--enroll-installed", TAG) if migrate else (TAG,)
         try:
-            result = self.f.run_installer(TAG, installer=self.injected)
+            result = self.f.run_installer(*args, installer=self.injected)
         finally:
             self.env.update(REX_TEST_STEP="", REX_TEST_FAULT="")
         if not step:
@@ -190,8 +227,8 @@ class EnrollmentTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout)
         return result
 
-    def offline(self, *args, external=False):
-        cmd = ["/bin/sh", self.installer] if external else [self.rescue]
+    def offline(self, *args, external=False, trace=False):
+        cmd = ["/bin/sh", self.injected if trace else self.installer] if external else [self.rescue]
         # Even a verifier lookup or scratch allocation would fail in this profile.
         tools = self.f.root / "offline-tools"
         tools.mkdir(exist_ok=True)
@@ -201,16 +238,19 @@ class EnrollmentTests(unittest.TestCase):
         env = {"HOME": self.env["HOME"], "PATH": str(tools), "TMPDIR": "/dev/null"}
         if external:
             env.update(REX_OX_BIN=str(self.f.bin), XDG_DATA_HOME=str(self.f.data))
+        if trace:
+            self.events.unlink(missing_ok=True)
+            env["REX_TEST_EVENTS"] = str(self.events)
         return SIGNED["run_install_command"]([*cmd, *args], cwd=self.f.root, env=env,
                                              timeout=self.f.installer_timeout)
 
     def status(self, release=None, **inputs):
-        images = sorted(self.store.glob("object-*/bin/rex-gui"))
-        if not images:
-            self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
-            return None
         image = self.f.bin / "rex-gui"
         if not image.exists():
+            images = sorted(self.store.glob("object-*/bin/rex-gui"))
+            if not images:
+                self.assertFalse(os.path.lexists(image))
+                return None
             image = images[0]
         with patch.dict(os.environ, self.env, clear=True), \
                 patch.object(install_status, "PACKAGE_TOOL_PATH", str(self.f.tools)), \
@@ -246,10 +286,20 @@ class EnrollmentTests(unittest.TestCase):
                                 capture_output=True, text=True)
         if check:
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.installer = output
-            self.injected.write_text(output.read_text().replace("\n\nRELEASES = ", "\n" + GEN["HOOKS"]
-                                     + ENROLLMENT_HOOKS + VERIFICATION_HOOK + "\n\nRELEASES = "))
+            self.instrument(output)
         return result
+
+    def instrument(self, output):
+        # Exercise the writer with synthetic clients and current recovery code.
+        # The signed proof suite separately qualifies the original GUI helper.
+        self.installer = output
+        script = output.read_text().replace('MIGRATION_RESCUE = trusted_files.get("migration-rescue")',
+                                            'MIGRATION_RESCUE = RESCUE')
+        output.write_text(script)
+        script = script.replace("\n\nRELEASES = ", "\n" + GEN["HOOKS"] + ENROLLMENT_HOOKS
+                                + VERIFICATION_HOOK + "\n\nRELEASES = ")
+        self.injected.write_text(script.replace("\ntry:\n    main(sys.argv", "\nmigration_rescue = lambda *_: RESCUE\n"
+                                               "\ntry:\n    main(sys.argv"))
 
     def add_fixture_admission(self, managed, version, policy_digest):
         manifest, archive, _ = GEN["GenerationTests"].release(self, version)
@@ -1285,7 +1335,7 @@ class EnrollmentTests(unittest.TestCase):
         self.assertTrue(stat.S_ISREG(info.st_mode))
         self.assertEqual((info.st_uid, info.st_nlink, stat.S_IMODE(info.st_mode)), (os.getuid(), 1, mode))
 
-    def assert_durable_publication(self, trace):
+    def assert_durable_publication(self, trace, *, migrate=False):
         # A killed process leaves dirty pages readable. Check the durability
         # contract separately, with a bounded window for each required flush.
         events = [event.removeprefix("after:").rsplit(":", 1)[0]
@@ -1322,12 +1372,13 @@ class EnrollmentTests(unittest.TestCase):
             ordered(until(f"rename_noreplace:{name}"), "fsync:store", "fsync:.enroll")
         ordered(until("rename_noreplace:transaction.json"), "fsync:store", "fsync:plan")
         ordered(until("rename_noreplace:current"), "fsync:store")
-        ordered(until(f"rename_noreplace:{RECEIPT}"), "fsync:store", "fsync:bin/marker-temp")
-        ordered(until(f"rename_noreplace:{RECEIPT}"), "fsync:bin", "fsync:data/marker-temp")
+        receipt_rename = "replace" if migrate else "rename_noreplace"
+        ordered(until(f"{receipt_rename}:{RECEIPT}"), "fsync:store", "fsync:bin/marker-temp")
+        ordered(until(f"{receipt_rename}:{RECEIPT}"), "fsync:bin", "fsync:data/marker-temp")
         previous = "data"
         for name in destinations("tarball", self.f.bin, self.f.data):
             path = Path(name)
-            ordered(until(f"symlink:{path.name}"), f"fsync:{previous}")
+            ordered(until(f"{'replace' if migrate else 'symlink'}:{path.name}"), f"fsync:{previous}")
             previous = path.parent
         ordered(until("unlink:transaction.json"), f"fsync:{previous}")
         ordered(until(f"rename_noreplace:{enrollment.ENROLLMENT}"), "fsync:store", "fsync:.enroll")
@@ -1335,16 +1386,53 @@ class EnrollmentTests(unittest.TestCase):
         ordered(events[offset:], "fsync:store")
 
     def test_interruption_at_publication_and_flush_boundaries(self):
+        self.check_publication_matrix(migrate=False)
+
+    def test_interrupted_v1_migration_preserves_the_installed_release(self):
+        self.check_publication_matrix(migrate=True)
+
+    def test_resumed_migration_flushes_receipts_and_already_replaced_links(self):
+        paths = destinations("tarball", self.f.bin, self.f.data)
+        last = Path(next(reversed(paths)))
+        for stop, flush, boundary in (
+                (f"replace:{RECEIPT}:2", "data", "replace:rex-gui"),
+                (f"replace:{last.name}:1", str(last.parent), "unlink:transaction.json")):
+            with self.subTest(stop=stop):
+                self.roots(stop.replace(":", "-"))
+                self.install_v1()
+                self.install(f"after:{stop}", "kill", migrate=True)
+                if stop.startswith(f"replace:{last.name}:"):
+                    status = self.status()
+                    self.assertEqual(status["reason"], "interrupted_install", status)
+                    self.assertEqual(status["pending"], "interrupted")
+                    self.assertEqual(status["recovery"], "unverified")
+                    self.assertIsNone(status["identity"])
+                    self.assertEqual(status["actions"], [])
+                    self.assertIn("original trusted installer", status["guidance"])
+                result = self.offline("--recover", external=True, trace=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                trace = [line.removeprefix("after:").rsplit(":", 1)[0]
+                         for line in self.events.read_text().splitlines() if line.startswith("after:")]
+                self.assertNotIn(stop.rsplit(":", 1)[0], trace)
+                self.assertIn(f"fsync:{flush}", trace[:trace.index(boundary)])
+                self.assert_complete()
+
+    def check_publication_matrix(self, *, migrate):
         trust, flags = self.discovery_inputs()
         self.render_bound(flags)
-        self.install()
+        if migrate:
+            self.install_v1()
+        self.install(migrate=migrate)
         events = self.events.read_text().splitlines()
-        self.assert_durable_publication(events)
+        self.assert_durable_publication(events, migrate=migrate)
         synced = {"store", "stage", "object", "view", ".enroll", "plan", "bin", "data"}
+        public = {path.name for path in destinations("tarball", self.f.bin, self.f.data).values()}
         steps = []
         for event in events:
             _, op, name, _ = event.split(":", 3)
-            if (op == "rename_noreplace" or (op == "symlink" and name != "entry-temp")
+            if (op == "rename_noreplace" or (op == "symlink" and (migrate or name != "entry-temp"))
+                    or (migrate and ((op == "mkdir" and name == STORE)
+                                     or (op == "replace" and name in {RECEIPT, *public})))
                     or (op == "unlink" and name in ("transaction.json", enrollment.PREPARATION))
                     or (op == "fsync" and name.split("/", 1)[0] in synced)):
                 steps.append(event)
@@ -1357,21 +1445,68 @@ class EnrollmentTests(unittest.TestCase):
             (".enroll:1", "ENOSPC"), (".enroll:2", "EIO"), ("plan:1", "EIO"),
             ("data/marker-temp:1", "ENOSPC"), ("data/applications:1", "EIO"), (".enroll:5", "ENOSPC"))]
         faults += [(step, "EIO") for step in steps if step.startswith("before:fsync:store:")]
-        print(f"\nChecking {len(faults)} interrupted enrollment attempts.", file=sys.stderr)
-        for number, (step, fault) in enumerate(faults):
-            timed_out = False
-            with self.subTest(step=step, fault=fault):
-                try:
-                    self.check_interrupted_install(trust, number, step, fault)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    raise
-            if timed_out:
-                return
+        if migrate:
+            faults += [(f"before:replace:{name}:1", error) for name in (RECEIPT, "rex-tui")
+                       for error in ("ENOSPC", "EIO")]
+        print(f"\nChecking {len(faults)} interrupted {'migration' if migrate else 'enrollment'} attempts.",
+              file=sys.stderr)
+        # Status checks patch process-wide state, so use separate processes.
+        # Read results in trace order so failures are reported consistently.
+        workers = min(4, len(os.sched_getaffinity(0)))
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            pending = [pool.submit(self.run_publication_case, self.f.root, self.metadata.name, trust,
+                                   number, step, fault, migrate=migrate)
+                       for number, (step, fault) in enumerate(faults)]
+            for (step, fault), case in zip(faults, pending, strict=True):
+                timed_out = False
+                with self.subTest(step=step, fault=fault):
+                    try:
+                        case.result()
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        raise
+                if timed_out:
+                    for remaining in pending:
+                        remaining.cancel()
+                    return
 
-    def check_interrupted_install(self, trust, number, step, fault):
+    @classmethod
+    def run_publication_case(cls, seed, metadata_name, trust, number, step, fault, *, migrate):
+        case = cls()
+        with tempfile.TemporaryDirectory(prefix="rex-ox-enrollment-case-") as directory:
+            case.f = SIGNED["SignedInstallTests"]()
+            case.f.set_up_paths(directory)
+            case.set_up_enrollment_paths()
+            # Reuse the renderings without giving a case a writable alias to
+            # the installers, signing key, or trust files used by other cases.
+            root = case.f.root
+            for name in ("old", "old.pub", "standalone.sh", "bound.sh", "interrupt.sh",
+                         "policy.json", "fixture-root.json", "fixture-signers",
+                         "discovery-policy.json", "discovery-root.json"):
+                shutil.copy(seed / name, root / name)
+            shutil.copytree(seed / "tools", case.f.tools, symlinks=True, dirs_exist_ok=True)
+            shutil.copytree(seed / "release", case.f.release, dirs_exist_ok=True)
+            case.f.old = root / "old"
+            case.f.installer = root / "standalone.sh"
+            case.installer = root / "bound.sh"
+            case.injected = root / "interrupt.sh"
+            case.trust = root / "policy.json"
+            case.env["REX_TEST_SIGNERS"] = str(root / "fixture-signers")
+            case.metadata = case.f.release / metadata_name
+            # Fault cases only need proof that they reached the target. The
+            # uninterrupted run still records the full durability trace.
+            case.env["REX_TEST_TARGET_ONLY"] = "1"
+            case.check_interrupted_install(trust, number, step, fault, migrate=migrate)
+
+    def check_interrupted_install(self, trust, number, step, fault, *, migrate):
         self.roots(f"stop-{number}")
-        result = self.install(step, fault)
+        paths = list(destinations("tarball", self.f.bin, self.f.data).values())
+        if migrate:
+            self.install_v1()
+            files = [path.read_bytes() for path in paths]
+        result = self.install(step, fault, migrate=migrate)
+        if migrate:
+            self.assertEqual([path.read_bytes() for path in paths], files)
         if fault == "kill":
             self.assertEqual(result.returncode, 128 + signal.SIGKILL, result.stderr)
         elif fault == "ENOSPC":
@@ -1402,7 +1537,13 @@ class EnrollmentTests(unittest.TestCase):
             self.assertIn("Nothing was adopted", result.stderr)
             self.assertFalse(self.record.exists())
             self.assertFalse(os.path.lexists(self.store / "current"))
-            self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
+            if migrate:
+                self.assertFalse(any(path.is_symlink() for path in paths))
+            else:
+                self.assertFalse(os.path.lexists(self.f.bin / "rex-gui"))
+        if migrate:
+            self.assertEqual([path.read_bytes() for path in paths], files)
+            self.assertEqual(all(path.is_symlink() for path in paths), can_finish)
 
     def test_object_seals_every_directory_without_scanning(self):
         self.env["REX_TEST_SCAN_FAILURE"] = "1"
@@ -1536,28 +1677,214 @@ class EnrollmentTests(unittest.TestCase):
         if (fs != "tmpfs" or stat.S_IMODE(mount.stat().st_mode) != 0o700 or any(mount.iterdir())
                 or stats.f_blocks * stats.f_frsize > 32 * 1024 * 1024):
             self.skipTest("refusing to fill anything but an empty, small private tmpfs")
-        with tempfile.TemporaryDirectory(dir=mount, prefix="enrollment-data-") as data:
-            self.f.data = Path(data)
-            self.env["XDG_DATA_HOME"] = data
-            self.assertNotEqual(self.f.data.stat().st_dev, self.f.root.stat().st_dev)
-            self.install(f"before:rename_noreplace:{RECEIPT}:2", "kill")
-            filler = self.f.data / "filler"
-            with filler.open("wb", buffering=0) as stream:
-                with self.assertRaises(OSError) as failure:
-                    for _ in range(stats.f_blocks + 1):
-                        stream.write(bytes(stats.f_frsize))
-                self.assertEqual(failure.exception.errno, errno.ENOSPC)
-            try:
+        for migrate in (False, True):
+            with self.subTest(migrate=migrate), tempfile.TemporaryDirectory(dir=mount, prefix="enrollment-data-") as data:
+                self.roots(f"split-{migrate}")
+                self.f.data = Path(data)
+                self.env["XDG_DATA_HOME"] = data
+                self.assertNotEqual(self.f.data.stat().st_dev, self.f.root.stat().st_dev)
+                if migrate:
+                    self.install_v1()
+                op = "replace" if migrate else "rename_noreplace"
+                self.install(f"before:{op}:{RECEIPT}:2", "kill", migrate=migrate)
+                filler = self.f.data / "filler"
+                with filler.open("wb", buffering=0) as stream:
+                    with self.assertRaises(OSError) as failure:
+                        for _ in range(stats.f_blocks + 1):
+                            stream.write(bytes(stats.f_frsize))
+                    self.assertEqual(failure.exception.errno, errno.ENOSPC)
+                try:
+                    result = self.offline("--recover", external=True)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("disk is full", result.stderr)
+                    self.assertFalse(self.status()["capabilities"]["recover"])
+                    self.assertFalse(self.record.exists())
+                finally:
+                    filler.unlink()
+                result = self.offline("--recover")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_complete()
+
+    def snapshot_install(self):
+        snapshot = {}
+        for path in self.f.bin.parent.rglob("*"):
+            info = path.lstat()
+            data = (path.readlink() if path.is_symlink() else path.read_bytes()
+                    if stat.S_ISREG(info.st_mode) else None)
+            snapshot[path] = (info.st_ino, info.st_uid, info.st_mode, info.st_nlink, data)
+        return snapshot
+
+    def test_migration_refuses_unproved_v1_files_without_mutation_or_preflight(self):
+        for change in ("client", "icon", "launcher", "missing_file", "missing_receipt", "receipt_both",
+                       "receipt_one", "mode", "symlink", "hardlink", "package", "source", "store", "tag"):
+            with self.subTest(change=change):
+                self.roots(change)
+                self.install_v1()
+                marker = self.f.root / f"preflight-{change}"
+                self.env["REX_TEST_PREFLIGHT"] = str(marker)
+                paths = destinations("tarball", self.f.bin, self.f.data)
+                client = self.f.bin / "rex-gui"
+                tag = TAG
+                if change in ("client", "icon", "launcher"):
+                    path = {"client": client, "launcher": paths[f"data/{DESKTOP}"],
+                            "icon": next(p for p in paths.values() if p.suffix == ".png")}[change]
+                    original = path.read_bytes()
+                    path.write_bytes(original.replace(b"Exec=", b"Exec=/forged/")
+                                     if change == "launcher" else original + b"modified")
+                    # An internally consistent pair of local receipts still proves nothing.
+                    write_v1_receipts("tarball", self.f.bin, self.f.data, TAG[1:],
+                                      sha256(self.archive.read_bytes()).hexdigest())
+                elif change == "missing_file":
+                    (self.f.bin / "rex-tui").unlink()
+                elif change == "missing_receipt":
+                    (self.f.data / RECEIPT).unlink()
+                elif change == "receipt_both":
+                    write_v1_receipts("tarball", self.f.bin, self.f.data, TAG[1:], "e" * 64)
+                elif change == "receipt_one":
+                    (self.f.data / RECEIPT).write_bytes(b"{}\n")
+                elif change == "mode":
+                    client.chmod(0o700)
+                elif change in ("symlink", "hardlink"):
+                    extra = client.with_name("other")
+                    client.rename(extra)
+                    getattr(client, f"{change}_to")(extra)
+                elif change == "package":
+                    self.f.stub("dpkg-query", '''case $3 in
+*.png) printf "lab: %s\\n" "$3";;
+*) printf "dpkg-query: no path found matching pattern %s\\n" "$3" >&2; exit 1;;
+esac
+''')
+                elif change == "source":
+                    write_v1_receipts("source", self.f.bin, self.f.data, TAG[1:])
+                elif change == "store":
+                    self.store.mkdir(mode=0o700)
+                    (self.store / "current").symlink_to("view-" + "a" * 32)
+                    (self.store / generations.PLAN).write_text("unrelated journal")
+                else:
+                    tag = "v9.9.9"
+                before = self.snapshot_install()
+                try:
+                    self.env["REX_TEST_TAG"] = tag
+                    result = self.f.run_installer("--enroll-installed", tag, installer=self.injected)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("empty bin and data roots", result.stderr)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(self.snapshot_install(), before)
+                finally:
+                    if change == "package":
+                        (self.f.tools / "dpkg-query").unlink()
+
+    def test_migrated_release_is_a_bound_rollback_target_after_update(self):
+        self.roots("special-launcher", bin_name="custom $bin%")
+        trust, flags = self.discovery_inputs()
+        self.render_bound(flags)
+        self.install_v1()
+        self.env["REX_TEST_REPLACE_ARCHIVE"] = "1"
+        self.install(migrate=True)
+        del self.env["REX_TEST_REPLACE_ARCHIVE"]
+        status = self.fixture_status(trust)
+        self.assertTrue(status["capabilities"]["update"], status)
+        initial = status["identity"]["enrollment"]["initial"]
+        self.assertEqual(status["identity"]["selected_admission_sha256"], initial["admission_sha256"])
+        managed = generations.Install(self.f.bin, self.f.data)
+        admitted, _ = self.journal_fixture_update(managed, GEN["B"], trust)
+        for action in ("--recover", "--confirm", "--rollback"):
+            result = self.offline(action)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.fixture_status(trust)
+        self.assertTrue(status["capabilities"]["update"], status)
+        self.assertEqual(status["identity"]["selected_object"], initial["object"])
+        self.assertEqual(status["identity"]["effective_floor"]["archive_sha256"], admitted["tarball_sha256"])
+
+    def test_successful_ordinary_recovery_does_not_enroll_a_generation(self):
+        self.install_unenrolled("--update")
+        result = self.f.run_installer("--recover")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.snapshot_install()
+        result = self.f.run_installer("--enroll-installed", TAG, installer=self.injected)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("empty bin and data roots", result.stderr)
+        result = self.offline("--recover", external=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.snapshot_install(), before)
+        self.assertFalse(self.record.exists())
+
+    def test_migration_recovery_refuses_changed_remaining_file_or_journal(self):
+        for change in ("file_before_switch", "file_after_switch", "journal"):
+            with self.subTest(change=change):
+                self.roots(change)
+                self.install_v1()
+                when = "after" if change == "file_after_switch" else "before"
+                self.install(f"{when}:rename_noreplace:current:1", "kill", migrate=True)
+                if change == "journal":
+                    journal = self.store / generations.PLAN
+                    plan = json.loads(journal.read_bytes())
+                    plan["old"]["files"]["bin/rex-tui"] = "f" * 64
+                    journal.chmod(0o600)
+                    journal.write_bytes(receipt_bytes(plan))
+                    journal.chmod(0o400)
+                else:
+                    (self.f.bin / "rex-tui").write_bytes(b"changed")
+                before = self.snapshot_install()
                 result = self.offline("--recover", external=True)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("disk is full", result.stderr)
-                self.assertFalse(self.status()["capabilities"]["recover"])
+                self.assertEqual(self.snapshot_install(), before)
                 self.assertFalse(self.record.exists())
-            finally:
-                filler.unlink()
-            result = self.offline("--recover")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assert_complete()
+
+    def test_unreviewed_rescue_is_refused_even_when_record_matches(self):
+        self.install()
+        record = json.loads(self.record.read_bytes())
+        self.rescue.chmod(0o700)
+        self.rescue.write_bytes(self.rescue.read_bytes() + b"\n# Unreviewed bytes\n")
+        self.rescue.chmod(0o500)
+        record["recovery"]["sha256"] = sha256(self.rescue.read_bytes()).hexdigest()
+        self.record.chmod(0o600)
+        self.record.write_bytes(receipt_bytes(record))
+        self.record.chmod(0o400)
+        before = self.snapshot_install()
+        self.assertEqual(self.status()["reason"], "rescue_unverified")
+        result = self.offline("--recover", external=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.snapshot_install(), before)
+
+    def test_supported_earlier_renderings_remain_usable(self):
+        directory = os.environ.get("REX_TEST_OLDER_RECOVERY")
+        if not directory:
+            self.skipTest("set REX_TEST_OLDER_RECOVERY to the directory of reviewed earlier renderings")
+        directory = Path(directory)
+        scripts = sorted(directory.glob("*.sh"))
+        bound_scripts = sorted((directory / "discovery-bound").glob("*.sh"))
+        self.assertTrue(scripts or bound_scripts)
+        trust = None
+        for number, script in enumerate(scripts + bound_scripts):
+            with self.subTest(script=script.name):
+                if script in bound_scripts and trust is None:
+                    trust, flags = self.discovery_inputs()
+                    self.render_bound(flags)
+                self.roots(f"older-pin-{number}")
+                self.install()
+                self.rescue.unlink()
+                shutil.copyfile(script, self.rescue)
+                self.rescue.chmod(0o500)
+                record = json.loads(self.record.read_bytes())
+                record["recovery"]["sha256"] = sha256(script.read_bytes()).hexdigest()
+                self.record.chmod(0o600)
+                self.record.write_bytes(receipt_bytes(record))
+                self.record.chmod(0o400)
+                inode = self.rescue.stat().st_ino
+                result = self.offline("--status")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if trust is not None:
+                    status = self.fixture_status(trust)
+                    self.assertTrue(status["capabilities"]["update"], status)
+                else:
+                    status = self.status()
+                self.assertEqual(status["recovery"], "verified", status)
+                for action in ("--status", "--recover"):
+                    result = self.offline(action, external=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.rescue.stat().st_ino, inode)
+                self.assertEqual(self.rescue.read_bytes(), script.read_bytes())
 
     def test_replay_with_different_root_inode_is_not_valid(self):
         self.install()

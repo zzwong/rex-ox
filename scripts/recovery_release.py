@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Render ABI 1 recovery from the same reviewed sources for installer and status."""
 
+from hashlib import sha256
 from pathlib import Path
+import re
 import sys
 
 
@@ -24,6 +26,21 @@ def render(template, sources):
 
 def recovery_bytes():
     return render((SCRIPTS / "recovery-release.in.sh").read_bytes(), module_sources(RECOVERY_MODULES))
+
+
+def recovery_digests():
+    pins = (SCRIPTS / "recovery-pins-v1.txt").read_text(encoding="ascii").splitlines()
+    pins = [pin for pin in pins if pin and not pin.startswith("#")]
+    if not pins or len(pins) != len(set(pins)) or any(not re.fullmatch(r"[0-9a-f]{64}", pin) for pin in pins):
+        raise ValueError("Invalid ABI 1 recovery pin list.")
+    return frozenset(pins)
+
+
+def reviewed_recovery_digests():
+    pins = recovery_digests()
+    if sha256(recovery_bytes()).hexdigest() not in pins:
+        raise ValueError("Review the current recovery rendering and add its digest to recovery-pins-v1.txt.")
+    return pins
 
 
 if __name__ == "__main__":

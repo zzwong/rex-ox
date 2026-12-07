@@ -67,9 +67,11 @@ def event(when, op, name):
     key = f'{when}:{op}:{name}'
     counts[key] = counts.get(key, 0) + 1
     step = f'{key}:{counts[key]}'
-    with open(os.environ['REX_TEST_EVENTS'], 'a') as log:
-        print(step, file=log)
-    if step != os.environ.get('REX_TEST_STEP'):
+    target = os.environ.get('REX_TEST_STEP')
+    if step == target or not os.environ.get('REX_TEST_TARGET_ONLY'):
+        with open(os.environ['REX_TEST_EVENTS'], 'a') as log:
+            print(step, file=log)
+    if step != target:
         return
     fault = os.environ['REX_TEST_FAULT']
     if fault == 'kill':
