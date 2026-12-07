@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack
+from fnmatch import fnmatchcase
 from hashlib import file_digest, sha256
 import json
 import os
@@ -825,7 +826,7 @@ def archive_historical_sources(tmp):
         sys.exit(f"{message}\nGit archive: {result.stderr.strip()}")
 
 
-def offline_suite(mode, native=None):
+def offline_suite(mode, native=None, test_args=()):
     with tempfile.TemporaryDirectory(prefix="proof-offline-", dir=os.environ.get("TMPDIR") or "/var/tmp") as tmp:
         tmp = Path(tmp)
         if mode == "historical":
@@ -843,11 +844,11 @@ def offline_suite(mode, native=None):
                 cosign = stack.enter_context(pinned_cosign(scratch_parent=tmp.parent))
             except ValueError as error:
                 sys.exit(str(error))
-            return run_sandbox(bwrap, cosign, tmp, mode, native)
+            return run_sandbox(bwrap, cosign, tmp, mode, native, test_args)
 
 
-def run_sandbox(bwrap, cosign, tmp, mode, native):
-    mounts, test_args = [], ["--offline-suite", mode]
+def run_sandbox(bwrap, cosign, tmp, mode, native, test_args):
+    mounts, suite_args = [], ["--offline-suite", mode]
     if native:
         package, commit = native
         package = Path(package).absolute()
@@ -855,7 +856,9 @@ def run_sandbox(bwrap, cosign, tmp, mode, native):
             sys.exit("Pass a local Rex Ox tarball to --native-recipient.")
         sandbox_package = Path("/inputs") / package.name
         mounts = ["--ro-bind", package, sandbox_package]
-        test_args.extend(["--native-input", sandbox_package, commit])
+        suite_args.extend(["--native-input", sandbox_package, commit])
+    if test_args:
+        suite_args.extend(["--", *test_args])
     dpkg = Path("/var/lib/dpkg")
     # A foreign dpkg executable may be installed without a populated database.
     if Path("/usr/bin/dpkg-query").exists() and (
@@ -880,7 +883,7 @@ def run_sandbox(bwrap, cosign, tmp, mode, native):
          *mounts, "--bind", tmp, "/var/tmp/proof", "--clearenv", "--setenv", "PATH", "/tools:/usr/bin:/bin",
          "--setenv", "HOME", "/var/tmp/proof", "--setenv", "TMPDIR", "/var/tmp/proof",
          "--chdir", "/var/tmp/proof", "--", "/usr/bin/python3", "-I", "-B", f"/scripts/{Path(__file__).name}",
-         *test_args],
+         *suite_args],
         stdin=subprocess.DEVNULL,
     )
     return result.returncode
@@ -895,7 +898,36 @@ def selected_tests(mode, module):
                               if test != historical)
 
 
-def run_suite(mode, module, native=None):
+class ProofTestProgram(unittest.TestProgram):
+    def __init__(self, suite, module, test_args):
+        self.available_tests = tuple(suite)
+        super().__init__(module=module, argv=[sys.argv[0], *test_args], verbosity=2, exit=False)
+
+    def createTests(self):
+        # Select only from this mode's suite. A unittest name must not load
+        # another test module or bypass the historical prerequisite.
+        tests = self.available_tests
+        if self.testNames is not None:
+            requested = []
+            for name in self.testNames:
+                matches = []
+                for test in tests:
+                    qualified = test.id()
+                    short = ".".join(qualified.rsplit(".", 2)[-2:])
+                    if any(value == name or value.startswith(f"{name}.") for value in (qualified, short)):
+                        matches.append(test)
+                if not matches:
+                    sys.exit(f"No release proof tests were selected by {name!r}.")
+                requested.extend(matches)
+            tests = requested
+        if self.testNamePatterns:
+            tests = [test for test in tests if any(fnmatchcase(test.id(), pattern) for pattern in self.testNamePatterns)]
+        self.test = unittest.TestSuite(tests)
+        if not self.test.countTestCases():
+            sys.exit("No release proof tests were selected.")
+
+
+def run_suite(mode, module, native=None, test_args=()):
     if any(name != "lo" for _, name in socket.if_nameindex()):
         sys.exit("The release proof sandbox has an external network interface. "
                  "Run the tests with Bubblewrap network isolation enabled.")
@@ -904,14 +936,14 @@ def run_suite(mode, module, native=None):
                  "To check a local tarball on AArch64 Linux, run "
                  "python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT.")
     suite = native_recipient_tests(Path(native[0]), native[1]) if native else selected_tests(mode, module)
-    if not suite.countTestCases():
-        sys.exit("No release proof tests were selected.")
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = ProofTestProgram(suite, module, test_args).result
     return 0 if result.wasSuccessful() and not result.skipped else 1
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="Pass unittest names or options to select tests. Use -- --help "
+                                            "for unittest options.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--historical", action="store_const", const="historical", dest="mode",
                        help="test migration of an existing v1 tarball install; "
@@ -921,10 +953,12 @@ if __name__ == "__main__":
                             "pass the full Git commit used to build it")
     modes.add_argument("--offline-suite", choices=("current", "historical", "native-recipient"), help=argparse.SUPPRESS)
     parser.add_argument("--native-input", nargs=2, help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    args, test_args = parser.parse_known_args()
+    if "--" in test_args:
+        test_args.remove("--")
     if args.offline_suite:
         if (args.offline_suite == "native-recipient") != bool(args.native_input):
             parser.error("The native recipient check needs a tarball and its full source commit.")
-        sys.exit(run_suite(args.offline_suite, sys.modules[__name__], args.native_input))
+        sys.exit(run_suite(args.offline_suite, sys.modules[__name__], args.native_input, test_args))
     sys.exit(offline_suite("native-recipient" if args.native_recipient else args.mode or "current",
-                           args.native_recipient))
+                           args.native_recipient, test_args))

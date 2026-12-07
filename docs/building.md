@@ -310,7 +310,12 @@ The suite checks bootstrap, discovery, generation changes, and refusal
 cases with synthetic releases. Bubblewrap blocks external networking.
 The suite uses a clean home, disposable certificates, and local downloads
 in scratch. It does not use forge credentials or a Rex server. The default
-`scripts/check.sh` does not run this suite.
+`scripts/check.sh` does not run this suite. To run one case, pass its
+unittest name:
+
+```sh
+scripts/check.sh release-proof ReleaseProofTests.test_offline_asset_command
+```
 
 On AArch64 Linux, use the same prerequisites except `cc`. Use the pinned
 ARM64 Cosign and a locally built AArch64 tarball. Pass the full source
