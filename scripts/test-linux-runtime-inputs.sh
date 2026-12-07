@@ -115,7 +115,7 @@ elif cmd in ("dnf", "rpm", "ldconfig", "install"):
             if args[-1].endswith(".rpm"):
                 shutil.copytree(files, guest / "usr", dirs_exist_ok=True)
                 db.touch()
-        elif args[-2:] == ["remove", "rex-ox"] and "--noautoremove" in args:
+        elif args[-3:] == ["remove", "--noautoremove", "rex-ox"]:
             db.unlink()
             for path in files.rglob("*"):
                 if path.is_file() and str(path.relative_to(files)) != env["STUB_RESIDUAL"]:
@@ -502,7 +502,7 @@ class RuntimeInputs(unittest.TestCase):
                 self.assertIn("rpm-installed", prompt_call)
                 self.assertEqual(prompt_call[prompt_call.index("--rex") + 1], str(args[2]))
                 calls = self.calls
-                remove = [c for c in calls if c[0] == "dnf" and c[-2:] == ["remove", "rex-ox"]]
+                remove = [c for c in calls if c[0] == "dnf" and c[-3:] == ["remove", "--noautoremove", "rex-ox"]]
                 self.assertEqual(len(remove), 1, calls)
                 query = ["rpm", "-qa", "--qf", r"%{NAME}\n", "rex-ox"]
                 self.assertLess(calls.index(["runuser", *prompt_call]), calls.index(remove[0]))

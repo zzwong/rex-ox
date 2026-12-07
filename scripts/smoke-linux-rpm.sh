@@ -49,8 +49,8 @@ cleanup_installed() {
         lab_as_user python3 -I -B "$lab_tools/lab.py" "$lab_name" check || status=1
     fi
     if $install_attempted; then
-        dnf -y --noautoremove --setopt=cachedir="$root/dnf-cache" --setopt=logdir="$root" \
-            remove rex-ox || status=1
+        dnf -y --setopt=cachedir="$root/dnf-cache" --setopt=logdir="$root" \
+            remove --noautoremove rex-ox || status=1
         if ! remaining=$(rpm -qa --qf '%{NAME}\n' rex-ox); then
             printf 'FAIL: Could not check the RPM database after removal.\n' >&2
             status=1
