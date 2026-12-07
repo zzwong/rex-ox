@@ -320,15 +320,18 @@ commit used to build the tarball:
 python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT
 ```
 
-The check signs the local tarball with disposable trust, verifies and
-enrolls it offline, and runs `--version` on both installed clients. The
-synthetic AArch64 asset selection case in the x86-64 suite does not run
-AArch64 clients.
+The check signs the tarball's manifest with a test key. It verifies and
+enrolls the tarball offline, then runs `--version` on both installed
+clients. It does not measure the minimum glibc version the tarball needs.
+The x86-64 suite checks AArch64 asset selection without running AArch64
+clients.
 
-The separate `scripts/check.sh release-proof-historical` check needs the
-exact reviewed source build. It fails if the checkout lacks that build.
-It is outside the public binary installation path. Neither proof suite
-approves a production signer.
+Run `scripts/check.sh release-proof-historical` on x86-64 Linux to test
+migration of an existing v1 tarball install. You need Git and a checkout
+that contains the exact reviewed source commit and its scripts. If those
+sources are missing, the command reports the required commit and stops.
+You do not need this check for a fresh binary install. These tests do not
+approve a production signer.
 
 ### Check install ownership
 

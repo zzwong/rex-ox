@@ -86,7 +86,7 @@ class ReleaseProofDriverTests(unittest.TestCase):
         self.env["GIT_DIR"] = str(self.root / "decoy.git")
         result = self.run_check("release-proof-historical")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"needs the reviewed build {PROOF['MIGRATION_BUILD']}", result.stderr)
+        self.assertIn(f"needs commit {PROOF['MIGRATION_BUILD']}", result.stderr)
         self.assertIn("checkout that contains that commit and its scripts", result.stderr)
         self.assertNotIn("Cosign", result.stderr)
         call = self.git_calls.read_text().splitlines()

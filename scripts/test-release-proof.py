@@ -812,10 +812,10 @@ def native_recipient_tests(package, commit):
 
 
 def archive_historical_sources(tmp):
-    message = (f"The historical release proof needs the reviewed build {MIGRATION_BUILD}. "
+    message = (f"The historical migration test needs commit {MIGRATION_BUILD}. "
                "Run scripts/check.sh release-proof-historical in a checkout that contains that commit and its scripts.")
     if not (git := shutil.which("git")):
-        sys.exit(f"Install Git to archive the historical release proof sources. {message}")
+        sys.exit("Install Git to run the historical migration test.")
     # Use this checkout's local objects, including in a partial clone.
     env = {"PATH": os.environ.get("PATH", os.defpath), "TMPDIR": str(tmp.parent), "LC_ALL": "C",
            "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
@@ -900,7 +900,8 @@ def run_suite(mode, module, native=None):
         sys.exit("The release proof sandbox has an external network interface. "
                  "Run the tests with Bubblewrap network isolation enabled.")
     if mode != "native-recipient" and os.uname().machine != ARCH:
-        sys.exit("This suite needs an x86-64 recipient. For AArch64, run "
+        sys.exit("The full proof suite and historical migration test require x86-64 Linux. "
+                 "To check a local tarball on AArch64 Linux, run "
                  "python3 -I -B scripts/test-release-proof.py --native-recipient TARBALL COMMIT.")
     suite = native_recipient_tests(Path(native[0]), native[1]) if native else selected_tests(mode, module)
     if not suite.countTestCases():
@@ -913,9 +914,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--historical", action="store_const", const="historical", dest="mode",
-                       help="run only the migration case; requires the reviewed historical build")
+                       help="test migration of an existing v1 tarball install; "
+                            "requires the exact reviewed source commit and its scripts")
     modes.add_argument("--native-recipient", nargs=2, metavar=("TARBALL", "COMMIT"),
-                       help="verify and enroll a local package on this Linux architecture with disposable trust")
+                       help="test offline verification and enrollment of a local tarball; "
+                            "pass the full Git commit used to build it")
     modes.add_argument("--offline-suite", choices=("current", "historical", "native-recipient"), help=argparse.SUPPRESS)
     parser.add_argument("--native-input", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
