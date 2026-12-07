@@ -80,8 +80,10 @@ class WorkflowTests(unittest.TestCase):
         for job in jobs.values():
             self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
             self.assertNotRegex(job, r"actions/cache|upload-artifact|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
-            self.assertEqual(job.count("cache: false"), 2)
-            self.assertIn("components: rust-docs", job)
+            self.assertEqual(job.count("cache: false"), 1)
+            self.assertNotIn("setup-rust-toolchain@", job)  # It resolves a cache action even with caching off.
+            self.assertIn("scripts/ci.sh rust", job)
+            self.assertIn("rustup component add rust-docs", job)
             self.assertIn("scripts/native-release-cache.sh packages", job)
             self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
             self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)

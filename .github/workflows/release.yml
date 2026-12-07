@@ -44,10 +44,14 @@ jobs:
           version: 2026.11.12
           cache: false
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache: false
-          components: rust-docs
+      - name: Install the pinned Rust toolchain and notices inputs
+        # The Rust setup action resolves its cache action even with caching off.
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          scripts/ci.sh rust
+          rustup component add rust-docs
+          echo "$cargo_bin" >> "$GITHUB_PATH"
 
       - name: Check the native ARM build environment
         run: |
@@ -117,10 +121,13 @@ jobs:
           version: 2026.11.12
           cache: false
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache: false
-          components: rust-docs
+      - name: Install the pinned Rust toolchain and notices inputs
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          scripts/ci.sh rust
+          rustup component add rust-docs
+          echo "$cargo_bin" >> "$GITHUB_PATH"
 
       - name: Check the native x86-64 build environment
         run: |
