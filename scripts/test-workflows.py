@@ -426,7 +426,7 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("        default: rehearse\n", triggers)
         self.assertIn("        type: string\n        required: true\n", triggers)
         self.assertIn("\npermissions:\n  contents: read\n", triggers)
-        policy = r"pull_request|actions/cache|download-artifact|secrets[.:]|environment:|: write\b|id-token:|continue-on-error"
+        policy = r"pull_request|actions/cache|secrets[.:]|environment:|: write\b|id-token:|continue-on-error"
         self.assertNotRegex(DISPATCH.read_text() + BUILD.read_text(), policy)
         self.assertEqual(set(jobs), {"approved-source", "package-x86_64", "package-aarch64", "candidate"})
         self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", DISPATCH.read_text()),
@@ -435,21 +435,40 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         self.assertIn("github.ref_protected", admission)
         self.assertLess(admission.index("Require a protected tag"), admission.index("uses: actions/checkout@"))
         self.assertIn("      actions: read", admission)
-        self.assertEqual(admission.count("github.token"), 1)
+        self.assertEqual(admission.count("GH_TOKEN: ${{ github.token }}"), 2)
+        self.assertNotIn("download-artifact", admission + BUILD.read_text())
         for arch in ("x86_64", "aarch64"):
             build = jobs[f"package-{arch}"]
             self.assertIn("needs: approved-source", build)
             self.assertIn("ref: ${{ needs.approved-source.outputs.sha }}", build)
             self.assertIn(f"arch: {arch}", build)
             self.assertNotIn("permissions:", build)  # Inherit contents: read only.
-            self.assertNotIn("github.token", build)
+            self.assertNotRegex(build, r"github\.token|download-artifact")
             for key in ("artifact-id", "artifact-digest", "receipt-sha", "build-attempt"):
                 self.assertIn(f"{key}: ${{{{ steps.package.outputs.{key} }}}}", build)
         candidate = jobs["candidate"]
         self.assertIn("needs: [approved-source, package-x86_64, package-aarch64]", candidate)
         self.assertIn("permissions:\n      contents: read\n      actions: read\n    steps:", candidate)
         self.assertIn('scripts/release/require-tag-ci.sh "$TAG" "$SOURCE_SHA" "$CI_RUN" "$CI_ATTEMPT"', candidate)
-        self.assertNotRegex(candidate, r"download-artifact|id-token:|: write\b")
+        recheck = candidate.split("- name: Recheck the tag after both builds\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("GH_TOKEN: ${{ github.token }}", recheck)
+        self.assertNotRegex(candidate, r"id-token:|: write\b")
+
+    def test_candidate_downloads_only_the_same_run_producers_by_id(self):
+        _, jobs = self.candidate_jobs()
+        steps = jobs["candidate"].split("\n      - ")
+        downloads = [step for step in steps if "uses: actions/download-artifact@" in step]
+        self.assertEqual(len(downloads), 2)
+        verify = next(step for step in steps if step.startswith("name: Verify the downloaded receipts"))
+        for arch, receipt in (("x86_64", "X86_RECEIPT"), ("aarch64", "ARM_RECEIPT")):
+            with self.subTest(arch=arch):
+                output = f"needs.package-{arch}.outputs."
+                download = next(step for step in downloads if f"/candidate-handoffs/{arch}\n" in step)
+                self.assertIn(f"artifact-ids: ${{{{ {output}artifact-id }}}}", download)
+                self.assertIn("digest-mismatch: error", download)
+                self.assertNotRegex(download, r"(?m)^          (name|pattern|repository|run-id|github-token):")
+                self.assertIn(f"{receipt}: ${{{{ {output}receipt-sha }}}}", verify)
+                self.assertLess(steps.index(download), steps.index(verify))
 
     def test_uncleared_release_cannot_build_and_neither_mode_can_upload(self):
         _, jobs = self.candidate_jobs()
@@ -494,7 +513,8 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         _, jobs = self.candidate_jobs()
-        script = textwrap.dedent(jobs["candidate"].split("        run: |\n", 1)[1])
+        gate = jobs["candidate"].split("        run: |\n", 1)[1].split("\n\n      - ", 1)[0]
+        script = textwrap.dedent(gate)
         with tempfile.TemporaryDirectory() as temp:
             sha = "a" * 40
 
@@ -534,6 +554,48 @@ esac
                     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script],
                                             env=os.environ | base | update, text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, not update, result.stderr)
+
+    def test_candidate_verifies_downloaded_files_against_each_producers_receipt_sha(self):
+        _, jobs = self.candidate_jobs()
+        step = jobs["candidate"].split("- name: Verify the downloaded receipts and package files", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            summary = root / "summary"
+            sha = "a" * 40
+            env = os.environ | {
+                "MODE": "release", "TAG": "v1.2.3", "VERSION": "1.2.3", "PACKAGE_SHA": sha,
+                "GITHUB_SHA": sha, "GITHUB_WORKFLOW_SHA": sha, "GITHUB_REF": "refs/tags/v1.2.3",
+                "CI_RUN": "123", "CI_ATTEMPT": "4", "GITHUB_RUN_ID": "231", "GITHUB_RUN_ATTEMPT": "2",
+                "RUNNER_TEMP": temp, "GITHUB_STEP_SUMMARY": str(summary), "GLIBC": "2.39",
+                "X86_ID": "100", "ARM_ID": "101", "X86_DIGEST": "a" * 64, "ARM_DIGEST": "b" * 64,
+            }
+            for arch, prefix in (("x86_64", "X86"), ("aarch64", "ARM")):
+                directory = root / "candidate-handoffs" / arch
+                directory.mkdir(parents=True)
+                tar = f"rex-ox-1.2.3-linux-{arch}.tar.gz"
+                pairs = {tar: "SHA256SUMS" if arch == "x86_64" else "SHA256SUMS-aarch64"}
+                if arch == "x86_64":
+                    for name in ("rex-ox-1.2.3-1.x86_64.rpm", "rex-ox_1.2.3-1_amd64.deb"):
+                        pairs[name] = f"{name}.sha256"
+                for asset, sums in pairs.items():
+                    data = asset.encode("ascii")
+                    (directory / asset).write_bytes(data)
+                    (directory / sums).write_text(f"{hashlib.sha256(data).hexdigest()}  {asset}\n")
+                output = root / prefix
+                subprocess.run([sys.executable, "-I", "-B", "scripts/release/package-receipt.py", "record", directory],
+                               cwd=ROOT, env=env | {"ARCH": arch, "GITHUB_OUTPUT": str(output)}, check=True)
+                env[f"{prefix}_RECEIPT"] = output.read_text().splitlines()[0].removeprefix("receipt-sha=")
+            for mismatched in (None, "X86_RECEIPT", "ARM_RECEIPT"):
+                with self.subTest(mismatched=mismatched):
+                    summary.write_text("")
+                    expected = env if mismatched is None else env | {mismatched: "f" * 64}
+                    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                                            env=expected, text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, mismatched is None, result.stderr)
+                    self.assertEqual("Verified both package handoffs" in summary.read_text(), mismatched is None)
+                    if mismatched:
+                        self.assertIn("The receipt does not match the build job's digest.", result.stderr)
 
     def test_actions_are_pinned_and_do_not_persist_checkout_credentials(self):
         for path in (CI, PREVIEW, PACKAGE, DISPATCH, BUILD):

@@ -104,8 +104,8 @@ activate the installer.
    handoffs from the same build attempt. Each artifact includes a receipt
    with the source, CI attempt and exact file digests. Each job reports the
    artifact ID, envelope digest and a separate receipt digest. The final
-   job rechecks the tag and original CI attempt and confirms that both
-   artifacts still exist with their recorded digests.
+   job rechecks the tag and original CI attempt, downloads both artifacts
+   by ID and verifies the receipts and package files.
 
 Public artifact uploads count as distribution. Before clearing them, record
 redistribution and privacy review for the exact candidate, including the

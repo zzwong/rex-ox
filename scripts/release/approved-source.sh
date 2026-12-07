@@ -54,7 +54,8 @@ done <<< "$refs"
 [[ -n $main ]] || refuse 'Could not find the live main branch.'
 
 # Match protection metadata to the same main tip used for the ancestry check.
-curl -q --proto '=https' -fsS --max-time 30 "https://api.github.com/repos/$repo/branches/main" |
+: "${GH_TOKEN:?Pass a read-only GitHub token to this step.}"
+gh api --hostname github.com --method GET "repos/$repo/branches/main" |
     jq -es --arg main "$main" 'length == 1 and (.[0] | .name == "main" and .protected == true and .commit.sha == $main)' >/dev/null ||
     refuse 'Could not verify protection for the current main branch.'
 git merge-base --is-ancestor "$sha" "$main" ||

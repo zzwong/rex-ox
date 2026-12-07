@@ -58,7 +58,8 @@ if [[ $# == 4 && ($run != "$admitted_run" || $attempt != "$admitted_attempt") ]]
     refuse 'Tag CI changed after admission. Rerun all jobs or dispatch again.'
 fi
 
-# The endpoint binds the attempt even when a job record omits run_attempt.
+# The endpoint binds jobs without run_attempt. A job that reports a different
+# attempt cannot qualify this one, even if GitHub carried over its success.
 api --paginate --slurp "$actions/runs/$run/attempts/$attempt/jobs?per_page=100" |
     jq -es --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" '
         if length != 1 then error("Expected one API response") else .[0] end |
@@ -72,7 +73,7 @@ api --paginate --slurp "$actions/runs/$run/attempts/$attempt/jobs?per_page=100" 
                 length == 1 and all(.[]; .run_id == $run and .head_sha == $sha and
                     ((has("run_attempt") | not) or .run_attempt == $attempt) and
                     .status == "completed" and .conclusion == "success"))
-        end' >/dev/null || refuse 'The CI attempt must pass both checks and dependencies.'
+        end' >/dev/null || refuse 'The CI attempt must pass both checks and dependencies. A success carried over from an earlier attempt does not count.'
 
 # The run endpoint describes its current attempt, not the attempt we inspected.
 current=$(api "$actions/runs/$run" | select_run "$run") || refuse 'The CI run or attempt changed. Check CI and dispatch again.'

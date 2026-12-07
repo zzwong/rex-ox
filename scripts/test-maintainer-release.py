@@ -75,7 +75,7 @@ class ApprovalTests(ScratchTest):
         self.git("checkout", "--quiet", "--detach", self.approved, root=self.cwd)
         self.env |= {"FIXTURE_REPO": str(self.repo), "REAL_GIT": self.real_git}
         self.branch = {"name": "main", "protected": True, "commit": {"sha": self.later}}
-        self.env["BRANCH_RESPONSE"] = json.dumps(self.branch)
+        self.env |= {"GH_TOKEN": "fixture", "BRANCH_RESPONSE": json.dumps(self.branch)}
         # Remap only the canonical transport. Git still resolves real commits and annotated tags.
         self.stub("git", '''
 if [[ ${7:-} == ls-remote ]]; then
@@ -86,8 +86,9 @@ if [[ ${7:-} == ls-remote ]]; then
 fi
 exec "$REAL_GIT" "$@"
 ''')
-        self.stub("curl", '''
-[[ ${*: -1} == https://api.github.com/repos/zzwong/rex-ox/branches/main ]]
+        self.stub("gh", '''
+[[ $GH_TOKEN == fixture && $# == 6 && $1 == api && $2 == --hostname && $3 == github.com &&
+   $4 == --method && $5 == GET && $6 == repos/zzwong/rex-ox/branches/main ]]
 printf '%s\\n' "$BRANCH_RESPONSE"
 exit "${BRANCH_STATUS:-0}"
 ''')
@@ -166,6 +167,9 @@ exit "${BRANCH_STATUS:-0}"
                 self.assertIn("verify protection", self.dispatch(success=False).stderr)
         self.env |= {"BRANCH_RESPONSE": json.dumps(self.branch), "BRANCH_STATUS": "22"}
         self.assertIn("verify protection", self.dispatch(success=False).stderr)
+
+    def test_main_protection_requires_the_step_token(self):
+        self.assertIn("read-only GitHub token", self.dispatch(success=False, GH_TOKEN="").stderr)
 
     def test_live_branch_and_tag_collisions_fail_even_if_checkout_has_no_collision(self):
         self.git("branch", "v1.2.3", self.approved)
@@ -405,13 +409,18 @@ esac
 
     def test_requires_both_successful_jobs_from_that_attempt(self):
         for job in ({"status": "queued", "conclusion": None}, {"conclusion": "failure"}, {"conclusion": "skipped"},
-                    {"run_attempt": 1}, {"run_attempt": None}, {"run_id": 124}, {"head_sha": "b" * 40}):
+                    {"run_attempt": 3}, {"run_attempt": None}, {"run_id": 124}, {"head_sha": "b" * 40}):
             with self.subTest(job=job):
                 self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | job])
                 self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
         for jobs in (self.jobs[:1], self.jobs + self.jobs[:1]):
             self.env["CI_JOBS"] = self.pages("jobs", jobs)
             self.assertIn("pass both checks and dependencies", self.check_ci(success=False).stderr)
+
+    def test_refuses_a_successful_job_carried_over_from_an_earlier_attempt(self):
+        self.env["CI_JOBS"] = self.pages("jobs", [self.jobs[0], self.jobs[1] | {"run_attempt": 1}])
+        result = self.check_ci(success=False)
+        self.assertIn("A success carried over from an earlier attempt does not count.", result.stderr)
 
     def test_reconfirms_latest_run_and_attempt_before_emitting(self):
         for update in ({"run_attempt": 3}, {"run_attempt": 3, "status": "queued", "conclusion": None},
