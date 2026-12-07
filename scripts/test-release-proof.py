@@ -777,7 +777,8 @@ def native_recipient_tests(package, commit):
     arch = os.uname().machine
     name = re.fullmatch(rf"rex-ox-({release_manifest.VERSION})-linux-{arch}\.tar\.gz", package.name)
     if not name or not package.is_file() or not re.fullmatch(release_manifest.COMMIT, commit):
-        sys.exit(f"Pass a Rex Ox tarball for {arch} and its full source commit to --native-recipient.")
+        sys.exit(f"Pass a Rex Ox tarball named rex-ox-X.Y.Z-linux-{arch}.tar.gz and its 40-character "
+                 "lowercase Git commit to --native-recipient.")
     version = name[1]
     tag = f"v{version}"
 
@@ -838,7 +839,7 @@ def offline_suite(mode, native=None, test_args=()):
             sys.exit("The release proof tests need Bubblewrap (bwrap) on PATH.")
         arch = os.uname().machine
         if arch not in COSIGN_SHA256:
-            sys.exit("The release proof tests need an x86-64 or AArch64 Linux recipient.")
+            sys.exit("The release proof tests need x86-64 or AArch64 Linux.")
         with ExitStack() as stack:
             try:
                 cosign = stack.enter_context(pinned_cosign(scratch_parent=tmp.parent))
@@ -917,14 +918,14 @@ class ProofTestProgram(unittest.TestProgram):
                     if any(value == name or value.startswith(f"{name}.") for value in (qualified, short)):
                         matches.append(test)
                 if not matches:
-                    sys.exit(f"No release proof tests were selected by {name!r}.")
+                    sys.exit(f"No release proof tests matched {name!r}.")
                 requested.extend(matches)
             tests = requested
         if self.testNamePatterns:
             tests = [test for test in tests if any(fnmatchcase(test.id(), pattern) for pattern in self.testNamePatterns)]
         self.test = unittest.TestSuite(tests)
         if not self.test.countTestCases():
-            sys.exit("No release proof tests were selected.")
+            sys.exit("No release proof tests matched the selection.")
 
 
 def run_suite(mode, module, native=None, test_args=()):

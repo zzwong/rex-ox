@@ -163,7 +163,7 @@ class ReleaseProofDriverTests(unittest.TestCase):
             self.assertIn("Ran 1 test", output.getvalue())
             self.assertEqual(PROOF["run_suite"]("current", module, test_args=["-k", "test_skipped"]), 1)
             for args in ([f"ReleaseProofTests.{PROOF['HISTORICAL_CASE']}"], ["-k", "does_not_match"]):
-                with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "No release proof tests were selected"):
+                with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "No release proof tests matched"):
                     PROOF["run_suite"]("current", module, test_args=args)
 
     def test_stopped_suite_fails_when_no_case_ran(self):
