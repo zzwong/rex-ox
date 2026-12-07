@@ -117,6 +117,7 @@ uses CC0-1.0, separately from the program's licence.
 | `mac-setting-args.json` | Records only the interface facts used by the tests: action identifiers, parameter names and types, enum values and minimum property counts. The previous fixture copied complete schemas and titles from the Mac action list. The current fixture omits captured descriptions and titles. `rex-gui` writes its own help for the same arguments. |
 | `mac-setting-enums.json` | Retains 22 action identifiers and ordered value lists observed on the Mac. Order is part of cycling behavior. No descriptions, screenshots, full action list or app resources are included. |
 | `weight-test.ttf` | Original test fixture; the [generator](../crates/gui/tests/fixtures/build_weight_font.py) uses no external font data. |
+| `lab-*.ttf`, `lab-cff*.otf` | Original color and monochrome test fixtures; the [generator](../crates/gui/tests/fixtures/build_color_fonts.py) uses no external font data. |
 | [`scripts/fixtures/legacy-rex-ox.svg`](../scripts/fixtures/legacy-rex-ox.svg) | Introduced as original project artwork. The installer tests retain the former launcher byte for byte. Retained only to test recognition of a previously installed icon; it is not one of the current launcher PNGs and is not installed. Original project work uses the root MIT terms. No separate asset-level grant was found for this drawing. |
 
 Core protocol fixtures document which interface shapes were captured and how

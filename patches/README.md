@@ -83,7 +83,10 @@ Its unit tests cover both tree items and buttons with all three property values.
    not redistribute the borrowed prose. The new English prose is original
    rex-ox work under MIT; the surrounding example remains under Apache-2.0.
    The sample still exercises a long word, Chinese and Japanese text, and a
-   plain-text URL. Apply after GPUI core entries 1–4, at the end of `series`.
+   plain-text URL. Apply after GPUI core entries 1–4.
+6. `gpui-pre-0.3.14-emoji-sprite-bounds.patch` draws emoji at their device
+   bounds even when the atlas stores fewer pixels. Apply with the renderer's
+   COLR patch. The `color_emoji` tests check both texture and sprite bounds.
 
 ## Linux platform
 
@@ -212,6 +215,19 @@ are vendored. The patch series is:
    `cargo test --locked -p rex-gui --test variable_font`. Remove this patch
    when the locked renderer passes the same checks for listed and automatic
    fallbacks without it.
+10. `gpui-pre-wgpu-0.3.14-colrv1-emoji.patch`: draw supported COLR and bitmap
+    glyphs into the existing color atlas on Linux. Bound the paint graph,
+    outlines, bitmap decoder and tile size before rendering. Use a bounded
+    texture without shrinking the sprite if device-scale paint exceeds the
+    budget. Keep monochrome PostScript text on the Swash outline path, even
+    when its face has color tables. Keep the listed family order and shape
+    each candidate in its exact face and weight.
+    Apply after `gpui-pre-wgpu-0.3.14-fallback-weight.patch`. Run
+    `cargo test --locked -p rex-gui --test color_emoji --test variable_font`
+    with the original font fixtures and `scripts/check.sh atlas` for the
+    color atlas check. Check the same rows on X11 and Wayland, including a
+    scale change with a large flag glyph. Remove when the locked GPUI passes
+    these checks and keeps glyphs visible across display scales.
 
 The `gpui-base` fork stops caret timers in inactive windows; `rex-gui` sets the
 idle timeout through the published theme API. It remains pinned by revision in

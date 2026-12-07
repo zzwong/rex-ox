@@ -6,7 +6,8 @@ use gpui_kit::{AppContext, Bounds, point, px, size};
 
 use super::{
     FONT_FAMILY, GAP, GAP_COMPACT, GridView, MIN_PANE_COLS, MIN_PANE_ROWS, PaddingPaper, Paper, badge_corner,
-    badge_origin, divider_at_for_placement, padding_regions, pane_area_insets, progress_track, usable_family,
+    badge_origin, divider_at_for_placement, fallbacks_for, padding_regions, pane_area_insets, progress_track,
+    usable_family,
 };
 use crate::{
     float_resize::float_drawn_bounds,
@@ -23,6 +24,19 @@ use crate::{
         test_terminal_registration, test_terminal_snapshot, with_test_workspace,
     },
 };
+
+#[test]
+fn color_emoji_precedes_the_default_symbol_fallback() {
+    let fallback = fallbacks_for(&[]);
+    assert_eq!(&fallback[..2], &["Noto Color Emoji", "Symbola"]);
+}
+
+#[test]
+fn explicit_font_order_precedes_the_default_emoji_slot() {
+    let fallback = fallbacks_for(&["Lab Mono".into(), "Symbola".into(), "Lab Mono".into(), "".into()]);
+    assert_eq!(&fallback[..3], &["Lab Mono", "Symbola", "Noto Color Emoji"]);
+    assert_eq!(fallback.iter().filter(|name| name.as_str() == "Symbola").count(), 1);
+}
 
 /// The mirror's painted text, a row per line.
 fn frame_text(t: &Term) -> String {

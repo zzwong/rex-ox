@@ -3283,6 +3283,12 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the color sprites in the most recently rendered frame for paint tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_polychrome_sprites(&self) -> &[PolychromeSprite] {
+        &self.rendered_frame.scene.polychrome_sprites
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
@@ -5442,9 +5448,10 @@ impl Window {
                 })?
                 .expect("Callback above only errors or returns Some");
 
+            // A color tile may have lower resolution than its device bounds.
             let bounds = Bounds {
                 origin: integer_origin + raster_bounds.origin.map(Into::into),
-                size: tile.bounds.size.map(Into::into),
+                size: raster_bounds.size.map(Into::into),
             };
             let content_mask = self.snapped_content_mask();
             let opacity = self.element_opacity();

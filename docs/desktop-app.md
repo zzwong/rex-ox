@@ -1401,6 +1401,21 @@ switch independently of those per-status options.
 | **Agent socket** | a path, or `""` for the agent in `SSH_AUTH_SOCK` | Opens the input step |
 | **Startup command** | an executable and quoted arguments, or `""` for the default login shell | Opens the input step |
 
+The Linux terminal can draw color emoji from installed bitmap and COLRv0
+fonts and from COLRv1 fonts such as Fedora's Noto Color Emoji. It tries
+Noto Color Emoji before Symbola by default. Add a monochrome family in
+**Fallback fonts** if you prefer its emoji outlines. A character with a
+text variation selector stays monochrome. A digit stays text unless it
+is part of an emoji keycap.
+
+If a display scale makes a color drawing too expensive, the terminal can
+use a lower-resolution tile at the same size and position. It tries
+another glyph if the drawing still exceeds the limits at the font's
+logical size, or if the color drawing uses unsupported features. These
+include sweep and variable linear gradients, PostScript outlines and
+paints that use the text color. Ordinary PostScript text still uses its
+font's outlines.
+
 `rex do` refuses missing arguments rather than opening a picker or input
 step, including for **SSH agent**. For a stepped number supply one of
 `value`, `increase`, `decrease` or `reset`.

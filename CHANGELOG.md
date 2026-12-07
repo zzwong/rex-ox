@@ -7,6 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
+- On Linux, the terminal shows color emoji with Fedora's COLRv1 Noto Color Emoji font and keeps them visible across display scales.
 - Select **Following Ghostty** in **Settings > Themes** to return either the light or dark theme to live Ghostty colors.
 - Enroll a compatible v1 test tarball in place from the trusted installer with `--enroll-installed vX.Y.Z`. The installer verifies the exact release and preserves its bytes. The installed GUI can check for and install a verified update. Newer status helpers and installers recognize earlier reviewed offline recovery scripts.
 - Install a verified update from **About Rex** on enrolled test tarballs. Choose **Restart Rex**, then **Restart now**, without stopping your sessions or a running `rex-tui`. Restart waits for transfers to finish. If another installer switches versions after you quit, Rex opens the selected version. If an earlier version cannot restart automatically, close Rex and reopen it from your launcher. Try both clients before keeping the version.

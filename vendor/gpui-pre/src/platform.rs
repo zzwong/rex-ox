@@ -1,3 +1,5 @@
+// Modified by the rex-ox project; see patches/README.md.
+
 mod app_menu;
 mod keyboard;
 mod keystroke;
@@ -1649,9 +1651,9 @@ pub trait PlatformTextSystem: Send + Sync {
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>>;
     /// Get the glyph ID for a character.
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
-    /// Get raster bounds for a glyph.
+    /// Get the glyph's device bounds relative to its origin.
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
-    /// Rasterize a glyph.
+    /// Rasterize a glyph. For an emoji the texture size may differ from its device bounds.
     fn rasterize_glyph(
         &self,
         params: &RenderGlyphParams,

@@ -1,6 +1,12 @@
 // Modified by the rex-ox project; see patches/README.md.
 
+#[cfg(target_os = "linux")]
+mod bitmap_glyph;
+#[cfg(target_os = "linux")]
+mod colr_glyph;
 mod cosmic_text_system;
+#[cfg(target_os = "linux")]
+mod glyph_tile;
 #[cfg(feature = "glyph-paint-cache")]
 mod glyph_paint_cache;
 mod wgpu_atlas;

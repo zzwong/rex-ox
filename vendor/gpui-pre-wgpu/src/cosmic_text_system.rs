@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 use swash::{
     NormalizedCoord,
-    scale::{Render, ScaleContext, Source, StrikeWith},
+    scale::{Render, ScaleContext, Source, StrikeWith, image::Image},
     text::{
         Codepoint as _, Script,
         cluster::{CharCluster, Parser, Status, Token},
@@ -28,6 +28,12 @@ use swash::{
     zeno::{Format, Vector},
 };
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+#[cfg(target_os = "linux")]
+use crate::{bitmap_glyph, colr_glyph, glyph_tile};
+#[cfg(target_os = "linux")]
+#[path = "emoji_fallback.rs"]
+mod emoji_fallback;
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
@@ -58,7 +64,11 @@ struct CosmicTextSystemState {
     font_system: FontSystem,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
-    pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
+    pending_glyph_images: HashMap<RenderGlyphParams, GlyphRaster>,
+    #[cfg(target_os = "linux")]
+    emoji_shaper: harfrust::UnicodeBuffer,
+    #[cfg(target_os = "linux")]
+    emoji_capabilities: HashMap<(FontId, u16, u32, bool), bool>,
     /// Drawable faces and layout aliases, both indexed by `FontId`.
     loaded_fonts: Vec<FontEntry>,
     loaded_font_ids_by_key: HashMap<LoadedFontKey, FontId>,
@@ -73,6 +83,30 @@ struct CosmicTextSystemState {
     preferred_ui_family: String,
     system_ui_fallback: Option<String>,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+}
+
+struct GlyphRaster {
+    image: Image,
+    bounds: Bounds<DevicePixels>,
+}
+
+impl GlyphRaster {
+    fn new(image: Image, placement: swash::zeno::Placement) -> Self {
+        Self {
+            image,
+            bounds: Bounds {
+                origin: point(placement.left.into(), (-placement.top).into()),
+                size: size(placement.width.into(), placement.height.into()),
+            },
+        }
+    }
+}
+
+impl From<Image> for GlyphRaster {
+    fn from(image: Image) -> Self {
+        let placement = image.placement;
+        Self::new(image, placement)
+    }
 }
 
 enum FontEntry {
@@ -94,7 +128,12 @@ struct LoadedFont {
     base_id: FontId,
     font: Arc<CosmicTextFont>,
     features: CosmicFontFeatures,
+    #[cfg(not(target_os = "linux"))]
     is_known_emoji_font: bool,
+    #[cfg(target_os = "linux")]
+    has_color_tables: bool,
+    #[cfg(target_os = "linux")]
+    emoji_family: bool,
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[ListedFallback]>,
@@ -209,6 +248,10 @@ impl CosmicTextSystem {
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
+            #[cfg(target_os = "linux")]
+            emoji_shaper: Default::default(),
+            #[cfg(target_os = "linux")]
+            emoji_capabilities: HashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
@@ -237,6 +280,10 @@ impl CosmicTextSystem {
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
             pending_glyph_images: HashMap::default(),
+            #[cfg(target_os = "linux")]
+            emoji_shaper: Default::default(),
+            #[cfg(target_os = "linux")]
+            emoji_capabilities: HashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
             font_ids_by_family_cache: HashMap::default(),
@@ -456,6 +503,14 @@ impl CosmicTextSystemState {
         self.get_loaded_font(font_id).expect("invalid font ID")
     }
 
+    #[cfg(target_os = "linux")]
+    fn drawable_id(&self, font_id: FontId) -> FontId {
+        match self.loaded_fonts[font_id.0] {
+            FontEntry::Drawable(_) => font_id,
+            FontEntry::Layout { drawable, .. } => drawable,
+        }
+    }
+
     fn font_match_properties(&self, font_id: FontId) -> Option<FontMatchProperties> {
         let loaded_font = self.loaded_font(font_id);
         let Some(face) = self.font_system.db().face(loaded_font.font.id()) else {
@@ -542,7 +597,12 @@ impl CosmicTextSystemState {
         let first = chars.next().expect("nonempty grapheme");
         let parsed = chars.next().map(|_| parse_cluster(cluster));
         let covers = |face: &ListedFace| {
-            let map = self.loaded_font(face.id).font.as_swash().charmap();
+            let loaded = self.loaded_font(face.id);
+            #[cfg(target_os = "linux")]
+            if loaded.emoji_family {
+                return false;
+            }
+            let map = loaded.font.as_swash().charmap();
             match &parsed {
                 None => map.map(first) != 0,
                 Some(parts) => parts.iter().all(|part| {
@@ -648,8 +708,13 @@ impl CosmicTextSystemState {
             loaded_font_ids.push(font_id);
             self.loaded_fonts.push(FontEntry::Drawable(LoadedFont {
                 base_id: font_id,
+                #[cfg(target_os = "linux")]
+                has_color_tables: emoji_fallback::has_color_tables(font.as_swash()),
+                #[cfg(target_os = "linux")]
+                emoji_family: name == emoji_fallback::EMOJI_FAMILY,
                 font,
                 features: cosmic_features.clone(),
+                #[cfg(not(target_os = "linux"))]
                 is_known_emoji_font: check_is_known_emoji_font(&postscript_name),
                 user_fallback_chain: Arc::clone(&user_fallback_chain),
                 variable_weight: None,
@@ -740,13 +805,10 @@ impl CosmicTextSystemState {
     }
 
     fn raster_bounds(&mut self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        let image = self.render_glyph_image(params)?;
-        let bounds = Bounds {
-            origin: point(image.placement.left.into(), (-image.placement.top).into()),
-            size: size(image.placement.width.into(), image.placement.height.into()),
-        };
+        let raster = self.render_glyph_raster(params)?;
+        let bounds = raster.bounds;
         if !bounds.is_zero() {
-            self.pending_glyph_images.insert(params.clone(), image);
+            self.pending_glyph_images.insert(params.clone(), raster);
         }
         Ok(bounds)
     }
@@ -762,10 +824,11 @@ impl CosmicTextSystemState {
         }
 
         let mut image = match self.pending_glyph_images.remove(params) {
-            Some(image) => image,
-            None => self.render_glyph_image(params)?,
-        };
-        let bitmap_size = glyph_bounds.size;
+            Some(raster) => raster,
+            None => self.render_glyph_raster(params)?,
+        }
+        .image;
+        let bitmap_size = size(image.placement.width.into(), image.placement.height.into());
         match image.content {
             swash::scale::image::Content::Color | swash::scale::image::Content::SubpixelMask => {
                 // Convert from RGBA to BGRA.
@@ -786,13 +849,62 @@ impl CosmicTextSystemState {
         }
     }
 
-    fn render_glyph_image(
-        &mut self,
-        params: &RenderGlyphParams,
-    ) -> Result<swash::scale::image::Image> {
+    fn render_glyph_raster(&mut self, params: &RenderGlyphParams) -> Result<GlyphRaster> {
+        #[cfg(target_os = "linux")]
+        if params.is_emoji {
+            return self.render_color_glyph(params);
+        }
+        self.render_outline_or_swash(params, false).map(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn render_color_glyph(&self, params: &RenderGlyphParams) -> Result<GlyphRaster> {
+        let loaded = self.loaded_font(params.font_id);
+        let index = self.font_system.db().face(loaded.font.id()).context("glyph face not found")?.index;
+        let font = skrifa::raw::FontRef::from_index(loaded.font.data(), index)?;
+        let glyph_id = params.glyph_id.0.try_into()?;
+        let pixel_size = f32::from(params.font_size);
+        let scale = params.scale_factor;
+        let render = |ppem| {
+            colr_glyph::render(&font, &loaded.coords, glyph_id, ppem)
+                .or_else(|| bitmap_glyph::render(&font, glyph_id, ppem))
+        };
+        if let Some(image) = render(pixel_size * scale) {
+            return Ok(image.into());
+        }
+        // Layout checked ink at the logical size. Cap the texture, not the sprite.
+        let fallback = || {
+            let image = (scale != 1.).then(|| render(pixel_size)).flatten()?;
+            let placement = glyph_tile::scale_placement(image.placement, scale)?;
+            Some(GlyphRaster::new(glyph_tile::resample_color(image, scale)?, placement))
+        };
+        fallback().context("no drawable color glyph within raster limits")
+    }
+
+    fn render_outline_or_swash(&mut self, params: &RenderGlyphParams, ink_probe: bool) -> Result<Image> {
         let loaded_font = self.loaded_fonts[params.font_id.0].drawable(&self.loaded_fonts);
         let font_ref = loaded_font.font.as_swash();
-        let pixel_size = f32::from(params.font_size);
+        let ppem = f32::from(params.font_size) * params.scale_factor;
+        let glyph_id = params.glyph_id.0.try_into()?;
+        #[cfg(target_os = "linux")]
+        let outline_only = ink_probe || loaded_font.has_color_tables;
+        #[cfg(not(target_os = "linux"))]
+        let outline_only = ink_probe;
+
+        #[cfg(target_os = "linux")]
+        if outline_only {
+            let index = self.font_system.db().face(loaded_font.font.id()).context("glyph face not found")?.index;
+            let font = skrifa::raw::FontRef::from_index(loaded_font.font.data(), index)?;
+            // The bounded outline path requires TrueType outlines. Keep
+            // monochrome CFF on Swash without bitmap or color sources.
+            if !colr_glyph::has_postscript_outlines(&font) {
+                let offset = (
+                    params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
+                    params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
+                );
+                return Ok(colr_glyph::render_outline(&font, &loaded_font.coords, glyph_id, ppem, offset).unwrap_or_default());
+            }
+        }
 
         let subpixel_offset = Vector::new(
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
@@ -804,16 +916,14 @@ impl CosmicTextSystemState {
             .builder(font_ref)
             // Empty coordinates also clear the scaler when switching back to a static face.
             .normalized_coords(&loaded_font.coords)
-            .size(pixel_size * params.scale_factor)
+            .size(ppem)
             .hint(true)
             .build();
 
-        let sources: &[Source] = if params.is_emoji {
-            &[
-                Source::ColorOutline(0),
-                Source::ColorBitmap(StrikeWith::BestFit),
-                Source::Outline,
-            ]
+        let sources: &[Source] = if outline_only {
+            &[Source::Outline]
+        } else if !cfg!(target_os = "linux") && params.is_emoji {
+            &[Source::ColorOutline(0), Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]
         } else if loaded_font.variable_weight.is_some() {
             // Embedded strikes cannot follow a variation axis.
             &[Source::Outline, Source::Bitmap(StrikeWith::ExactSize)]
@@ -831,10 +941,7 @@ impl CosmicTextSystemState {
             renderer.format(Format::Alpha).offset(subpixel_offset);
         }
 
-        let glyph_id: u16 = params.glyph_id.0.try_into()?;
-        renderer
-            .render(&mut scaler, glyph_id)
-            .with_context(|| format!("unable to render glyph via swash for {params:?}"))
+        renderer.render(&mut scaler, glyph_id).with_context(|| format!("unable to render glyph via swash for {params:?}"))
     }
 
     fn drawable_font_id(
@@ -867,6 +974,7 @@ impl CosmicTextSystemState {
             .font_system
             .get_font(id, Weight::NORMAL)
             .context("failed to get fallback font from cosmic-text font system")?;
+        #[cfg(not(target_os = "linux"))]
         let face = self
             .font_system
             .db()
@@ -875,8 +983,13 @@ impl CosmicTextSystemState {
         let base = FontId(self.loaded_fonts.len());
         self.loaded_fonts.push(FontEntry::Drawable(LoadedFont {
             base_id: base,
+            #[cfg(target_os = "linux")]
+            has_color_tables: emoji_fallback::has_color_tables(font.as_swash()),
+            #[cfg(target_os = "linux")]
+            emoji_family: false,
             font,
             features: CosmicFontFeatures::new(),
+            #[cfg(not(target_os = "linux"))]
             is_known_emoji_font: check_is_known_emoji_font(&face.post_script_name),
             user_fallback_chain: Arc::from(Vec::new()),
             variable_weight: None,
@@ -1094,6 +1207,8 @@ impl CosmicTextSystemState {
                 4,
             );
         }
+        #[cfg(target_os = "linux")]
+        let emoji = self.select_emoji(&mut line, text, font_runs, font_size);
         let mut layout_lines = Vec::with_capacity(1);
         line.layout_to_buffer(
             &mut self.scratch,
@@ -1147,15 +1262,21 @@ impl CosmicTextSystemState {
                     }
                 },
             };
-            let is_emoji = self.loaded_font(font_id).is_known_emoji_font;
-
-            // HACK: Prevent crash caused by variation selectors.
-            if glyph.glyph_id == 3 && is_emoji {
-                continue;
-            }
+            #[cfg(not(target_os = "linux"))]
+            let (glyph_id, is_emoji) = {
+                let is_emoji = self.loaded_font(font_id).is_known_emoji_font;
+                if glyph.glyph_id == 3 && is_emoji {
+                    continue;
+                }
+                (glyph.glyph_id, is_emoji)
+            };
+            #[cfg(target_os = "linux")]
+            let (glyph_id, is_emoji) = (glyph.glyph_id, glyph.glyph_id != 0
+                && self.loaded_font(font_id).has_color_tables && emoji.contains(glyph.start)
+                && self.drawable_color(font_id, glyph.glyph_id, font_size));
 
             let shaped_glyph = ShapedGlyph {
-                id: GlyphId(glyph.glyph_id as u32),
+                id: GlyphId(u32::from(glyph_id)),
                 position: point(
                     (glyph.x + glyph.x_offset * f32::from(font_size)).into(),
                     (glyph.y - glyph.y_offset * f32::from(font_size)).into(),
@@ -1567,6 +1688,7 @@ fn face_info_into_properties(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     // TODO: Include other common emoji fonts
     postscript_name == "NotoColorEmoji"
