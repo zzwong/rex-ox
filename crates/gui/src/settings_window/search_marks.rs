@@ -38,6 +38,8 @@ pub(super) struct SearchLanding {
     unavailable: Cell<bool>,
     timer: Option<Task<()>>,
     blur: Option<Subscription>,
+    #[cfg(test)]
+    use_test_clock: bool,
 }
 
 struct SearchMark {
@@ -215,6 +217,11 @@ impl SettingsWindow {
         motion::chosen(self.system_motion, std::env::var("REX_GUI_MOTION").ok().as_deref(), self.data.animation_style)
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_test_search_cue_clock(&mut self) {
+        self.landing.use_test_clock = true;
+    }
+
     pub(super) fn search_input_observer(&self, cx: &Context<Self>) -> impl IntoElement {
         let entity = cx.weak_entity();
         canvas(
@@ -254,7 +261,14 @@ impl SettingsWindow {
             self.landing.timer = None;
         }
         let generation = self.landing.generation;
-        match cue(running.at.elapsed(), running.style) {
+        let elapsed = running.at.elapsed();
+        #[cfg(test)]
+        let elapsed = if self.landing.use_test_clock {
+            cx.background_executor().now().saturating_duration_since(running.at)
+        } else {
+            elapsed
+        };
+        match cue(elapsed, running.style) {
             Cue::Transition(strength) => {
                 mark.strength = strength;
                 let entity = cx.weak_entity();
@@ -425,7 +439,10 @@ impl SettingsWindow {
                     self.landing.notice = Some((message, false));
                     self.page_heading.clone()
                 });
-                mark.started = Some(RunningCue { at: Instant::now(), style, max_strength: 1.0 });
+                let at = Instant::now();
+                #[cfg(test)]
+                let at = if self.landing.use_test_clock { cx.background_executor().now() } else { at };
+                mark.started = Some(RunningCue { at, style, max_strength: 1.0 });
                 self.landing.blur = Some(cx.on_blur(&target, window, |sw, _, cx| sw.dismiss_search_cue(cx)));
                 target.focus(window, cx);
                 cx.notify();
