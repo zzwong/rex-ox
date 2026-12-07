@@ -88,16 +88,25 @@ def start_relay(role):
     return listen, log
 
 
-def find_window(title):
-    rows = machine.succeed(user("wmctrl", "-l")).splitlines()
-    windows = [row.split(maxsplit=3)[0] for row in rows
-               if len(row.split(maxsplit=3)) == 4 and title.fullmatch(row.split(maxsplit=3)[3])]
+def matching_windows(title: re.Pattern[str]) -> list[str] | None:
+    status, output = machine.execute(user("wmctrl", "-l") + " 2>&1")
+    if status != 0:
+        # X11 can destroy a window after wmctrl lists it but before it reads its title.
+        if re.search(r"(?m)^X Error of failed request:\s+BadWindow\b", output):
+            return None
+        raise AssertionError(f"wmctrl -l exited with {status}: {output}")
+    rows = (line.split(maxsplit=3) for line in output.splitlines())
+    windows = [row[0] for row in rows if len(row) == 4 and title.fullmatch(row[3])]
     assert len(windows) <= 1, f"More than one window matched {title.pattern}"
-    return windows[0] if windows else None
+    return windows
 
 
 def window(title, timeout=45):
-    return eventually(f"window {title.pattern}", lambda: find_window(title), timeout=timeout)
+    return eventually(f"window {title.pattern}", lambda: matching_windows(title), timeout=timeout)[0]
+
+
+def wait_for_window_close(title, timeout):
+    eventually(f"window {title.pattern} to close", lambda: matching_windows(title) == [], timeout=timeout)
 
 
 def xprop(wid, *properties):
@@ -224,7 +233,8 @@ def prompt_check(wid, client, route, session_id, wire, prior_prompt: str):
 
 def check_about(gui, pid):
     palette(gui, "About Rex Ox")
-    about = window(re.compile("About Rex Ox"))
+    title = re.compile("About Rex Ox")
+    about = window(title)
     app_window(about, pid)
     activate(about)
     machine.wait_for_text(r"(?i)Install method:\s*Nix\b", timeout=30)
@@ -232,7 +242,7 @@ def check_about(gui, pid):
     texts = [" ".join(text.split()) for text in machine.get_screen_text_variants()]
     assert not any(re.search(r"(?i)check for updates|install update", text) for text in texts), texts
     key("Escape")
-    machine.wait_until_succeeds(user("sh", "-c", "! wmctrl -l | grep -q ' About Rex Ox$'"), timeout=15)
+    wait_for_window_close(title, timeout=15)
     print("About Rex Ox identified Nix ownership and directed upgrades to Nix.")
 
 
@@ -328,9 +338,6 @@ def check_theme(gui, pid):
         machine.succeed(user("xdotool", "mousemove", "--window", sw, x, y, "click", "1"))
         return window(chooser_title, timeout=timeout)
 
-    def wait_for_close(timeout):
-        eventually("the GTK chooser to close", lambda: find_window(chooser_title) is None, timeout=timeout)
-
     def submit_path():
         key("ctrl+l", "ctrl+a")
         type_text(source_file)
@@ -341,12 +348,16 @@ def check_theme(gui, pid):
         try:
             chooser = click_import(timeout=5)
         except WaitTimeout:
-            chooser = find_window(chooser_title)
-            if chooser is None:
+            windows = matching_windows(chooser_title)
+            if windows == []:
                 # Import opens the path sheet if a previous portal request is still pending.
                 activate(sw)
                 key("Escape")
                 chooser = click_import(timeout=15)
+            elif windows is None:
+                chooser = window(chooser_title, timeout=15)
+            else:
+                chooser = windows[0]
         gtk_pid = bus_pid(gtk_portal)
         assert window_pid(chooser) == gtk_pid, "The chooser is not a window from the GTK portal backend"
         backend = machine.succeed(f"readlink /proc/{gtk_pid}/exe").strip()
@@ -355,15 +366,15 @@ def check_theme(gui, pid):
         if pick:
             submit_path()
             try:
-                wait_for_close(timeout=5)
+                wait_for_window_close(chooser_title, timeout=5)
             except WaitTimeout:
-                if find_window(chooser_title) == chooser:
+                if matching_windows(chooser_title) == [chooser]:
                     activate(chooser)
                     submit_path()
         else:
             # GTK distinguishes its Cancel button from deleting the window.
             key("alt+c")
-        wait_for_close(timeout=15)
+        wait_for_window_close(chooser_title, timeout=15)
         return backend
 
     choose(False)
