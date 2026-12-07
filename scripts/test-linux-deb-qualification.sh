@@ -15,6 +15,9 @@ mkdir -p "$work"/{source/scripts,bin,seed/packages,seed/fixtures,tmp}
 export TMPDIR=$work/tmp
 export PATH="$work/bin:$PATH"
 export TEST_SRC=$work/source
+export TEST_SEED=$work/seed
+export METAINFO=io.github.zzwong.RexOx.metainfo.xml
+export OWNED_CID=1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef
 export OLD_SHA=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
 export NEW_SHA=1234567890abcdef1234567890abcdef12345678
 export UBUNTU=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
@@ -24,6 +27,7 @@ worker=$TEST_SRC/scripts/qualify-linux-deb.sh
 python3 -I - "$work/seed" "$here/qualify-linux-deb.sh" "$worker" <<'PY'
 import hashlib
 import io
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -36,9 +40,18 @@ for name in "rex", "lab_grid":
     path = seed / "fixtures" / name
     path.write_bytes(header + name.encode())
     path.chmod(0o755)
-for version, gui, tui, out in (("1.0.0", b"old gui", b"old tui", "packages"),
-                               ("1.1.0", b"new gui", b"new tui", "packages"),
-                               ("1.1.0", b"new gui", b"old tui", "same-tui")):
+xml = {version: f'<component><id>io.github.zzwong.RexOx</id><name>Rex {version}</name></component>\n'.encode()
+       for version in ("1.0.0", "1.1.0")}
+for version, metadata in xml.items():
+    (seed / f"{version}.xml").write_bytes(metadata)
+for version, gui, tui, out, metadata in (
+        ("1.0.0", b"old gui", b"old tui", "packages", xml["1.0.0"]),
+        ("1.1.0", b"new gui", b"new tui", "packages", xml["1.1.0"]),
+        ("1.1.0", b"new gui", b"old tui", "same-tui", xml["1.1.0"]),
+        ("1.0.0", b"old gui", b"old tui", "candidate-xml", xml["1.1.0"]),
+        ("1.1.0", b"new gui", b"new tui", "changed-xml", xml["1.1.0"] + b"\n"),
+        ("1.1.0", b"new gui", b"new tui", "missing-xml", None),
+        ("1.1.0", b"new gui", b"new tui", "symlink-xml", "../rex.xml")):
     dest = seed / out
     dest.mkdir(exist_ok=True)
     stage = seed / (version + out)
@@ -47,6 +60,14 @@ for version, gui, tui, out in (("1.0.0", b"old gui", b"old tui", "packages"),
     (stage / "DEBIAN").chmod(0o755)
     (stage / "DEBIAN/control").write_text(f"Package: rex-ox\nVersion: {version}-1\nArchitecture: amd64\n"
                                          "Maintainer: QA <qa@example.invalid>\nDescription: inert test input\n")
+    if metadata is not None:
+        member = stage / "usr/share/metainfo" / os.environ["METAINFO"]
+        member.parent.mkdir(parents=True)
+        if isinstance(metadata, str):
+            (member.parent / metadata).write_bytes(xml[version])
+            member.symlink_to(metadata)
+        else:
+            member.write_bytes(metadata)
     prefix = f"rex-ox-{version}-linux-x86_64"
     with tarfile.open(dest / f"{prefix}.tar.gz", "w:gz") as archive:
         for name, data in (("rex-gui", gui), ("rex-tui", tui)):
@@ -69,21 +90,26 @@ PY
 tee "$work/bin/git" >/dev/null <<'STUB'
 #!/usr/bin/env bash
 set -eu
-[[ $# == 4 && $1 == -C && $2 == "$TEST_SRC" && $3 == rev-parse ]]
-case $4 in
-    HEAD) printf '%s\n' "$NEW_SHA" ;;
-    'refs/tags/v1.0.0^{commit}')
+[[ $1 == -C && $2 == "$TEST_SRC" ]]
+shift 2
+case "$*" in
+    'rev-parse HEAD') printf '%s\n' "$NEW_SHA" ;;
+    'rev-parse refs/tags/v1.0.0^{commit}')
         if [[ $SCENARIO == wrong-tag ]]; then printf '%s\n' "$NEW_SHA"; else printf '%s\n' "$OLD_SHA"; fi ;;
+    "--no-replace-objects show $OLD_SHA:packaging/linux/$METAINFO") cat -- "$TEST_SEED/1.0.0.xml" ;;
+    "--no-replace-objects show $NEW_SHA:packaging/linux/$METAINFO") cat -- "$TEST_SEED/1.1.0.xml" ;;
     *) exit 9 ;;
 esac
 STUB
 tee "$work/bin/podman" >/dev/null <<'STUB'
 #!/usr/bin/env python3
 import hashlib
+import io
 from pathlib import Path
 import os
 import subprocess
 import sys
+import tarfile
 
 E = os.environ
 args = sys.argv[1:]
@@ -102,21 +128,40 @@ if operation == "pull":
     log("pull " + args[-1])
     sys.exit(0)
 if operation == "image":
-    assert args[:-1] == ["inspect", "--format", "{{.Digest}} {{.Os}}/{{.Architecture}}"], args
-    assert args[-1] in (E["UBUNTU"], E["DEBIAN"]), args
-    log("inspect " + args[-1])
-    digest = args[-1].split("@")[1]
-    print(digest, "linux/arm64" if scenario == "wrong-image" else "linux/amd64")
+    assert args[:2] == ["inspect", "--format"] and len(args) == 4, args
+    image = args[-1]
+    assert image in (E["UBUNTU"], E["DEBIAN"]), args
+    log("inspect " + image)
+    repo, pin = image.split("@")
+    # A cached image may also have the index digest, even as its primary Digest.
+    index = "sha256:" + "a" * 64
+    primary = pin if scenario == "wrong-image-pin" else index
+    os_name = "freebsd" if scenario == "wrong-image-os" else "linux"
+    arch = "arm64" if scenario == "wrong-image-arch" else "amd64"
+    repo_digests = [f"{repo}@{index}"]
+    if scenario == "wrong-image-pin":
+        repo_digests += [f"other.invalid/{repo}@{pin}", f"{image}0"]
+    else:
+        repo_digests.append(image)
+    template = args[2]
+    if template == "{{.Digest}} {{.Os}}/{{.Architecture}}":
+        print(primary, f"{os_name}/{arch}")
+    else:
+        assert template == '{{.Os}}/{{.Architecture}}{{range .RepoDigests}}{{printf "\\n%s" .}}{{end}}', args
+        print(f"{os_name}/{arch}", *repo_digests, sep="\n")
     sys.exit(0)
 if operation == "rm":
-    assert args[:-1] == ["--force", "--ignore", "--cidfile"], args
-    path = Path(args[-1])
-    assert path.read_text() == "owned synthetic container\n"
-    if (scenario == "cleanup-failure" and (state / "calls").read_text().endswith("ubuntu-fresh\n")
-            and not (state / "cleanup-failed").exists()):
-        (state / "cleanup-failed").touch()
+    assert args == ["--force", "--ignore", "--", E["OWNED_CID"]], args
+    path = Path((state / "cidfile").read_text())
+    if path.exists():
+        assert path.read_text() == E["OWNED_CID"] + "\n"
+    last_call = (state / "calls").read_text().splitlines()[-1]
+    if (last_call == "ubuntu-fresh" and scenario in ("cleanup-failure", "persistent-cleanup-failure")
+            or last_call == "cleanup failed" and scenario == "persistent-cleanup-failure"):
+        # Lose the CID file on the first failure to exercise retry by owned ID.
+        path.unlink(missing_ok=True)
+        log("cleanup failed")
         sys.exit(1)
-    path.unlink()
     log("cleanup")
     sys.exit(0)
 assert operation == "run", operation
@@ -142,7 +187,8 @@ for arg in options:
         flags.add(arg)
 common = {"--rm", "--pull=never", "--http-proxy=false", "--platform", "linux/amd64"}
 assert cid.is_relative_to(Path(E["TMPDIR"])) and not cid.exists(), cid
-cid.write_text("owned synthetic container\n")
+cid.write_text(E["OWNED_CID"] + "\n")
+(state / "cidfile").write_text(str(cid))
 
 def package_mounts(names):
     return {f"/packages/{name}": (state / "packages" / name, "ro") for name in names}
@@ -239,6 +285,13 @@ for name in files:
         path.symlink_to("tui.txt")
     elif name.endswith("verify.txt") or name.endswith("server.log"):
         path.touch()
+    elif name.endswith("payload-sha256.txt"):
+        deb = old_deb if name.startswith("old-") else new_deb
+        payload = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", state / "packages" / deb])
+        xml_path = f"usr/share/metainfo/{E['METAINFO']}"
+        with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
+            xml = archive.extractfile(f"./{xml_path}").read()
+        path.write_text(f"{hashlib.sha256(xml).hexdigest()}  /{xml_path}\n")
     else:
         path.write_text(f"Synthetic {suite} {row} evidence: {name}\n")
 if scenario == "missing-cleanup-proof":
@@ -260,10 +313,14 @@ run() {
 rejects() {
     local reason=$1
     shift
-    if run "$@" || [[ -e $CASE_DIR/evidence/qualification.json || -n $(ls -A -- "$TMPDIR") ]] ||
+    if run "$@" || [[ -e $CASE_DIR/evidence/qualification.json ]] ||
         ! grep -Fq -- "$reason" "$CASE_DIR/output"; then
         printf 'FAIL: expected %s to reject with %s\n' "$SCENARIO" "$reason" >&2
         grep . "$CASE_DIR/output" >&2 || :
+        exit 1
+    fi
+    if [[ $SCENARIO != persistent-cleanup-failure && -n $(ls -A -- "$TMPDIR") ]]; then
+        printf 'FAIL: %s left qualification scratch behind\n' "$SCENARIO" >&2
         exit 1
     fi
     printf 'PASS: %s rejected without a qualification record\n' "$SCENARIO"
@@ -314,6 +371,14 @@ for row in record["rows"]:
     assert row["rex_sha256"] == record["fixture"]["elf_sha256"]
     assert row["lab_grid_sha256"] == record["fixture"]["lab_grid_sha256"]
     assert row.get("baseline_commit") == (os.environ["OLD_SHA"] if row["mode"] == "upgrade" else None)
+    versions = {"new": "1.1.0", "prompt": "1.1.0"}
+    if row["mode"] == "upgrade":
+        versions["old"] = "1.0.0"
+    for label, version in versions.items():
+        path = f"{row['suite']}-{row['mode']}/{label}-payload-sha256.txt"
+        assert path in row["evidence_sha256"]
+        xml_sha = hash_file(Path(os.environ["TEST_SEED"]) / f"{version}.xml")
+        assert f"{xml_sha}  /usr/share/metainfo/{os.environ['METAINFO']}" in (root / path).read_text().splitlines()
 regression = record["regression"]
 assert (regression["suite"], regression["status"]) == ("ubuntu", "pass")
 for row in [*record["rows"], regression]:
@@ -388,15 +453,41 @@ cp -- "$work/seed/same-tui/"* "$CASE_DIR/packages/"
 rejects 'old and new rex-tui must differ'
 no_container
 
-setup wrong-image
-rejects 'Unexpected digest or platform'
+for scenario in candidate-xml changed-xml missing-xml symlink-xml; do
+    setup "$scenario"
+    cp -- "$work/seed/$scenario/"*.deb "$CASE_DIR/packages/"
+    case $scenario in
+        candidate-xml) rejects 'rex-ox_1.0.0-1_amd64.deb: AppStream XML bytes differ from the producing commit' ;;
+        changed-xml) rejects 'rex-ox_1.1.0-1_amd64.deb: AppStream XML bytes differ from the producing commit' ;;
+        missing-xml) rejects 'missing AppStream XML member' ;;
+        symlink-xml) rejects 'expected a single regular AppStream XML member' ;;
+    esac
+    no_container
+done
+
+for scenario in wrong-image-pin wrong-image-os wrong-image-arch; do
+    setup "$scenario"
+    if [[ $scenario == wrong-image-pin ]]; then
+        rejects 'Pinned reference is missing from RepoDigests'
+    else
+        rejects 'Unexpected platform for ubuntu; expected linux/amd64.'
+    fi
+    [[ $(< "$CASE_DIR/calls") == "pull $UBUNTU"$'\n'"inspect $UBUNTU" ]]
+done
 setup failed-row
 rejects 'debian upgrade exited with status 7'
 setup failed-regression
 rejects 'ubuntu regression exited with status 8'
 setup cleanup-failure
 rejects 'Container cleanup failed'
-[[ $(tail -n 2 "$CASE_DIR/calls") == $'ubuntu-fresh\ncleanup' ]]
+[[ $(tail -n 3 "$CASE_DIR/calls") == $'ubuntu-fresh\ncleanup failed\ncleanup' ]]
+setup persistent-cleanup-failure
+rejects "Owned container ID: $OWNED_CID"
+[[ $(tail -n 3 "$CASE_DIR/calls") == $'ubuntu-fresh\ncleanup failed\ncleanup failed' ]]
+cidfile=$(< "$CASE_DIR/cidfile")
+[[ $(< "$cidfile") == "$OWNED_CID" ]]
+grep -Fq -- "Retained scratch: ${cidfile%/*}" "$CASE_DIR/output"
+rm -rf -- "${cidfile%/*}"
 setup missing-cleanup-proof
 rejects 'missing completion marker'
 setup missing-evidence

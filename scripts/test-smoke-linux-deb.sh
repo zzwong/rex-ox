@@ -61,6 +61,7 @@ prefix='rex-ox-0.0.0-linux-x86_64'
 app=io.github.zzwong.RexOx
 archive="$work/$prefix.tar.gz"
 desktop="/usr/share/applications/$app.desktop"
+metainfo="/usr/share/metainfo/$app.metainfo.xml"
 license=/usr/share/licenses/rex-ox/LICENSE
 notices=/usr/share/doc/rex-ox/THIRD-PARTY-NOTICES.txt
 copyright=/usr/share/doc/rex-ox/copyright
@@ -83,17 +84,18 @@ cp -a "$pkg/usr" "$work/$prefix"
 tar -czf "$archive" -C "$work" "$prefix"
 { cat -- "$pkg$license"; printf '\n\n'; cat -- "$pkg$notices"; } > "$pkg$copyright"
 mkdir "$pkg/usr/share/metainfo"
-printf 'Test metainfo\n' > "$pkg/usr/share/metainfo/$app.metainfo.xml"
+printf '<component type="desktop-application"><id>%s</id></component>\n' "$app" > "$pkg$metainfo"
 printf 'Package: rex-ox\nVersion: 0.0.0-1\nArchitecture: amd64\nMaintainer: QA <qa@localhost>\nDepends: libc6\nDescription: inert qualification test fixture\n' > "$pkg/DEBIAN/control"
 # Correct dpkg checksums are not proof that the bytes match the release tarball.
 printf 'Wrong desktop\n' > "$pkg$desktop"
 (cd "$pkg"; find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 dpkg-deb --root-owner-group --build "$pkg" "$work/fixture.deb"
 package_paths "$work/fixture.deb" "$work/stage"
-stage_tar_payload "$work/stage" "$archive" "$prefix"
+stage_payload "$work/stage" "$work/fixture.deb" "$archive" "$prefix"
 mkdir "$work/omitted"
 grep -Fxv "$icon" "$work/stage/files" > "$work/omitted/files"
-rejects 'The package file list differs from the expected payload' stage_tar_payload "$work/omitted" "$archive" "$prefix"
+rejects 'The package file list differs from the expected payload' \
+    stage_payload "$work/omitted" "$work/fixture.deb" "$archive" "$prefix"
 removal_paths "$work/stage" > "$work/remove-paths"
 require_absent < "$work/remove-paths"
 purge_needed=true
@@ -106,7 +108,9 @@ cp "$pkg$license" "$license"
 verify_integrity "$work/stage" "$work/verify" ubuntu "$work"
 cp "$work/stage/expected${desktop#/usr}" "$desktop"
 verify_payload "$work/stage" "$work/payload"
-for path in "$icon" "$license" "$copyright"; do
+grep -Fxq -- "$(sha256sum -- "$metainfo")" "$work/payload" ||
+    fail 'The payload evidence omitted the expected AppStream XML digest.'
+for path in "$icon" "$license" "$copyright" "$metainfo"; do
     printf 'Wrong bytes\n' > "$path"
     rejects "The installed $path differs from the expected payload" verify_payload "$work/stage" "$work/payload"
     cp "$pkg$path" "$path"

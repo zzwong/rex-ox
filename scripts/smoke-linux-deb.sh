@@ -109,6 +109,8 @@ for dir in "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_C
 done
 snapshot_user() { tar --sort=name -cf - -C "$work" user | sha256sum; }
 snapshot_user > "$work/user.before"
+user=(runuser -u nobody -- env -i PATH=/usr/bin:/bin)
+install -d -m 700 -o nobody -g nogroup "$work/version-home"
 verify_dpkg_policy "$ID" "$evidence"
 
 stage_expected() {
@@ -123,7 +125,7 @@ stage_expected() {
         fail 'Expected package metadata and checksums only, with no maintainer scripts or conffiles.'
     mkdir "$stage"
     package_paths "$deb" "$stage"
-    stage_tar_payload "$stage" "$archive" "${name%.tar.gz}"
+    stage_payload "$stage" "$deb" "$archive" "${name%.tar.gz}"
     printf '%s\n' "$version" > "$stage/version"
 }
 
@@ -153,7 +155,7 @@ verify_install() {
     done < "$stage/files"
     verify_payload "$stage" "$evidence/$label-payload-sha256.txt"
     for binary in rex-gui rex-tui; do
-        actual=$(timeout 15s "/usr/bin/$binary" --version)
+        actual=$("${user[@]}" HOME="$work/version-home" timeout 15s "/usr/bin/$binary" --version)
         [[ $actual =~ \(([0-9a-f]{7,40})\)$ && $actual == "$binary $version (${BASH_REMATCH[1]})" &&
            $commit == "${BASH_REMATCH[1]}"* ]] ||
             fail "The installed $binary did not report the expected version and commit."
@@ -223,7 +225,6 @@ fi
 shopt -s nullglob
 drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
 [[ ${#drivers[@]} == 1 ]] || fail 'Expected one Mesa lavapipe driver before smoke tools. Check the package dependencies.'
-user=(runuser -u nobody -- env -i PATH=/usr/bin:/bin)
 smoke_tools=(python3 xvfb imagemagick libxtst6)
 if $fresh; then
     install -d -m 700 -o nobody -g nogroup "$work/early"

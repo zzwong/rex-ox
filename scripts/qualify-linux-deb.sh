@@ -67,7 +67,7 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
 done
 
 # Read member data without extracting paths or executing any input on the host.
-elf_hashes=$(python3 -I - "${inputs[@]}" <<'PY'
+elf_hashes=$(python3 -I - "$src" "$old_sha" "$new_sha" "${inputs[@]}" <<'PY'
 import hashlib
 from pathlib import Path
 import struct
@@ -76,6 +76,7 @@ import sys
 import tarfile
 
 BINARIES = ("rex-gui", "rex-tui")
+METAINFO = "io.github.zzwong.RexOx.metainfo.xml"
 
 
 def amd64_elf(header):
@@ -83,13 +84,23 @@ def amd64_elf(header):
             and struct.unpack_from("<HHI", header, 16) in ((2, 62, 1), (3, 62, 1)))
 
 
-def members(archive, prefix):
+def members(archive, prefix, *, xml=None):
     found = {}
+    seen_xml = False
     for member in archive:
         name = member.name.removeprefix("./")
+        regular = member.type in (tarfile.REGTYPE, tarfile.AREGTYPE)
+        if xml is not None and name == f"usr/share/metainfo/{METAINFO}":
+            if seen_xml or not regular:
+                raise ValueError("expected a single regular AppStream XML member")
+            with archive.extractfile(member) as stream:
+                if member.size != len(xml) or stream.read() != xml:
+                    raise ValueError("AppStream XML bytes differ from the producing commit")
+            seen_xml = True
+            continue
         if not name.startswith(prefix) or (binary := name[len(prefix):]) not in BINARIES:
             continue
-        if binary in found or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+        if binary in found or not regular:
             raise ValueError(f"expected a single regular {binary}")
         with archive.extractfile(member) as stream:
             header = stream.read(64)
@@ -101,15 +112,22 @@ def members(archive, prefix):
         found[binary] = digest.hexdigest()
     if set(found) != set(BINARIES):
         raise ValueError("missing client ELF in package or tarball")
+    if xml is not None and not seen_xml:
+        raise ValueError("missing AppStream XML member")
     return found
 
 
-def check_pair(deb, tar):
+def check_pair(src, commit, deb, tar):
+    xml = subprocess.check_output(["git", "-C", src, "--no-replace-objects", "show",
+                                   f"{commit}:packaging/linux/{METAINFO}"])
     with tarfile.open(tar, "r|gz") as archive:
         expected = members(archive, f"{tar.name.removesuffix('.tar.gz')}/bin/")
     with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", deb], stdout=subprocess.PIPE) as process:
         with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-            actual = members(archive, "usr/bin/")
+            try:
+                actual = members(archive, "usr/bin/", xml=xml)
+            except ValueError as error:
+                raise ValueError(f"{deb.name}: {error}") from error
         # Drain tar padding so dpkg-deb can report its own exit status.
         for _ in iter(lambda: process.stdout.read(1024 * 1024), b""):
             pass
@@ -121,18 +139,19 @@ def check_pair(deb, tar):
 
 
 try:
-    old_deb, old_tar, new_deb, new_tar, rex, grid = map(Path, sys.argv[1:])
+    src, old_sha, new_sha, *paths = sys.argv[1:]
+    old_deb, old_tar, new_deb, new_tar, rex, grid = map(Path, paths)
     for fixture in rex, grid:
         with fixture.open("rb") as stream:
             if not amd64_elf(stream.read(64)):
                 raise ValueError(f"{fixture.name} is not an amd64 ELF")
-    old = check_pair(old_deb, old_tar)
-    new = check_pair(new_deb, new_tar)
+    old = check_pair(src, old_sha, old_deb, old_tar)
+    new = check_pair(src, new_sha, new_deb, new_tar)
     for binary in BINARIES:
         if old[binary] == new[binary]:
             raise ValueError(f"old and new {binary} must differ")
     print(*(pair[binary] for pair in (old, new) for binary in BINARIES))
-except (OSError, EOFError, tarfile.TarError, ValueError) as error:
+except (OSError, EOFError, subprocess.CalledProcessError, tarfile.TarError, ValueError) as error:
     sys.exit(f"qualify-linux-deb: {error}")
 PY
 )
@@ -141,16 +160,34 @@ PY
 scratch=$(resolve_dir "${TMPDIR:-/var/tmp}")
 [[ $scratch != /tmp && $scratch != /tmp/* ]] || fail 'Use scratch outside /tmp.'
 work=$(mktemp -d -- "$scratch/rex-deb-qualify.XXXXXXXX")
-record_tmp=
-cleanup_guest() { podman rm --force --ignore --cidfile "$work/container.cid" >/dev/null; }
+record_tmp=''
+owned_cid=''
+cleanup_guest() {
+    local cidfile=$work/container.cid cid
+    if [[ -z $owned_cid && -e $cidfile ]]; then
+        cid=$(< "$cidfile") || return
+        [[ $cid =~ ^[0-9a-f]{64}$ ]] || return 1
+        owned_cid=$cid
+    fi
+    [[ -n $owned_cid ]] || return 0
+    # Keep the ID for the EXIT retry even if Podman removes its CID file.
+    podman rm --force --ignore -- "$owned_cid" >/dev/null || return
+    rm -f -- "$cidfile" || return
+    owned_cid=
+}
 cleanup() {
     local status=$?
     if [[ -n $work ]]; then
-        if [[ -e $work/container.cid ]] && ! cleanup_guest; then
-            printf '%s\n' 'qualify-linux-deb: Container cleanup failed.' >&2
+        if cleanup_guest; then
+            rm -rf -- "$work" || status=1
+        else
+            printf 'qualify-linux-deb: Container cleanup failed. Retained scratch: %s\n' "$work" >&2
+            if [[ -n $owned_cid ]]; then
+                printf 'qualify-linux-deb: Owned container ID: %s\n' "$owned_cid" >&2
+                printf '%s\n' "$owned_cid" > "$work/container.cid" || :
+            fi
             status=1
         fi
-        rm -rf -- "$work" || status=1
     fi
     if [[ -n $record_tmp ]]; then rm -f -- "$record_tmp" || status=1; fi
     exit "$status"
@@ -185,8 +222,11 @@ prepare_pool() {
         cat -- "$evidence/$suite-pull.log" >&2
         fail "Could not pull the $suite image at its pinned digest."
     fi
-    inspected=$(podman image inspect --format '{{.Digest}} {{.Os}}/{{.Architecture}}' "$image")
-    [[ $inspected == "${image##*@} linux/amd64" ]] || fail "Unexpected digest or platform for $suite."
+    # The primary Digest can be the image index, even when the platform pin is present.
+    inspected=$(podman image inspect --format '{{.Os}}/{{.Architecture}}{{range .RepoDigests}}{{printf "\n%s" .}}{{end}}' "$image") ||
+        fail "Could not inspect the pinned $suite image."
+    [[ ${inspected%%$'\n'*} == linux/amd64 ]] || fail "Unexpected platform for $suite; expected linux/amd64."
+    grep -Fxq -- "$image" <<< "$inspected" || fail "Pinned reference is missing from RepoDigests for $suite."
     mkdir -m 755 -- "$pool"
     # shellcheck disable=SC2016
     run_guest "$suite pool preparation" "$evidence/$suite-pool.log" --timeout=900 \
