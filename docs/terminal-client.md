@@ -658,7 +658,12 @@ In the Ghostty desktop theme check at r30, the pane reports `#ffffff` after an
 open script question closes, without a focus change. The additional checks
 below use a Ghostty config reload and a foot theme switch, not desktop theme
 notifications. Live desktop theme notifications on hosts other than
-Ghostty, physical input devices, IMEs and other keyboard layouts are untested.
+Ghostty, physical input devices and other keyboard layouts are untested.
+
+On Omarchy with Hyprland 0.56.2, fcitx5 with Mozc composed in `rex-tui`
+inside foot. The preedit appeared at the caret, the candidate list opened
+below it, and 日本語 was committed once. Other terminals and input method
+frameworks are untested.
 
 On a physical desktop running Fedora 44 with GNOME 50.6 on Wayland, in
 Ghostty 1.4.0 against Rex Server 1.0.1 at r30, keys were injected through
