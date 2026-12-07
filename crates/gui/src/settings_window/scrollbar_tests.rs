@@ -1,12 +1,14 @@
 use gpui_kit::{
-    AppContext, Bounds, Decorations, Hsla, MouseButton, MouseMoveEvent, Pixels, Point, Quad, ScrollDelta, ScrollEvent,
-    TestApp, TestAppWindow, VisualTestContext, WindowBounds, WindowOptions, point, px, size,
+    AppContext, Bounds, Context, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement, Pixels, Point, Quad, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, TestApp,
+    TestAppWindow, VisualTestContext, Window, WindowBounds, WindowOptions, div, point, px, size,
 };
 
 use super::{Page, ScrollId, Section, SettingsWindow};
 use crate::{
+    scrollbar_style,
     settings::{ColorScheme, Settings},
-    theme::alpha,
+    theme::Theme,
     workspace::tests::{with_test_clipboard_workspace, with_test_native_input_workspace},
 };
 
@@ -36,7 +38,7 @@ fn open(app: &mut TestApp, section: Section, scheme: ColorScheme, height: f32) -
     )
 }
 
-fn sample(app: &mut TestApp, window: &TestAppWindow<SettingsWindow>) -> Vec<Quad> {
+fn sample<V: Render + 'static>(app: &mut TestApp, window: &TestAppWindow<V>) -> Vec<Quad> {
     app.update(|cx| {
         cx.update_window(window.handle().into(), |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -50,7 +52,7 @@ fn sample(app: &mut TestApp, window: &TestAppWindow<SettingsWindow>) -> Vec<Quad
 fn thumbs(quads: &[Quad], ink: Hsla) -> Vec<Quad> {
     let mut matches: Vec<_> = quads
         .iter()
-        .filter(|q| q.bounds.size.width.0 == 6.0 && q.background.as_solid() == Some(ink))
+        .filter(|q| q.bounds.size.width == scrollbar_style::WIDTH.scale(2.0) && q.background.as_solid() == Some(ink))
         .copied()
         .collect();
     matches.sort_by(|a, b| a.bounds.left().0.total_cmp(&b.bounds.left().0));
@@ -77,7 +79,7 @@ fn settings_scrollbars_follow_each_viewport_and_hide_when_content_fits() {
                     (
                         sw.page_list.scroll.clone(),
                         sw.detail_scroll(ScrollId::Page(Page::Section(Section::Shortcuts))),
-                        alpha(sw.interface_theme().muted, 0.7),
+                        scrollbar_style::thumb_color(&sw.interface_theme()),
                     )
                 });
                 assert!(sidebar.max_offset().y > px(0.0));
@@ -92,24 +94,27 @@ fn settings_scrollbars_follow_each_viewport_and_hide_when_content_fits() {
                 // Wheel and precise pixel deltas must reach the existing scroll regions.
                 wheel(&mut window, sidebar.bounds().center(), -4.0);
                 let [sidebar_down, detail_unchanged] = thumbs(&sample(app, &window), ink)[..] else {
-                    panic!("both thumbs remain visible")
+                    panic!("both thumbs must remain visible after scrolling the sidebar")
                 };
                 assert!(sidebar_down.bounds.top() > sidebar_top.bounds.top());
                 assert_eq!(detail_unchanged.bounds, detail_top.bounds);
                 window.simulate_scroll(detail.bounds().center(), point(px(0.0), px(-80.0)));
                 let [sidebar_unchanged, detail_down] = thumbs(&sample(app, &window), ink)[..] else {
-                    panic!("both thumbs remain visible")
+                    panic!("both thumbs must remain visible after scrolling the page")
                 };
                 assert_eq!(sidebar_unchanged.bounds, sidebar_down.bounds);
                 assert!(detail_down.bounds.top() > detail_top.bounds.top());
 
-                let fitting = open(app, Section::General, scheme, 900.0);
-                let quads = sample(app, &fitting);
-                fitting.read(|sw, _| {
-                    assert_eq!(sw.page_list.scroll.max_offset().y, px(0.0));
-                    assert_eq!(sw.detail_scrolls[0].1.max_offset().y, px(0.0));
+                window.update(|sw, _, cx| {
+                    sw.shortcut_filter = "no-matching-shortcut-fixture".into();
+                    cx.notify();
                 });
-                assert!(thumbs(&quads, ink).is_empty(), "content that fits needs no thumb");
+                let quads = sample(app, &window);
+                assert_eq!(detail.max_offset().y, px(0.0));
+                let [only_sidebar] = thumbs(&quads, ink)[..] else {
+                    panic!("the filtered page must hide its thumb while the sidebar still scrolls")
+                };
+                assert_eq!(only_sidebar.bounds, sidebar_down.bounds);
             }
         },
     );
@@ -163,6 +168,93 @@ fn detail_thumb_dismisses_an_outside_menu_and_drops_its_drag_if_content_fits() {
     );
 }
 
+struct RegionFixture {
+    content_height: Pixels,
+    track_pressed: bool,
+}
+
+impl Render for RegionFixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = div()
+            .id("fixture-region")
+            .w(px(100.0))
+            .h(px(40.0))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .child(div().flex_shrink_0().h(self.content_height));
+        super::scrollbars::region(
+            viewport,
+            &Theme::for_appearance(true),
+            cx.listener(|fixture, _, _, _| fixture.track_pressed = true),
+        )
+    }
+}
+
+#[test]
+fn a_region_paints_and_accepts_presses_only_when_it_overflows_by_more_than_half_a_pixel() {
+    let mut app = TestApp::new();
+    app.update(gpui_kit::init);
+    let mut window = app.open_window(|window, _| {
+        window.activate_window();
+        RegionFixture { content_height: px(40.0), track_pressed: false }
+    });
+    let ink = scrollbar_style::thumb_color(&Theme::for_appearance(true));
+    let track = point(px(98.0), px(20.0));
+    for (height, overflowing) in [(40.0, false), (40.5, false), (41.0, true)] {
+        window.update(|fixture, _, cx| {
+            fixture.content_height = px(height);
+            fixture.track_pressed = false;
+            cx.notify();
+        });
+        let quads = thumbs(&sample(&mut app, &window), ink);
+        assert_eq!(quads.len(), usize::from(overflowing), "content height {height}");
+        window.simulate_click(track, MouseButton::Left);
+        assert_eq!(window.read(|fixture, _| fixture.track_pressed), overflowing, "content height {height}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn clicking_a_font_picker_row_at_its_right_edge_selects_it() {
+    with_test_native_input_workspace(
+        module_path!(),
+        "clicking_a_font_picker_row_at_its_right_edge_selects_it",
+        |_, cx| {
+            let settings = cx.update(|_, cx| {
+                super::open_window(
+                    Section::Terminal,
+                    Settings::default(),
+                    None,
+                    "fixture.invalid".into(),
+                    crate::diagnostics::local("fixture.invalid", false, false),
+                    cx,
+                )
+                .unwrap()
+            });
+            let scroll = cx.update(|_, cx| {
+                settings
+                    .update(cx, |sw, window, cx| {
+                        window.activate_window();
+                        sw.mono_fonts = (0..12).map(|i| format!("Lab Mono {i:02}")).collect();
+                        sw.open_font_picker(super::FontPickerTarget::Terminal, window, cx);
+                        sw.font_picker_scroll.0.borrow().base_handle.clone()
+                    })
+                    .unwrap()
+            });
+            let mut window = VisualTestContext::from_window(settings.into(), cx);
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(scroll.max_offset().y > px(scrollbar_style::OVERFLOW_TOLERANCE));
+            let row = window.debug_bounds("font-pick-Lab Mono 00").expect("first font row");
+            assert_eq!(row.right(), scroll.bounds().right() - super::scrollbars::TRACK_WIDTH);
+            window.simulate_click(point(row.right() - px(1.0), row.center().y), Default::default());
+            cx.update(|_, cx| {
+                assert_eq!(settings.entity(cx).unwrap().read(cx).data.font_family.as_deref(), Some("Lab Mono 00"));
+            });
+        },
+    );
+}
+
 #[test]
 fn detail_thumb_drags_inside_client_decorations() {
     with_test_native_input_workspace(module_path!(), "detail_thumb_drags_inside_client_decorations", |_, cx| {
@@ -187,7 +279,7 @@ fn detail_thumb_drags_inside_client_decorations() {
                     assert_eq!(window.window_decorations(), decorations);
                     (
                         sw.detail_scroll(ScrollId::Page(Page::Section(Section::Shortcuts))),
-                        alpha(sw.interface_theme().muted, 0.7),
+                        scrollbar_style::thumb_color(&sw.interface_theme()),
                     )
                 })
                 .unwrap()
@@ -226,7 +318,7 @@ fn the_tailnet_thumb_drags_without_moving_the_host_sheet() {
         let (fields, ink) = window.update(|sw, window, cx| {
             window.activate_window();
             sw.open_tailnet_host(list, "lab-1", window, cx);
-            (sw.host_discovery.fields_scroll.clone(), alpha(sw.interface_theme().muted, 0.7))
+            (sw.host_discovery.fields_scroll.clone(), scrollbar_style::thumb_color(&sw.interface_theme()))
         });
         let before = sample(app, &window);
         assert!(fields.max_offset().y > px(0.0));

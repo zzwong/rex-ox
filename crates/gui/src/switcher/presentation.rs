@@ -9,7 +9,7 @@ pub(crate) use accessibility::{PickerLabels, PickerSpeech};
 
 use crate::{
     icons::{COMPACT, IconName, compact, icon, sized},
-    popover,
+    popover, scrollbar_style,
     theme::{Theme, alpha, color},
     toolbar::PAD_X,
     workspace::{Command, Workspace},
@@ -30,7 +30,6 @@ const FIELD_H: f32 = 30.0;
 /// Between the field and the first row.
 const FIELD_GAP: f32 = 5.0;
 pub(super) const MAX_LIST_H: f32 = 420.0;
-const THUMB_MIN: f32 = 18.0;
 
 /// Returns `(row_tops, content_height)`.
 pub fn row_layout(entries: &[Entry]) -> (Vec<f32>, f32) {
@@ -67,10 +66,10 @@ fn keep_selection_in_view(entries: &[Entry], tops: &[f32], selected: usize, scro
 }
 
 fn thumb_geometry(content_h: f32, scroll_y: f32, view_h: f32) -> Option<(f32, f32)> {
-    if content_h <= view_h + 0.5 || view_h <= 0.0 {
+    if content_h <= view_h + scrollbar_style::OVERFLOW_TOLERANCE || view_h <= 0.0 {
         return None;
     }
-    let h = (view_h * (view_h / content_h)).max(THUMB_MIN).min(view_h);
+    let h = (view_h * (view_h / content_h)).max(scrollbar_style::MIN_LENGTH).min(view_h);
     let max_scroll = (content_h - view_h).max(1.0);
     let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
     let top = ((view_h - h) * progress).max(0.0);
@@ -359,10 +358,10 @@ impl Workspace {
                                         .absolute()
                                         .top(px(ty))
                                         .right(px(2.0))
-                                        .w(px(3.0))
+                                        .w(scrollbar_style::WIDTH)
                                         .h(px(th))
-                                        .rounded(px(2.0))
-                                        .bg(alpha(theme.muted, 0.7))
+                                        .rounded(scrollbar_style::RADIUS)
+                                        .bg(scrollbar_style::thumb_color(theme))
                                 })),
                         )
                         .children(surface.map(|_| s.speech.status())),

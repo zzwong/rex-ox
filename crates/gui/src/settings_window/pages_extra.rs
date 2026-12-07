@@ -1118,7 +1118,14 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .child(kit::section_heading_with_action("Command Output", None, copy_btn, true, theme))
-            .child(kit::card(theme, vec![header, super::scrollbars::region(output_box, theme).into_any_element()]))
+            .child(kit::card(
+                theme,
+                vec![
+                    header,
+                    super::scrollbars::region(output_box, theme, cx.listener(Self::dismiss_menus_on_press))
+                        .into_any_element(),
+                ],
+            ))
             .into_any_element()
     }
 
@@ -2173,7 +2180,7 @@ impl SettingsWindow {
         };
         let verified = match (&self.host_error, &self.host_test) {
             (None, HostTest::Running { listeners, https, .. }) => {
-                Some(super::host_discovery::render_verified_host(listeners, https.as_deref(), theme))
+                Some(super::host_discovery::render_verified_host(listeners, https.as_deref(), theme, cx))
             }
             _ => None,
         };
@@ -2208,8 +2215,8 @@ impl SettingsWindow {
             .flex_col()
             .gap(px(10.0))
             .when(adding, |d| {
-                // Leave room for both the focus ring and the outer track so it
-                // cannot cover the Tailnet Machines scrollbar.
+                // Leave room for the focus ring and outer track so the outer
+                // track cannot cover the Tailnet Machines scrollbar.
                 d.p(ring)
                     .pr(ring + super::scrollbars::TRACK_WIDTH)
                     .max_h(body_height.max(px(0.0)) + ring * 2.0)

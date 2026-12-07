@@ -249,6 +249,7 @@ impl SettingsWindow {
                 }),
             )
             .track_scroll(&self.host_discovery.scroll)
+            .pr(super::scrollbars::TRACK_WIDTH)
             .w_full()
             .h(px(height));
             body = body.child(
@@ -323,7 +324,12 @@ impl SettingsWindow {
     }
 }
 
-pub(super) fn render_verified_host(listeners: &[ServerListener], https: Option<&str>, theme: &Theme) -> AnyElement {
+pub(super) fn render_verified_host(
+    listeners: &[ServerListener],
+    https: Option<&str>,
+    theme: &Theme,
+    cx: &Context<SettingsWindow>,
+) -> AnyElement {
     let ink = color(theme.muted);
     let mut body = div().flex().flex_col().gap(px(4.0)).child(crate::bounds::watching(
         div().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).text_color(color(theme.text)).child("Running Rex"),
@@ -334,7 +340,7 @@ pub(super) fn render_verified_host(listeners: &[ServerListener], https: Option<&
             .id("host-reported-listeners")
             .max_h(px(80.0))
             .overflow_y_scroll()
-            .pr(px(8.0))
+            .pr(super::scrollbars::TRACK_WIDTH)
             .text_size(px(11.5))
             .text_color(ink)
             .child("Listeners reported by this server:")
@@ -342,7 +348,8 @@ pub(super) fn render_verified_host(listeners: &[ServerListener], https: Option<&
             .children(
                 https.map(|url| div().child(format!("Tailscale HTTPS · {}", super::listeners::display_address(url)))),
             );
-        body = body.child(super::scrollbars::region(viewport, theme));
+        body =
+            body.child(super::scrollbars::region(viewport, theme, cx.listener(SettingsWindow::dismiss_menus_on_press)));
     }
     body.into_any_element()
 }

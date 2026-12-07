@@ -2124,12 +2124,14 @@ impl SettingsWindow {
                             };
                             let picked = name.clone();
                             let hover = kit::control_hover(&row_theme);
-                            div()
-                                .id(SharedString::from(format!("font-pick-{name}")))
+                            let id = SharedString::from(format!("font-pick-{name}"));
+                            let row = div()
+                                .id(id.clone())
                                 .role(Role::MenuItemRadio)
                                 .aria_label(name.clone())
                                 .aria_toggled(if chosen { Toggled::True } else { Toggled::False })
                                 .h(px(26.0))
+                                .w_full()
                                 .px(px(8.0))
                                 .rounded(px(6.0))
                                 .flex()
@@ -2144,13 +2146,16 @@ impl SettingsWindow {
                                     super::FontPickerTarget::Fallback => sw.add_fallback_named(&picked, window, cx),
                                 }))
                                 .child(div().w(px(16.0)).when(chosen, |d| d.child(compact(IconName::Check))))
-                                .child(name)
-                                .into_any_element()
+                                .child(name);
+                            #[cfg(all(test, debug_assertions))]
+                            let row = row.debug_selector(move || id.to_string());
+                            row.into_any_element()
                         })
                         .collect::<Vec<_>>()
                 }),
             )
             .h(px(height))
+            .pr(super::scrollbars::TRACK_WIDTH)
             .track_scroll(&self.font_picker_scroll);
             div()
                 .relative()

@@ -6,7 +6,10 @@ use gpui_kit::{
     canvas, div, point, px, size, transparent_black,
 };
 
-use crate::theme::{Theme, alpha};
+use crate::{
+    scrollbar_style,
+    theme::{Theme, alpha},
+};
 
 pub(super) const TRACK_WIDTH: Pixels = px(8.0);
 
@@ -55,11 +58,11 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
                 let bounds = self.handle.viewport_bounds();
                 let content = self.handle.content_size();
                 let vertical = self.axis.is_vertical();
+                let (extent, viewport) =
+                    if vertical { (content.height, bounds.size.height) } else { (content.width, bounds.size.width) };
                 // Read the range after the viewport lays out. When it stops
-                // overflowing, drop the Kit element and any gesture it owns.
-                if (vertical && content.height <= bounds.size.height)
-                    || (!vertical && content.width <= bounds.size.width)
-                {
+                // overflowing, drop the `Scrollbar` element and any gesture it owns.
+                if viewport <= px(0.0) || extent - viewport <= px(scrollbar_style::OVERFLOW_TOLERANCE) {
                     return None;
                 }
                 let press = self.on_press.map(|on_press| {
@@ -87,7 +90,7 @@ impl<H: ScrollbarHandle + Clone> RenderOnce for Overlay<H> {
             |_, overlay, window, cx| {
                 let Some((mut bar, press)) = overlay else { return };
                 if let Some((hitbox, on_press)) = press {
-                    // The Kit consumes the press in the bubble phase.
+                    // `Scrollbar` consumes the press in the bubble phase.
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                         if phase.capture() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
                             on_press(event, window, cx);
@@ -108,7 +111,7 @@ struct ThumbColors {
 
 impl ThumbColors {
     fn new(theme: &Theme) -> Self {
-        Self { idle: alpha(theme.muted, 0.7), active: alpha(theme.text, 0.7) }
+        Self { idle: scrollbar_style::thumb_color(theme), active: alpha(theme.text, 0.7) }
     }
 
     fn apply(self, bar: Scrollbar) -> Scrollbar {
@@ -117,16 +120,26 @@ impl ThumbColors {
         bar.mode(ScrollbarMode::Always).styles(|styles| {
             styles
                 .track(|s| s.width(TRACK_WIDTH).bg(transparent_black()))
-                .thumb(|s| s.bg(self.idle).width(px(3.0)).radius(px(2.0)).inset(px(1.0)).min_length(px(18.0)))
+                .thumb(|s| {
+                    s.bg(self.idle)
+                        .width(scrollbar_style::WIDTH)
+                        .radius(scrollbar_style::RADIUS)
+                        .inset(px(1.0))
+                        .min_length(px(scrollbar_style::MIN_LENGTH))
+                })
                 .thumb_hover(|s| s.bg(self.active))
                 .thumb_active(|s| s.bg(self.active))
         })
     }
 }
 
-pub(super) fn region(viewport: Stateful<Div>, theme: &Theme) -> ScrollRegion {
+pub(super) fn region(
+    viewport: Stateful<Div>,
+    theme: &Theme,
+    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> ScrollRegion {
     let id = Element::id(&viewport).expect("Settings scroll region id");
-    ScrollRegion { id, viewport, colors: ThumbColors::new(theme) }
+    ScrollRegion { id, viewport, colors: ThumbColors::new(theme), on_press: Box::new(on_press) }
 }
 
 #[derive(IntoElement)]
@@ -134,16 +147,16 @@ pub(super) struct ScrollRegion {
     id: ElementId,
     viewport: Stateful<Div>,
     colors: ThumbColors,
+    on_press: TrackPress,
 }
 
 impl RenderOnce for ScrollRegion {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let handle = window.use_keyed_state((self.id.clone(), "handle"), cx, |_, _| ScrollHandle::new()).read(cx);
+        let mut bar = Overlay::new(handle, ScrollbarAxis::Vertical, self.colors).id((self.id, "thumb"));
+        bar.on_press = Some(self.on_press);
         // GPUI measures all direct children of the viewport for overflow,
         // including absolute children. Keep the overlay outside that measurement.
-        div()
-            .relative()
-            .child(self.viewport.track_scroll(handle))
-            .child(Overlay::new(handle, ScrollbarAxis::Vertical, self.colors).id((self.id, "thumb")))
+        div().relative().child(self.viewport.track_scroll(handle)).child(bar)
     }
 }
