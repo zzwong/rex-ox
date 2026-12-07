@@ -84,7 +84,7 @@ See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/termin
 
 ## Build from source
 
-The planned first public release (`1.0.0`) is source only. There are no binary packages yet.
+The first public release (`1.0.0`) is source only. There are no binary packages yet.
 
 To build `main`:
 
@@ -93,7 +93,7 @@ git clone https://github.com/zzwong/rex-ox.git
 cd rex-ox
 ```
 
-Once `v1.0.0` is tagged, check out that tag to build the release (or export its source archive as in [Build from an archive](docs/building.md#build-from-an-archive)):
+To build the release, check out its tag (or export its source archive as in [Build from an archive](docs/building.md#build-from-an-archive)):
 
 ```sh
 git checkout v1.0.0
