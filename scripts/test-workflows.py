@@ -79,9 +79,11 @@ class WorkflowTests(unittest.TestCase):
                           f" && inputs.qualification == '{selector}'\n", jobs[name])
         preview = jobs.pop("package-x86_64")
         self.assertIn("    uses: ./.github/workflows/package-linux.yml\n", preview)
-        for job in jobs.values():
+        for name, job in jobs.items():
             self.assertRegex(job, r"(?m)^    permissions:\n      contents: read\n    \S")
-            self.assertNotRegex(job, r"actions/cache|upload-artifact|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
+            self.assertNotRegex(job, r"actions/cache|GH_TOKEN|GITHUB_TOKEN|secrets\.|continue-on-error")
+            if name != "debian-runtime":
+                self.assertNotIn("upload-artifact", job)
             self.assertEqual(job.count("cache: false"), 1)
             self.assertNotIn("setup-rust-toolchain@", job)  # It resolves a cache action even with caching off.
             self.assertIn("scripts/ci.sh rust", job)
@@ -111,7 +113,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_debian_rehearsal_builds_and_qualifies_in_one_attempt(self):
         job = PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1]
-        self.assertNotRegex(job, r"download-artifact|upload-artifact|release-assets|\bcosign\b|id-token:")
+        self.assertNotRegex(job, r"download-artifact|release-assets|\bcosign\b|id-token:")
         for expected in (
             '[[ $new_sha == "$GITHUB_SHA" ]]',
             'dpkg --compare-versions "$old" lt "$new"',
@@ -135,6 +137,11 @@ class WorkflowTests(unittest.TestCase):
         ):
             self.assertIn(expected, job)
         self.assertLess(job.index('scripts/qualify-linux-deb.sh'), job.index('$GITHUB_STEP_SUMMARY'))
+        self.assertEqual(job.count('actions/upload-artifact@'), 1)
+        staging = job.split('review="$RUNNER_TEMP/debian-rehearsal-evidence"', 1)[1]
+        self.assertIn('path: ${{ runner.temp }}/debian-rehearsal-evidence/\n', staging)
+        self.assertNotRegex(staging, r'\.png|\.mp4|\.raw|/fixtures/|/packages/|\bcp -[rR]')
+        self.assertIn('rm -rf -- "$RUNNER_TEMP/debian-rehearsal-evidence"', staging)
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()

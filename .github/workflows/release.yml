@@ -292,11 +292,38 @@ jobs:
           scripts/qualify-linux-deb.sh "$scratch/packages" "$old" "$old_sha" "$new" "$new_sha" \
             "$scratch/fixtures" "$scratch/evidence"
           {
-            printf '### Debian package candidate\n\n'
-            printf '%s\n\n' 'Fresh install, upgrade, and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed.'
+            printf '### Debian branch rehearsal\n\n'
+            printf '%s\n\n' 'Fresh install, upgrade and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed. The record names the prospective tag.'
             # shellcheck disable=SC2016  # The Markdown fences are literal.
             printf '%s\n' '```json'
             jq . "$scratch/evidence/qualification.json"
             # shellcheck disable=SC2016
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+          # Keep images, raw terminal data and package assets out of the artifact.
+          review="$RUNNER_TEMP/debian-rehearsal-evidence"
+          mkdir "$review"
+          for row in ubuntu-fresh ubuntu-upgrade debian-fresh debian-upgrade; do
+            row_source="$scratch/evidence/$row"
+            row_review="$review/$row"
+            mkdir "$row_review"
+            cp -- "$row_source"/{inputs.sha256,*-packages.txt,*-paths.txt,*-owners.txt,*-payload-sha256.txt,*-verify.txt,dpkg-config.txt} "$row_review"
+            cp -- "$row_source/prompts/clients.txt" "$row_review"
+            tail -n 3 "$row_source/prompts/gui-capture.txt" > "$row_review/gui-prompt.txt"
+            tail -n 3 "$row_source/prompts/tui-capture.txt" > "$row_review/tui-prompt.txt"
+            tail -n 1 "$scratch/evidence/$row.log" > "$row_review/cleanup.txt"
+          done
+          tail -n 1 "$scratch/evidence/ubuntu-regression.log" > "$review/regression.txt"
+
+      - name: Retain Debian rehearsal text evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: debian-rehearsal-evidence-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/debian-rehearsal-evidence/
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Remove the rehearsal evidence staging directory
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/debian-rehearsal-evidence"

@@ -251,11 +251,11 @@ looks for a different result and prompt together in the visible terminal
 grid before detaching. It also checks the exact text of both pairs in the
 server capture. Echoing the typed command cannot satisfy either check.
 
-With `--package-demo`, the clients use a private session named
-`package-demo`. Each types `printf 'package ok\n'` before its own computed
-challenge. The server capture must show an exact `package ok` result
-immediately before that client's computed result and fresh prompt. The
-Debian smoke script uses this option with `/usr/bin/rex-gui` and
+On X11, `--package-demo` uses a private session named `package-demo`.
+Each client submits one shell line that prints `package ok` before its
+computed result. The server capture must show both results and a fresh
+prompt on consecutive lines. The Debian smoke script uses this option
+with `/usr/bin/rex-gui` and
 `/usr/bin/rex-tui` under an unprivileged account. See the
 [Debian candidate matrix](../packaging/debian/README.md#rehearse-a-debian-package-candidate)
 for the pinned, offline Ubuntu 24.04 and Debian 13 guests. The historical

@@ -56,7 +56,9 @@ and resulting `.deb` hash with the test results.
 Run the `debian-runtime` choice in **Linux package preview** on a branch
 with a numeric workspace version above `1.0.0` and a matching `Cargo.lock`.
 The read-only job builds on native Ubuntu 24.04 amd64. It restores no
-package inputs and does not publish or sign anything.
+package inputs and does not sign or publish a package. The job summary
+contains the qualification record. The run retains text evidence for review,
+without screenshots, raw terminal data or package files.
 
 The job builds two notice-bearing x86-64 release tarballs in separate clean
 checkouts. The older input is a **source-built upgrade fixture** from
@@ -83,27 +85,32 @@ and both ELF files, uses the producing commit's Debian control and AppStream
 metadata, and runs `dpkg-shlibdeps` against Ubuntu 24.04 amd64 metadata. It
 does not build, run or strip the clients.
 
-Put both archives and packages in `PACKAGES_DIR`. Use
-`scripts/fetch-linux-smoke-fixture.sh amd64 FIXTURE_DIR/rex` for Rex Server
-1.0.1 and build the candidate's `lab_grid` from its locked Rust build on
-Ubuntu 24.04. Place it at `FIXTURE_DIR/lab_grid`. Start with an empty
-`EVIDENCE_ROOT`:
+Install Podman. Run the driver from the candidate checkout with the pinned
+`v1.0.0` tag available locally. Put both archives and packages in
+`PACKAGES_DIR`. Use `scripts/fetch-linux-smoke-fixture.sh amd64 FIXTURE_DIR/rex`
+for Rex Server 1.0.1. On Ubuntu 24.04, build `lab_grid` from the candidate
+with `cargo build --release --locked -p rex-tui --example lab_grid` and
+copy it to `FIXTURE_DIR/lab_grid`. Create an empty writable `EVIDENCE_ROOT`.
+If you set `TMPDIR`, use a directory outside `/tmp`.
 
 ```sh
 scripts/qualify-linux-deb.sh PACKAGES_DIR OLD_VERSION OLD_SHA NEW_VERSION NEW_SHA \
     FIXTURE_DIR EVIDENCE_ROOT
 ```
 
-The driver prepares one authenticated apt pool per suite and runs one
-fresh install and one upgrade in each suite. The four guests use the pinned
-images below without network access. They run the two package-owned clients
-with no API cap, so the stable fixture must negotiate r30. A fifth fresh
-Ubuntu guest runs the negative checks. No row mounts a host home, display,
-agent, socket or server. The driver writes `qualification.json` only after
-all four rows and the regression guest pass. Retain reviewed prompt
-captures, package inventories and cleanup evidence separately from the
-bounded qualification record. Do not publish the old package, pool, Rex
-fixture, `lab_grid`, or guest state.
+The driver downloads dependencies from authenticated distro repositories
+into a separate apt pool for each suite. Each pinned suite runs one fresh
+install and one upgrade offline with its pool mounted read-only. Both
+package-owned clients run against Rex Server 1.0.1 without an API cap.
+The expected revision is r30; the check does not record the negotiated
+revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
+a host home, display, agent, socket or server.
+
+The driver writes `qualification.json` only after all five guests pass and
+the input digests match. Retain reviewed prompt captures, package
+inventories and cleanup evidence separately from the bounded qualification
+record. Do not publish the old package, pool, Rex fixture, `lab_grid`, or
+guest state.
 
 ## Qualify the installed package
 
@@ -187,10 +194,11 @@ file fails the check. This samples the live process; it is not a trace of
 libraries that load and unload between samples.
 
 Both row types then use `/usr/bin/rex-gui` on Xvfb and `/usr/bin/rex-tui`
-in a PTY. Both type `printf 'package ok\n'` in the private `package-demo` session.
-The server capture must show `package ok` immediately before each client's
-distinct computed result and fresh prompt. The GUI pixels and TUI grid must
-show their own result and prompt. After remove and purge, the script checks every file
+in a PTY. Each client submits one shell line that prints `package ok` before
+its computed result in the private `package-demo` session. The server
+capture must show both results and the fresh prompt on consecutive lines.
+The GUI screenshot and TUI grid must show their own computed result and
+prompt. After remove and purge, the script checks every file
 declared by the packages and any package-specific directories that did not
 exist before installation. It also checks that private user files stayed
 unchanged. Evidence includes package inventories, raw `dpkg -V` output,

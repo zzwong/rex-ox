@@ -7,7 +7,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Added
 
-- Maintainers can build an amd64 `.deb` candidate for Ubuntu 24.04 and Debian 13. The package is not a published download.
+- Maintainers can rehearse fresh installs and upgrades of an amd64 `.deb` on Ubuntu 24.04 and Debian 13. No `.deb` is available to download.
 
 ### Changed
 

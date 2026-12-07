@@ -696,7 +696,9 @@ of the runtime and cleanup checks.
 - `debian-runtime` uses a GitHub-hosted Ubuntu 24.04 amd64 runner. It
   wraps the tarball built in that run and attempt, then uses it for fresh
   install and upgrade checks on Ubuntu 24.04 and Debian 13. The older
-  package comes from source tag `v1.0.0`, not a public binary. See the
+  package comes from source tag `v1.0.0`, not a public binary. The job summary
+  records the prospective tag. A separate artifact contains text excerpts and
+  inventories for review, without package files or screenshots. See the
   [Debian candidate matrix](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
 
 Treat a failed or incomplete check as blocked. These are headless X11 checks
@@ -706,8 +708,9 @@ exact tag with its final app metadata before offering binaries.
 
 ### Debian publication gate
 
-The Debian branch rehearsal does not sign or publish the package. A future
-release gate must use the exact amd64 tarball from the verified producer in
+The Debian branch rehearsal does not sign or publish the package. The
+separate gate on the actual release tag must use the exact amd64 tarball
+from the verified producer in
 that run and attempt. Stop before signing if a pin, the source-built
 baseline, an apt pool, a runtime check or cleanup fails. Require all four
 rows to match the same tarball and `.deb` digests. Each row records its
