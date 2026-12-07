@@ -20,6 +20,7 @@ from release_verify import asset_record, open_regular, verify_asset, verify_mani
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "io.github.zzwong.RexOx"
 METAINFO = f"packaging/linux/{APP_ID}.metainfo.xml"
+CONTROL = "packaging/debian/control.in"
 ARCH = "x86_64"
 
 
@@ -30,19 +31,29 @@ def run(*command, cwd=ROOT, text=True):
     return subprocess.check_output(command, cwd=cwd, env=env, text=text)
 
 
-def stage_package(args, work):
-    # Keep the OpenSSH policy until the Debian wrapper is qualified with Sigstore.
-    # Staging must read the same open archive whose name and digest were verified.
+def committed_file(source, commit, path):
+    return run("git", "--no-replace-objects", "show", f"{commit}:{path}", cwd=source, text=False)
+
+
+def signed_inputs(args):
     manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
                                version=args.version, arch=ARCH)
     commit = run("git", "rev-parse", "HEAD").strip()
     if commit != manifest["commit"]:
         raise ValueError("Check out the commit recorded in the signed manifest.")
+    return commit, asset_record(manifest, "tar")
 
-    record = asset_record(manifest, "tar")
-    with open_regular(args.archive) as archive:
-        verify_asset(archive, args.archive.name, record)
-        usr = stage_payload(archive, work, version=args.version, arch=ARCH)
+
+def stage_package(work, *, source, commit, version, archive, record):
+    # The caller controls the tarball through both reads. Never reopen its path.
+    with open_regular(archive) as stream:
+        try:
+            verify_asset(stream, archive.name, record)
+        except ValueError as error:
+            message = str(error).replace("signed package record", "expected tarball name")
+            message = message.replace("signed manifest", "expected checksum")
+            raise ValueError(message) from None
+        usr = stage_payload(stream, work, version=version, arch=ARCH)
 
     binaries = [usr / "bin" / name for name in ("rex-gui", "rex-tui")]
     for binary in binaries:
@@ -58,7 +69,7 @@ def stage_package(args, work):
     requirements = re.findall(rf"\bGLIBC_({GLIBC})\b", versions)
     floor = max(requirements, key=lambda value: tuple(map(int, value.split("."))), default=None)
     if floor != record["min_glibc"]:
-        raise ValueError("The measured glibc requirement differs from the signed manifest.")
+        raise ValueError("The measured glibc requirement differs from the expected floor.")
 
     package = work / "package"
     package.mkdir(mode=0o755)
@@ -66,8 +77,8 @@ def stage_package(args, work):
     share = package / "usr/share"
     metainfo = share / "metainfo"
     metainfo.mkdir(mode=0o755)
-    # Read the committed XML so local changes cannot silently enter the wrapper.
-    (metainfo / f"{APP_ID}.metainfo.xml").write_bytes(run("git", "show", f"{commit}:{METAINFO}", text=False))
+    # Use metadata from the tar producer, not the wrapper checkout or working tree.
+    (metainfo / f"{APP_ID}.metainfo.xml").write_bytes(committed_file(source, commit, METAINFO))
     docs = share / "doc/rex-ox"
     license_text = (share / "licenses/rex-ox/LICENSE").read_bytes()
     notices = (docs / "THIRD-PARTY-NOTICES.txt").read_bytes()
@@ -103,17 +114,20 @@ def dependencies(work, package, floor):
     raise ValueError("dpkg-shlibdeps did not report a versioned libc6 dependency.")
 
 
-def build(args):
-    if run("dpkg", "--print-architecture").strip() != "amd64":
+def wrap(*, source, commit, version, archive, record, output):
+    host = os.uname()
+    if (host.sysname != "Linux" or host.machine != ARCH
+            or run("dpkg", "--print-architecture").strip() != "amd64"):
         raise ValueError("Use a native amd64 Debian-family builder.")
-    output = args.output.resolve(strict=True)
-    if not output.is_dir() or output.is_relative_to((ROOT / "target/release-assets").resolve()):
+    output = output.resolve(strict=True)
+    if not output.is_dir() or any(output.is_relative_to((checkout / "target/release-assets").resolve())
+                                  for checkout in (ROOT, source)):
         raise ValueError("Choose an existing output directory outside target/release-assets.")
 
-    os.umask(0o022)
     with tempfile.TemporaryDirectory(prefix="rex-ox-package-deb-") as scratch:
         work = Path(scratch)
-        package, floor = stage_package(args, work)
+        package, floor = stage_package(work, source=source, commit=commit, version=version,
+                                       archive=archive, record=record)
         shlibs = dependencies(work, package, floor)
         payload = sorted(package.rglob("*"))
         size = sum((path.stat().st_size + 1023) // 1024 if path.is_file() else 1 for path in payload)
@@ -125,19 +139,25 @@ def build(args):
                     with path.open("rb") as stream:
                         digest = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False))
                     sums.write(f"{digest.hexdigest()}  {path.relative_to(package)}\n")
-        template = (ROOT / "packaging/debian/control.in").read_text(encoding="utf-8")
+        template = committed_file(source, commit, CONTROL).decode("utf-8")
         (control / "control").write_text(
-            template.replace("@VERSION@", args.version).replace("@SHLIBS@", shlibs)
+            template.replace("@VERSION@", version).replace("@SHLIBS@", shlibs)
             .replace("@INSTALLED_SIZE@", str(size)), encoding="utf-8",
         )
 
-        destination = output / f"rex-ox_{args.version}-1_amd64.deb"
+        destination = output / f"rex-ox_{version}-1_amd64.deb"
         # Build privately on the output filesystem and publish only the finished file.
         with tempfile.TemporaryDirectory(prefix=".rex-ox-deb-", dir=output) as staging:
             finished = Path(staging) / destination.name
             run("dpkg-deb", "--root-owner-group", "--build", package, finished)
             destination.hardlink_to(finished)
     return destination
+
+
+def build(args):
+    commit, record = signed_inputs(args)
+    return wrap(source=ROOT, commit=commit, version=args.version, archive=args.archive, record=record,
+                output=args.output)
 
 
 def main():
@@ -149,6 +169,7 @@ def main():
     parser.add_argument("output", type=Path, help="existing output directory")
     parser.add_argument("--allowed-signers", required=True, type=Path)
     args = parser.parse_args()
+    os.umask(0o022)
     try:
         print(build(args))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
