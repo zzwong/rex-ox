@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Qualify exact local Debian packages from a trusted release build handoff.
+# Qualify a local Debian package candidate against a source-built baseline in offline Podman guests.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -7,9 +7,9 @@ umask 077
 fail() { printf 'qualify-linux-deb: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: qualify-linux-deb.sh PACKAGES_DIR BASELINE_TAG OLD_SHA NEW_VERSION NEW_SHA FIXTURE_DIR EVIDENCE_ROOT' \
-        'Use a local vX.Y.Z tag for the source-built baseline and exact candidate archives and packages.' \
+        'Put both tarballs and .deb packages in PACKAGES_DIR, and pass a local vX.Y.Z tag for the source-built baseline.' \
         'Supply the pinned stable amd64 rex and the candidate lab_grid in FIXTURE_DIR.' \
-        'Keep the inputs under exclusive control. EVIDENCE_ROOT must already exist and be empty.'
+        'Keep the inputs under your exclusive control. EVIDENCE_ROOT must already exist and be empty.'
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
 [[ $# == 7 ]] || { usage >&2; exit 2; }
@@ -20,7 +20,7 @@ version_pattern='(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})'
     fail 'Give a vX.Y.Z baseline tag and its full build commit.'
 old=${baseline_tag#v}
 [[ $new =~ ^${version_pattern}$ && $new_sha =~ ^[0-9a-f]{40}$ && $new_sha != "$old_sha" ]] ||
-    fail 'Give the numeric candidate version and full candidate commit.'
+    fail 'Give the numeric candidate version and a full candidate commit distinct from the baseline.'
 ubuntu=docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
 debian=docker.io/library/debian@sha256:1c2fd3096624441883bc13fd646c376664b3ee8a990fde0f6246e567349512e9
 dpkg --compare-versions "$old" lt "$new" || fail 'The candidate must sort after the baseline.'
@@ -73,7 +73,7 @@ for pair in "$old:$old_deb" "$new:$new_deb"; do
        $(dpkg-deb -f "$file" Version) == "${pair%%:*}-1" ]] || fail "Unexpected package identity: ${pair#*:}."
 done
 
-# The guests compare installed clients to the tarballs. Check the AppStream XML against Git here.
+# The guests compare tarball files; AppStream XML is only in the .deb, so check it against Git here.
 python3 -I - "$src" "$old_sha" "$packages/$old_deb" "$new_sha" "$packages/$new_deb" <<'PY'
 from pathlib import Path
 import subprocess
@@ -116,7 +116,7 @@ for commit, deb in ((old_sha, old_deb), (new_sha, new_deb)):
 PY
 
 scratch=$(resolve_dir "${TMPDIR:-/var/tmp}")
-[[ $scratch != /tmp && $scratch != /tmp/* ]] || fail 'Use scratch outside /tmp.'
+[[ $scratch != /tmp && $scratch != /tmp/* ]] || fail 'Use a scratch directory outside /tmp.'
 work=$(mktemp -d -- "$scratch/rex-deb-qualify.XXXXXXXX")
 record_tmp=''
 cleanup() {
@@ -211,7 +211,7 @@ done
 command=(bash /src/scripts/test-smoke-linux-deb.sh /fixtures/rex)
 run_row ubuntu regression "$ubuntu"
 
-# The handoff contains only bounded fields, never a raw guest log or a host path.
+# The qualification record contains only bounded fields, never a raw guest log or a host path.
 record_tmp=$(mktemp -- "$evidence/.qualification.XXXXXXXX")
 python3 -I - "$evidence" "$baseline_tag" "$old" "$old_sha" "$new" "$new_sha" "$run_id" "$run_attempt" "$(uname -m)" \
     "$ubuntu" "${pool_indexes[ubuntu]}" "$debian" "${pool_indexes[debian]}" \
@@ -316,9 +316,9 @@ except (OSError, ValueError) as error:
     sys.exit(f"qualify-linux-deb: {error}")
 PY
 
-rm -rf -- "$work" || fail 'Could not remove qualification scratch.'
+rm -rf -- "$work" || fail 'Could not remove the qualification scratch directory.'
 work=
 mv -nT -- "$record_tmp" "$evidence/qualification.json" && [[ ! -e $record_tmp ]] ||
-    fail 'Could not publish qualification.json without overwriting it.'
+    fail 'Could not write qualification.json without overwriting an existing file.'
 record_tmp=
 printf '%s\n' 'PASS: Four Debian package rows and the Ubuntu regression passed. See qualification.json.'

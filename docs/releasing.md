@@ -700,8 +700,8 @@ of the runtime and cleanup checks.
   retains the qualification record and text evidence in
   `debian-rehearsal-evidence-attempt-<N>`. After a failure, look for
   `debian-rehearsal-failure-attempt-<N>` and read the job log. The artifacts
-  expire after five days. See the
-  [Debian candidate matrix](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
+  expire after five days. See
+  [the Debian candidate rehearsal](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
 
 Treat a failed or incomplete check as blocked. These are headless X11 checks
 with software Vulkan. They do not qualify Wayland, hardware rendering, a

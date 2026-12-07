@@ -90,8 +90,6 @@ mode = "fresh" if "--fresh" in command else "upgrade"
 assert "--network=none" in args[:index] and "--rm" in args[:index]
 if scenario == "failed-row" and (suite, mode) == ("debian", "upgrade"):
     sys.exit(7)
-if scenario == "cleanup-failure" and (suite, mode) == ("ubuntu", "fresh"):
-    sys.exit("Podman could not remove the guest")
 evidence = mounts["/evidence"]
 arcs = []
 for version in ([env["OLD"]] if mode == "upgrade" else []) + [env["NEW"]]:
@@ -170,5 +168,10 @@ rejects baseline-tag 'does not peel to the baseline build commit' v0.9.3
 rejects image-pin 'Pinned reference is missing from RepoDigests'
 rejects image-platform 'Unexpected platform for ubuntu'
 rejects failed-row 'debian upgrade exited with status 7'
-rejects cleanup-failure 'Podman could not remove the guest'
 rejects missing-marker 'missing completion marker'
+
+# Keep the candidate package identity but substitute the baseline XML.
+cp -- "$work/$OLD/usr/share/metainfo/$meta" "$work/$NEW/usr/share/metainfo/$meta"
+wrong_xml="rex-ox_${NEW}-1_amd64.deb"
+dpkg-deb --root-owner-group --build "$work/$NEW" "$work/packages/$wrong_xml" >/dev/null
+rejects appstream-mismatch "$wrong_xml: AppStream XML bytes differ from the producing commit"

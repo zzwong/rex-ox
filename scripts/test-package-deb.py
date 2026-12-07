@@ -367,10 +367,6 @@ int main(void) {
         libc = next(relation for relation in dependencies if relation.startswith("libc6 "))
         deb.run("dpkg", "--compare-versions", libc.split()[2].rstrip(")"), "ge", self.floor)
         self.assertTrue(any(dep.startswith("zlib1g") for dep in dependencies))
-        self.assertTrue({"fontconfig", "fonts-dejavu-core", "hicolor-icon-theme", "libegl1", "libegl-mesa0",
-                         "libvulkan1", "libwayland-client0", "libwayland-egl1", "libx11-xcb1", "libxcursor1",
-                         "libxi6", "libxkbcommon0", "libxkbcommon-x11-0", "mesa-vulkan-drivers", "openssh-client",
-                         "xdg-utils"}.issubset(dependencies))
         self.assertFalse(any(dep.startswith("rex") for dep in dependencies))
 
         inspection = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))

@@ -115,7 +115,7 @@ def stage_failure(evidence, output):
                 try:
                     data = read_regular(parent_fd, Path(name), limit=min(FAILURE_FILE_LIMIT, remaining))
                 except (OSError, ValueError):
-                    print(f"Skipped unreadable or oversized evidence: {str(Path(folder, name))!r}.", file=sys.stderr)
+                    print(f"Skipped unreadable, non-regular, or oversized evidence: {str(Path(folder, name))!r}.", file=sys.stderr)
                     continue
                 remaining -= len(data)
                 dest = output / folder / name
@@ -128,7 +128,7 @@ def stage_failure(evidence, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--failed", action="store_true", help="retain diagnostic files from a failed rehearsal")
+    parser.add_argument("--failed", action="store_true", help="stage diagnostic files from a failed rehearsal")
     parser.add_argument("evidence", type=Path, help="rehearsal evidence directory")
     parser.add_argument("output", type=Path, help="new artifact staging directory")
     args = parser.parse_args()

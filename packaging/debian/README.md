@@ -57,7 +57,8 @@ and resulting `.deb` hash with the test results.
 Run the `debian-runtime` choice in **Linux package preview** on a branch
 with a numeric workspace version above the baseline tag and a matching
 `Cargo.lock`. The read-only job builds on native Ubuntu 24.04 amd64. It
-restores no package inputs and does not sign or publish a package.
+restores no Actions cache, downloads no prebuilt package inputs, and does
+not sign or publish a package.
 
 After a pass, the job keeps `qualification.json` and named text files in
 `debian-rehearsal-evidence-attempt-<N>`, including the GUI library audit
@@ -77,18 +78,19 @@ and the old Debian version to sort below the candidate. Once signed
 `.deb` releases are available, use the previous published package as the
 baseline. The rehearsal does not yet support that mode.
 
-Use the same native builder and the local build prerequisites above if you
-run the candidate path outside Actions. For each tarball, check the producer
-and its full source commit, compute the archive SHA-256, and take `FLOOR`
-from the package build's `requires: glibc` line. Use a separate output
-directory outside `target/release-assets`:
+Use a disposable native Ubuntu 24.04 amd64 builder and the build tools
+listed under **Build** above if you run the candidate path outside Actions.
+For each tarball, check the producing checkout and its full commit, compute
+the archive SHA-256, and take `FLOOR` from the package build's
+`requires: glibc` line. Use a separate output directory outside
+`target/release-assets`:
 
 ```sh
 python3 -I -B scripts/wrap-linux-deb-candidate.py --source CHECKOUT \
     --commit SHA --sha256 TAR_SHA256 --min-glibc FLOOR VERSION TAR OUTPUT_DIR
 ```
 
-This is an internal build step. It takes no signature or inventory and
+This is an internal build step. It takes no manifest or signature and
 does not authenticate a downloaded tarball. The build that produced the
 tarball is the source of the expected values. The wrapper checks the archive
 and both ELF files, uses the producing commit's Debian control and AppStream
@@ -125,7 +127,7 @@ guest state.
 
 ## Qualify the installed package
 
-Use this manual matrix to check packages built with the signed local
+Use this manual matrix to check packages built with the local signed
 recipe against the Rex preview and snapshot fixtures. It is separate
 from the candidate rehearsal.
 

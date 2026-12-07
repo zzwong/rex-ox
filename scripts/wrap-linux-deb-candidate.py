@@ -20,7 +20,7 @@ def build(args):
     for value, pattern, message in (
         (args.version, VERSION, "Use an exact numeric version X.Y.Z without a leading v."),
         (args.commit, COMMIT, "Use the full lowercase producing commit SHA."),
-        (args.sha256, SHA256, "Use the lowercase SHA-256 digest of the producing tarball."),
+        (args.sha256, SHA256, "Use the lowercase SHA-256 digest of the source tarball."),
         (args.min_glibc, GLIBC, "Use the numeric glibc floor from the producing build."),
     ):
         if not re.fullmatch(pattern, value):

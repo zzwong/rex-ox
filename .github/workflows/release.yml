@@ -296,7 +296,8 @@ jobs:
             "$RUNNER_TEMP/debian-rehearsal-evidence"
           {
             printf '### Debian branch rehearsal\n\n'
-            printf '%s\n\n' 'Fresh install, upgrade and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed. The record names the prospective tag.'
+            # shellcheck disable=SC2016  # The Markdown backticks are literal.
+            printf '%s\n\n' 'Fresh install, upgrade and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed. The `tag` field in `qualification.json` names the prospective tag for this version, not a release tag.'
             # shellcheck disable=SC2016  # The Markdown fences are literal.
             printf '%s\n' '```json'
             jq . "$evidence/qualification.json"
