@@ -5,6 +5,8 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-07
+
 ### Added
 
 - On Linux, the terminal shows color emoji with Fedora's COLRv1 Noto Color Emoji font and keeps them visible across display scales.
