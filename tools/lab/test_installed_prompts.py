@@ -61,39 +61,41 @@ class PromptPixels(unittest.TestCase):
                 self.assertEqual(gui_challenge(screen)[:2], ("new", 25072400))
 
 
-class PackageDemo(unittest.TestCase):
+class InstalledPrompts(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")))
         self.lab = SimpleNamespace(dir=Path(root), sock=Path(root) / "server.sock", stop=lambda _: None,
                                    env=lambda **kwargs: {k: str(v) for k, v in kwargs.items()}, interrupt=Interrupt())
-        self.args = SimpleNamespace(package_demo=True, backend="x11", api_revision=20,
-                                    vulkan_driver=Path("/fixture/lavapipe.json"), grid_bin=Path("/fixture/lab_grid"))
+        self.args = SimpleNamespace(backend="x11", api_revision=None, vulkan_driver=Path("/fixture/lavapipe.json"),
+                                    grid_bin=Path("/fixture/lab_grid"))
 
-    def test_capture_requires_a_fresh_consecutive_suffix(self):
-        for name, marker, prompt in (("gui", " GUI-1234", " GUI-NEXT-1234$"),
+    def test_capture_requires_consecutive_result_and_prompt_lines(self):
+        for name, marker, prompt in (("gui", "GUI-1234", "GUI-NEXT-1234$"),
                                      ("tui", "TUI-5678", "NEXT-5678$")):
-            good = f"package ok\n{marker}\n{prompt}\n"
+            good = f"Ready\n {marker} \n {prompt} \n\n"
             with self.subTest(client=name), patch("installed_prompts.capture", return_value=good):
-                verify_capture(self.lab, self.args, name, marker, prompt)
+                verify_capture(self.lab, name, marker, prompt)
                 self.assertEqual((self.lab.dir / f"{name}-capture.txt").read_text(), good)
 
             bad = {
-                "echoed package text": f"rex-check$ printf 'package ok\\n'; printf ...\n{marker}\n{prompt}\n",
-                "echoed nonce": f"package ok\nrex-check$ echo '{marker} {prompt}'\n",
-                "old output": f"package ok\nrex-check$ other command\n{marker}\n{prompt}\n",
-                "stale sequence": good + "unexpected output\n",
-                "not exact": good.replace("package ok\n", " package ok\n"),
-                "interleaved": good.replace(marker + "\n", marker + "\nextra line\n"),
+                "echoed nonce": f"rex-check$ echo '{marker} {prompt}'\n",
+                "wrong prompt": f"{marker}\n{prompt} extra text\n",
+                "reversed": f"{prompt}\n{marker}\n",
+                "interleaved": f"{marker}\nextra line\n{prompt}\n",
             }
             for case, captured in bad.items():
                 with (self.subTest(client=name, case=case), patch("installed_prompts.capture", return_value=captured),
-                      self.assertRaisesRegex(Failed, "did not end with package ok")):
-                    verify_capture(self.lab, self.args, name, marker, prompt)
-            with (patch("installed_prompts.capture", return_value=good),
-                  self.assertRaisesRegex(Failed, "already present before input")):
-                require_fresh_capture(self.lab, self.args, marker.strip(), prompt.strip())
+                      self.assertRaisesRegex(Failed, "did not capture the computed result")):
+                    verify_capture(self.lab, name, marker, prompt)
 
-    def test_gui_enters_the_package_command_through_x11_in_both_record_modes(self):
+    def test_capture_rejects_either_marker_before_input(self):
+        marker, prompt = "TUI-5678", "NEXT-5678$"
+        for stale in (marker, prompt):
+            with (self.subTest(stale=stale), patch("installed_prompts.capture", return_value=f"{stale}\n"),
+                  self.assertRaisesRegex(Failed, "already present before input")):
+                require_fresh_capture(self.lab, marker, prompt)
+
+    def test_gui_enters_the_computed_command_through_x11_in_both_record_modes(self):
         binary = Path("/usr/bin/rex-gui")
         for do_record in (False, True):
             self.args.record = do_record
@@ -101,12 +103,12 @@ class PackageDemo(unittest.TestCase):
                   patch("installed_prompts.gui_start") as gui,
                   patch("installed_prompts.gui_challenge", return_value=("$((1000*10000+2000))", 10002000, b"a", b"b")),
                   patch("installed_prompts.frame") as frame, patch("installed_prompts.capture", side_effect=[
-                      "Ready\nrex-check$\n", "package ok\n GUI-10002000\n GUI-NEXT-10002000$\n"]),
+                      "Ready\nrex-check$\n", " GUI-10002000\n GUI-NEXT-10002000$\n"]),
                   patch("installed_prompts.record") as record, patch("installed_prompts.backend") as backend):
-                self.assertEqual(gui_prompt(self.lab, io.StringIO(), self.args, binary), ("GUI-NEXT-10002000$", 10002000))
+                self.assertEqual(gui_prompt(self.lab, io.StringIO(), self.args, binary), "GUI-NEXT-10002000$")
             x11.assert_called_once_with(self.lab, None, "1280x800")
-            self.assertEqual(gui.call_args.args[1:3], (str(binary), "package-demo"))
-            self.assertEqual(gui.call_args.kwargs["api_revision"], 20)
+            self.assertEqual(gui.call_args.args[1:3], (str(binary), "installed-prompts"))
+            self.assertIsNone(gui.call_args.kwargs["api_revision"])
             self.assertEqual(gui.call_args.kwargs["vulkan_driver"], self.args.vulkan_driver)
             self.assertEqual(frame.call_count, 2)
             if do_record:
@@ -116,24 +118,24 @@ class PackageDemo(unittest.TestCase):
                 record.assert_not_called()
                 tokens = backend.return_value.__enter__.return_value.run.call_args.args[0]
             self.assertEqual(tokens[-1], "enter")
-            self.assertTrue(tokens[0].startswith(r"text:printf 'package ok\n'; x=$((1000*10000+2000)); "))
+            self.assertTrue(tokens[0].startswith("text:x=$((1000*10000+2000)); "))
             self.assertNotIn("10002000", tokens[0])
 
-    def test_tui_enters_the_package_command_through_the_pty_with_its_own_nonce(self):
+    def test_tui_enters_the_computed_command_through_the_pty(self):
         binary = Path("/usr/bin/rex-tui")
         with (patch("installed_prompts.drive", return_value=0) as drive,
-              patch("installed_prompts.challenge", side_effect=[("old", 10002000), ("$((3000*10000+4000))", 30004000)]),
+              patch("installed_prompts.challenge", return_value=("$((3000*10000+4000))", 30004000)),
               patch("installed_prompts.capture", side_effect=[
-                  "package ok\n GUI-10002000\n GUI-NEXT-10002000$\n",
-                  "package ok\nTUI-30004000\nNEXT-30004000$\n"])):
-            tui_prompt(self.lab, io.StringIO(), self.args, binary, "GUI-NEXT-10002000$", 10002000)
+                  " GUI-10002000\n GUI-NEXT-10002000$\n",
+                  "TUI-30004000\nNEXT-30004000$\n"])):
+            tui_prompt(self.lab, io.StringIO(), self.args, binary, "GUI-NEXT-10002000$")
         argv, env, tokens, _ = drive.call_args.args
-        self.assertEqual(argv, [str(binary), "-S", f"unix://{self.lab.sock}", "package-demo"])
-        self.assertEqual(env["REX_OX_API_REVISION"], "20")
+        self.assertEqual(argv, [str(binary), "-S", f"unix://{self.lab.sock}", "installed-prompts"])
+        self.assertNotIn("REX_OX_API_REVISION", env)
         self.assertEqual(drive.call_args.kwargs["grid_bin"], self.args.grid_bin)
         self.assertEqual(tokens[0], "wait-grid:GUI-NEXT-10002000$")
         entered = bytes.fromhex(tokens[1].removeprefix("bytes:")).decode()
-        self.assertTrue(entered.startswith(r"printf 'package ok\n'; printf 'TUI-%d\n'"))
+        self.assertTrue(entered.startswith(r'''printf 'TUI-%d\n' "$((3000*10000+4000))"; '''))
         self.assertTrue(entered.endswith("\r"))
         self.assertNotIn("30004000", entered)
         self.assertEqual(tokens[2:], [r"wait-grid-lines:TUI-30004000\nNEXT-30004000$", "detach", "wait-exit:0"])
@@ -151,7 +153,7 @@ class PromptChildren(unittest.TestCase):
     def test_gui_prompt_passes_the_requested_manifest_to_the_child(self):
         explicit = self.lab.dir / "custom.json"
         explicit.touch()
-        args = SimpleNamespace(backend="x11", api_revision=24, vulkan_driver=explicit, package_demo=False)
+        args = SimpleNamespace(backend="x11", api_revision=24, vulkan_driver=explicit)
         self.lab.sock.touch()
         with (patch.dict(os.environ, VK_DRIVER_FILES="/caller/icd", VK_ADD_DRIVER_FILES="/extra/icd"),
               patch("lab.lab_vulkan_driver", return_value=self.lab.dir / "system.json"),
@@ -162,6 +164,7 @@ class PromptChildren(unittest.TestCase):
             gui_prompt(self.lab, io.StringIO(), args, Path(sys.executable))
         role, _, env = spawn.call_args.args
         self.assertEqual(role, "gui")
+        self.assertEqual(env["REX_OX_API_REVISION"], "24")
         self.assertEqual(env["VK_ICD_FILENAMES"], str(explicit))
         self.assertNotIn("VK_DRIVER_FILES", env)
         self.assertNotIn("VK_ADD_DRIVER_FILES", env)

@@ -21,9 +21,6 @@ from recording import record
 from tui import drive
 
 SESSION = "installed-prompts"
-PACKAGE_SESSION = "package-demo"
-PACKAGE_COMMAND = r"printf 'package ok\n'; "
-PACKAGE_RESULT = "package ok"
 PROMPT = "rex-check$ "
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 TOOL_TIMEOUT = 5
@@ -209,16 +206,12 @@ def rex(lab, *args):
     return output(rex_command(lab, ["--timeout=5s", *args]), lab.env())
 
 
-def session_name(args):
-    return PACKAGE_SESSION if args.package_demo else SESSION
+def capture(lab):
+    return rex(lab, "capture", "-s", SESSION, "--trim")
 
 
-def capture(lab, args):
-    return rex(lab, "capture", "-s", session_name(args), "--trim")
-
-
-def require_fresh_capture(lab, args, marker, prompt):
-    prior = capture(lab, args)
+def require_fresh_capture(lab, marker, prompt):
+    prior = capture(lab)
     if marker in prior or prompt in prior:
         raise Failed("the result or new prompt was already present before input")
 
@@ -251,7 +244,7 @@ def gui_prompt(lab, log, args, binary):
             from gnome import Gnome
             Gnome(lab, eval_timeout=TOOL_TIMEOUT).start("1400x900", setup_timeout=TOOL_TIMEOUT)
         lab.interrupt.check()
-        gui_start(lab, str(binary), session_name(args), False, None, False, "off", api_revision=args.api_revision,
+        gui_start(lab, str(binary), SESSION, False, None, False, "off", api_revision=args.api_revision,
                   gnome_timeout=TOOL_TIMEOUT, font_timeout=TOOL_TIMEOUT, vulkan_driver=args.vulkan_driver,
                   legacy_title=True)
     with step(log, "The desktop client did not show the shell. See the lab screenshot and log."):
@@ -259,16 +252,14 @@ def gui_prompt(lab, log, args, binary):
 
     expr, nonce, result_color, prompt_color = gui_challenge(before)
     marker, prompt = f"GUI-{nonce}", f"GUI-NEXT-{nonce}$"
+    # Use one shell input line so an intermediate prompt and command echo cannot split the results.
     command = (f"x={expr}; "
                r"printf '\033[30;48;2;%d;%d;%dm GUI-%d \033[0m\n' "
                '"$((70+x%151))" "$((70+x/151%151))" "$((70+x/22801%151))" "$x"; '
                r"PS1=$(printf '\033[30;48;2;%d;%d;%dm GUI-NEXT-%d$ \033[0m ' "
                '"$((220-x%151))" "$((220-x/151%151))" "$((220-x/22801%151))" "$x")')
     with step(log, "The desktop client did not show the command result and new prompt. See the lab screenshot and log."):
-        require_fresh_capture(lab, args, marker, prompt)
-        # Use one shell input line so an intermediate prompt and command echo cannot split the results.
-        if args.package_demo:
-            command = PACKAGE_COMMAND + command
+        require_fresh_capture(lab, marker, prompt)
         tokens = [f"text:{command}", "enter"]
         if args.record:
             # Include the paced X11 typing and leave time for the final frame.
@@ -279,45 +270,36 @@ def gui_prompt(lab, log, args, binary):
         origin = before.terminal_origin()
         frame(lab, "gui-after", lambda screen: screen.shows_prompt(
             origin, (result_color, len(marker)), (prompt_color, len(prompt))))
-        verify_capture(lab, args, "gui", f" {marker}", f" {prompt}")
+        verify_capture(lab, "gui", marker, prompt)
         lab.stop("gui")
     print("PASS: The desktop client showed the command result and returned to a prompt.")
-    return prompt, nonce
+    return prompt
 
 
-def verify_capture(lab, args, name, marker, prompt):
-    captured = capture(lab, args)
+def verify_capture(lab, name, marker, prompt):
+    captured = capture(lab)
     (lab.dir / f"{name}-capture.txt").write_text(captured)
-    lines = captured.splitlines()
-    if args.package_demo:
-        if lines[-3:] != [PACKAGE_RESULT, marker, prompt]:
-            raise Failed("the server capture did not end with package ok, the computed result and the new prompt")
-    else:
-        lines = [line.strip() for line in lines]
-        if (marker.strip(), prompt.strip()) not in zip(lines, lines[1:]):
-            raise Failed("the server did not capture the computed result followed by the new prompt")
+    lines = [line.strip() for line in captured.splitlines()]
+    if (marker, prompt) not in zip(lines, lines[1:]):
+        raise Failed("the server did not capture the computed result followed by the new prompt")
 
 
-def tui_prompt(lab, log, args, binary, initial_prompt, gui_nonce):
+def tui_prompt(lab, log, args, binary, initial_prompt):
     expr, nonce = challenge()
-    while args.package_demo and nonce == gui_nonce:
-        expr, nonce = challenge()
     command = rf"""printf 'TUI-%d\n' "{expr}"; PS1=$(printf 'NEXT-%d$ ' "{expr}")"""
     marker, prompt = f"TUI-{nonce}", f"NEXT-{nonce}$"
-    if args.package_demo:
-        command = PACKAGE_COMMAND + command
     typed = (command.encode() + b"\r").hex()
     tokens = [f"wait-grid:{initial_prompt}", f"bytes:{typed}", f"wait-grid-lines:{marker}\\n{prompt}",
               "detach", "wait-exit:0"]
     with step(log, "The terminal client did not show the command result and new prompt. See the lab grid and log."):
-        require_fresh_capture(lab, args, marker, prompt)
+        require_fresh_capture(lab, marker, prompt)
         env = lab.env(TERM="xterm-256color", **api_revision_env(args.api_revision))
-        status = drive([str(binary), "-S", f"unix://{lab.sock}", session_name(args)], env, tokens,
+        status = drive([str(binary), "-S", f"unix://{lab.sock}", SESSION], env, tokens,
                        lab.dir / "tui", timeout=15, synthetic=True, grid_bin=args.grid_bin,
                        checkpoint=lab.interrupt.check)
         if status:
             raise Failed("the terminal grid did not show the result followed by the new prompt")
-        verify_capture(lab, args, "tui", marker, prompt)
+        verify_capture(lab, "tui", marker, prompt)
     print("PASS: The terminal client showed the command result and returned to a prompt.")
 
 
@@ -355,11 +337,10 @@ def run(lab, args, gui, tui, fixture):
                 _server_start(lab, str(fixture))
                 startup = r"printf '\033[30;48;2;37;211;157m Ready \033[0m\n'; "
                 startup += 'PS1="$1" exec /bin/sh -i'
-                session = session_name(args)
-                print(rex(lab, "new", session, "-c", str(lab.home), "--", "/bin/sh", "-c",
-                          startup, session, PROMPT), file=log)
-            initial_prompt, gui_nonce = gui_prompt(lab, log, args, gui)
-            tui_prompt(lab, log, args, tui, initial_prompt, gui_nonce)
+                print(rex(lab, "new", SESSION, "-c", str(lab.home), "--", "/bin/sh", "-c",
+                          startup, SESSION, PROMPT), file=log)
+            initial_prompt = gui_prompt(lab, log, args, gui)
+            tui_prompt(lab, log, args, tui, initial_prompt)
             status = 0
     except Failed as reason:
         print(f"FAIL: {reason}", file=sys.stderr)
@@ -391,8 +372,6 @@ def main():
     parser.add_argument("--api-revision", type=api_revision, help="cap the revision both clients offer")
     parser.add_argument("--vulkan-driver", type=Path, help="absolute driver manifest in the guest")
     parser.add_argument("--record", action="store_true", help="record the desktop input on X11")
-    parser.add_argument("--package-demo", action="store_true",
-                        help="check that each installed client prints package ok before its result (X11 only)")
     parser.add_argument("--gui-maps", action="store_true", help="sample the live GUI's /proc maps during the check")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.name):
@@ -401,8 +380,6 @@ def main():
         parser.error("give a numeric X.Y.Z version and a lowercase commit of 7 to 40 hex digits")
     if args.record and args.backend != "x11":
         parser.error("recording is only available on X11")
-    if args.package_demo and args.backend != "x11":
-        parser.error("the package demo is only available on X11")
     if args.vulkan_driver and (not args.vulkan_driver.is_absolute() or not args.vulkan_driver.is_file()):
         parser.error("give the absolute path to a Vulkan driver manifest in the guest")
     try:

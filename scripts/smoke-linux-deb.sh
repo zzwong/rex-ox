@@ -251,7 +251,7 @@ lab_id='deb-installed'
 status=0
 "${lab[@]}" "$here/../tools/lab/check-installed-prompts.sh" "$lab_id" \
     --gui /usr/bin/rex-gui --tui /usr/bin/rex-tui --grid-bin "$grid" --rex "$rex" \
-    --version "$(<"$work/new/version")" --commit "$new_commit" --backend x11 --package-demo \
+    --version "$(<"$work/new/version")" --commit "$new_commit" --backend x11 \
     --vulkan-driver "${drivers[0]}" "${prompt_options[@]}" || status=$?
 lab_dir="$work/lab/rex-lab/$lab_id"
 if [[ -d $lab_dir ]]; then
