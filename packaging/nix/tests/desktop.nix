@@ -70,6 +70,7 @@ let
       --library-path ${lib.getLib pkgs.glibc}/lib ${rexBinary} "$@"
   '';
 in
+# Include a fresh ID in the driver so Nix cannot reuse a previous VM result.
 assert lib.assertMsg (builtins.match "[a-f0-9]{32}" rehearsalId != null) "Use a fresh rehearsal ID.";
 pkgs.testers.runNixOSTest {
   name = "rex-ox-desktop";
@@ -97,8 +98,8 @@ pkgs.testers.runNixOSTest {
         # Replace the VM module's default SLiRP NIC rather than adding flags to it.
         qemu.networkingOptions = lib.mkForce [ "-nic none" ];
         # The guest needs the build inputs, never the realised Rex Ox output.
-        additionalPaths = recipe.nativeBuildInputs ++ recipe.buildInputs ++ [
-          pkgs.stdenv
+        additionalPaths = [
+          recipe.inputDerivation
           source
           nixpkgs
           inputs
@@ -179,7 +180,6 @@ pkgs.testers.runNixOSTest {
           AllowTcpForwarding = "local";
           AllowStreamLocalForwarding = "local";
           KbdInteractiveAuthentication = false;
-          LogLevel = "ERROR";
           PasswordAuthentication = false;
           PermitRootLogin = "no";
           X11Forwarding = false;

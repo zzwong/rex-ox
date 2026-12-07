@@ -348,12 +348,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the runner and boot a KVM probe
+      - name: Check the runner and probe KVM
         run: |
           . /etc/os-release
           [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]]
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends acl cpio qemu-system-x86
+          sudo apt-get install -y --no-install-recommends acl
           if [[ -c /dev/kvm ]]; then
             sudo groupadd --system rex-nix-build
             sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
@@ -389,10 +389,9 @@ jobs:
           archive="$PWD/target/package/rex-ox-$version-linux-x86_64.tar.gz"
           # The two Cargo trees are disposable. Make their space available to Nix.
           rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR"
-          if [[ -c /dev/kvm ]]; then
-            # Runner setup can reset device permissions between the two boots.
-            getfacl -cn /dev/kvm
-            sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
-            getfacl -cn /dev/kvm
-          fi
-          scripts/qualify-nixos.sh --archive "$archive"
+          scripts/qualify-nixos.sh --archive "$archive" | tee "$scratch/qualification.log"
+          {
+            printf '### NixOS desktop rehearsal\n\n'
+            grep '^Preview: ' "$scratch/qualification.log"
+            printf '\nPassed the offline Nix build, Unix and SSH client checks, and GTK file chooser checks on Xfce X11 with KVM.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

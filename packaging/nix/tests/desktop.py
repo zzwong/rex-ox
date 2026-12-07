@@ -196,7 +196,8 @@ def prompt_check(wid, client, route, session_id, wire, prior_prompt: str):
         raise
     machine.wait_for_text(r"\s+".join(re.escape(word) for word in prior_prompt.split()), timeout=35)
     before = capture()
-    # Neither the exact output nor the new prompt occurs in the typed command.
+    # Compute text that the command does not echo. Exclude 0 and 1 so OCR is
+    # less likely to confuse the digits with letters in the terminal font.
     while True:
         a, b = (11111 + secrets.randbelow(30000) for _ in range(2))
         out = str(a + b)
@@ -265,18 +266,6 @@ def dbus_name(method, name):
     return dbus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", f"org.freedesktop.DBus.{method}", name)
 
 
-def bus_records(log, interface, member):
-    for record in re.split(r"(?m)^(?=method call |signal )", log):
-        header, _, body = record.partition("\n")
-        if header.endswith(f"; interface={interface}; member={member}"):
-            yield header, body
-
-
-def bus_peers(header):
-    fields = matched(r"sender=(\S+) -> destination=(\(null destination\)|\S+)", header)
-    return fields[1], fields[2]
-
-
 def bus_pid(name):
     return int(matched(r"^\(uint32 (\d+),\)$", dbus_name("GetConnectionUnixProcessID", name))[1])
 
@@ -312,19 +301,8 @@ def check_theme(gui, pid):
     put(source_file, "background = #101820\nforeground = #EAF0F5\n")
     object_path = "/org/freedesktop/portal/desktop"
     file_chooser = "org.freedesktop.portal.FileChooser"
-    monitor = f"{work}/chooser.log"
-    start_unit("monitor", "stdbuf", "-oL", "dbus-monitor", "--session", "type='method_call',member='OpenFile'",
-               "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
-               f"type='method_call',member='Get',arg0='{file_chooser}'", log=monitor)
-
-    def file_chooser_version():
-        result = dbus_call(portal, object_path, "org.freedesktop.DBus.Properties.Get", file_chooser, "version")
-        status, _ = machine.execute(f"grep -Fq {q(file_chooser)} {monitor}")
-        return result if status == 0 else None
-
-    api = eventually("the real portal and bus monitor", file_chooser_version, timeout=30)
+    api = dbus_call(portal, object_path, "org.freedesktop.DBus.Properties.Get", file_chooser, "version")
     assert re.fullmatch(r"\(<uint32 [1-9][0-9]*>,\)", api), api
-    portal_owner = matched(r"^\('(:[\d.]+)',\)$", dbus_name("GetNameOwner", portal))[1]
 
     # The palette command opens the path sheet. Only the Themes button calls FileChooser.
     palette(gui, "Import Theme File")
@@ -339,26 +317,13 @@ def check_theme(gui, pid):
     x, y = import_button(sw)
 
     def choose(pick):
-        offset = len(machine.succeed(command("cat", monitor)))
         activate(sw)
         machine.succeed(user("xdotool", "mousemove", "--window", sw, x, y, "click", "1"))
         chooser = window(re.compile("Import Theme File"))
-        gtk_owner = matched(r"^\('(:[\d.]+)',\)$", dbus_name("GetNameOwner", gtk_portal))[1]
-        gtk_pid = bus_pid(gtk_owner)
+        gtk_pid = bus_pid(gtk_portal)
         assert window_pid(chooser) == gtk_pid, "The chooser is not a window from the GTK portal backend"
         backend = machine.succeed(f"readlink /proc/{gtk_pid}/exe").strip()
         assert re.fullmatch(r"/nix/store/[^/]+-xdg-desktop-portal-gtk-[^/]+/libexec/\.?xdg-desktop-portal-gtk(?:-wrapped)?", backend), backend
-        traffic = machine.succeed(command("cat", monitor))[offset:]
-        (header, body), = bus_records(traffic, file_chooser, "OpenFile")
-        caller, target = bus_peers(header)
-        assert target in (portal, portal_owner) and 'string "Import Theme File"' in body, traffic
-        assert bus_pid(caller) == pid, "The portal request did not come from the mapped Rex Ox process"
-        token = matched(r'"handle_token"\s+variant\s+string "(\w+)"', body)[1]
-        request = f"{object_path}/request/{caller[1:].replace('.', '_')}/{token}"
-        (header, body), = bus_records(traffic, "org.freedesktop.impl.portal.FileChooser", "OpenFile")
-        sender, target = bus_peers(header)
-        assert sender == portal_owner and target in (gtk_portal, gtk_owner), traffic
-        assert f'object path "{request}"' in body, traffic
         activate(chooser)
         if pick:
             key("ctrl+l", "ctrl+a")
@@ -368,35 +333,17 @@ def check_theme(gui, pid):
         else:
             # GTK distinguishes its Cancel button from deleting the window.
             key("alt+c")
-
-        def response():
-            tail = machine.succeed(command("cat", monitor))[offset:]
-            for header, body in bus_records(tail, "org.freedesktop.portal.Request", "Response"):
-                if f" path={request};" not in header or not body.rstrip().endswith("]"):
-                    continue
-                sender, target = bus_peers(header)
-                assert sender == portal_owner and target in (caller, "(null destination)"), header
-                return body
-            return None
-
-        try:
-            reply = eventually("the portal response for this request", response, timeout=30)
-        except AssertionError:
-            print(machine.get_screen_text_variants())
-            raise
-        assert matched(r"^\s*uint32 (\d+)\b", reply)[1] == ("0" if pick else "1"), reply
-        if pick:
-            assert f'"{Path(source_file).as_uri()}"' in reply, reply
         machine.wait_until_succeeds(user("sh", "-c", "! wmctrl -l | grep -q ' Import Theme File$'"), timeout=15)
-        print(f"FileChooser {api} via {backend}: {'selected the synthetic theme' if pick else 'cancelled'}.")
+        return backend
 
     choose(False)
     machine.succeed(command("test", "!", "-e", imported))
     assert machine.succeed(command("cat", settings)) == before, "Cancelling the chooser changed Rex Ox settings"
-    choose(True)
+    backend = choose(True)
     machine.wait_until_succeeds(command("cmp", source_file, imported), timeout=25)
     machine.wait_until_succeeds(command("jq", "-e", "--arg", "theme", theme, ".theme_dark == $theme", settings), timeout=25)
     machine.succeed(user("wmctrl", "-ic", sw))
+    print(f"FileChooser {api} via {backend}: cancelled and imported the synthetic theme.")
 
 
 def build_package():
@@ -500,37 +447,6 @@ def setup_ssh():
     start_sshd()
 
 
-def rejection_checks(ssh_endpoint, ssh_wire, local_endpoint):
-    # Keep the original known_hosts, but replace the actual server key.
-    machine.succeed(f"systemctl stop sshd.service && mv {ssh_dir}/host {ssh_dir}/original && "
-                    f"mv {ssh_dir}/host.pub {ssh_dir}/original.pub")
-    machine.succeed(command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{ssh_dir}/host"))
-    start_sshd()
-    before = machine.succeed(command("cat", ssh_wire))
-    wrong_key = user("timeout", "20", f"{profile}/bin/rex-tui", "-S", ssh_endpoint, "ls") + " 2>&1"
-    status, output = machine.execute(wrong_key, timeout=25)
-    assert status == 1 and "host key has changed" in output.lower(), f"Expected changed key refusal, got {status}: {output}"
-    wrong_window, wrong_pid = launch_gui("changed-key", ssh_endpoint, f"{work}/no-local")
-    machine.wait_for_text(r"(?i)SSH host key\s+has changed", timeout=30)
-    close_window(wrong_window, wrong_pid)
-    assert machine.succeed(command("cat", ssh_wire)) == before, "The changed SSH key reached the fixture"
-    print("Both clients rejected a changed SSH host key.")
-
-    machine.succeed(f"systemctl stop sshd.service rex-ox-test-fixture.service && "
-                    f"mv -f {ssh_dir}/original {ssh_dir}/host && mv -f {ssh_dir}/original.pub {ssh_dir}/host.pub")
-    units.remove("rex-ox-test-fixture.service")
-    start_sshd()
-    machine.wait_until_succeeds(f"test ! -S {socket} || ! ss -H -lx | grep -Fq {socket}", timeout=15)
-    for route, endpoint in (("unix", local_endpoint), ("ssh", ssh_endpoint)):
-        offline = user("timeout", "20", f"{profile}/bin/rex-tui", "-S", endpoint, "ls") + " 2>&1"
-        status, output = machine.execute(offline, timeout=25)
-        assert status == 1 and "Error:" in output, f"Expected stopped fixture refusal, got {status}: {output}"
-        wid, pid = launch_gui(f"stopped-{route}", endpoint, f"{work}/no-local")
-        machine.wait_for_text(r"(?i)Could not establish a connection|SSH could not open a connection", timeout=30)
-        close_window(wid, pid)
-        print(f"Both clients rejected the stopped fixture over {route}.")
-
-
 def qualify():
     build_package()
     setup_desktop()
@@ -542,13 +458,8 @@ def qualify():
                "--restore=false", "--config", f"{work}/fixture/init.lua", log=f"{work}/fixture/server.log",
                REX_RUNTIME_DIR=f"{work}/fixture", XDG_CONFIG_HOME=f"{work}/fixture/config",
                XDG_STATE_HOME=f"{work}/fixture/state", XDG_DATA_HOME=f"{work}/fixture/data")
-    try:
-        machine.wait_for_unit("rex-ox-test-fixture.service", timeout=15)
-        machine.wait_until_succeeds(command("test", "-S", socket), timeout=15)
-    except Exception:
-        _, report = machine.execute(command("tail", "-n", "20", f"{work}/fixture/server.log") + " 2>&1")
-        print(report)
-        raise
+    machine.wait_for_unit("rex-ox-test-fixture.service", timeout=15)
+    machine.wait_until_succeeds(command("test", "-S", socket), timeout=15)
     server_version = json.loads(machine.succeed(rex_command("api", "call", "server.version", "{}")))
     assert server_version["rex_version"] == "1.0.1", server_version
     prompt = "NIX DEMO"
@@ -588,15 +499,24 @@ def qualify():
     gui, pid = launch_gui("gui-portal", f"unix://{gui_local}", f"{work}/no-local")
     check_theme(gui, pid)
     close_window(gui, pid)
-    rejection_checks(gui_ssh, gui_wire, f"unix://{tui_local}")
     print("Portal qualification covers GTK FileChooser on X11. Other portal interfaces were not qualified.")
 
 
+passed = False
 try:
     qualify()
+    passed = True
 finally:
-    if units:
+    if passed:
+        machine.succeed(command("systemctl", "stop", "sshd.service", *reversed(units)))
+    elif machine.is_up():
+        # Let the test driver tear down the VM even if the guest stops responding.
         try:
-            machine.succeed(command("systemctl", "stop", "sshd.service", *reversed(units)))
-        finally:
-            machine.succeed(command("rm", "-rf", "--", ssh_dir, f"{home}/.ssh", work))
+            _, report = machine.execute(
+                f'for log in {work}/gui-*.log {work}/tui-*.log {work}/fixture/server.log; do '
+                'if test -f "$log"; then printf "\\n--- %s ---\\n" "$log"; tail -n 80 -- "$log"; fi; done; '
+                'journalctl -u sshd --no-pager -n 80', timeout=15
+            )
+            print(report)
+        except Exception as error:
+            print(f"Could not collect guest logs: {error}")

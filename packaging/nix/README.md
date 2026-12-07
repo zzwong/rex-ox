@@ -51,7 +51,9 @@ metadata, and the build dependency closure. During fixture preparation, run
 `nix-build --dry-run` with the arguments below to identify missing paths.
 Provision the build inputs from trusted sources before disconnecting the
 guest. Keep the Nix store inputs rooted during the check. The offline test
-requires a sandbox-enabled Nix daemon that allows these options.
+requires a sandbox-enabled Nix daemon that allows these options. The
+recipe keeps the temporary signature copy in the sandbox build directory
+and does not need access to the host's `/var/tmp`.
 
 Set the six variables below to the absolute input paths.
 
@@ -93,19 +95,19 @@ unsigned tarball. It does not restore a build cache or publish an asset.
 To run the same test locally, use a disposable Ubuntu 24.04 x86-64 machine
 with no `/nix`, passwordless `sudo`, working KVM, 18 GiB free in
 `/var/tmp` and 6 GiB of available memory. Build the x86-64 tarball with
-`scripts/package-linux.sh --tar-only` from the same clean checkout. Install
-`acl`, `cpio` and `qemu-system-x86`, then set up the dedicated builder:
+`scripts/package-linux.sh --tar-only` from the same clean checkout. Set
+up the dedicated builder:
 
 ```sh
 sudo groupadd --system rex-nix-build
 sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
 sudo gpasswd -a rex-nix-builder rex-nix-build
-sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
 scripts/qualify-nixos.sh --disposable-host --archive "$archive"
 ```
 
-Set `archive` to the absolute path of the tarball. The script boots a KVM
-probe and stops if KVM is unavailable. It provisions pinned Nix in an
+Set `archive` to the absolute path of the tarball. The script rejects a
+payload that needs glibc newer than 2.39. It tests KVM access as the
+builder through a private device node. It provisions pinned Nix in an
 isolated store, fetches the pinned Nixpkgs tree and Rex Server 1.0.1
 fixture, and signs the preview manifest with a disposable key. That key
 cannot authorize a release.

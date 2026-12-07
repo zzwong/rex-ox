@@ -110,7 +110,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("          persist-credentials: false\n", nixos)
         self.assertNotRegex(nixos, r"restore-keys|cache: true|id-token:|: write|\bneeds:")
         self.assertLess(nixos.index("scripts/qualify-nixos.sh --preflight"), nixos.index("scripts/package-linux.sh"))
-        self.assertIn('scripts/qualify-nixos.sh --archive "$archive"', nixos)
+        self.assertIn('scripts/qualify-nixos.sh --archive "$archive" | tee "$scratch/qualification.log"', nixos)
+        self.assertEqual(nixos.count("sudo setfacl"), 1)
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', nixos)
         arm = jobs["native-arm"]
         self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
         self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh", arm)
