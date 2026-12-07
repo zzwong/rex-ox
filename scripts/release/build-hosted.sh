@@ -18,6 +18,7 @@ root=$RUNNER_TEMP/rex-ox-candidate
 work=$root/work
 handoff=$root/handoff
 baseline=$work/baseline
+scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 triple=$ARCH-unknown-linux-gnu
 asset=rex-ox-$VERSION-linux-$ARCH.tar.gz
 tarball=$handoff/$asset
@@ -54,10 +55,7 @@ build_tar() {
     zig=$(mise which zig)
     # The packager checks both client ELF machines and interpreters and measures their glibc floor.
     ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$log"
-    floor=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$log")
-    if [[ ! $floor =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$floor" le 2.39; then
-        fail 'Expected one measured glibc floor at or below 2.39.'
-    fi
+    floor=$(sh "$scripts_dir/linux-glibc-floor.sh" "$log")
     printf '%s\n' "$floor" > "$log.floor"
 }
 
@@ -70,7 +68,8 @@ wrap_deb() {
 build_deb() {
     [[ -f scripts/wrap-linux-deb-candidate.py && -x scripts/qualify-linux-deb.sh ]] ||
         fail 'The Debian wrapper and qualification driver are required.'
-    local old=1.0.0 old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
+    local baseline_tag=v1.0.0 old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
+    local old=${baseline_tag#v} baseline_ref=refs/tags/$baseline_tag
     dpkg --compare-versions "$old" lt "$VERSION" || fail 'The candidate must be newer than the Debian upgrade fixture.'
     (cd "$handoff" && sha256sum --strict -c "$manifest")
     local tar_digest deb_digest baseline_digest
@@ -85,8 +84,8 @@ build_deb() {
 
     # Build the upgrade input from the pinned source-only tag, never from a prior binary.
     git -c credential.helper= fetch --no-tags --depth=1 https://github.com/zzwong/rex-ox.git \
-        refs/tags/v1.0.0:refs/tags/v1.0.0
-    [[ $(git rev-parse 'refs/tags/v1.0.0^{commit}') == "$old_sha" ]] ||
+        "$baseline_ref:$baseline_ref"
+    [[ $(git --no-replace-objects rev-parse --verify "$baseline_ref^{commit}") == "$old_sha" ]] ||
         fail 'The source tag for the Debian upgrade fixture does not match the pinned commit.'
     git -c core.hooksPath=/dev/null worktree add --detach "$baseline" "$old_sha"
     trap 'git worktree remove --force "$baseline"' EXIT
@@ -104,11 +103,13 @@ build_deb() {
     baseline_digest=$(sha256sum -- "$packages/$old_asset")
     wrap_deb "$baseline" "$old_sha" "${baseline_digest%% *}" "$(<"$work/baseline.log.floor")" "$old" "$packages/$old_asset" "$packages"
 
-    scripts/qualify-linux-deb.sh "$packages" "$old" "$old_sha" "$VERSION" "$PACKAGE_SHA" "$work/fixtures" "$evidence"
+    scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA" \
+        "$work/fixtures" "$evidence"
     jq -es --arg sha "$PACKAGE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
-        --arg tar "$tar_digest" --arg deb "$deb_digest" '
+        --arg baseline "$baseline_tag" --arg old_sha "$old_sha" --arg tar "$tar_digest" --arg deb "$deb_digest" '
         length == 1 and (.[0] |
             .commit == $sha and .execution == "native" and .platform == "linux/amd64" and
+            .baseline.tag == $baseline and .baseline.commit == $old_sha and
             (.github_run_id | tostring) == $run and (.github_run_attempt | tostring) == $attempt and
             .candidate.deb_sha256 == $deb and .candidate.tar_sha256 == $tar and .regression.status == "pass" and
             (all(.rows[]; .status == "pass" and .deb_sha256 == $deb and .tar_sha256 == $tar)) and

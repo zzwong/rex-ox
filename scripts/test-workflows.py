@@ -510,6 +510,10 @@ if [ "$1" = "$FAIL_CARGO" ]; then exit 23; fi
         script = (ROOT / "scripts/release/build-hosted.sh").read_text()
         for driver in ("wrap-linux-deb-candidate.py", "qualify-linux-deb.sh", "check-linux-package-notices.py"):
             self.assertIn(f"scripts/{driver}", script)
+        self.assertIn('sh "$scripts_dir/linux-glibc-floor.sh" "$log"', script)
+        self.assertIn("baseline_tag=v1.0.0", script)
+        self.assertIn('scripts/qualify-linux-deb.sh "$packages" "$baseline_tag" "$old_sha" "$VERSION" "$PACKAGE_SHA"', script)
+        self.assertLess(script.index('"$evidence/qualification.json"'), script.index('"$handoff/$deb"'))
 
     def test_candidate_refuses_incomplete_deleted_mismatched_and_mixed_handoffs(self):
         _, jobs = self.candidate_jobs()

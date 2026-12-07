@@ -690,8 +690,9 @@ libraries.
 The x86-64 job wraps its exact tarball without rebuilding either client.
 It installs and removes the RPM in a clean Fedora 44 container. It also
 requires a fresh install and an upgrade of the Debian package in clean
-Ubuntu 24.04 and Debian 13 containers. The older upgrade input is built
-from source for the test and never enters the handoff. There is no AArch64
+Ubuntu 24.04 and Debian 13 containers. The job builds the upgrade baseline
+from the source-only `v1.0.0` tag. The baseline stays out of the handoff,
+which includes the qualified `.deb` and its checksum. There is no AArch64
 RPM or Debian package.
 
 If public binary packages are released, the tarballs are the per-user option.
