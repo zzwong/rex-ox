@@ -47,7 +47,7 @@ run_step() {
             ;;
         native-cache-test) sh scripts/test-native-release-cache.sh ;;
         signed-install) sh scripts/test-signed-install.sh ;;
-        release-proof) python3 -I -B scripts/test-release-proof.py ;;
+        release-proof-historical) python3 -I -B scripts/test-release-proof.py --historical ;;
         release-generations)
             python3 -I -B scripts/test-release-generations.py
             python3 -I -B scripts/test-release-enrollment.py
@@ -151,11 +151,24 @@ run_local() {
     return "$result"
 }
 
+if [[ ${1:-} == release-proof ]]; then
+    shift
+    if [[ $# -eq 1 && ( $1 == full || $1 == tui ) ]]; then
+        shift
+    fi
+    printf '\n==> release-proof\n'
+    exec python3 -I -B scripts/test-release-proof.py -- "$@"
+fi
+
 case $# in
     0) run_local full ;;
     1) run_step "$1" ;;
     2)
         if [[ $1 == --scope ]]; then run_local "$2"; else run_step "$1" "$2"; fi
         ;;
-    *) echo 'Usage: scripts/check.sh [--scope full|tui|lab | step [full|tui]]' >&2; exit 2 ;;
+    *)
+        printf '%s\n' 'Usage: scripts/check.sh [--scope full|tui|lab | step [full|tui]]' \
+            '       scripts/check.sh release-proof [unittest arguments]' >&2
+        exit 2
+        ;;
 esac
