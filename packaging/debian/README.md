@@ -212,10 +212,10 @@ result and a new prompt. After remove and purge, the script checks every
 file declared by the packages and any package-specific directories that
 did not exist before installation. It also checks that private user
 files stayed unchanged. Evidence includes package inventories, `dpkg -V`
-output,
-prompt screenshots, server captures and the TUI grid. Only the pinned
-Ubuntu image's three filtered docs may be missing. In both guests, the
-installed `copyright` must match the archive's complete license and notices.
+output, prompt screenshots, server captures and the TUI grid. Only the
+pinned Ubuntu image's three filtered docs may be missing. In both guests,
+the installed `copyright` must match the archive's complete license and
+notices.
 
 Run the negative checks in a separate fresh Ubuntu guest with the same
 limits and mounts. In place of the row command, run
