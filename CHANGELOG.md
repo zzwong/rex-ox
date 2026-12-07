@@ -11,7 +11,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
-- The sidebars in **Settings** and **Rex Ox Diagnostics** and the dim background behind **Settings** dialogs follow the rounded corners when Rex Ox draws the window frame, including on X11 with a compositor.
+- The sidebars in **Settings** and **Rex Ox Diagnostics** follow the rounded window corners when Rex Ox draws the window frame. The dim background behind **Settings** dialogs stays inside all four rounded corners.
 
 ## [1.0.0] - 2026-12-07
 
