@@ -1112,14 +1112,13 @@ impl SettingsWindow {
             .px(px(14.0))
             .py(px(10.0))
             .bg(kit::well_bg(theme))
-            .child(lines_col)
-            .into_any_element();
+            .child(lines_col);
 
         div()
             .flex()
             .flex_col()
             .child(kit::section_heading_with_action("Command Output", None, copy_btn, true, theme))
-            .child(kit::card(theme, vec![header, output_box]))
+            .child(kit::card(theme, vec![header, super::scrollbars::region(output_box, theme).into_any_element()]))
             .into_any_element()
     }
 
@@ -2202,16 +2201,17 @@ impl SettingsWindow {
         let body_height = window.viewport_size().height - insets.top - insets.bottom - px(202.0);
         let adding = editing.is_none();
         let hint = |text: &str| div().text_size(px(11.0)).text_color(color(theme.muted)).child(text.to_owned());
+        let ring = crate::text_field_chrome::RING_WIDTH;
         let body = div()
             .id("host-sheet-fields")
             .flex()
             .flex_col()
             .gap(px(10.0))
             .when(adding, |d| {
-                // Use the sheet's existing padding as clearance inside the scroll clip.
-                let ring = crate::text_field_chrome::RING_WIDTH;
-                d.m(-ring)
-                    .p(ring)
+                // Leave room for both the focus ring and the outer track so it
+                // cannot cover the Tailnet Machines scrollbar.
+                d.p(ring)
+                    .pr(ring + super::scrollbars::TRACK_WIDTH)
                     .max_h(body_height.max(px(0.0)) + ring * 2.0)
                     .overflow_y_scroll()
                     .track_scroll(&self.host_discovery.fields_scroll)
@@ -2266,8 +2266,17 @@ impl SettingsWindow {
                     div().text_size(px(11.5)).text_color(color(theme.danger)).child(text.to_owned()),
                     "host-edit-conflict",
                 )
-            }))
-            .into_any_element();
+            }));
+        let body = if adding {
+            div()
+                .relative()
+                .m(-ring)
+                .child(body)
+                .child(super::scrollbars::vertical(&self.host_discovery.fields_scroll, theme))
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
 
         let testing = matches!(self.host_test, HostTest::Testing);
         let saving = self.host_saving;

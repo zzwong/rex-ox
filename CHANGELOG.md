@@ -11,6 +11,7 @@ launch is source only; older entries describe development before that launch.
 
 ### Fixed
 
+- **Settings** shows draggable scrollbars where content does not fit, including in the page and sidebar.
 - The sidebars in **Settings** and **Rex Ox Diagnostics** follow the rounded window corners when Rex Ox draws the window frame. The dim background behind **Settings** dialogs stays inside all four rounded corners.
 
 ## [1.0.0] - 2026-12-07

@@ -10,7 +10,7 @@ use super::{
     ScrollId, SettingsWindow, kit,
     model::{Page, Section},
     page_list::{PageOption, navigation_focus_style},
-    search,
+    scrollbars, search,
 };
 use crate::{
     a11y::Control,
@@ -141,6 +141,17 @@ impl SettingsWindow {
         let [left_buttons, right_buttons] = crate::chrome::window_buttons(window, cx, false);
         let insets = client_frame_insets(decorations);
         let radii = frame_corner_radii(decorations);
+        // Keep the scroll tracks clear of the resize hitboxes inside the frame.
+        let mut resize_right = px(0.0);
+        let mut resize_bottom = px(0.0);
+        if let Decorations::Client { tiling } = decorations {
+            if !tiling.right {
+                resize_right = px(RESIZE_INNER);
+            }
+            if !tiling.bottom {
+                resize_bottom = px(RESIZE_INNER);
+            }
+        }
 
         let page = self.nav.current();
         let searching = self.searching();
@@ -164,6 +175,7 @@ impl SettingsWindow {
         self.begin_option_menu_frame();
         let header_action = (!searching).then(|| self.header_action(&page, &interface, cx)).flatten();
         let shown = if searching { ScrollId::Search } else { ScrollId::Page(page) };
+        let detail_id = ElementId::from(format!("settings-detail-scroll-{shown:?}"));
         let detail_scroll = self.detail_scroll(shown);
         self.prepare_search_frame(window, cx);
         if searching && self.search_scroll_pending {
@@ -182,6 +194,9 @@ impl SettingsWindow {
         }
         let veil = self.search_veil(detail_scroll.clone(), px(HEADER_H), radii, &interface, cx);
         let tab_reveal = self.reveal_detail_tab(detail_scroll.clone(), cx);
+        let detail_bar = scrollbars::vertical(&detail_scroll, &interface)
+            .id((detail_id.clone(), "thumb"))
+            .on_press(cx.listener(Self::dismiss_menus_on_press));
         let modal = self.render_modal(&interface, window, cx);
         let theme_menu = self.render_theme_menu(&interface, cx);
         let toast_el = self.render_toast(&interface, modal.is_some());
@@ -208,7 +223,7 @@ impl SettingsWindow {
             .text_color(color(interface.text))
             .font_family(".SystemUIFont")
             .text_size(px(13.0))
-            .child(self.render_sidebar(&interface, decorations, left_buttons, window, cx))
+            .child(self.render_sidebar(&interface, decorations, left_buttons, resize_bottom, window, cx))
             .child(
                 div()
                     .flex_1()
@@ -238,16 +253,20 @@ impl SettingsWindow {
                             .child(
                                 div()
                                     // Give each destination its own offset, including Search.
-                                    .id(SharedString::from(format!("settings-detail-scroll-{shown:?}")))
+                                    .id(detail_id)
                                     .flex_1()
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&detail_scroll)
-                                    .px(px(28.0))
+                                    .mr(resize_right)
+                                    .mb(resize_bottom)
+                                    .pl(px(28.0))
+                                    .pr(px(28.0) - resize_right)
                                     .py(px(16.0))
                                     .when(shortcuts_visible, |d| d.pt(px(0.0)))
                                     .child(div().w_full().max_w(px(CONTENT_MAX_W)).pb(px(24.0)).child(body)),
                             )
+                            .child(detail_bar)
                             .children(tab_reveal),
                     ),
             )
@@ -260,7 +279,7 @@ impl SettingsWindow {
         settings_window_frame(crate::bounds::frames(root), &interface, decorations, insets, window)
     }
 
-    fn dismiss_menus_on_press(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_menus_on_press(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dismiss_open_menu(window, cx) | self.host_menu.take().is_some() | self.theme_menu.take().is_some() {
             cx.notify();
         }
@@ -311,6 +330,7 @@ impl SettingsWindow {
         theme: &Theme,
         decorations: Decorations,
         buttons: crate::chrome::ButtonGroup,
+        resize_bottom: Pixels,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -334,6 +354,7 @@ impl SettingsWindow {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.page_list.scroll)
+                .mb(resize_bottom)
                 .px(px(8.0))
                 .pb(px(12.0))
                 .flex()
@@ -514,6 +535,7 @@ impl SettingsWindow {
         };
 
         kit::window_sidebar(px(SIDEBAR_W), theme, decorations)
+            .relative()
             .child(
                 div()
                     .h(px(HEADER_H))
@@ -601,6 +623,9 @@ impl SettingsWindow {
                 ),
             )
             .child(list_el)
+            .child(
+                scrollbars::vertical(&self.page_list.scroll, theme).on_press(cx.listener(Self::dismiss_menus_on_press)),
+            )
     }
 
     /// The results page: the count, then one row per result, each with its

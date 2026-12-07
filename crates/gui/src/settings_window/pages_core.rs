@@ -1233,7 +1233,15 @@ impl SettingsWindow {
                 }
                 strip = strip.child(tile_group(group, cx));
             }
-            strip.into_any_element()
+            div()
+                .relative()
+                .child(strip)
+                .child(
+                    super::scrollbars::horizontal(handle, theme)
+                        .id((ElementId::from(strip_id), "thumb"))
+                        .on_press(cx.listener(Self::dismiss_menus_on_press)),
+                )
+                .into_any_element()
         };
 
         let new_btn = |id: &'static str, dark: bool, cx: &mut Context<Self>| {
@@ -2101,7 +2109,7 @@ impl SettingsWindow {
             let current = current.clone();
             let fallbacks = self.data.font_fallbacks.clone();
             let row_theme = theme.clone();
-            uniform_list(
+            let list = uniform_list(
                 "font-picker-list",
                 rows,
                 cx.processor(move |_, range: std::ops::Range<usize>, _window, cx| {
@@ -2143,7 +2151,12 @@ impl SettingsWindow {
                 }),
             )
             .h(px(height))
-            .into_any_element()
+            .track_scroll(&self.font_picker_scroll);
+            div()
+                .relative()
+                .child(list)
+                .child(super::scrollbars::vertical(&self.font_picker_scroll, theme))
+                .into_any_element()
         };
         let tabs = kit::segmented(
             "font-picker-tab",

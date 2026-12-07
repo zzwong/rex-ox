@@ -840,7 +840,13 @@ impl SettingsWindow {
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .child(header)
                         .child(div().w_full().h(px(1.0)).bg(foil))
-                        .child(div().relative().child(body).children(self.reveal_theme_tab(editor.scroll.clone(), cx)))
+                        .child(
+                            div()
+                                .relative()
+                                .child(body)
+                                .child(super::scrollbars::vertical(&editor.scroll, interface))
+                                .children(self.reveal_theme_tab(editor.scroll.clone(), cx)),
+                        )
                         .child(div().w_full().h(px(1.0)).bg(foil))
                         .child(footer)
                         .children(
