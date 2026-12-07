@@ -4,7 +4,7 @@
 
 <h1 align="center">rex-ox</h1>
 
-![Rex Ox with a session sidebar and three terminal panes](docs/images/hero.png)
+![Rex Ox with a session sidebar and four terminal panes](docs/images/hero.png)
 
 <p align="center">
   Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
@@ -29,14 +29,6 @@ These features describe the `main` branch.
 
 ![A pane splits, then the command palette switches sessions](docs/images/clip-a.webp)
 
-### Gallery
-
-![The Rex Ox command palette over a workspace](docs/images/palette.png)
-
-![The Themes page in Rex Ox Settings](docs/images/settings.png)
-
-![rex-tui showing three terminal panes and its status line](docs/images/tui.png)
-
 ### Desktop app (`rex-gui`)
 
 - Split, zoom, and float panes, or drag a pane to split or swap it.
@@ -55,6 +47,8 @@ These features describe the `main` branch.
 - Upload or drop files, paste screenshots, and open links from terminal output.
 - Pair a mobile device with **Pair Device with QR Code…**.
 
+![Rex Ox recolors with the Omarchy desktop as its theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+
 ### Terminal client (`rex-tui`)
 
 - Attach to local or remote sessions without a desktop, using a configurable prefix key.
@@ -62,6 +56,12 @@ These features describe the `main` branch.
 - Search sessions, windows, and panes, or find active programs with **Activity**.
 - Search and copy scrollback in keyboard copy mode.
 - Forward ports, transfer files, review `rex open` requests, and answer script questions.
+
+### Gallery
+
+| Command palette | Settings | `rex-tui` |
+| --- | --- | --- |
+| ![The Rex Ox command palette over a workspace](docs/images/palette.png) | ![The Themes page in Rex Ox Settings](docs/images/settings.png) | ![rex-tui showing three terminal panes and its status line](docs/images/tui.png) |
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 
