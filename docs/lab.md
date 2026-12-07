@@ -87,6 +87,20 @@ in scratch and pass its absolute path with `--rex`; never use an installed
 binary. If you cannot get a fixture, skip the server-backed checks and report
 what you could not run.
 
+For the native package rehearsals, use
+`scripts/fetch-linux-smoke-fixture.sh {amd64|arm64} OUTPUT`. It downloads
+only the stable 1.0.1 GNU archive for commit
+`fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0`. It checks the archive before
+extracting the single regular `rex` member, then checks the executable's
+SHA-256 and ELF machine. Give it a new output path inside private scratch.
+It does not start Rex or consult the channel lists. Do not upload the
+fixture or substitute another build if verification fails.
+
+| Architecture | Archive SHA-256 | Executable SHA-256 |
+| --- | --- | --- |
+| `amd64` | `5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac` | `302dffb09e4e0eb955bbc43119cf75357cc2955008f6137c1d690d15ebd8a32f` |
+| `arm64` | `8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea` | `cfaf772e5aeb287a3ed871efe7cdea42ef73829888110de8047df97567486535` |
+
 For **exact-pin qualification**, use stable 1.0.1 (r28, r29 and r30),
 preview.25 (r24), snapshot.2683 (r25 and the r20 floor), and snapshot.2742
 (r26 and r27). Run stable without a cap to check the default r30 selection
@@ -269,6 +283,45 @@ same entry. On X11, use `xprop` to check both fields of `WM_CLASS` match
 windows are native Wayland and that `Shell.WindowTracker` maps them to the
 desktop ID. Xvfb without a desktop shell and the GTK relaunch fixture do
 not prove launcher grouping.
+
+### Rehearse the Fedora RPM
+
+Use the exact release tarball and a release build of `lab_grid` from the
+same native Ubuntu 24.04 x86-64 checkout. Use the pinned Fedora 44 base for
+both the RPM builder and the clean runtime guest. Run the following after
+installing the native build dependencies and the pinned Rust, `rust-docs`
+and Zig. Run it in a fresh shell so the trap removes scratch on exit.
+
+```bash
+set -euo pipefail
+scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+version=$(scripts/package-linux.sh --version)
+commit=$(git rev-parse --short=7 HEAD)
+asset=rex-ox-$version-linux-x86_64.tar.gz
+rpm=rex-ox-$version-1.x86_64.rpm
+fedora=docker.io/library/fedora@sha256:b189269dfee735c54ebcd3b4e43ff2dc0d4a4b07855468970217c9df57968eb0
+cp -- "target/package/$asset" "$scratch/$asset"
+scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
+scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
+install -m755 target/release/examples/lab_grid "$scratch/lab_grid"
+chmod 755 "$scratch"
+builder=$(docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$fedora" \
+    -f packaging/linux/Dockerfile.rpm packaging/linux)
+docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in" "$builder" \
+    /src/scripts/package-rpm.sh "/in/$asset" /in
+docker run --rm --platform linux/amd64 -v "$PWD:/src:ro" -v "$scratch:/in:ro" "$fedora" \
+    /src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid \
+    "/in/$asset" "$version" "$commit" "/in/$rpm"
+```
+
+The guest needs network access for DNF. The lab uses a private Unix socket,
+Xvfb and lavapipe. It does not use host settings, agents or displays. Both
+RPM-installed clients must show their computed output and a new prompt in
+one synthetic session. The script checks that the lab stopped and removes
+`rex-ox`. It requires the RPM entry and the package's non-directory payload
+paths to be gone. Shared dependencies and base directories may remain.
 
 ## Qualify persistent local server startup
 

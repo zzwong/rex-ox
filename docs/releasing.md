@@ -151,13 +151,14 @@ and explicit enablement by a maintainer.
 
 ### Hosted package previews and dependency cache
 
-Dispatch **Linux package preview** manually on a branch to test the x86-64
-tarball on Ubuntu and the RPM on Fedora. It runs on GitHub-hosted Ubuntu
-24.04 by default, not on the release lab. A branch preview can restore an
-exact, previously tested package from that branch and reruns the smoke tests
-on those files. A preview on `main` always builds and tests fresh packages.
-The workflow does not run automatically, build AArch64 packages or publish
-anything. Pull requests still get the required hosted checks.
+Dispatch **Linux package preview** manually on a branch. With the default
+`preview` choice, it checks the x86-64 tarball on Ubuntu and RPM installation
+on Fedora. It runs on GitHub-hosted Ubuntu 24.04 by default, not on the
+release lab. A branch preview can restore an exact, previously tested
+package from that branch and reruns the smoke tests on those files. A
+preview on `main` always builds and tests fresh packages. The workflow does
+not run automatically or publish anything. Pull requests still get the
+required hosted checks.
 
 The preview has a separate native release dependency cache. Only manual
 runs on `main` write it, after both smoke tests pass and the job removes
@@ -675,13 +676,35 @@ omission or hold the release.
 
 ### Build and runtime
 
-Both package jobs run in the separate controller on disposable Ubuntu
-24.04 x86-64 builders. The x86-64 job builds natively and wraps its exact
-tarball in an RPM with Fedora 44 `rpmbuild`. The RPM adds AppStream metadata but does not
-rebuild or strip the clients. A fresh Fedora 44 container installs it with
-weak dependencies disabled and verifies the executables against the tarball,
-their versions, runtime dependencies, desktop entry and AppStream metadata.
-There is no AArch64 RPM.
+To rehearse runtime checks from a branch, select `native-arm` or
+`fedora-runtime` in **Linux package preview**. Both choices build from the
+selected checkout without restoring an Actions build or package cache. They
+keep the full commit, the expected short revision, package checksums and
+the measured glibc floor in the job summary. Read the logs for the actual
+client versions and the results of the runtime and cleanup checks.
+
+- `native-arm` uses a GitHub-hosted Ubuntu 24.04 ARM runner. It requires a
+  glibc floor at or below 2.39 and runs both clients natively in a pinned
+  Ubuntu 24.04 ARM container without network access. Two separate containers
+  check Rex Server 1.0.1: one with no client cap at r30 and one capped at
+  r20. The r20 row does not test a historical snapshot.
+- `fedora-runtime` uses GitHub-hosted Ubuntu 24.04 x86-64. It wraps that
+  build's tarball in an RPM and runs the installed-client and removal checks
+  in a clean, pinned Fedora 44 guest. See [the Fedora RPM rehearsal](lab.md#rehearse-the-fedora-rpm).
+  The default `preview` choice checks RPM installation and metadata only.
+
+Treat a failed or incomplete row as blocked. These are headless X11 checks
+with software Vulkan. They do not qualify Wayland, hardware rendering, a
+later tagged build, or redistribution. Rerun the required checks on the
+exact tag with its final app metadata before offering binaries.
+
+The separate release controller uses disposable Ubuntu 24.04 x86-64
+builders. The x86-64 job builds natively and wraps its exact
+tarball in an RPM with Fedora 44 `rpmbuild`. The RPM adds AppStream metadata
+and does not rebuild or strip the clients. For binary release qualification,
+require `smoke-linux-rpm.sh --installed-smoke` in a clean Fedora 44 guest.
+It checks the payload, runs both installed clients and checks that removal
+leaves no package-owned files. There is no AArch64 RPM.
 
 The AArch64 job cross-compiles to `aarch64-unknown-linux-gnu` inside a
 digest-pinned Ubuntu 24.04 amd64 image. It uses Noble's GNU GCC/G++ 13 and
@@ -696,7 +719,7 @@ dependencies and checks library paths before packing, then measures the
 glibc symbol floor after packing.
 The release tarballs contain no shared libraries.
 
-The runtime test uses a digest-pinned Ubuntu 24.04 amd64 image. It checks
+The controller's tarball test uses a digest-pinned Ubuntu 24.04 amd64 image. It checks
 both clients' version and commit, runs `rex-tui probe`, and confirms that
 `rex-gui` attaches to a disposable server, maps an X11 window and renders a
 terminal marker sent after attachment. AArch64 clients run under explicit
@@ -829,7 +852,36 @@ the notification portal. Repeat the sandbox, host-handler, notification banner
 and notification click checks on the exact candidate before adding a bundle to
 a draft release.
 
-### Reproduce the AArch64 qualification
+### Rehearse the AArch64 tarball on native ARM
+
+On native ARM Ubuntu 24.04, install the checkout's pinned Rust, `rust-docs`
+and Zig and make Docker available. Use a clean checkout with no
+`CARGO_BUILD_TARGET`. The shortest Git revision below must match both
+clients' `--version` output. Run in a fresh shell:
+
+```bash
+set -euo pipefail
+scratch=$(mktemp -d /var/tmp/rex-pkg.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+scripts/native-release-cache.sh packages
+scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+version=$(scripts/package-linux.sh --version)
+commit=$(git rev-parse --short=7 HEAD)
+target=aarch64-unknown-linux-gnu
+archive="$PWD/target/package/rex-ox-$version-linux-aarch64.tar.gz"
+scripts/fetch-linux-smoke-fixture.sh arm64 "$scratch/rex"
+scripts/test-linux-package-runtime.sh --native --prepare "$target"
+env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh \
+    --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$target"
+SMOKE_API_REVISION=20 REX_OX_API_REVISION=20 scripts/test-linux-package-runtime.sh \
+    --native --rex "$scratch/rex" "$archive" "$version" "$commit" "$target"
+```
+
+Check that the build reports a glibc floor at or below 2.39. Keep the full
+checkout SHA and the archive SHA-256 with the logs from both smoke runs.
+An absent floor or a failed check blocks the row.
+
+### Reproduce the AArch64 cross-build check
 
 On x86-64 Linux with Docker (or rootless Podman using
 `CONTAINER_ENGINE=podman`), install the pinned Zig distribution and add
