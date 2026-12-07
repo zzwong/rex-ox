@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Check runner selection and keep CI separate from the release controller."""
 
+import hashlib
+import importlib.util
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -138,10 +142,74 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(expected, job)
         self.assertLess(job.index('scripts/qualify-linux-deb.sh'), job.index('$GITHUB_STEP_SUMMARY'))
         self.assertEqual(job.count('actions/upload-artifact@'), 1)
-        staging = job.split('review="$RUNNER_TEMP/debian-rehearsal-evidence"', 1)[1]
+        staging = job.split('python3 -I -B scripts/stage-deb-rehearsal-evidence.py', 1)[1]
+        self.assertIn('"$scratch/evidence" \\\n            "$RUNNER_TEMP/debian-rehearsal-evidence"', staging)
         self.assertIn('path: ${{ runner.temp }}/debian-rehearsal-evidence/\n', staging)
-        self.assertNotRegex(staging, r'\.png|\.mp4|\.raw|/fixtures/|/packages/|\bcp -[rR]')
+        self.assertNotRegex(staging, r'\.png|\.mp4|\.raw|/fixtures/|/packages/|\bcp\b')
         self.assertIn('rm -rf -- "$RUNNER_TEMP/debian-rehearsal-evidence"', staging)
+
+    def test_debian_artifact_copies_only_checked_regular_text_files(self):
+        script = ROOT / "scripts/stage-deb-rehearsal-evidence.py"
+        spec = importlib.util.spec_from_file_location("deb_evidence", script)
+        stage = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stage)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "evidence"
+            record = {"schema": 1, "purpose": "debian-package-qualification", "rows": []}
+            sample = b"Discard this line.\npackage ok\nResult\nPrompt\n"
+
+            def proof(path):
+                file = source / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(sample)
+                return hashlib.sha256(sample).hexdigest()
+
+            for suite, mode in stage.ROWS:
+                name = f"{suite}-{mode}"
+                digests = {f"{name}/{path}": proof(f"{name}/{path}") for path, _, _ in stage.row_files(mode)}
+                digests[f"{name}.log"] = proof(f"{name}.log")
+                record["rows"].append(dict(suite=suite, mode=mode, status="pass", evidence_sha256=digests))
+            record["regression"] = dict(status="pass", evidence_sha256={
+                "ubuntu-regression.log": proof("ubuntu-regression.log"),
+            })
+            (source / "qualification.json").write_text(json.dumps(record))
+
+            def run(dest):
+                return subprocess.run([sys.executable, "-I", "-B", script, source, root / dest],
+                                      capture_output=True, text=True, timeout=5)
+
+            outside = root / "outside.txt"
+            outside.write_bytes(sample)
+            row = source / "ubuntu-fresh"
+            (row / "extra-packages.txt").symlink_to(outside)
+            result = run("out")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            saved = root / "out" / "ubuntu-fresh"
+            self.assertFalse((saved / "extra-packages.txt").exists())
+            for name in ("gui-closure.tsv", "gui-mapped-libraries.tsv"):
+                self.assertEqual((saved / name).read_bytes(), sample)
+            self.assertEqual((saved / "gui-prompt.txt").read_bytes(), b"package ok\nResult\nPrompt\n")
+            self.assertNotEqual(run("out").returncode, 0)
+
+            target = row / "base-packages.txt"
+            target.unlink()
+            for case in ("symlink", "fifo", "changed"):
+                with self.subTest(case=case):
+                    if case == "symlink":
+                        target.symlink_to(outside)
+                    elif case == "fifo":
+                        os.mkfifo(target)
+                    else:
+                        target.write_bytes(b"Changed after qualification.\n")
+                    self.assertNotEqual(run(case).returncode, 0)
+                    self.assertFalse((root / case).exists())
+                    target.unlink()
+            proof("ubuntu-fresh/base-packages.txt")
+            (row / "prompts").rename(root / "outside-prompts")
+            (row / "prompts").symlink_to(root / "outside-prompts", target_is_directory=True)
+            self.assertNotEqual(run("linked-dir").returncode, 0)
+            self.assertFalse((root / "linked-dir").exists())
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()

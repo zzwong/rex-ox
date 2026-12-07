@@ -59,8 +59,10 @@ with a numeric workspace version above `1.0.0` and a matching `Cargo.lock`.
 The read-only job builds on native Ubuntu 24.04 amd64. It restores no
 package inputs and does not sign or publish a package. After a pass, the job
 summary shows the qualification record. The run keeps text evidence in
-`debian-rehearsal-evidence-attempt-<N>` for five days. It contains no images,
-raw terminal data or package files. If a check fails, read the job log.
+`debian-rehearsal-evidence-attempt-<N>` for five days. It includes the GUI
+library audit from each fresh row. The job copies only named text files
+whose digests match the record. It does not retain images, raw terminal
+data or package files. If a check fails, read the job log.
 
 The job builds two notice-bearing x86-64 release tarballs in separate clean
 checkouts. The older input is a **source-built upgrade fixture** from
