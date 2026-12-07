@@ -285,7 +285,9 @@ an OSC 7501 `app` value such as `agy` or `Google Antigravity`.
 **Settings > Integrations** lists the coding agents reported by
 `rex skill status`. It uses the product name and mark for known programs.
 Recognizing Antigravity in a pane doesn't add it to **Integrations**: it
-appears there only if Rex reports an Antigravity integration.
+appears there only if Rex reports an Antigravity integration. Toggle
+**Integrate with available agents** there, or run **Install Rex for Agents**
+from the **Command Palette**.
 
 ## Go to Anything
 
@@ -403,9 +405,13 @@ Code, and Shift+right-click sends the click to that program instead. Turn
 off **Right-click opens the menu in programs that use the mouse** in
 **Settings > Terminal** to give plain right-click back to such programs. Drag
 the gap between panes to resize them. **Find** remembers what it last looked
-for.
+for. **Jump to Previous Prompt** and **Jump to Next Prompt** step between
+shell prompts.
 
 ### Moving and resizing panes
+
+Use **Move Pane to Tab…** or **Move Pane to New Tab** to move a pane
+between tabs. **Minimize Floating Window** minimizes a floating pane.
 
 To move a tiled pane, hover over its header while another pane has focus
 (or in a single-pane tab), then drag the four-arrow handle. Drop near an
@@ -950,6 +956,10 @@ the tested Rex launchers can replace a socket another process owns.
 **Details** also shows the current server's reported configured
 listeners and bound addresses. A wildcard bind is not an invitation address.
 These are read-only and are not used to connect or pair devices.
+
+Use **Restart Server…** to restart a local server, **Pair Device with QR
+Code…** to pair a mobile device, or **Open Onboarding Session** to walk
+through setup.
 
 The address can be a Unix socket, an HTTP(S) or WS(S) address, a bare host,
 or `ssh://[user@]host[:port][/socket]`. Rex refuses web addresses with a
