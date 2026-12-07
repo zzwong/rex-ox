@@ -93,13 +93,13 @@ git clone https://github.com/zzwong/rex-ox.git
 cd rex-ox
 ```
 
-To build the release, check out its tag (or export its source archive as in [Build from an archive](docs/building.md#build-from-an-archive)):
+To build `1.0.0`, check out the `v1.0.0` tag (or export its source archive as in [Build from an archive](docs/building.md#build-from-an-archive)):
 
 ```sh
 git checkout v1.0.0
 ```
 
-Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and verify that `--version` prints the package version and short commit hash for the commit or tag you checked out (before `1.0.0` is tagged, `main` reports the workspace version in `Cargo.toml`):
+Install the [Linux development packages and the pinned Rust and Zig toolchains](docs/building.md#building). Then point `ZIG` at the Zig executable, build both clients, and check that `--version` prints the workspace version from `Cargo.toml` and the short commit hash for the commit or tag you checked out:
 
 ```sh
 export ZIG=/absolute/path/to/zig
