@@ -268,7 +268,7 @@ if [[ -d $lab_dir ]]; then
 else
     status=1
 fi
-[[ $status == 0 ]] || fail 'The installed-client prompt check or lab cleanup failed. See the guest log and prompt evidence.'
+[[ $status == 0 ]] || fail 'The installed-client prompt check or lab cleanup failed. See the guest log.'
 
 if $fresh; then
     python3 -I -B "$here/deb-smoke-closure.py" "$work/app-status" "$work/app-libraries.tsv" \

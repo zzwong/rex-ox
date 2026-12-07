@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrap a same-run Linux tarball on native Ubuntu 24.04 amd64 before signing."""
+"""Wrap a same-run Linux tarball as a Debian candidate on Ubuntu 24.04 amd64."""
 
 import argparse
 import os

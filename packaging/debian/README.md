@@ -19,8 +19,9 @@ minimum dependencies. Qualify the exact `.deb` you plan to use.
 
 Check out the full commit recorded in the signed manifest. Use the tarball
 from the successful package job, its signed v1 manifest, the detached
-signature and an independently trusted OpenSSH signer list. Keep the archive
-under your exclusive control while the wrapper verifies and stages it.
+signature and an independently trusted OpenSSH signer list. The principal is
+`rex-ox-release` and the signature namespace is `rex-ox-release-v1`. Keep the
+archive under your exclusive control while the wrapper verifies and stages it.
 For a private rehearsal, sign only the manifest from a verified, locally
 qualified handoff with a disposable key. See
 [Rehearse signed release verification](../../docs/releasing.md#rehearse-signed-release-verification).
@@ -56,9 +57,10 @@ and resulting `.deb` hash with the test results.
 Run the `debian-runtime` choice in **Linux package preview** on a branch
 with a numeric workspace version above `1.0.0` and a matching `Cargo.lock`.
 The read-only job builds on native Ubuntu 24.04 amd64. It restores no
-package inputs and does not sign or publish a package. The job summary
-contains the qualification record. The run retains text evidence for review,
-without screenshots, raw terminal data or package files.
+package inputs and does not sign or publish a package. After a pass, the job
+summary shows the qualification record. The run keeps text evidence in
+`debian-rehearsal-evidence-attempt-<N>` for five days. It contains no images,
+raw terminal data or package files. If a check fails, read the job log.
 
 The job builds two notice-bearing x86-64 release tarballs in separate clean
 checkouts. The older input is a **source-built upgrade fixture** from
@@ -102,7 +104,7 @@ The driver downloads dependencies from authenticated distro repositories
 into a separate apt pool for each suite. Each pinned suite runs one fresh
 install and one upgrade offline with its pool mounted read-only. Both
 package-owned clients run against Rex Server 1.0.1 without an API cap.
-The expected revision is r30; the check does not record the negotiated
+The expected revision is r30; this check does not verify the negotiated
 revision. A fifth fresh Ubuntu guest runs the negative checks. No row mounts
 a host home, display, agent, socket or server.
 
@@ -195,9 +197,10 @@ libraries that load and unload between samples.
 
 Both row types then use `/usr/bin/rex-gui` on Xvfb and `/usr/bin/rex-tui`
 in a PTY. Each client submits one shell line that prints `package ok` before
-its computed result in the private `package-demo` session. The server
-capture must show both results and the fresh prompt on consecutive lines.
-The GUI screenshot and TUI grid must show their own computed result and
+its computed result in the private `package-demo` session. After each input,
+the server capture must end with `package ok`, that client's computed result
+and its new prompt on three consecutive lines. The GUI screenshot and TUI
+grid must show their own computed result and
 prompt. After remove and purge, the script checks every file
 declared by the packages and any package-specific directories that did not
 exist before installation. It also checks that private user files stayed
