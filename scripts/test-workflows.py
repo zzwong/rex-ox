@@ -95,7 +95,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("scripts/native-release-cache.sh packages", job)
             self.assertEqual(re.findall(r"scripts/native-release-cache\.sh (\w+)", job), ["packages"])
             self.assertIn("scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings", job)
-            self.assertIn('dpkg --compare-versions "$glibc" le 2.39', job)
+            self.assertIn('scripts/linux-glibc-floor.sh', job)
         arm = jobs["native-arm"]
         self.assertIn('scripts/test-linux-package-runtime.sh --native --prepare "$triple"', arm)
         self.assertIn("env -u REX_OX_API_REVISION SMOKE_API_REVISION=30 scripts/test-linux-package-runtime.sh", arm)
@@ -115,38 +115,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("/src/scripts/smoke-linux-rpm.sh --installed-smoke /in/rex /in/lab_grid", smoke_run)
         self.assertIn('"/in/rpms/$rpm"', smoke_run)
 
-    def test_debian_rehearsal_builds_and_qualifies_in_one_attempt(self):
+    def test_debian_rehearsal_stages_evidence_before_uploading_it(self):
         job = PREVIEW.read_text().split("\n  debian-runtime:\n", 1)[1]
         self.assertNotRegex(job, r"download-artifact|release-assets|\bcosign\b|id-token:")
-        for expected in (
-            '[[ $new_sha == "$GITHUB_SHA" ]]',
-            'dpkg --compare-versions "$old" lt "$new"',
-            "old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3",
-            "git fetch --no-tags origin refs/tags/v1.0.0:refs/tags/v1.0.0",
-            "git rev-parse 'refs/tags/v1.0.0^{commit}'",
-            'git worktree add --detach "$source" "$sha"',
-            'git -C "$source" rev-parse HEAD',
-            'mise install zig',
-            'sha256sum -- "$source/target/package/$asset"',
-            'sha256sum < "$scratch/packages/$asset"',
-            'scripts/wrap-linux-deb-candidate.py --source "$source"',
-            '--commit "$sha" --sha256 "${checksum%% *}" --min-glibc "$glibc"',
-            'build_and_wrap "$scratch/old" "$old" "$old_sha"',
-            'build_and_wrap "$scratch/new" "$new" "$new_sha"',
-            'cargo build --release --locked -p rex-tui --example lab_grid',
-            'scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"',
-            'sh scripts/test-package-deb.sh --require-dpkg',
-            'scripts/qualify-linux-deb.sh "$scratch/packages" "$old" "$old_sha" "$new" "$new_sha"',
-            'jq . "$scratch/evidence/qualification.json"',
-        ):
-            self.assertIn(expected, job)
-        self.assertLess(job.index('scripts/qualify-linux-deb.sh'), job.index('$GITHUB_STEP_SUMMARY'))
-        self.assertEqual(job.count('actions/upload-artifact@'), 1)
-        staging = job.split('python3 -I -B scripts/stage-deb-rehearsal-evidence.py', 1)[1]
-        self.assertIn('"$scratch/evidence" \\\n            "$RUNNER_TEMP/debian-rehearsal-evidence"', staging)
-        self.assertIn('path: ${{ runner.temp }}/debian-rehearsal-evidence/\n', staging)
-        self.assertNotRegex(staging, r'\.png|\.mp4|\.raw|/fixtures/|/packages/|\bcp\b')
-        self.assertIn('rm -rf -- "$RUNNER_TEMP/debian-rehearsal-evidence"', staging)
+        steps = re.split(r"(?m)^      - ", job)[1:]
+        rehearsal = next(step for step in steps if "id: rehearsal" in step)
+        commands = re.findall(r"scripts/([\w-]+\.(?:sh|py))", rehearsal)
+        stages = ["package-linux.sh", "wrap-linux-deb-candidate.py", "qualify-linux-deb.sh",
+                  "stage-deb-rehearsal-evidence.py"]
+        self.assertEqual([commands.index(script) for script in stages],
+                         sorted(commands.index(script) for script in stages))
+        uploads = [step for step in steps if "uses: actions/upload-artifact@" in step]
+        self.assertEqual(len(uploads), 2)
+        for step, name in zip(uploads, ("evidence", "failure"), strict=True):
+            self.assertEqual("if: failure()" in step, name == "failure")
+            self.assertIn(f"path: ${{{{ runner.temp }}}}/debian-rehearsal-{name}/", step)
+        failure_stage = next(step for step in steps if "stage-deb-rehearsal-evidence.py --failed" in step)
+        self.assertIn("if: failure()", failure_stage)
+        self.assertLess(steps.index(failure_stage), steps.index(uploads[1]))
 
     def test_debian_artifact_copies_only_checked_regular_text_files(self):
         script = ROOT / "scripts/stage-deb-rehearsal-evidence.py"
@@ -157,7 +143,7 @@ class WorkflowTests(unittest.TestCase):
             root = Path(directory)
             source = root / "evidence"
             record = {"schema": 1, "purpose": "debian-package-qualification", "rows": []}
-            sample = b"Discard this line.\npackage ok\nResult\nPrompt\n"
+            sample = b"Discard this line.\nEcho\nResult\nPrompt\n"
 
             def proof(path):
                 file = source / path
@@ -173,6 +159,7 @@ class WorkflowTests(unittest.TestCase):
             record["regression"] = dict(status="pass", evidence_sha256={
                 "ubuntu-regression.log": proof("ubuntu-regression.log"),
             })
+            record["rows"][0]["evidence_sha256"]["not-for-success.raw"] = proof("not-for-success.raw")
             (source / "qualification.json").write_text(json.dumps(record))
 
             def run(dest):
@@ -189,7 +176,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse((saved / "extra-packages.txt").exists())
             for name in ("gui-closure.tsv", "gui-mapped-libraries.tsv"):
                 self.assertEqual((saved / name).read_bytes(), sample)
-            self.assertEqual((saved / "gui-prompt.txt").read_bytes(), b"package ok\nResult\nPrompt\n")
+            self.assertEqual((saved / "gui-prompt-excerpt.txt").read_bytes(), b"Echo\nResult\nPrompt\n")
+            self.assertEqual((root / "out" / "qualification.json").read_bytes(),
+                             (source / "qualification.json").read_bytes())
+            self.assertFalse((root / "out" / "not-for-success.raw").exists())
             self.assertNotEqual(run("out").returncode, 0)
 
             target = row / "base-packages.txt"
@@ -210,6 +200,16 @@ class WorkflowTests(unittest.TestCase):
             (row / "prompts").symlink_to(root / "outside-prompts", target_is_directory=True)
             self.assertNotEqual(run("linked-dir").returncode, 0)
             self.assertFalse((root / "linked-dir").exists())
+
+            (source / "qualification.json").unlink()
+            os.mkfifo(row / "fifo")
+            result = subprocess.run([sys.executable, "-I", "-B", script, "--failed", source, root / "failure"],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            failed_row = root / "failure" / "ubuntu-fresh"
+            self.assertEqual((failed_row / "base-packages.txt").read_bytes(), sample)
+            for name in ("prompts", "fifo", "extra-packages.txt"):
+                self.assertFalse((failed_row / name).exists())
 
     def test_required_jobs_admit_forks_and_same_repo_pull_requests(self):
         text = CI.read_text()

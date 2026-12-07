@@ -81,11 +81,7 @@ jobs:
           triple=aarch64-unknown-linux-gnu
           scripts/test-linux-package-runtime.sh --native --prepare "$triple"
           scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
-          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
-          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
-            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
-            exit 1
-          fi
+          glibc=$(sh scripts/linux-glibc-floor.sh "$scratch/package.log")
           version=$(scripts/package-linux.sh --version)
           sha=$(git rev-parse HEAD)
           commit=$(git rev-parse --short=7 HEAD)
@@ -156,11 +152,7 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/rex"
           scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings | tee "$scratch/package.log"
-          glibc=$(awk '/^requires: glibc [0-9]+\.[0-9]+(\.[0-9]+)? or newer$/ {print $3}' "$scratch/package.log")
-          if [[ ! $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || ! dpkg --compare-versions "$glibc" le 2.39; then
-            printf 'Expected a measured glibc floor at or below 2.39; got %s.\n' "${glibc:-no measurement}" >&2
-            exit 1
-          fi
+          glibc=$(sh scripts/linux-glibc-floor.sh "$scratch/package.log")
           version=$(scripts/package-linux.sh --version)
           sha=$(git rev-parse HEAD)
           commit=$(git rev-parse --short=7 HEAD)
@@ -220,20 +212,28 @@ jobs:
             binutils dpkg-dev desktop-file-utils appstream openssh-client zlib1g-dev
 
       - name: Build both source revisions and test the candidate in clean guests
+        id: rehearsal
+        env:
+          BASELINE_TAG: v1.0.0
         run: |
           umask 022
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           unset CARGO_TARGET_DIR CARGO_BUILD_DIR CARGO_BUILD_BUILD_DIR
-          old=1.0.0
-          old_sha=ad9f78ac9eac94176e8522a954ba1880a4fe69b3
+          diagnostics="$RUNNER_TEMP/debian-rehearsal-raw"
+          evidence="$diagnostics/qualification"
+          mkdir -m 700 "$diagnostics" "$evidence"
+          echo 'evidence=true' >> "$GITHUB_OUTPUT"
+          [[ $BASELINE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          old=${BASELINE_TAG#v}
           new=$(scripts/package-linux.sh --version)
           new_sha=$(git rev-parse HEAD)
           [[ $new_sha == "$GITHUB_SHA" ]]
           dpkg --compare-versions "$old" lt "$new"
-          if ! git show-ref --verify --quiet refs/tags/v1.0.0; then
-            git fetch --no-tags origin refs/tags/v1.0.0:refs/tags/v1.0.0
+          baseline_ref="refs/tags/$BASELINE_TAG"
+          if ! git show-ref --verify --quiet "$baseline_ref"; then
+            git fetch --no-tags origin "$baseline_ref:$baseline_ref"
           fi
-          [[ $(git rev-parse 'refs/tags/v1.0.0^{commit}') == "$old_sha" ]]
+          old_sha=$(git rev-parse --verify "$baseline_ref^{commit}")
 
           scratch=$(mktemp -d /var/tmp/rex-deb.XXXXXX)
           cleanup() {
@@ -248,7 +248,7 @@ jobs:
             fi
           }
           trap cleanup EXIT
-          mkdir "$scratch/packages" "$scratch/fixtures" "$scratch/evidence"
+          mkdir "$scratch/packages" "$scratch/fixtures"
           scripts/fetch-linux-smoke-fixture.sh amd64 "$scratch/fixtures/rex"
 
           build_and_wrap() {
@@ -266,10 +266,8 @@ jobs:
               zig=$(mise which zig)
               rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
               ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
-            ) | tee "$scratch/$version.log"
-            glibc=$(awk '/^requires: glibc [0-9.]+ or newer$/ {print $3}' "$scratch/$version.log")
-            [[ $glibc =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
-            dpkg --compare-versions "$glibc" le 2.39
+            ) | tee "$diagnostics/build-$version.log"
+            glibc=$(sh scripts/linux-glibc-floor.sh "$diagnostics/build-$version.log")
             cp -- "$source/target/package/$asset" "$scratch/packages/$asset"
             checksum=$(sha256sum -- "$source/target/package/$asset")
             [[ $(sha256sum < "$scratch/packages/$asset") == "${checksum%% *}  -" ]]
@@ -289,29 +287,39 @@ jobs:
           )
           git worktree remove --force "$scratch/new"
           sh scripts/test-package-deb.sh --require-dpkg
-          scripts/qualify-linux-deb.sh "$scratch/packages" "$old" "$old_sha" "$new" "$new_sha" \
-            "$scratch/fixtures" "$scratch/evidence"
-          python3 -I -B scripts/stage-deb-rehearsal-evidence.py "$scratch/evidence" \
+          scripts/qualify-linux-deb.sh "$scratch/packages" "$BASELINE_TAG" "$old_sha" "$new" "$new_sha" \
+            "$scratch/fixtures" "$evidence"
+          python3 -I -B scripts/stage-deb-rehearsal-evidence.py "$evidence" \
             "$RUNNER_TEMP/debian-rehearsal-evidence"
           {
             printf '### Debian branch rehearsal\n\n'
             printf '%s\n\n' 'Fresh install, upgrade and cleanup passed on Ubuntu 24.04 and Debian 13. The separate Ubuntu regression guest passed. The record names the prospective tag.'
             # shellcheck disable=SC2016  # The Markdown fences are literal.
             printf '%s\n' '```json'
-            jq . "$scratch/evidence/qualification.json"
+            jq . "$evidence/qualification.json"
             # shellcheck disable=SC2016
             printf '%s\n' '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-
       - name: Retain Debian rehearsal text evidence
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: debian-rehearsal-evidence-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/debian-rehearsal-evidence/
           if-no-files-found: error
           retention-days: 5
 
-      - name: Remove the rehearsal evidence staging directory
-        if: always()
-        run: rm -rf -- "$RUNNER_TEMP/debian-rehearsal-evidence"
+      - name: Stage Debian rehearsal failure evidence
+        if: failure() && steps.rehearsal.outputs.evidence == 'true'
+        run: |
+          python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
+            "$RUNNER_TEMP/debian-rehearsal-raw" "$RUNNER_TEMP/debian-rehearsal-failure"
+
+      - name: Retain Debian rehearsal failure evidence
+        if: failure() && steps.rehearsal.outputs.evidence == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-rehearsal-failure-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/debian-rehearsal-failure/
+          if-no-files-found: ignore
+          retention-days: 5

@@ -5,10 +5,6 @@ launch is source only; older entries describe development before that launch.
 
 ## [Unreleased]
 
-### Added
-
-- Maintainers can rehearse fresh installs and upgrades of an amd64 `.deb` on Ubuntu 24.04 and Debian 13. No `.deb` is available to download.
-
 ### Changed
 
 - The desktop app now uses **Rex Ox** in your launcher, window titles, and notifications, and renames **About Rex**, **Rex Diagnostics**, and **Quit Rex** to **About Rex Ox**, **Rex Ox Diagnostics**, and **Quit Rex Ox**.
