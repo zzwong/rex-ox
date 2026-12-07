@@ -8,11 +8,21 @@
   Unofficial Linux clients for <a href="https://www.superlogical.com/rex">Rex</a>, written in Rust.
 </p>
 
+<!-- package: omit -->
+
 <p align="center">
   <img src="https://img.shields.io/badge/forged%20in-Rust-b7410e?style=flat-square&labelColor=262220&logo=rust&logoColor=f0a04b" alt="Forged in Rust">
   <img src="https://img.shields.io/badge/Linux-Wayland%20%C2%B7%20X11-8c3614?style=flat-square&labelColor=262220&logo=linux&logoColor=f0a04b" alt="Linux: Wayland and X11">
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rex%20API-r20%E2%80%93r30-5c3828?style=flat-square&labelColor=262220" alt="Rex API r20–r30"></a>
 </p>
+
+<!-- /package: omit -->
+
+<!-- package: omit -->
+
+![Rex Ox with a session sidebar and four terminal panes](docs/images/hero.png)
+
+<!-- /package: omit -->
 
 [Rex](https://www.superlogical.com/rex) is a terminal multiplexer and workspace whose official client is a Mac app. rex-ox includes two Linux clients in a single Rust workspace:
 
@@ -27,58 +37,53 @@ These features describe the `main` branch.
 
 ### Desktop app (`rex-gui`)
 
-**Workspace and terminal**
+<!-- package: omit -->
 
-- View tabs in the toolbar or under their session in the sidebar, with the active tab's panes arranged as cards, and filter sidebar tabs with **Focus Tab Filter**.
-- Split, zoom, float, or rebalance panes (**Balance Splits**), drag a pane header onto another pane to split or swap with a drop preview, move panes across tabs (**Move Pane to Tab…**, **Move Pane to New Tab**), or minimize floating panes (**Minimize Floating Window**).
-- Float a whole tab with **Float Tab**, or pop a tab out into its own window with **Show Tab in Its Own Window** or **Move Tab to New Window**.
-- Resize split gaps smoothly with local reflow before the server applies the new size, and zoom panes or toggle the sidebar with trackpad gestures.
-- Search scrollback with **Find**, navigate and select with vi keys in copy mode, step through history with **Navigate Back**, **Navigate Forward**, **Jump to Previous Prompt**, and **Jump to Next Prompt**, and display inline images in panes.
-- Reopen the last closed pane, tab, or session with **Undo Close**.
+![Rex Ox splits a pane, then switches sessions from the Command Palette](docs/images/clip-a.webp)
+*Splitting a pane and switching sessions with **Change Session…** in the **Command Palette**.*
 
-**Palette and actions**
+<!-- /package: omit -->
 
-- Run any command from the **Command Palette**, or jump to a session, tab, pane, or program with **Go to Anything…**.
+- Split, zoom, and float panes, or drag a pane to split or swap it.
+- Float a tab with **Float Tab**, or pop it out with **Show Tab in Its Own Window**.
+- Search scrollback with **Find**, select with vi keys in copy mode, and view inline images.
+- Reopen a closed pane, tab, or session with **Undo Close**.
+- Run actions from the **Command Palette**, or jump to a session, tab, pane, or program with **Go to Anything…**.
 - Press **Leader Key** to see the keys that can follow it.
-- Use custom actions and key modes from your Rex config in the palette, with their key bindings shown, and reload `init.lua` with **Reload Config**.
-- Turn on **Remote Control** and enable **Allow remote control** for the connected host to run actions from a shell; enable **Allow script questions** per host to answer script prompts in the palette.
+- Run custom actions and key modes from `init.lua`, and reload them with **Reload Config**.
+- Run actions from a shell with **Remote Control** and per-host permissions.
+- Connect to remote hosts with Tailscale discovery and SSH host-key review.
+- Reach a remote port locally with **Forward Port…**.
+- Follow desktop light and dark appearance and Ghostty or Omarchy palettes.
+- Import Ghostty or iTerm themes, and customize fonts and shortcuts in **Settings**.
+- See program state on tabs, track active programs in **Activity**, and get notifications.
+- Upload or drop files, paste screenshots, and open links from terminal output.
+- Pair a mobile device with **Pair Device with QR Code…**.
 
-**Sessions and remote hosts**
+<!-- package: omit -->
 
-- Raise an eligible open workspace on relaunch, or try the last eligible host and session by default ([Launching and session restore](docs/desktop-app.md#launching-and-session-restore)), and recover from a failed connection with **Retry**, **Change Host**, **Edit Host**, or **Review Host Key**.
-- Browse, connect, disconnect, and switch remote hosts in the sidebar, discover machines on your Tailscale network in **Add Remote Host**, and restart a local server with **Restart Server…**.
-- Review an SSH host's key fingerprint before connecting, choose which socket **SSH agent** uses, and reach a remote port locally with **Forward Port…**.
-- Pair mobile devices with **Pair Device with QR Code…**, inspect connection receipts in **Rex Ox Diagnostics**, or walk through setup with **Open Onboarding Session**.
+![Rex Ox recolors with the Omarchy desktop as its theme changes from Tokyo Night to Catppuccin Latte to Gruvbox](docs/images/clip-b.webp)
+*Following an Omarchy desktop theme from Tokyo Night to Catppuccin Latte to Gruvbox.*
 
-**Settings and themes**
-
-- Follow your desktop's light and dark appearance or switch modes with **Switch Appearance Mode**, and preview built-in themes live with **Change Theme**.
-- Import your theme, colors, and font with **Migrate theme from Ghostty config**, or import a Ghostty or iTerm (`.itermcolors`) file with **Import Theme File…**.
-- Override individual palette colors in the theme editor, and toggle **Use extended theme palette** per appearance.
-- Adjust font, **Weight**, opacity, cursor trail, padding, borders, shadows, and icon style in **Settings**, or replace built-in glyphs with custom SVGs.
-- Run settings exposed as actions from the command palette, rebind keys or fixed setting values in **Settings > Shortcuts** (**Change Shortcut**), or use [`rex.bind` in `init.lua`](docs/desktop-app.md#settings-from-the-palette-and-keys) for custom values and step adjustments.
-
-**Notifications and programs**
-
-- See program state on tabs: pulsing dots while working, a blue dot when a program needs you or finishes unread, a red dot on failure, and a green pie for progress.
-- Track active programs across the host in **Activity**, and manage tab alerts with **Mark as Unread** and **Mute Tab**.
-- Get an in-window toast when a background tab finishes, a desktop notification when the window is unfocused, and a dock count with **Badge Dock icon**.
-- View detected coding agents and toggle **Integrate with available agents** in **Settings > Integrations** (or run **Install Rex for Agents** from the command palette), and inspect saved pane records with **Show Program Resume**.
-
-**Files**
-
-- Reuse recent paths per host with **Insert Path…** and **Go to Directory…**.
-- Upload local files through the terminal channel and type their remote paths with **Insert File…**, or drop up to 16 files onto a pane.
-- Paste screenshots into a pane, and upload or download files in the pane's folder without typing commands (filesystem transfer).
-- Ctrl+click links in terminal output to open them (automatically forwarding HTTP(S) loopback links on remote non-Unix connections that support forwarding), and control non-web schemes with **Links that open apps**.
-- Open URLs and remote files locally when a Rex terminal requests `rex open`, with approval where required.
+<!-- /package: omit -->
 
 ### Terminal client (`rex-tui`)
 
-- Attach to local or remote Rex sessions in a Linux terminal without a desktop environment, using a configurable prefix key (default Ctrl+]).
-- Split, resize, swap, and rebalance tiled panes, open, move, and resize floating shells from the keyboard, revisit panes across tabs and sessions, and restore closed panes, windows, or sessions with **Undo close**.
-- Search sessions, windows, and panes, jump to active programs in the **Activity** picker, switch saved hosts, and search or copy scrollback in keyboard copy mode.
-- Forward remote ports, upload and download files or folders with confirmation and progress, review `rex open` links and files, answer script questions, and inspect **Program Resume** records.
+- Attach to local or remote sessions without a desktop, using a configurable prefix key (Ctrl+] by default).
+- Arrange tiled and floating panes from the keyboard, and restore closed panes, windows, or sessions with **Undo close**.
+- Search sessions, windows, and panes, or find active programs with **Activity**.
+- Search and copy scrollback in keyboard copy mode.
+- Forward ports, transfer files, review `rex open` requests, and answer script questions.
+
+<!-- package: omit -->
+
+### Gallery
+
+| Command Palette | Settings > Themes | `rex-tui` |
+| --- | --- | --- |
+| ![The Rex Ox Command Palette over a workspace](docs/images/palette.png) | ![The Themes page in Rex Ox Settings](docs/images/settings.png) | ![rex-tui showing three terminal panes and its status line](docs/images/tui.png) |
+
+<!-- /package: omit -->
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
 
