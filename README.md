@@ -39,18 +39,28 @@ These features describe the `main` branch.
 
 ### Desktop app (`rex-gui`)
 
-- Arrange tabs and panes, search scrollback, view inline images, and undo closes.
-- Run built-in and custom actions from the **Command Palette**, or navigate with **Go to Anything…**.
-- Restore sessions, manage remote hosts and SSH connections, and forward ports.
-- Customize appearance, themes, fonts, shortcuts, and other **Settings**.
-- Track program activity and notifications, and inspect Program Resume records.
-- Transfer files, paste screenshots, and open links or files from Rex terminals.
+- Split, zoom, and float panes, or drag a pane to split or swap it.
+- Use **Float Tab** or **Show Tab in Its Own Window**.
+- Search scrollback with **Find**, select with vi keys in copy mode, and view inline images.
+- Reopen a closed pane, tab, or session with **Undo Close**.
+- Run actions with the **Command Palette** or navigate with **Go to Anything…**.
+- Press **Leader Key** to see the keys that can follow it.
+- Run custom actions and key modes from `init.lua`, and reload them with **Reload Config**.
+- Use **Remote Control** to run actions from a shell, with per-host permissions.
+- Connect to remote hosts with Tailscale discovery and SSH host-key review.
+- Reach a remote port locally with **Forward Port…**.
+- Follow desktop light and dark appearance and Ghostty or Omarchy palettes.
+- Import Ghostty or iTerm themes, and customize fonts and shortcuts in **Settings**.
+- See program state dots, track **Activity**, and receive notifications.
+- Upload or drop files, paste screenshots, and open links from terminal output.
+- Pair a mobile device with **Pair Device with QR Code…**.
 
 ### Terminal client (`rex-tui`)
 
 - Attach to local or remote sessions without a desktop, using a configurable prefix key.
-- Arrange tiled and floating panes, navigate between them, and undo closes.
-- Search sessions, windows, panes, activity, and scrollback from the keyboard.
+- Arrange tiled and floating panes from the keyboard, and restore closes with **Undo close**.
+- Search sessions, windows, and panes, or find active programs with **Activity**.
+- Search and copy scrollback in keyboard copy mode.
 - Forward ports, transfer files, review `rex open` requests, and answer script questions.
 
 See [The desktop app](docs/desktop-app.md) and [The terminal client](docs/terminal-client.md) for the full feature references, settings, and server requirements.
