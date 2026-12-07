@@ -13,6 +13,7 @@ launch is source only; older entries describe development before that launch.
 
 - **Settings** shows draggable scrollbars where content does not fit, including in the page and sidebar.
 - The sidebars in **Settings** and **Rex Ox Diagnostics** follow the rounded window corners when Rex Ox draws the window frame. The dim background behind **Settings** dialogs stays inside all four rounded corners.
+- The local Nix recipe now builds with the Nix sandbox enabled. Signature verification now writes its temporary signature copy in the sandbox build directory instead of `/var/tmp`.
 
 ## [1.0.0] - 2026-12-07
 

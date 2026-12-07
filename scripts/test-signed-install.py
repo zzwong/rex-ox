@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+from shlex import quote
 import shutil
 import signal
 import stat
@@ -420,13 +421,16 @@ exec {shutil.which("install")} "$@"
         self.reject("exact numeric release tag")
         self.assert_requests(latest=True)
 
-    def test_local_rpm_without_transport_or_package_manager(self):
+    def offline_rpm_command(self):
         metadata, _, _ = self.fixture()
         signature = metadata.with_suffix(".json.sig")
         rpm = self.release / f"rex-ox-{VERSION}-1.x86_64.rpm"
         allowed = self.signers("offline", self.old)
-        command = [sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", VERSION, ARCH, "rpm",
-                   metadata, signature, rpm, "--allowed-signers", allowed]
+        return [sys.executable, "-I", "-B", SCRIPTS / "release_verify.py", VERSION, ARCH, "rpm",
+                metadata, signature, rpm, "--allowed-signers", allowed], signature, rpm
+
+    def test_local_rpm_without_transport_or_package_manager(self):
+        command, _, rpm = self.offline_rpm_command()
         (self.tools / "curl").unlink()
         result = subprocess.run(command, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -437,6 +441,64 @@ exec {shutil.which("install")} "$@"
         self.assertIn("asset digest does not match", result.stderr)
         self.assert_requests()
         self.assertEqual(self.tree(), {})
+
+    def test_offline_snapshot_override_is_used_and_cleaned(self):
+        command, signature, _ = self.offline_rpm_command()
+        snapshots = self.root / "signature snapshots"
+        snapshots.mkdir(mode=0o700)
+        tool = self.tools / "ssh-keygen"
+        ssh_keygen = tool.resolve()
+        tool.unlink()
+        self.stub("ssh-keygen", f'''snapshot=${{10}}
+private=${{snapshot%/*}}
+[ "${{private%/*}}" = {quote(str(snapshots))} ]
+[ -s "$snapshot" ]
+exec {quote(str(ssh_keygen))} "$@"
+''')
+        command.extend(["--snapshot-dir", snapshots])
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(snapshots.iterdir()), [])
+
+        signature.write_bytes(b"not a signature")
+        result = subprocess.run(command, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signature did not verify", result.stderr)
+        self.assertEqual(list(snapshots.iterdir()), [])
+
+    def test_offline_snapshot_override_rejects_unsafe_paths(self):
+        command, _, _ = self.offline_rpm_command()
+        writable = self.root / "writable"
+        writable.mkdir()
+        writable.chmod(0o777)
+        snapshots = writable / "snapshots"
+        snapshots.mkdir(mode=0o700)
+        link = self.root / "linked"
+        link.symlink_to(writable, target_is_directory=True)
+        private = self.root / "private"
+        private.mkdir(mode=0o700)
+        private_link = self.root / "linked-private"
+        private_link.symlink_to(private, target_is_directory=True)
+        for directory, message in (
+            ("relative", "must be an absolute directory"),
+            (writable / "..", "without '..'"),
+            (snapshots, f"Unsafe signature snapshot directory: {writable}"),
+            (link / snapshots.name, f"Unsafe signature snapshot directory: {link}"),
+            (private_link, f"Unsafe signature snapshot directory: {private_link}"),
+        ):
+            with self.subTest(directory=directory):
+                result = subprocess.run([*command, "--snapshot-dir", directory], cwd=self.root,
+                                        env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+        self.assertEqual(list(snapshots.iterdir()), [])
+
+    def test_offline_snapshot_override_requires_ssh_mode(self):
+        command, _, _ = self.offline_rpm_command()
+        result = subprocess.run([*command[:-2], "--sigstore-policy", "policy", "--trusted-root", "root",
+                                 "--snapshot-dir", self.root], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--snapshot-dir requires --allowed-signers", result.stderr)
 
 
 if __name__ == "__main__":

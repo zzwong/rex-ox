@@ -12,6 +12,7 @@ on:
           - native-arm
           - fedora-runtime
           - debian-runtime
+          - nixos-desktop
 
 permissions:
   contents: read
@@ -328,3 +329,69 @@ jobs:
           path: ${{ runner.temp }}/debian-rehearsal-failure/
           if-no-files-found: ignore
           retention-days: 5
+
+  nixos-desktop:
+    name: NixOS desktop rehearsal
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification == 'nixos-desktop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: 2
+      TMPDIR: /var/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the runner and probe KVM
+        run: |
+          . /etc/os-release
+          [[ $ID == ubuntu && $VERSION_ID == 24.04 && $(uname -m) == x86_64 ]]
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl
+          if [[ -c /dev/kvm ]]; then
+            sudo groupadd --system rex-nix-build
+            sudo useradd --system --gid rex-nix-build --shell /usr/sbin/nologin rex-nix-builder
+            sudo gpasswd -a rex-nix-builder rex-nix-build
+            sudo setfacl -m u:rex-nix-builder:rw /dev/kvm
+          fi
+          scripts/qualify-nixos.sh --preflight
+
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.12
+          cache: false
+
+      - name: Install build dependencies and the pinned Rust toolchain
+        run: |
+          cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+          export PATH="$cargo_bin:$PATH"
+          scripts/ci.sh rust
+          rustup component add rust-docs
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+          scripts/native-release-cache.sh packages
+
+      - name: Build a fresh x86-64 tarball and run the NixOS test
+        run: |
+          scratch=$(mktemp -d /var/tmp/rex-nixos-preview.XXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          export CARGO_TARGET_DIR="$scratch/target"
+          export CARGO_BUILD_BUILD_DIR="$scratch/build"
+          export XDG_CACHE_HOME="$scratch/cache"
+          unset CARGO_BUILD_TARGET
+          scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
+          version=$(scripts/package-linux.sh --version)
+          archive="$PWD/target/package/rex-ox-$version-linux-x86_64.tar.gz"
+          # The two Cargo trees are disposable. Make their space available to Nix.
+          rm -rf -- "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR"
+          scripts/qualify-nixos.sh --archive "$archive" | tee "$scratch/qualification.log"
+          {
+            printf '### NixOS desktop rehearsal\n\n'
+            grep '^Preview: ' "$scratch/qualification.log"
+            printf '\nPassed the offline Nix build, Unix and SSH client checks, and GTK file chooser checks on Xfce X11 with KVM.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

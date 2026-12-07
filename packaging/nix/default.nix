@@ -55,6 +55,7 @@ assert lib.assertMsg (
   && builtins.match "(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)" version != null
   && builtins.match "[a-f0-9]{64}" release.sha256 != null
 ) "rex-ox: release pins must specify x86_64, a numeric version and a lowercase SHA-256";
+assert lib.assertMsg (builtins.pathExists (localPath archive)) "rex-ox: local archive is missing";
 assert lib.assertMsg (
   builtins.baseNameOf archive == archiveName
   && builtins.hashFile "sha256" (localPath archive) == release.sha256
@@ -96,9 +97,10 @@ pkgs.stdenv.mkDerivation {
     cp "${verifier.verify}" verifier/release_verify.py
     cp "${verifier.schema}" verifier/release_manifest.py
     cp "${verifier.payload}" verifier/release_payload.py
+    # The sandbox's private build directory replaces the host's sticky /var/tmp.
     python3 -I -B verifier/release_verify.py "$version" ${pins.arch} tar \
       "${verifier.manifest}" "${verifier.signature}" '${archiveName}' \
-      --allowed-signers "${verifier.allowedSigners}"
+      --allowed-signers "${verifier.allowedSigners}" --snapshot-dir "$NIX_BUILD_TOP"
     mkdir -m 700 staged
     sourceRoot=$(python3 -I -B verifier/release_payload.py \
       "$version" ${pins.arch} '${archiveName}' staged)

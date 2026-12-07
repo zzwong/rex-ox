@@ -86,7 +86,7 @@ mkdir "$scratch/tampered" "$scratch/missing"
 bad_archive="$scratch/tampered/${archive##*/}"
 printf 'not the pinned archive\n' >"$bad_archive"
 expect_failure 'local archive name or SHA-256 does not match' "$bad_archive" "$signature" "$pins"
-expect_failure 'No such file or directory' "$scratch/missing/${archive##*/}" "$signature" "$pins"
+expect_failure 'local archive is missing' "$scratch/missing/${archive##*/}" "$signature" "$pins"
 printf 'not a release signature\n' >"$scratch/bad.sig"
 expect_failure 'release manifest signature did not verify' "$archive" "$scratch/bad.sig" "$pins"
 python3 -I -B -c 'import json, sys; print(json.dumps(dict(json.load(sys.stdin), arch="aarch64")))' \

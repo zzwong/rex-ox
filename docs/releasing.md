@@ -657,10 +657,10 @@ commit, use a new tag. For a release candidate, bump the version too.
 
 To rehearse runtime checks from a branch, dispatch **Linux package
 preview** and set **Package check to run on this branch** to `native-arm`,
-`fedora-runtime`, or `debian-runtime`. These choices build from the
-selected checkout without restoring an Actions build or package cache.
-Read the job summary and logs for the build identity, digests and results
-of the runtime and cleanup checks.
+`fedora-runtime`, `debian-runtime`, or `nixos-desktop`. These choices build
+from the selected checkout without restoring an Actions build or package
+cache. Read the job summary and logs for the build identity, digests,
+measured glibc floor, and results of the runtime and cleanup checks.
 
 - `native-arm` uses a GitHub-hosted Ubuntu 24.04 ARM runner. It requires a
   glibc floor at or below 2.39 and runs both clients natively in a pinned
@@ -681,9 +681,12 @@ of the runtime and cleanup checks.
   `debian-rehearsal-failure-attempt-<N>` and read the job log. The artifacts
   expire after five days. See
   [the Debian candidate rehearsal](../packaging/debian/README.md#rehearse-a-debian-package-candidate).
+- `nixos-desktop` uses KVM on a GitHub-hosted Ubuntu 24.04 x86-64 runner.
+  It tests the local Nix recipe in a NixOS guest with Xfce on X11. See
+  [Rehearse on a NixOS desktop](../packaging/nix/README.md#rehearse-on-a-nixos-desktop).
 
-Treat a failed or incomplete check as blocked. These are headless X11 checks
-with software Vulkan. They do not qualify Wayland, hardware rendering, a
+Treat a failed or incomplete check as blocked. These checks use X11 with
+software Vulkan. They do not qualify Wayland, hardware rendering, a
 later tagged build, or redistribution. Rerun the required checks on the
 exact tag with its final app metadata before offering binaries.
 

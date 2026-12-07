@@ -62,7 +62,23 @@ def _read_bounded(path, limit, label):
     return data
 
 
-def verify_manifest(manifest, signature, allowed_signers, *, version, arch):
+def _trusted_snapshot_dir(path):
+    path = Path(path)
+    if path.anchor != "/" or ".." in path.parts:
+        raise ValueError("--snapshot-dir must be an absolute directory without '..'.")
+    # Check parents first so another user cannot replace a checked component.
+    for directory in (*reversed(path.parents), path):
+        info = directory.lstat()
+        shared = bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
+        # The filesystem root is the anchor. In a Nix sandbox its owner
+        # can be unmapped, but the root is not group- or world-writable.
+        trusted_owner = info.st_uid in (0, os.geteuid()) or (directory == Path("/") and not shared)
+        if not stat.S_ISDIR(info.st_mode) or not trusted_owner or (shared and not info.st_mode & stat.S_ISVTX):
+            raise ValueError(f"Unsafe signature snapshot directory: {directory}.")
+    return path
+
+
+def verify_manifest(manifest, signature, allowed_signers, *, version, arch, snapshot_dir=None):
     """Verify the exact manifest bytes, then check the requested release and target."""
     ssh_keygen = shutil.which("ssh-keygen")
     if ssh_keygen is None:
@@ -71,7 +87,8 @@ def verify_manifest(manifest, signature, allowed_signers, *, version, arch):
     signed = _read_bounded(signature, MAX_SIGNATURE_BYTES, "signature")
 
     # Give OpenSSH the same bounded signature bytes even for mutable local inputs.
-    with tempfile.TemporaryDirectory(prefix="rex-ox-signature-", dir=SNAPSHOT_BASE) as tmp:
+    base = SNAPSHOT_BASE if snapshot_dir is None else _trusted_snapshot_dir(snapshot_dir)
+    with tempfile.TemporaryDirectory(prefix="rex-ox-signature-", dir=base) as tmp:
         checked_signature = Path(tmp) / "manifest.sig"
         checked_signature.write_bytes(signed)
         result = subprocess.run(
@@ -297,9 +314,14 @@ def main():
     mode.add_argument("--allowed-signers", type=Path, help="independently trusted OpenSSH signer list")
     mode.add_argument("--sigstore-policy", type=Path, help="independently trusted Sigstore policy")
     parser.add_argument("--trusted-root", type=Path, help="local Sigstore trusted root pinned by the policy")
+    parser.add_argument("--snapshot-dir", metavar="DIR", type=Path,
+                        help="trusted absolute path to a directory with no symlinks for OpenSSH signature snapshots "
+                             "(default: /var/tmp)")
     args = parser.parse_args()
     if bool(args.sigstore_policy) != bool(args.trusted_root):
         parser.error("Supply --sigstore-policy and --trusted-root together.")
+    if args.snapshot_dir is not None and not args.allowed_signers:
+        parser.error("--snapshot-dir requires --allowed-signers.")
     try:
         if args.sigstore_policy:
             policy, root = read_sigstore_trust(args.sigstore_policy, args.trusted_root)
@@ -309,7 +331,7 @@ def main():
                                                     version=args.version, arch=args.arch)
         else:
             manifest = verify_manifest(args.manifest, args.signature, args.allowed_signers,
-                                       version=args.version, arch=args.arch)
+                                       version=args.version, arch=args.arch, snapshot_dir=args.snapshot_dir)
         with open_regular(args.asset) as asset:
             verify_asset(asset, args.asset.name, asset_record(manifest, args.kind))
     except (OSError, ValueError) as error:
