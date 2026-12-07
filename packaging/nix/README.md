@@ -2,9 +2,9 @@
 
 This recipe targets `x86_64-linux` and takes a local, signed, notice-bearing
 release tarball. It packages both clients, the desktop entry, all eight icons,
-documentation, and licenses. It installs no Rex server. Sandbox and desktop
-qualification are pending. The repository provides no default archive pin
-while the signed release transition is pending.
+documentation, and licenses. It installs no Rex server. The repository
+provides no default archive pin while the signed release transition is
+pending.
 
 The binary recipe reuses the qualified Linux release payload. A source
 derivation would need to provision the pinned Rust and Zig toolchains, the
@@ -91,8 +91,8 @@ In GitHub Actions, dispatch **Linux package preview** on a branch with
 unsigned tarball. It does not restore a build cache or publish an asset.
 
 To run the same test locally, use a disposable Ubuntu 24.04 x86-64 machine
-with no `/nix`, passwordless `sudo`, working KVM, 18 GiB of free scratch
-space and 6 GiB of available memory. Build the x86-64 tarball with
+with no `/nix`, passwordless `sudo`, working KVM, 18 GiB free in
+`/var/tmp` and 6 GiB of available memory. Build the x86-64 tarball with
 `scripts/package-linux.sh --tar-only` from the same clean checkout. Install
 `acl`, `cpio` and `qemu-system-x86`, then set up the dedicated builder:
 
@@ -113,9 +113,10 @@ cannot authorize a release.
 The test builds and rebuilds the recipe offline in a fresh NixOS guest.
 It checks the launcher, icons, client version and build, then launches
 **Rex Ox** from its desktop entry and `rex-tui` in a terminal. Both clients
-must show a command result and a new prompt in `nix-demo`, first over a
-Unix socket and then over SSH with strict host-key checking. The test also
-checks cancellation and import through the GTK file chooser portal.
+must show a command result and a new prompt in `nix-demo` at API revision
+30, first over a Unix socket and then over SSH with strict host-key
+checking. The test also checks cancellation and import through the GTK
+file chooser portal.
 
 This rehearsal targets one Xfce X11 desktop with software rendering. It
 does not qualify a signed release, Wayland, hardware rendering or other
@@ -136,6 +137,5 @@ The NixOS guest supplies graphics drivers, fonts registered with Fontconfig,
 the hicolor icon theme, and a desktop session with D-Bus, an appropriate
 xdg-desktop-portal backend and URI/file handlers. For Vulkan, use the ICDs
 exposed by the host's graphics configuration. The recipe has no dependency
-on a host FHS library tree. Other architectures, graphics on non-NixOS
-hosts, GUI and interactive TUI attachment, SSH, and portal round trips
-still require qualification.
+on a host FHS library tree. The desktop rehearsal does not check other
+architectures or graphics on non-NixOS hosts.

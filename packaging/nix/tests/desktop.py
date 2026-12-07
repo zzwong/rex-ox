@@ -31,10 +31,14 @@ def command(*args):
     return shlex.join(map(str, args))
 
 
-def user(*args, **overrides):
+def desktop_command(*args, **overrides):
     env = {**desktop, **overrides}
-    return command("runuser", "-u", "demo", "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()),
-                   "/bin/sh", "-c", 'cd "$HOME" && exec "$@"', "demo", *args)
+    return command("/run/current-system/sw/bin/env", "-i", *(f"{k}={v}" for k, v in env.items()), *args)
+
+
+def user(*args, **overrides):
+    return "runuser -u demo -- " + desktop_command("/bin/sh", "-c", 'cd "$HOME" && exec "$@"', "demo", *args,
+                                                  **overrides)
 
 
 def put(path, text, mode="600"):
@@ -45,11 +49,11 @@ def put(path, text, mode="600"):
 def start_unit(role, *args, log=None, **env):
     unit = f"rex-ox-test-{role}.service"
     units.append(unit)
-    shell = "exec " + user(*args, **env)
+    shell = "exec " + desktop_command(*args, **env)
     if log:
         shell += f" > {q(log)} 2>&1"
-    machine.succeed(command("systemd-run", f"--unit={unit}", "--expand-environment=no", "--property=Type=exec",
-                            "--property=WorkingDirectory=/home/demo", "/bin/sh", "-c", shell))
+    machine.succeed(command("systemd-run", f"--unit={unit}", "--uid=demo", "--expand-environment=no",
+                            "--property=Type=exec", "--property=WorkingDirectory=/home/demo", "/bin/sh", "-c", shell))
     return unit
 
 
@@ -213,7 +217,7 @@ def check_about(gui, pid):
     app_window(about, pid)
     activate(about)
     machine.wait_for_text(r"(?i)Install method:\s*Nix\b", timeout=30)
-    machine.wait_for_text(r"(?i)Upgrade through the Nix profile or system\s+configuration that installed it", timeout=15)
+    machine.wait_for_text(r"(?i)Upgrade through the Nix profile or system\s+configuration\s+that installed it", timeout=20)
     texts = [" ".join(text.split()) for text in machine.get_screen_text_variants()]
     assert not any(re.search(r"(?i)check for updates|install update", text) for text in texts), texts
     key("Escape")
@@ -272,26 +276,28 @@ def bus_pid(name):
     return int(matched(r"^\(uint32 (\d+),\)$", dbus_name("GetConnectionUnixProcessID", name))[1])
 
 
-def click_import(settings_window):
-    # Read the actual button's position after scrolling; settings geometry depends on fonts and DPI.
-    activate(settings_window)
-    machine.succeed(user("xdotool", "mousemove", "--window", settings_window, "700", "500", "click", "--repeat", "14", "5"))
-
+def button_position(wid, label, min_x=0):
+    # Locate the live label rather than assuming a window size or font metric.
     def button():
-        frame = user("magick", "import", "-id", settings_window, "-resize", "200%", "png:-")
+        frame = user("magick", "import", "-window", wid, "-resize", "200%", "png:-")
         ocr = user("tesseract", "stdin", "stdout", "--psm", "11", "tsv")
-        rows = csv.DictReader(io.StringIO(machine.succeed(f"{frame} | {ocr}")), delimiter="\t")
+        rows = csv.DictReader(io.StringIO(machine.succeed(f"set -o pipefail; {frame} | {ocr}")), delimiter="\t")
         for row in rows:
-            if row["text"] == "Import":
+            if row["text"] == label:
                 x = (int(row["left"]) + int(row["width"]) // 2) // 2
                 y = (int(row["top"]) + int(row["height"]) // 2) // 2
-                # The section heading and explanatory text also say Import, on the left.
-                if x > 550:
+                if x >= min_x:
                     return x, y
         return None
 
-    x, y = eventually("the Import button on Themes", button, timeout=30)
-    machine.succeed(user("xdotool", "mousemove", "--window", settings_window, x, y, "click", "1"))
+    return eventually(f"the {label} button", button, timeout=30)
+
+
+def import_button(settings_window):
+    activate(settings_window)
+    machine.succeed(user("xdotool", "mousemove", "--window", settings_window, "700", "500", "click", "--repeat", "14", "5"))
+    # The heading and explanatory text also say Import, on the left.
+    return button_position(settings_window, "Import", min_x=550)
 
 
 def check_theme(gui, pid):
@@ -325,10 +331,12 @@ def check_theme(gui, pid):
     machine.succeed(user("wmctrl", "-ir", sw, "-b", "add,maximized_vert,maximized_horz"))
     before = machine.succeed(command("cat", settings))
     machine.succeed(command("test", "!", "-e", imported))
+    x, y = import_button(sw)
 
     def choose(pick):
         offset = len(machine.succeed(command("cat", monitor)))
-        click_import(sw)
+        activate(sw)
+        machine.succeed(user("xdotool", "mousemove", "--window", sw, x, y, "click", "1"))
         chooser = window(re.compile("Import Theme File"))
         gtk_owner = matched(r"^\('(:[\d.]+)',\)$", dbus_name("GetNameOwner", gtk_portal))[1]
         gtk_pid = bus_pid(gtk_owner)
@@ -348,11 +356,13 @@ def check_theme(gui, pid):
         assert f'object path "{request}"' in body, traffic
         activate(chooser)
         if pick:
-            key("ctrl+l")
+            key("ctrl+l", "ctrl+a")
             type_text(source_file)
+            machine.wait_for_text(re.escape(theme), timeout=30)
             key("Return")
         else:
-            key("Escape")
+            # GTK distinguishes its Cancel button from deleting the window.
+            key("alt+c")
 
         def response():
             tail = machine.succeed(command("cat", monitor))[offset:]
@@ -364,7 +374,11 @@ def check_theme(gui, pid):
                 return body
             return None
 
-        reply = eventually("the portal response for this request", response, timeout=30)
+        try:
+            reply = eventually("the portal response for this request", response, timeout=30)
+        except AssertionError:
+            print(machine.get_screen_text_variants())
+            raise
         assert matched(r"^\s*uint32 (\d+)\b", reply)[1] == ("0" if pick else "1"), reply
         if pick:
             assert f'"{Path(source_file).as_uri()}"' in reply, reply
@@ -410,7 +424,8 @@ def build_package():
 
 def setup_desktop():
     machine.wait_for_unit("display-manager.service")
-    xfce = machine.wait_until_succeeds("pgrep -u demo -x xfce4-session", timeout=60).strip()
+    # Nix wraps xfce4-session, so the kernel's short process name is truncated.
+    xfce = machine.wait_until_succeeds(r"pgrep -u demo -f '(^|/)\.?xfce4-session(-wrapped)?( |$)'", timeout=60).strip()
     assert xfce.isdecimal(), xfce
     login_env = dict(row.split("=", 1) for row in machine.succeed(f"tr '\\0' '\\n' </proc/{xfce}/environ").splitlines() if "=" in row)
     assert login_env["DISPLAY"] == ":0" and login_env["XDG_SESSION_TYPE"] == "x11", "Expected an Xfce X11 login on :0"
@@ -427,7 +442,8 @@ def setup_desktop():
     assert f"{profile}/share" in desktop["XDG_DATA_DIRS"].split(":"), "Xfce login data dirs omitted the user Nix profile"
     machine.wait_until_succeeds(user("wmctrl", "-m"), timeout=45)
     assert "Xfwm4" in machine.succeed(user("wmctrl", "-m"))
-    machine.succeed("test ! -e /home/demo/.ssh && test ! -e /home/demo/.config/rex-gui && test ! -e /home/demo/.nix-profile")
+    machine.succeed(command("test", "!", "-e", f"{home}/.config/rex-gui"))
+    assert not machine.succeed(user("nix-env", "--profile", profile, "--query")).strip(), "Expected an empty Nix profile"
     machine.succeed(user("nix-env", "--profile", profile, "--install", expected_out, "--option", "substitute", "false",
                          "--option", "builders", ""), timeout=60)
     machine.succeed(user("desktop-file-validate", launcher_path))
@@ -456,7 +472,9 @@ def start_sshd():
 def setup_ssh():
     machine.fail("systemctl is-active --quiet sshd.service")
     machine.succeed(command("install", "-d", "-m700", ssh_dir))
-    machine.succeed(user("mkdir", "-m700", f"{home}/.ssh"))
+    for name in ("config", "known_hosts", "authorized_keys", "qualification"):
+        machine.succeed(command("test", "!", "-e", f"{home}/.ssh/{name}"))
+    machine.succeed(user("install", "-d", "-m700", f"{home}/.ssh"))
     machine.succeed(user("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{home}/.ssh/qualification"))
     machine.succeed(user("install", "-m600", f"{home}/.ssh/qualification.pub", f"{home}/.ssh/authorized_keys"))
     machine.succeed(command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{ssh_dir}/host"))
@@ -519,7 +537,13 @@ def qualify():
                "--restore=false", "--config", f"{work}/fixture/init.lua", log=f"{work}/fixture/server.log",
                REX_RUNTIME_DIR=f"{work}/fixture", XDG_CONFIG_HOME=f"{work}/fixture/config",
                XDG_STATE_HOME=f"{work}/fixture/state", XDG_DATA_HOME=f"{work}/fixture/data")
-    machine.wait_until_succeeds(command("test", "-S", socket), timeout=30)
+    try:
+        machine.wait_for_unit("rex-ox-test-fixture.service", timeout=15)
+        machine.wait_until_succeeds(command("test", "-S", socket), timeout=15)
+    except Exception:
+        _, report = machine.execute(command("tail", "-n", "20", f"{work}/fixture/server.log") + " 2>&1")
+        print(report)
+        raise
     server_version = json.loads(machine.succeed(rex_command("api", "call", "server.version", "{}")))
     assert server_version["rex_version"] == "1.0.1", server_version
     prompt = "NIX DEMO"
@@ -537,7 +561,6 @@ def qualify():
     print(f"Xfce/X11 live window used {driver}.")
     check_about(gui, pid)
     check_uri(gui)
-    check_theme(gui, pid)
     close_window(gui, pid)
 
     tui_local, wire = start_relay("tui-local")
@@ -556,6 +579,10 @@ def qualify():
     tui, pid = launch_tui("tui-ssh", tui_ssh)
     prompt_check(tui, "rex-tui", "SSH", session_id, tui_wire, prompt)
     close_window(tui, pid)
+
+    gui, pid = launch_gui("gui-portal", f"unix://{gui_local}", f"{work}/no-local")
+    check_theme(gui, pid)
+    close_window(gui, pid)
     rejection_checks(gui_ssh, gui_wire, f"unix://{tui_local}")
     print("Portal qualification covers GTK FileChooser on X11. Other portal interfaces were not qualified.")
 

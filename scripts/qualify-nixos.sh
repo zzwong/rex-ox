@@ -67,7 +67,14 @@ if $provision; then
     as_builder=(sudo -n -u "$builder" --)
 fi
 
-parent=$(realpath -e -- "${TMPDIR:-/var/tmp}") || blocked 'create the scratch directory first.'
+if $provision; then
+    # The root namespace opens files by name under this directory.
+    parent=/var/tmp
+    [[ ! -L $parent && -k $parent && $(stat -c %u -- "$parent") == 0 ]] ||
+        blocked 'provisioning needs a root-owned, sticky /var/tmp.'
+else
+    parent=$(realpath -e -- "${TMPDIR:-/var/tmp}") || blocked 'create the scratch directory first.'
+fi
 [[ -d $parent && -w $parent ]] || blocked 'the scratch directory is not writable.'
 space=$(df -Pk -- "$parent" | awk 'NR == 2 {print $4}')
 memory=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
