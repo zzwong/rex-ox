@@ -132,6 +132,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(f"path: ${{{{ runner.temp }}}}/debian-rehearsal-{name}/", step)
         failure_stage = next(step for step in steps if "stage-deb-rehearsal-evidence.py --failed" in step)
         self.assertIn("if: failure()", failure_stage)
+        self.assertIn("steps.failure-evidence.outcome == 'success'", uploads[1])
         self.assertLess(steps.index(failure_stage), steps.index(uploads[1]))
 
     def test_debian_artifact_copies_only_checked_regular_text_files(self):
@@ -148,8 +149,9 @@ class WorkflowTests(unittest.TestCase):
             def proof(path):
                 file = source / path
                 file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_bytes(sample)
-                return hashlib.sha256(sample).hexdigest()
+                data = b"Log\nPASS: Complete.\n\n" if file.suffix == ".log" else sample
+                file.write_bytes(data)
+                return hashlib.sha256(data).hexdigest()
 
             for suite, mode in stage.ROWS:
                 name = f"{suite}-{mode}"
@@ -177,6 +179,8 @@ class WorkflowTests(unittest.TestCase):
             for name in ("gui-closure.tsv", "gui-mapped-libraries.tsv"):
                 self.assertEqual((saved / name).read_bytes(), sample)
             self.assertEqual((saved / "gui-prompt-excerpt.txt").read_bytes(), b"Echo\nResult\nPrompt\n")
+            for path in (saved / "cleanup-excerpt.txt", root / "out" / "regression-excerpt.txt"):
+                self.assertEqual(path.read_bytes(), b"PASS: Complete.\n")
             self.assertEqual((root / "out" / "qualification.json").read_bytes(),
                              (source / "qualification.json").read_bytes())
             self.assertFalse((root / "out" / "not-for-success.raw").exists())
@@ -203,8 +207,11 @@ class WorkflowTests(unittest.TestCase):
 
             (source / "qualification.json").unlink()
             os.mkfifo(row / "fifo")
-            result = subprocess.run([sys.executable, "-I", "-B", script, "--failed", source, root / "failure"],
-                                    capture_output=True, text=True, timeout=5)
+            stage_failure = [sys.executable, "-I", "-B", script, "--failed", source]
+            nested = subprocess.run([*stage_failure, source / "nested"], capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(nested.returncode, 0)
+            self.assertFalse((source / "nested").exists())
+            result = subprocess.run([*stage_failure, root / "failure"], capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             failed_row = root / "failure" / "ubuntu-fresh"
             self.assertEqual((failed_row / "base-packages.txt").read_bytes(), sample)

@@ -64,7 +64,8 @@ After a pass, the job keeps `qualification.json` and named text files in
 from each fresh row. The record hashes the source files. Files named
 `*-excerpt.txt` contain only the final lines of those sources. After a
 failure, check the job log and `debian-rehearsal-failure-attempt-<N>` for
-build and guest evidence. Both artifacts expire after five days.
+build and guest evidence. A failure before the build step may leave no
+artifact. Both artifacts expire after five days.
 
 The job builds two notice-bearing x86-64 release tarballs in separate
 clean checkouts. It resolves the baseline tag to its peeled source commit

@@ -42,7 +42,12 @@ def checked(root_fd, digests, source, tail=None):
     if hashlib.sha256(data).hexdigest() != digests.get(source):
         raise ValueError(f"Evidence does not match the qualification record: {source}.")
     data.decode("utf-8")
-    return b"".join(data.splitlines(keepends=True)[-tail:]) if tail else data
+    if not tail:
+        return data
+    lines = data.splitlines(keepends=True)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return b"".join(lines[-tail:])
 
 
 def row_files(mode):
@@ -96,6 +101,8 @@ def stage(evidence, output):
 def stage_failure(evidence, output):
     # A failed row may leave partial files. Keep diagnostic bytes without
     # giving the artifact uploader links back into the runner's filesystem.
+    if output.resolve().is_relative_to(evidence.resolve(strict=True)):
+        raise ValueError("Choose an artifact directory outside the evidence directory.")
     root_fd = os.open(evidence, DIR_FLAGS)
     try:
         output.mkdir(mode=0o700)

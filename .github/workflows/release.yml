@@ -228,7 +228,10 @@ jobs:
           new=$(scripts/package-linux.sh --version)
           new_sha=$(git rev-parse HEAD)
           [[ $new_sha == "$GITHUB_SHA" ]]
-          dpkg --compare-versions "$old" lt "$new"
+          if ! dpkg --compare-versions "$old" lt "$new"; then
+            printf 'Candidate %s must sort after baseline %s.\n' "$new" "$BASELINE_TAG" >&2
+            exit 1
+          fi
           baseline_ref="refs/tags/$BASELINE_TAG"
           if ! git show-ref --verify --quiet "$baseline_ref"; then
             git fetch --no-tags origin "$baseline_ref:$baseline_ref"
@@ -266,7 +269,7 @@ jobs:
               zig=$(mise which zig)
               rustc -vV | grep -Fx 'host: x86_64-unknown-linux-gnu'
               ZIG="$zig" scripts/build-cache.sh run --ensure -- scripts/package-linux.sh --tar-only --timings
-            ) | tee "$diagnostics/build-$version.log"
+            ) 2>&1 | tee "$diagnostics/build-$version.log"
             glibc=$(sh scripts/linux-glibc-floor.sh "$diagnostics/build-$version.log")
             cp -- "$source/target/package/$asset" "$scratch/packages/$asset"
             checksum=$(sha256sum -- "$source/target/package/$asset")
@@ -284,7 +287,7 @@ jobs:
             zig=$(mise which zig)
             ZIG="$zig" scripts/build-cache.sh run --ensure -- cargo build --release --locked -p rex-tui --example lab_grid
             install -m755 target/release/examples/lab_grid "$scratch/fixtures/lab_grid"
-          )
+          ) 2>&1 | tee "$diagnostics/build-lab-grid.log"
           git worktree remove --force "$scratch/new"
           sh scripts/test-package-deb.sh --require-dpkg
           scripts/qualify-linux-deb.sh "$scratch/packages" "$BASELINE_TAG" "$old_sha" "$new" "$new_sha" \
@@ -310,13 +313,14 @@ jobs:
           retention-days: 5
 
       - name: Stage Debian rehearsal failure evidence
+        id: failure-evidence
         if: failure() && steps.rehearsal.outputs.evidence == 'true'
         run: |
           python3 -I -B scripts/stage-deb-rehearsal-evidence.py --failed \
             "$RUNNER_TEMP/debian-rehearsal-raw" "$RUNNER_TEMP/debian-rehearsal-failure"
 
       - name: Retain Debian rehearsal failure evidence
-        if: failure() && steps.rehearsal.outputs.evidence == 'true'
+        if: failure() && steps.failure-evidence.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: debian-rehearsal-failure-attempt-${{ github.run_attempt }}
